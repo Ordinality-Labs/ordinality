@@ -15,28 +15,25 @@
 //!   `PQVCS_OIDC_JWKS_FILE`, or pre-populated `<key_store>/oidc-cache/` /
 //!   `<key_store>/oidc-jwks.json`).
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Args;
-use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::jws::{verify_jws_es256, verify_jws_es384, verify_jws_rs256};
-use pqvcs_kernel::crypto::{verify_signature, KeyId, Profile, PublicKey, SigAlgorithm, Signature};
-use zeroize::Zeroizing;
+use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
 
-use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
-use crate::display::escape;
+use crate::base64::{decode_standard_whitespace, decode_url};
 use crate::error::ToolError;
-use crate::json::{self, parse_json, Json, JsonValue};
-use crate::keys::{
-    create_temp, select_signer_with_env_and_mode, sync_dir, ProfileArg, SignerBackendArg,
-};
-pub(crate) use crate::oidc_jwks::{load_tsa_cert, JwksResolver};
-use crate::oidc_jwks::{read_bounded_bytes, read_bounded_utf8};
-use crate::output::{self, OutputMode};
-use crate::rfc3161;
+use crate::json::{parse_json, JsonValue};
+use crate::keys::{ProfileArg, SignerBackendArg};
+use crate::oidc_jwks::read_bounded_utf8;
+pub(crate) use crate::oidc_jwks::{load_trusted_tsa_keys, JwksResolver};
+use crate::oidc_pool::{JwtJobHandle, OidcVerifyPool};
+use crate::output::OutputMode;
+use crate::rfc3161::{self, TrustedTsaKeys};
 use crate::verify::parse_key_id;
+
+mod attest;
 
 /// Schema identifier for OIDC ephemeral-key attestations.
 pub const OIDC_ATTESTATION_SCHEMA: &str = "ordinality.oidc-attestation.v1";
@@ -474,211 +471,7 @@ fn validate_rfc3161_der(bytes: &[u8]) -> Result<(), String> {
 /// Actions, GitLab CI, Buildkite) or interactive PKCE login (`--interactive`),
 /// and an optional RFC 3161 timestamp token (local file or `--tsa-url`).
 pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let selected = select_signer_with_env_and_mode(
-        args.signer_backend,
-        args.key_uri.as_deref(),
-        args.key_file.as_deref(),
-        args.ca_bundle.as_deref(),
-        args.profile.map(Profile::from),
-        |name| std::env::var_os(name),
-        mode,
-    )?;
-    let key_id = selected.signer.key_id();
-    let key_id_hex = hex::encode(key_id.as_bytes());
-    let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{key_id_hex}");
-
-    let token = if args.interactive {
-        let issuer = args
-            .oidc_issuer
-            .clone()
-            .or_else(|| std::env::var(OIDC_ISSUER_VAR).ok())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                ToolError::OidcVerification(format!(
-                    "--interactive requires --oidc-issuer or {OIDC_ISSUER_VAR}"
-                ))
-            })?;
-        let client_id = args
-            .oidc_client_id
-            .clone()
-            .or_else(|| std::env::var(OIDC_CLIENT_ID_VAR).ok())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                ToolError::OidcVerification(format!(
-                    "--interactive requires --oidc-client-id or {OIDC_CLIENT_ID_VAR}"
-                ))
-            })?;
-        let id_token = crate::oidc_pkce::run_interactive_pkce_login(
-            &issuer,
-            &client_id,
-            &expected_aud,
-            args.oidc_redirect_port,
-            args.no_browser,
-            args.ca_bundle.as_deref(),
-        )?;
-        Zeroizing::new(id_token.trim().to_owned())
-    } else {
-        let raw_token = std::env::var(OIDC_TOKEN_VAR).map_err(|_| {
-            ToolError::OidcVerification(format!(
-                "{OIDC_TOKEN_VAR} is not set; supply the OIDC JWT via the environment or use --interactive"
-            ))
-        })?;
-        Zeroizing::new(raw_token.trim().to_owned())
-    };
-    if token.is_empty() {
-        return Err(ToolError::OidcVerification(format!(
-            "{OIDC_TOKEN_VAR} is set but empty"
-        )));
-    }
-    let parsed_jwt = parse_jwt_compact(&token).map_err(ToolError::OidcVerification)?;
-
-    let key_bound = parsed_jwt.audiences.iter().any(|a| a == &expected_aud)
-        || parsed_jwt.nonce.as_deref() == Some(expected_aud.as_str());
-    if !key_bound {
-        return Err(ToolError::OidcVerification(format!(
-            "OIDC token audience or nonce does not bind this ephemeral key (expected '{expected_aud}')"
-        )));
-    }
-
-    let tsa_cert = load_tsa_cert(args.tsa_cert.as_deref())?;
-    let tsa_url = args
-        .tsa_url
-        .clone()
-        .or_else(|| std::env::var(TSA_URL_VAR).ok())
-        .filter(|s| !s.trim().is_empty());
-
-    let rfc3161_b64 = match (&args.timestamp_token, tsa_url.as_deref()) {
-        (Some(path), _) => {
-            let der = read_bounded_bytes(path, "RFC 3161 timestamp token")?;
-            validate_rfc3161_der(&der).map_err(ToolError::OidcVerification)?;
-            if let Some(cert_bytes) = tsa_cert.as_deref() {
-                let _ = rfc3161::verify_rfc3161_timestamp(&der, token.as_bytes(), cert_bytes)
-                    .map_err(ToolError::OidcVerification)?;
-            }
-            Some(encode_standard(&der))
-        }
-        (None, Some(url)) => {
-            let der = rfc3161::request_timestamp_https(
-                url,
-                token.as_bytes(),
-                tsa_cert.as_deref(),
-                args.ca_bundle.as_deref(),
-            )
-            .map_err(ToolError::OidcVerification)?;
-            Some(encode_standard(&der))
-        }
-        (None, None) => None,
-    };
-
-    let created_at_ms = SystemClock.now();
-    let payload = binding_payload(&key_id, &token, rfc3161_b64.as_deref(), created_at_ms);
-    let binding_sig = selected.signer.sign(&payload)?;
-    let pk = selected.signer.public_key();
-
-    let claims_obj = Json::Object(vec![
-        ("issuer", Json::text(&parsed_jwt.issuer)),
-        ("subject", Json::opt_text(parsed_jwt.subject.as_deref())),
-        ("email", Json::opt_text(parsed_jwt.email.as_deref())),
-        (
-            "audience",
-            Json::Array(parsed_jwt.audiences.iter().map(Json::text).collect()),
-        ),
-        (
-            "repository",
-            Json::opt_text(parsed_jwt.repository.as_deref()),
-        ),
-        ("workflow", Json::opt_text(parsed_jwt.workflow.as_deref())),
-        ("sha", Json::opt_text(parsed_jwt.sha.as_deref())),
-        ("ref", Json::opt_text(parsed_jwt.git_ref.as_deref())),
-        ("iat", parsed_jwt.iat.map_or(Json::Null, Json::Number)),
-        ("exp", parsed_jwt.exp.map_or(Json::Null, Json::Number)),
-    ]);
-
-    let doc = Json::Object(vec![
-        ("schema", Json::text(OIDC_ATTESTATION_SCHEMA)),
-        ("ephemeral_key_id", Json::text(&key_id_hex)),
-        ("ephemeral_algorithm", Json::text(escape(pk.alg().id()))),
-        ("ephemeral_public_key", Json::text(hex::encode(pk.encode()))),
-        ("oidc_token", Json::text(token.as_str())),
-        ("claims", claims_obj),
-        (
-            "rfc3161_timestamp_token",
-            Json::opt_text(rfc3161_b64.as_deref()),
-        ),
-        ("created_at_ms", Json::Number(created_at_ms)),
-        (
-            "binding_signature",
-            Json::text(hex::encode(binding_sig.bytes())),
-        ),
-    ]);
-    let mut rendered = doc.render();
-    rendered.push('\n');
-
-    let dir = args
-        .out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !dir.exists() {
-        fs::create_dir_all(dir).map_err(|source| ToolError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-    }
-    let mut prefix = std::ffi::OsString::from(".");
-    prefix.push(args.out.file_name().unwrap_or_default());
-    let (tmp, file) = create_temp(dir, &prefix, |p| {
-        OpenOptions::new().write(true).create_new(true).open(p)
-    });
-    let mut file = file.map_err(|source| ToolError::Io {
-        path: tmp.clone(),
-        source,
-    })?;
-    if let Err(source) = file
-        .write_all(rendered.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(ToolError::Io { path: tmp, source });
-    }
-    drop(file);
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, &args.out) {
-        let _ = fs::remove_file(&tmp);
-        return Err(ToolError::Io {
-            path: args.out.clone(),
-            source,
-        });
-    }
-    if let Err(source) = sync_dir(dir) {
-        return Err(ToolError::PublicationUncertain {
-            path: args.out.clone(),
-            source,
-        });
-    }
-
-    match mode {
-        OutputMode::Human => {
-            outln!("attested {key_id_hex}");
-            outln!("issuer   {}", parsed_jwt.issuer);
-            if let Some(repo) = &parsed_jwt.repository {
-                outln!("repo     {repo}");
-            }
-            outln!("file     {}", args.out.display());
-            Ok(())
-        }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(key_id_hex)),
-                ("issuer", Json::text(parsed_jwt.issuer)),
-                ("repository", Json::opt_text(parsed_jwt.repository)),
-                ("attestation", Json::text(args.out.display().to_string())),
-                ("has_timestamp_token", Json::Bool(rfc3161_b64.is_some())),
-            ]);
-            output::write_raw_out(&json::success("key attest-oidc", data))
-        }
-    }
+    attest::attest_oidc_with_mode(args, mode)
 }
 
 /// Resolves the OIDC attestation path for a signature file.
@@ -723,6 +516,58 @@ pub fn verify_oidc_attestation_with_resolver(
     expected_issuer: &str,
     expected_repo: Option<&str>,
     tsa_cert_bytes: Option<&[u8]>,
+) -> Result<VerifiedOidcAttestation, ToolError> {
+    let parsed_tsa_keys = match tsa_cert_bytes {
+        Some(bytes) => Some(Arc::new(
+            rfc3161::parse_tsa_certificates(bytes).map_err(ToolError::OidcVerification)?,
+        )),
+        None => None,
+    };
+    verify_oidc_attestation_with_tsa_keys(
+        path,
+        resolver,
+        expected_issuer,
+        expected_repo,
+        parsed_tsa_keys.as_ref(),
+        true,
+    )
+}
+
+enum JwtParallelState {
+    Dispatched(Arc<ParsedJwt>, Arc<OfflineJwks>),
+    NotDispatched(Box<Result<ParsedJwt, ToolError>>),
+}
+
+/// Verifies an OIDC attestation file using `resolver`, pre-parsed
+/// [`TrustedTsaKeys`], and an `allow_parallel` gate controlling whether
+/// independent signature checks may be overlapped on [`OidcVerifyPool`].
+pub(crate) fn verify_oidc_attestation_with_tsa_keys(
+    path: &Path,
+    resolver: &JwksResolver,
+    expected_issuer: &str,
+    expected_repo: Option<&str>,
+    tsa_keys: Option<&Arc<TrustedTsaKeys>>,
+    allow_parallel: bool,
+) -> Result<VerifiedOidcAttestation, ToolError> {
+    verify_oidc_attestation_with_tsa_keys_on_pool(
+        path,
+        resolver,
+        expected_issuer,
+        expected_repo,
+        tsa_keys,
+        allow_parallel,
+        OidcVerifyPool::global(),
+    )
+}
+
+pub(crate) fn verify_oidc_attestation_with_tsa_keys_on_pool(
+    path: &Path,
+    resolver: &JwksResolver,
+    expected_issuer: &str,
+    expected_repo: Option<&str>,
+    tsa_keys: Option<&Arc<TrustedTsaKeys>>,
+    allow_parallel: bool,
+    pool: &OidcVerifyPool,
 ) -> Result<VerifiedOidcAttestation, ToolError> {
     let text = read_bounded_utf8(path, "OIDC attestation")?;
     let root = parse_json(&text).map_err(|e| {
@@ -785,9 +630,9 @@ pub fn verify_oidc_attestation_with_resolver(
         .ok_or_else(|| {
             ToolError::OidcVerification("attestation missing created_at_ms".to_owned())
         })?;
-    let (rfc3161_b64, verified_timestamp_secs) = match obj.get("rfc3161_timestamp_token") {
+    let (rfc3161_b64, parsed_ts) = match obj.get("rfc3161_timestamp_token") {
         None | Some(JsonValue::Null) => {
-            if tsa_cert_bytes.is_some() {
+            if tsa_keys.is_some() {
                 return Err(ToolError::OidcVerification(
                     "--tsa-cert was specified but OIDC attestation contains no RFC 3161 timestamp token"
                         .to_owned(),
@@ -801,35 +646,135 @@ pub fn verify_oidc_attestation_with_resolver(
             })?;
             let der = decode_standard_whitespace(s)
                 .map_err(|e| ToolError::OidcVerification(format!("rfc3161 base64: {e}")))?;
-            validate_rfc3161_der(&der).map_err(ToolError::OidcVerification)?;
-            let verified_secs = if let Some(cert_bytes) = tsa_cert_bytes {
-                let verified_ts =
-                    rfc3161::verify_rfc3161_timestamp(&der, oidc_token.as_bytes(), cert_bytes)
-                        .map_err(ToolError::OidcVerification)?;
-                Some(verified_ts.gen_time_secs)
-            } else {
-                None
-            };
-            (Some(s), verified_secs)
+            let parsed =
+                rfc3161::validate_rfc3161_der(&der).map_err(ToolError::OidcVerification)?;
+            (Some(s), Some(parsed))
         }
     };
-    let binding_sig_hex = obj
+
+    let binding_sig_res: Result<Signature, ToolError> = obj
         .get("binding_signature")
         .and_then(JsonValue::as_str)
         .ok_or_else(|| {
             ToolError::OidcVerification("attestation missing binding_signature".to_owned())
+        })
+        .and_then(|binding_sig_hex| {
+            hex::decode(binding_sig_hex).map_err(|_| {
+                ToolError::OidcVerification("invalid hex in binding_signature".to_owned())
+            })
+        })
+        .map(|bytes| Signature::new(alg, bytes));
+
+    let jwt_res = parse_jwt_compact(oidc_token).map_err(ToolError::OidcVerification);
+
+    let tsa_active = parsed_ts.is_some() && tsa_keys.is_some();
+    let should_parallelize = allow_parallel
+        && pool.bg_workers() > 0
+        && (tsa_active
+            || jwt_res
+                .as_ref()
+                .is_ok_and(|jwt| jwt.alg.as_str() != "RS256"));
+
+    let (verified_timestamp_secs, jwt) = if !should_parallelize {
+        let verified_secs = match (parsed_ts.as_ref(), tsa_keys) {
+            (Some(ts), Some(keys)) => {
+                let verified_ts =
+                    rfc3161::verify_parsed_rfc3161_timestamp(ts, oidc_token.as_bytes(), keys)
+                        .map_err(ToolError::OidcVerification)?;
+                Some(verified_ts.gen_time_secs)
+            }
+            _ => None,
+        };
+        let binding_sig = binding_sig_res?;
+        let payload = binding_payload(&key_id, oidc_token, rfc3161_b64, created_at_ms);
+        verify_signature(&pk, &payload, &binding_sig).map_err(|e| {
+            ToolError::OidcVerification(format!("ephemeral key binding signature invalid: {e}"))
         })?;
-    let binding_sig_bytes = hex::decode(binding_sig_hex)
-        .map_err(|_| ToolError::OidcVerification("invalid hex in binding_signature".to_owned()))?;
+        let jwt = jwt_res?;
+        resolver.verify_jwt(&jwt)?;
+        (verified_secs, jwt)
+    } else {
+        let cached_jwks = resolver.cached_jwks().ok().flatten();
+        let (tsa_handle, jwt_handle, jwt_state) = match (parsed_ts, tsa_keys, jwt_res, cached_jwks)
+        {
+            (Some(ts), Some(keys), Ok(jwt), Some(snapshot)) => {
+                let jwt_arc = Arc::new(jwt);
+                let (tsa_h, jwt_h) = pool.submit_tsa_and_jwt(
+                    ts,
+                    oidc_token.as_bytes().to_vec(),
+                    Arc::clone(keys),
+                    Arc::clone(&snapshot),
+                    Arc::clone(&jwt_arc),
+                );
+                (
+                    Some(tsa_h),
+                    Some(jwt_h),
+                    JwtParallelState::Dispatched(jwt_arc, snapshot),
+                )
+            }
+            (Some(ts), Some(keys), other_jwt, _) => {
+                let tsa_h = pool.submit_tsa(ts, oidc_token.as_bytes().to_vec(), Arc::clone(keys));
+                (
+                    Some(tsa_h),
+                    None,
+                    JwtParallelState::NotDispatched(Box::new(other_jwt)),
+                )
+            }
+            (_, _, Ok(jwt), Some(snapshot)) => {
+                let jwt_arc = Arc::new(jwt);
+                let jwt_h = pool.submit_jwt(Arc::clone(&snapshot), Arc::clone(&jwt_arc));
+                (
+                    None,
+                    Some(jwt_h),
+                    JwtParallelState::Dispatched(jwt_arc, snapshot),
+                )
+            }
+            (_, _, other_jwt, _) => (
+                None,
+                None,
+                JwtParallelState::NotDispatched(Box::new(other_jwt)),
+            ),
+        };
 
-    let payload = binding_payload(&key_id, oidc_token, rfc3161_b64, created_at_ms);
-    let binding_sig = Signature::new(alg, binding_sig_bytes);
-    verify_signature(&pk, &payload, &binding_sig).map_err(|e| {
-        ToolError::OidcVerification(format!("ephemeral key binding signature invalid: {e}"))
-    })?;
+        // Run the composite ephemeral-key binding signature check on the calling
+        // thread while background worker(s) execute TSA and cached-JWKS JWT checks.
+        let binding_res = binding_sig_res.and_then(|binding_sig| {
+            let payload = binding_payload(&key_id, oidc_token, rfc3161_b64, created_at_ms);
+            verify_signature(&pk, &payload, &binding_sig).map_err(|e| {
+                ToolError::OidcVerification(format!("ephemeral key binding signature invalid: {e}"))
+            })
+        });
 
-    let jwt = parse_jwt_compact(oidc_token).map_err(ToolError::OidcVerification)?;
-    resolver.verify_jwt(&jwt)?;
+        let tsa_res = tsa_handle.map(|h| h.wait().map_err(ToolError::OidcVerification));
+        let jwt_cached_res = jwt_handle.map(JwtJobHandle::wait);
+
+        // Evaluate results in strict sequential order:
+        // 1. TSA verification error
+        let verified_secs = match tsa_res {
+            Some(res) => Some(res?.gen_time_secs),
+            None => None,
+        };
+        // 2. binding_signature parse or verify error
+        binding_res?;
+        // 3. JWT parse or verify error (with online HTTPS JWKS refresh on
+        //    UnknownKid running on the calling thread only after TSA and binding pass)
+        let jwt = match jwt_state {
+            JwtParallelState::Dispatched(jwt_arc, snapshot) => {
+                resolver.finish_jwt_verification(
+                    jwt_arc.as_ref(),
+                    Some(snapshot),
+                    jwt_cached_res,
+                )?;
+                Arc::try_unwrap(jwt_arc).unwrap_or_else(|a| (*a).clone())
+            }
+            JwtParallelState::NotDispatched(jwt_res) => {
+                let jwt = (*jwt_res)?;
+                resolver.verify_jwt(&jwt)?;
+                jwt
+            }
+        };
+        (verified_secs, jwt)
+    };
 
     let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{}", hex::encode(key_id.as_bytes()));
     let key_bound = jwt.audiences.iter().any(|a| a == &expected_aud)

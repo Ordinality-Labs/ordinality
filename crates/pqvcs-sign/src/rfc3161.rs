@@ -481,6 +481,37 @@ enum TsaPublicKey {
     EcP384(Vec<u8>),
 }
 
+/// Pre-parsed public keys extracted from one or more trusted TSA X.509
+/// certificates (PEM or DER).
+#[derive(Debug, Clone)]
+pub(crate) struct TrustedTsaKeys {
+    keys: Vec<TsaPublicKey>,
+}
+
+/// Decodes one or more trusted TSA X.509 certificates (PEM or DER) into
+/// reusable [`TrustedTsaKeys`].
+pub(crate) fn parse_tsa_certificates(tsa_cert_bytes: &[u8]) -> Result<TrustedTsaKeys, String> {
+    let cert_ders = if let Ok(text) = std::str::from_utf8(tsa_cert_bytes) {
+        if text.contains("-----BEGIN CERTIFICATE-----") {
+            parse_pem_certificates(text)?
+        } else {
+            vec![tsa_cert_bytes.to_vec()]
+        }
+    } else {
+        vec![tsa_cert_bytes.to_vec()]
+    };
+    let mut keys = Vec::new();
+    for cert_der in &cert_ders {
+        if let Ok(k) = extract_spki_from_x509_cert(cert_der) {
+            keys.push(k);
+        }
+    }
+    if keys.is_empty() {
+        return Err("no supported RSA or ECDSA public keys found in TSA certificate".to_owned());
+    }
+    Ok(TrustedTsaKeys { keys })
+}
+
 fn extract_spki_from_x509_cert(cert_der: &[u8]) -> Result<TsaPublicKey, String> {
     let cert_body = expect_exact_tlv(cert_der, 0x30)?;
     let (tbs, _) = read_expected_tlv(cert_body, 0x30)?;
@@ -544,48 +575,42 @@ pub fn validate_rfc3161_der(der: &[u8]) -> Result<ParsedRfc3161Token, String> {
     parse_rfc3161_der(der)
 }
 
-/// Verifies an RFC 3161 timestamp token's CMS signature against one or more
-/// trusted TSA certificates (PEM or DER) and checks that `TSTInfo.messageImprint`
-/// matches the digest of `expected_timestamped_data`.
-pub fn verify_rfc3161_timestamp(
-    der: &[u8],
+/// Verifies an already-parsed RFC 3161 timestamp token's `TSTInfo.messageImprint`
+/// and CMS signature against pre-parsed [`TrustedTsaKeys`].
+pub(crate) fn verify_parsed_rfc3161_timestamp(
+    parsed: &ParsedRfc3161Token,
     expected_timestamped_data: &[u8],
-    tsa_cert_bytes: &[u8],
+    trusted_keys: &TrustedTsaKeys,
 ) -> Result<VerifiedRfc3161Timestamp, String> {
-    let parsed = parse_rfc3161_der(der)?;
+    check_rfc3161_imprint(parsed, expected_timestamped_data)?;
+    verify_parsed_rfc3161_signature(parsed, trusted_keys)
+}
 
-    // 1. Check messageImprint against expected timestamped data.
+fn check_rfc3161_imprint(
+    parsed: &ParsedRfc3161Token,
+    expected_timestamped_data: &[u8],
+) -> Result<(), String> {
     let actual_imprint = parsed.imprint_alg.digest(expected_timestamped_data);
     if actual_imprint != parsed.message_imprint {
         return Err("RFC 3161 messageImprint does not match the attested OIDC token".to_owned());
     }
+    Ok(())
+}
 
-    // 2. Parse trusted TSA certificate(s) (PEM or DER).
-    let cert_ders = if let Ok(text) = std::str::from_utf8(tsa_cert_bytes) {
-        if text.contains("-----BEGIN CERTIFICATE-----") {
-            parse_pem_certificates(text)?
-        } else {
-            vec![tsa_cert_bytes.to_vec()]
-        }
-    } else {
-        vec![tsa_cert_bytes.to_vec()]
-    };
-    let mut keys = Vec::new();
-    for cert_der in &cert_ders {
-        if let Ok(k) = extract_spki_from_x509_cert(cert_der) {
-            keys.push(k);
-        }
-    }
-    if keys.is_empty() {
+fn verify_parsed_rfc3161_signature(
+    parsed: &ParsedRfc3161Token,
+    trusted_keys: &TrustedTsaKeys,
+) -> Result<VerifiedRfc3161Timestamp, String> {
+    if trusted_keys.keys.is_empty() {
         return Err("no supported RSA or ECDSA public keys found in TSA certificate".to_owned());
     }
 
-    // 3. Verify CMS signature over signedAttrs (re-tagged as SET) or raw TSTInfo.
+    // Verify CMS signature over signedAttrs (re-tagged as SET) or raw TSTInfo.
     let signed_bytes: &[u8] = match &parsed.signed_attrs_set_der {
         Some(attrs) => attrs.as_slice(),
         None => parsed.tst_info_der.as_slice(),
     };
-    for key in &keys {
+    for key in &trusted_keys.keys {
         let ok = match (
             key,
             parsed.signer_sig_oid.as_slice(),
@@ -626,6 +651,20 @@ pub fn verify_rfc3161_timestamp(
         "RFC 3161 timestamp signature verification failed against trusted TSA certificate"
             .to_owned(),
     )
+}
+
+/// Verifies an RFC 3161 timestamp token's CMS signature against one or more
+/// trusted TSA certificates (PEM or DER) and checks that `TSTInfo.messageImprint`
+/// matches the digest of `expected_timestamped_data`.
+pub fn verify_rfc3161_timestamp(
+    der: &[u8],
+    expected_timestamped_data: &[u8],
+    tsa_cert_bytes: &[u8],
+) -> Result<VerifiedRfc3161Timestamp, String> {
+    let parsed = parse_rfc3161_der(der)?;
+    check_rfc3161_imprint(&parsed, expected_timestamped_data)?;
+    let trusted_keys = parse_tsa_certificates(tsa_cert_bytes)?;
+    verify_parsed_rfc3161_signature(&parsed, &trusted_keys)
 }
 
 /// Encodes a non-negative integer value as an ASN.1 DER INTEGER (tag 0x02).

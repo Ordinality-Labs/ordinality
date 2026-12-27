@@ -35,6 +35,7 @@ pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;
 pub(crate) mod oidc_pkce;
+pub(crate) mod oidc_pool;
 mod regular_file;
 pub(crate) mod rekor;
 pub(crate) mod revocation;

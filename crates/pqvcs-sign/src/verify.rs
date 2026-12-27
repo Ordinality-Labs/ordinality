@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
@@ -23,9 +24,9 @@ use crate::error::ToolError;
 use crate::json;
 use crate::keys::ProfileArg;
 use crate::oidc::{
-    check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window, load_tsa_cert,
-    resolve_attestation_path, verify_oidc_attestation_with_resolver, JwksResolver,
-    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
+    check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
+    load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
+    JwksResolver, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
@@ -33,6 +34,7 @@ use crate::regular_file::{
     read_signature_regular_file,
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
+use crate::rfc3161::TrustedTsaKeys;
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 use crate::tlog::{resolve_tlog_proof_path, verify_tlog_proof_file, VerifiedTlogProof};
 use crate::verify_output::{write_verified_fields, write_verified_human};
@@ -303,7 +305,7 @@ struct VerifyContext {
     revocations: Option<RevocationManifest>,
     oidc_jwks: Option<JwksResolver>,
     oidc_mode: bool,
-    tsa_cert: Option<Vec<u8>>,
+    tsa_keys: Option<Arc<TrustedTsaKeys>>,
     tlog_key: Option<KeyId>,
     tlog_root: Option<String>,
     require_tlog: bool,
@@ -313,6 +315,7 @@ fn verify_oidc_for_sig(
     sig_path: &Path,
     ctx: &VerifyContext,
     args: &VerifyArgs,
+    allow_parallel: bool,
 ) -> Result<Option<VerifiedOidcAttestation>, ToolError> {
     if !ctx.oidc_mode {
         return Ok(None);
@@ -326,12 +329,13 @@ fn verify_oidc_for_sig(
         .as_deref()
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
-    let att = verify_oidc_attestation_with_resolver(
+    let att = verify_oidc_attestation_with_tsa_keys(
         &att_path,
         resolver,
         issuer,
         args.oidc_repo.as_deref(),
-        ctx.tsa_cert.as_deref(),
+        ctx.tsa_keys.as_ref(),
+        allow_parallel,
     )?;
     if let Some(want_sub) = args.oidc_subject.as_deref() {
         let matches_sub = att.subject.as_deref() == Some(want_sub);
@@ -487,7 +491,7 @@ fn verify_one_with_parallelism(
     } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
         let (oidc_res, tlog_res) = std::thread::scope(|scope| {
             let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
-            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args);
+            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap);
             let tlog_res = match tlog_handle.join() {
                 Ok(res) => res,
                 Err(payload) => std::panic::resume_unwind(payload),
@@ -504,7 +508,7 @@ fn verify_one_with_parallelism(
         let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
         (attested, tlog, v)
     } else {
-        let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args, can_overlap)?;
         let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
         let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
         let effective_pins: &[KeyId] = match &oidc_pin {
@@ -535,10 +539,11 @@ fn verify_one_with(
     args: &VerifyArgs,
     verifier: &ArtifactVerifier,
     scratch: &mut ArtifactVerifyScratch,
+    allow_oidc_parallel: bool,
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args, allow_oidc_parallel)?;
     let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
@@ -603,7 +608,14 @@ fn verify_batch_chunk(
         }
     };
     for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(input, ctx, args, verifier, &mut scratch));
+        *slot = Some(verify_one_with(
+            input,
+            ctx,
+            args,
+            verifier,
+            &mut scratch,
+            true,
+        ));
     }
 }
 
@@ -662,7 +674,7 @@ fn verify_batch_worker(
         };
         results.push((
             orig_idx,
-            verify_one_with(input, ctx, args, verifier, &mut scratch),
+            verify_one_with(input, ctx, args, verifier, &mut scratch, false),
         ));
     }
     results
@@ -793,7 +805,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     } else {
         None
     };
-    let tsa_cert = load_tsa_cert(args.tsa_cert.as_deref())?;
+    let tsa_keys = load_trusted_tsa_keys(args.tsa_cert.as_deref())?;
     let tlog_root = match args.tlog_root.as_deref() {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -818,7 +830,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         revocations,
         oidc_jwks,
         oidc_mode,
-        tsa_cert,
+        tsa_keys,
         tlog_key: args.tlog_key,
         tlog_root,
         require_tlog,
