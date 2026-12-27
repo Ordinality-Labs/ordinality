@@ -53,6 +53,10 @@ fn tag_table_matches_design() {
             DomainTag::HOSTED_POLICY_DECISION,
             "pqvcs/hosted-policy-decision/v1",
         ),
+        (DomainTag::TLOG_LEAF, "pqvcs/tlog-leaf/v1"),
+        (DomainTag::TLOG_CHECKPOINT, "pqvcs/tlog-checkpoint/v1"),
+        (DomainTag::OIDC_ATTESTATION, "pqvcs/oidc-attestation/v1"),
+        (DomainTag::REVOCATION, "pqvcs/revocation/v1"),
     ];
     assert_eq!(DomainTag::ALL.len(), expected.len());
     for ((tag, name), listed) in expected.iter().zip(DomainTag::ALL) {
