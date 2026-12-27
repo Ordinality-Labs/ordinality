@@ -747,3 +747,209 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
         assert_parse_matches_full_cli(args);
     }
 }
+
+#[test]
+fn fast_path_parsed_args_and_output_mode_match_full_cli() {
+    let valid_key_id = "0".repeat(96);
+    let upper_key_flag = format!("--key={}", "F".repeat(96));
+    let cases: &[&[&str]] = &[
+        &["inspect", "artifact.tar.gz.pqsig"],
+        &["--json", "inspect", "artifact.tar.gz.pqsig"],
+        &["inspect", "artifact.tar.gz.pqsig", "--color=never", "-q"],
+        &["verify", "--key", &valid_key_id, "artifact.tar.gz"],
+        &[
+            "--color=always",
+            "verify",
+            "--key",
+            &valid_key_id,
+            &upper_key_flag,
+            "--key-file",
+            "keys.txt",
+            "--sig-dir",
+            "sigs",
+            "--profile",
+            "strict",
+            "--offline",
+            "a.bin",
+            "b.bin",
+            "--json",
+        ],
+        &[
+            "verify",
+            "--key-file=keys.txt",
+            "--sig",
+            "a.pqsig",
+            "--profile=default",
+            "-q",
+            "a.bin",
+        ],
+        &["git-signer"],
+        &["git-signer", "-bsau", "alice"],
+        &["git-signer", "-bsauAlice", "--status-fd=2"],
+        &[
+            "--color=auto",
+            "git-signer",
+            "--status-fd=1",
+            "--keyid-format=long",
+            "--verify",
+            "sig.asc",
+            "-",
+        ],
+        &[
+            "git-signer",
+            "--detach-sign",
+            "--sign",
+            "--armor",
+            "--local-user=bob",
+            "--output=out.asc",
+            "--batch",
+            "--no-tty",
+            "--verbose",
+            "--yes",
+            "--key-file",
+            "dev.key",
+            "--profile=strict",
+            "--json",
+            "payload.bin",
+        ],
+    ];
+
+    for raw in cases {
+        let mut full_args = Vec::with_capacity(raw.len() + 1);
+        full_args.push(OsString::from("pqvcs-sign"));
+        full_args.extend(raw.iter().map(OsString::from));
+
+        let expected = parse_full_cli(&full_args)
+            .unwrap_or_else(|e| panic!("full Cli::command() failed for {raw:?}: {e}"));
+        let expected_mode = expected.output_mode();
+        let matched = match_fast_path(&full_args[1..])
+            .unwrap_or_else(|| panic!("expected fast-path match for {raw:?}"));
+
+        match (matched, expected.command) {
+            (FastPath::Inspect { mode, args }, Some(Command::Inspect(expected_args))) => {
+                assert_eq!(mode, expected_mode, "mode mismatch for {raw:?}");
+                assert_eq!(args, expected_args, "InspectArgs mismatch for {raw:?}");
+            }
+            (FastPath::Verify { mode, args }, Some(Command::Verify(expected_args))) => {
+                assert_eq!(mode, expected_mode, "mode mismatch for {raw:?}");
+                assert_eq!(args, expected_args, "VerifyArgs mismatch for {raw:?}");
+            }
+            (FastPath::GitSigner { mode, args }, Some(Command::GitSigner(expected_args))) => {
+                assert_eq!(mode, expected_mode, "mode mismatch for {raw:?}");
+                assert_eq!(*args, expected_args, "GitSignerArgs mismatch for {raw:?}");
+            }
+            (other, exp) => panic!("variant mismatch for {raw:?}: fast={other:?}, full={exp:?}"),
+        }
+    }
+}
+
+#[test]
+fn static_top_level_help_matches_shallow_and_full_cli_byte_for_byte() {
+    use top_level_help::{
+        resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_LONG_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+    };
+
+    let mut full = Cli::command();
+    let mut shallow = build_shallow_top_level_command();
+
+    assert_eq!(TOP_LEVEL_SHORT_HELP_PLAIN, full.render_help().to_string());
+    assert_eq!(
+        TOP_LEVEL_SHORT_HELP_PLAIN,
+        shallow.render_help().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_PLAIN,
+        full.render_long_help().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_PLAIN,
+        shallow.render_long_help().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_SHORT_HELP_ANSI,
+        full.render_help().ansi().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_SHORT_HELP_ANSI,
+        shallow.render_help().ansi().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_ANSI,
+        full.render_long_help().ansi().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_ANSI,
+        shallow.render_long_help().ansi().to_string()
+    );
+
+    for (args, expected_stream, expected_code, expected_text) in [
+        (
+            &["pqvcs-sign"][..],
+            TopLevelHelpStream::Stderr,
+            2u8,
+            TOP_LEVEL_SHORT_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "-h"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_SHORT_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "--help"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "help"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "--color=never", "-h"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_SHORT_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "--json", "help"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+        ),
+        (
+            &["pqvcs-sign", "-q", "--help"],
+            TopLevelHelpStream::Stdout,
+            0,
+            TOP_LEVEL_LONG_HELP_PLAIN,
+        ),
+    ] {
+        let os = os_args(args);
+        let resolved = resolve_top_level_help(&os, || false, || false)
+            .unwrap_or_else(|| panic!("expected static help match for {args:?}"));
+        assert_eq!(resolved.stream, expected_stream, "args={args:?}");
+        assert_eq!(resolved.exit_code, expected_code, "args={args:?}");
+        assert_eq!(resolved.text, expected_text, "args={args:?}");
+
+        let clap_err =
+            parse_full_cli(&os).expect_err(&format!("expected clap help error for {args:?}"));
+        assert_eq!(
+            clap_err.use_stderr(),
+            resolved.stream == TopLevelHelpStream::Stderr,
+            "args={args:?}"
+        );
+        assert_eq!(
+            clap_err.exit_code(),
+            i32::from(resolved.exit_code),
+            "args={args:?}"
+        );
+        assert_eq!(
+            clap_err.render().to_string(),
+            resolved.text,
+            "args={args:?}"
+        );
+    }
+}

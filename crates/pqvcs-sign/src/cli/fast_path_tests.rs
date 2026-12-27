@@ -293,7 +293,443 @@ fn fast_path_rejects_non_utf8_arg() {
     );
     assert_eq!(match_fast_path(&[OsString::from("key"), bad.clone()]), None);
     assert_eq!(
-        match_fast_path(&[OsString::from("key"), OsString::from("--key-file"), bad]),
+        match_fast_path(&[
+            OsString::from("key"),
+            OsString::from("--key-file"),
+            bad.clone()
+        ]),
         None
     );
+    assert_eq!(
+        match_fast_path(&[OsString::from("inspect"), bad.clone()]),
+        None
+    );
+    assert_eq!(
+        match_fast_path(&[
+            OsString::from("verify"),
+            OsString::from("--key-file"),
+            OsString::from("keys.txt"),
+            bad.clone(),
+        ]),
+        None
+    );
+    assert_eq!(match_fast_path(&[OsString::from("git-signer"), bad]), None);
+}
+
+#[test]
+fn fast_path_matches_inspect_variants_in_any_valid_order() {
+    use crate::verify::InspectArgs;
+
+    for (args, expected_mode) in [
+        (&["inspect", "a.pqsig"][..], OutputMode::Human),
+        (&["inspect", "a.pqsig", "--json"], OutputMode::Json),
+        (&["--json", "inspect", "a.pqsig"], OutputMode::Json),
+        (&["inspect", "--json", "a.pqsig"], OutputMode::Json),
+        (&["inspect", "-q", "a.pqsig"], OutputMode::Quiet),
+        (&["--quiet", "inspect", "a.pqsig"], OutputMode::Quiet),
+        (
+            &["--color", "never", "inspect", "a.pqsig", "--json"],
+            OutputMode::Json,
+        ),
+        (
+            &["inspect", "a.pqsig", "--color=always", "-q"],
+            OutputMode::Quiet,
+        ),
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(args)),
+            Some(FastPath::Inspect {
+                mode: expected_mode,
+                args: InspectArgs {
+                    signature: PathBuf::from("a.pqsig"),
+                },
+            }),
+            "args={args:?}"
+        );
+    }
+
+    for fallthrough in [
+        &["inspect"][..],
+        &["inspect", "a.pqsig", "b.pqsig"],
+        &["inspect", "--help"],
+        &["inspect", "-h"],
+        &["inspect", "--", "a.pqsig"],
+        &["inspect", "--unknown", "a.pqsig"],
+        &["inspect", "--json", "-q", "a.pqsig"],
+        &["--json", "inspect", "--json", "a.pqsig"],
+        &["inspect", "--color=bad", "a.pqsig"],
+        &["inspect", ""],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
+    use crate::verify::parse_key_id;
+
+    let key_hex_a = "0".repeat(96);
+    let key_hex_b = "A".repeat(96);
+    let key_a = parse_key_id(&key_hex_a).unwrap();
+    let key_b = parse_key_id(&key_hex_b).unwrap();
+
+    for args in [
+        vec!["verify", "--key", &key_hex_a, "release.tar.gz"],
+        vec!["verify", "release.tar.gz", "--key", &key_hex_a],
+        vec![
+            "--color=never",
+            "verify",
+            &format!("--key={key_hex_a}"),
+            "release.tar.gz",
+        ],
+    ] {
+        let matched = match_fast_path(&os_args(&args)).expect("expected verify fast-path match");
+        match matched {
+            FastPath::Verify { mode, args: parsed } => {
+                assert_eq!(mode, OutputMode::Human);
+                assert_eq!(parsed.files, vec![PathBuf::from("release.tar.gz")]);
+                assert_eq!(parsed.keys, vec![key_a]);
+                assert!(parsed.key_files.is_empty());
+                assert!(!parsed.offline);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
+
+    // Batch verify with multiple keys, key-files, --sig-dir, --profile, --offline, and global flags.
+    let batch_args = vec![
+        "--json",
+        "verify",
+        "--key",
+        &key_hex_a,
+        "--key",
+        &key_hex_b,
+        "--key-file",
+        "keys1.txt",
+        "--key-file=keys2.txt",
+        "--sig-dir",
+        "sigs",
+        "--profile=strict",
+        "--offline",
+        "--color",
+        "never",
+        "a.bin",
+        "b.bin",
+        "c.bin",
+    ];
+    match match_fast_path(&os_args(&batch_args)).expect("expected batch verify match") {
+        FastPath::Verify { mode, args: parsed } => {
+            assert_eq!(mode, OutputMode::Json);
+            assert_eq!(parsed.keys, vec![key_a, key_b]);
+            assert_eq!(
+                parsed.key_files,
+                vec![PathBuf::from("keys1.txt"), PathBuf::from("keys2.txt")]
+            );
+            assert_eq!(parsed.sig, None);
+            assert_eq!(parsed.sig_dir, Some(PathBuf::from("sigs")));
+            assert_eq!(parsed.profile, Some(ProfileArg::Strict));
+            assert!(parsed.offline);
+            assert_eq!(
+                parsed.files,
+                vec![
+                    PathBuf::from("a.bin"),
+                    PathBuf::from("b.bin"),
+                    PathBuf::from("c.bin"),
+                ]
+            );
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    // Single verify with --sig and --key-file.
+    let sig_args = vec![
+        "verify",
+        "--key-file",
+        "keys.txt",
+        "--sig=custom.pqsig",
+        "--profile",
+        "default",
+        "-q",
+        "a.bin",
+    ];
+    match match_fast_path(&os_args(&sig_args)).expect("expected --sig verify match") {
+        FastPath::Verify { mode, args: parsed } => {
+            assert_eq!(mode, OutputMode::Quiet);
+            assert_eq!(parsed.sig, Some(PathBuf::from("custom.pqsig")));
+            assert_eq!(parsed.profile, Some(ProfileArg::Default));
+            assert_eq!(parsed.files, vec![PathBuf::from("a.bin")]);
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    for fallthrough in [
+        vec!["verify"],
+        vec!["verify", "a.bin"],
+        vec!["verify", "--key", &key_hex_a],
+        vec!["verify", "--key", "not-a-key-id", "a.bin"],
+        vec!["verify", "--key=short", "a.bin"],
+        vec!["verify", "--key", &key_hex_a, "--help"],
+        vec!["verify", "--key", &key_hex_a, "-h"],
+        vec!["verify", "--key", &key_hex_a, "--", "a.bin"],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--sig",
+            "a.pqsig",
+            "--sig-dir",
+            "d",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--sig-dir",
+            "d",
+            "--sig",
+            "a.pqsig",
+            "a.bin",
+        ],
+        vec![
+            "verify", "--key", &key_hex_a, "--sig", "a.pqsig", "--sig", "b.pqsig", "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--offline",
+            "--offline",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--profile",
+            "default",
+            "--profile=strict",
+            "a.bin",
+        ],
+        vec!["verify", "--key", &key_hex_a, "--profile", "bogus", "a.bin"],
+        vec!["verify", "--key", &key_hex_a, "--json", "-q", "a.bin"],
+        vec!["verify", "--key", &key_hex_a, "--oidc-repo", "o/r", "a.bin"],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--tlog-root",
+            "abcd",
+            "a.bin",
+        ],
+        vec![
+            "verify",
+            "--key",
+            &key_hex_a,
+            "--revocation-file",
+            "r.json",
+            "a.bin",
+        ],
+        vec!["verify", "--key", &key_hex_a, "--unknown", "a.bin"],
+        vec!["verify", "--key-file", "", "a.bin"],
+        vec!["verify", "--key-file", "-h", "a.bin"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(&fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn fast_path_matches_git_signer_variants_and_rejects_invalid_or_unsupported() {
+    // Standard Git commit/tag signing: `-bsau <user> --status-fd=2`
+    let sign_args = &[
+        "git-signer",
+        "--status-fd=2",
+        "-bsau",
+        "alice@example.com",
+        "--key-file",
+        "ci.key",
+        "--profile",
+        "strict",
+    ];
+    match match_fast_path(&os_args(sign_args)).expect("expected git-signer sign match") {
+        FastPath::GitSigner { mode, args } => {
+            assert_eq!(mode, OutputMode::Human);
+            assert!(args.detach_sign && args.sign && args.armor);
+            assert_eq!(args.local_user.as_deref(), Some("alice@example.com"));
+            assert_eq!(args.status_fd, Some(2));
+            assert_eq!(args.key_file, Some(PathBuf::from("ci.key")));
+            assert_eq!(args.profile, Some(ProfileArg::Strict));
+            assert!(!args.verify);
+            assert!(args.files.is_empty());
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    // Standard Git verification with stdin `-` payload:
+    let verify_args = &[
+        "git-signer",
+        "--status-fd=1",
+        "--keyid-format=long",
+        "--verify",
+        "/tmp/.git_vtag_tmp123",
+        "-",
+    ];
+    match match_fast_path(&os_args(verify_args)).expect("expected git-signer verify match") {
+        FastPath::GitSigner { mode, args } => {
+            assert_eq!(mode, OutputMode::Human);
+            assert!(args.verify);
+            assert_eq!(args.status_fd, Some(1));
+            assert_eq!(args.keyid_format.as_deref(), Some("long"));
+            assert_eq!(
+                args.files,
+                vec![PathBuf::from("/tmp/.git_vtag_tmp123"), PathBuf::from("-")]
+            );
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    // Attached short values, long equivalents, and compatibility flags.
+    let combo_args = &[
+        "--color=never",
+        "git-signer",
+        "-bsa",
+        "-uAlice",
+        "-osig.asc",
+        "--batch",
+        "--no-tty",
+        "--verbose",
+        "--yes",
+        "--status-fd",
+        "3",
+        "--keyid-format",
+        "long",
+        "--profile=default",
+        "--key-file=dev.key",
+        "-q",
+        "payload.txt",
+    ];
+    match match_fast_path(&os_args(combo_args)).expect("expected git-signer combo match") {
+        FastPath::GitSigner { mode, args } => {
+            assert_eq!(mode, OutputMode::Quiet);
+            assert!(args.detach_sign && args.sign && args.armor);
+            assert!(args.batch && args.no_tty && args.verbose && args.yes);
+            assert_eq!(args.local_user.as_deref(), Some("Alice"));
+            assert_eq!(args.output, Some(PathBuf::from("sig.asc")));
+            assert_eq!(args.status_fd, Some(3));
+            assert_eq!(args.keyid_format.as_deref(), Some("long"));
+            assert_eq!(args.profile, Some(ProfileArg::Default));
+            assert_eq!(args.key_file, Some(PathBuf::from("dev.key")));
+            assert_eq!(args.files, vec![PathBuf::from("payload.txt")]);
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
+
+    for fallthrough in [
+        &["git-signer", "--help"][..],
+        &["git-signer", "-h"],
+        &["git-signer", "-bh"],
+        &["git-signer", "-bb"],
+        &["git-signer", "-b", "--detach-sign"],
+        &["git-signer", "-s", "--sign"],
+        &["git-signer", "-a", "--armor"],
+        &["git-signer", "-v", "--verbose"],
+        &["git-signer", "-u", "a", "--local-user", "b"],
+        &["git-signer", "-bsau"],
+        &["git-signer", "-bsau", "-s"],
+        &["git-signer", "-bsau-x"],
+        &["git-signer", "-o"],
+        &["git-signer", "--status-fd", "abc"],
+        &["git-signer", "--status-fd=-1"],
+        &["git-signer", "--status-fd=+1"],
+        &["git-signer", "--status-fd=1", "--status-fd=2"],
+        &["git-signer", "--verify", "--verify"],
+        &["git-signer", "--batch", "--batch"],
+        &["git-signer", "--no-tty", "--no-tty"],
+        &["git-signer", "--yes", "--yes"],
+        &["git-signer", "--profile", "invalid"],
+        &["git-signer", "--json", "-q", "-bsa"],
+        &["git-signer", "--", "sig.asc"],
+        &["git-signer", "--format", "ssh"],
+        &["git-signer", "--pin", &"0".repeat(96)],
+        &["git-signer", "--unknown"],
+        &["git-signer", "-Y", "sign"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn top_level_help_matcher_handles_color_overrides_and_fallthroughs() {
+    use super::top_level_help::{
+        match_top_level_help_kind, resolve_top_level_help, TopLevelHelpKind,
+        TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
+    };
+
+    assert_eq!(
+        resolve_top_level_help(
+            &os_args(&["pqvcs-sign", "--color=always", "--help"]),
+            || false,
+            || false
+        )
+        .unwrap()
+        .text,
+        TOP_LEVEL_LONG_HELP_ANSI
+    );
+    assert_eq!(
+        resolve_top_level_help(
+            &os_args(&["pqvcs-sign", "--color=always", "--json", "-h"]),
+            || true,
+            || true
+        )
+        .unwrap()
+        .text,
+        TOP_LEVEL_SHORT_HELP_PLAIN
+    );
+    assert_eq!(
+        resolve_top_level_help(
+            &os_args(&["pqvcs-sign", "--color", "never", "--help"]),
+            || true,
+            || true
+        )
+        .unwrap()
+        .text,
+        TOP_LEVEL_LONG_HELP_PLAIN
+    );
+    assert_eq!(
+        match_top_level_help_kind(&os_args(&["/usr/local/bin/pqvcs-sign", "--help"])),
+        Some(TopLevelHelpKind::LongStdout)
+    );
+    for fallthrough in [
+        &["other-bin", "--help"][..],
+        &["pqvcs-sign", "--color=never"],
+        &["pqvcs-sign", "--json", "-q", "--help"],
+        &["pqvcs-sign", "--json", "--json", "-h"],
+        &["pqvcs-sign", "--color", "invalid", "--help"],
+        &["pqvcs-sign", "--color=never", "--color=always", "-h"],
+        &["pqvcs-sign", "-h", "extra"],
+        &["pqvcs-sign", "--help", "extra"],
+        &["pqvcs-sign", "help", "sign"],
+        &["pqvcs-sign", "help", "-h"],
+        &["pqvcs-sign", "sign", "--help"],
+        &["pqvcs-sign", "--unknown", "--help"],
+        &["pqvcs-sign", "--version"],
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os_args(fallthrough)),
+            None,
+            "args={fallthrough:?}"
+        );
+    }
 }
