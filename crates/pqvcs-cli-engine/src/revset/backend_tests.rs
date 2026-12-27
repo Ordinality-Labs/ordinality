@@ -967,3 +967,4 @@ fn revset_caret_diagnostics_function_hints_and_symbol_suggestions() {
 }
 
 mod metadata;
+mod parity;

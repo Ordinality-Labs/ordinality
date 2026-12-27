@@ -1,12 +1,12 @@
 use super::{
-    build_window_key, encode_delta_payload, size_bucket, DeltaWindow, WindowKey,
+    build_window_key, encode_delta_payload, size_bucket, DeltaWindow, PackVersion, WindowKey,
     COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, MAX_WINDOW_TOTAL_BYTES, OFS_DELTA_HEADER_LEN,
     OFS_DELTA_LZ4_HEADER_LEN,
 };
 use crate::encoding::DomainTag;
 use crate::object::{chunk_header, content_header_len, CHUNK_HEADER_LEN};
 use crate::store::pack::delta::{apply_delta, DeltaIndex};
-use crate::store::pack::window::domain_payload_start;
+use crate::store::pack::window::{domain_payload_start, DeltaCodec};
 
 fn pseudo_random_bytes(seed: u64, len: usize) -> Vec<u8> {
     let mut state = seed;
@@ -48,7 +48,13 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
     target_lz4[8_000..8_512].fill(b'Q');
     let entry_offset_lz4 = 2_000u64;
     let selected_lz4 = window
-        .find_best_delta(&key, &target_lz4, entry_offset_lz4, target_lz4.len())
+        .find_best_delta(
+            &key,
+            &target_lz4,
+            entry_offset_lz4,
+            target_lz4.len(),
+            DeltaCodec::Lz4,
+        )
         .expect("expected LZ4 delta selection");
     assert_eq!(selected_lz4.comp, COMP_OFS_DELTA_LZ4);
     assert_eq!(selected_lz4.rel_offset, entry_offset_lz4 - 100);
@@ -77,7 +83,13 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
     target_raw[4_096] ^= 0xFF;
     let entry_offset_raw = 3_000u64;
     let selected_raw = window
-        .find_best_delta(&key, &target_raw, entry_offset_raw, target_raw.len())
+        .find_best_delta(
+            &key,
+            &target_raw,
+            entry_offset_raw,
+            target_raw.len(),
+            DeltaCodec::Lz4,
+        )
         .expect("expected raw delta selection");
     assert_eq!(selected_raw.comp, COMP_OFS_DELTA_RAW);
 
@@ -111,7 +123,7 @@ fn delta_window_rejects_unrelated_domain_tagged_chunks_and_encodes_versioned_chu
     blob_sample.fill(b'A');
     assert_eq!(domain_payload_start(&blob_sample), 0);
 
-    let key = build_window_key(&base, true).expect("chunk should build a v2 window key");
+    let key = build_window_key(&base, PackVersion::V2).expect("chunk should build a v2 window key");
     let mut window = DeltaWindow::new();
     window.insert(key.clone(), 1_000, 0, base.clone());
 
@@ -119,7 +131,7 @@ fn delta_window_rejects_unrelated_domain_tagged_chunks_and_encodes_versioned_chu
     let unrelated = domain_tagged_chunk(&pseudo_random_bytes(0x9999, 8_192));
     assert_eq!(&base[..CHUNK_HEADER_LEN], &unrelated[..CHUNK_HEADER_LEN]);
     assert!(window
-        .find_best_delta(&key, &unrelated, 10_000, unrelated.len())
+        .find_best_delta(&key, &unrelated, 10_000, unrelated.len(), DeltaCodec::Lz4)
         .is_none());
 
     // Shifted versioned chunk sharing payload bytes must still delta-encode and round-trip.
@@ -127,7 +139,7 @@ fn delta_window_rejects_unrelated_domain_tagged_chunks_and_encodes_versioned_chu
     shifted_payload.extend_from_slice(&base_payload[..base_payload.len() - 3]);
     let shifted = domain_tagged_chunk(&shifted_payload);
     let selected = window
-        .find_best_delta(&key, &shifted, 20_000, shifted.len())
+        .find_best_delta(&key, &shifted, 20_000, shifted.len(), DeltaCodec::Lz4)
         .expect("shifted domain-tagged chunk should delta-encode");
     let raw_delta = match selected.comp {
         COMP_OFS_DELTA_RAW => selected.body,

@@ -383,24 +383,23 @@ if test_acw:
             .unwrap_or_default()
             .as_millis() as u64
             + 1_000;
+        let (src, dst) = (
+            self.work.join(".ord/objects/sha384"),
+            artifact.join("source-objects"),
+        );
+        let decoded = pqvcs_kernel::store::materialize_decoded_sha384_dir(&src, &dst)
+            .map_err(|err| format!("ERR_M8_ADAPTER_CASE: decode objects: {err}"))?;
         let mut cmd = Command::new(self.python_bin);
         cmd.arg(&self.helper_script)
-            .arg("--v1-proof")
-            .arg(&proof_path)
-            .arg("--git-evidence")
-            .arg(&git_evidence)
-            .arg("--object-source")
-            .arg(self.work.join(".ord/objects/sha384"))
-            .arg("--output-dir")
-            .arg(&artifact)
-            .arg("--epoch")
-            .arg(epoch.to_string())
-            .arg("--tree-size")
-            .arg(tree_size.to_string())
-            .arg("--evaluation-time")
-            .arg(eval_ms.to_string());
+            .args(["--v1-proof".as_ref(), proof_path.as_os_str()])
+            .args(["--git-evidence".as_ref(), git_evidence.as_os_str()])
+            .args(["--object-source".as_ref(), decoded.as_os_str()])
+            .args(["--output-dir".as_ref(), artifact.as_os_str()])
+            .args(["--epoch", &epoch.to_string()])
+            .args(["--tree-size", &tree_size.to_string()])
+            .args(["--evaluation-time", &eval_ms.to_string()]);
         for cut in cut_sizes {
-            cmd.arg("--cut-size").arg(cut.to_string());
+            cmd.args(["--cut-size", &cut.to_string()]);
         }
         for prior in prior_receipts {
             cmd.arg("--prior-receipt").arg(prior);
