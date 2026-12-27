@@ -378,7 +378,7 @@ impl DirFdCache {
     }
 
     #[cfg(test)]
-    pub(super) fn contains(&self, rel: &[u8]) -> bool {
+    pub(crate) fn contains(&self, rel: &[u8]) -> bool {
         self.index.contains_key(rel)
     }
 

@@ -113,61 +113,102 @@ pub struct GitSignerArgs {
     pub files: Vec<PathBuf>,
 }
 
-enum StatusSink {
+enum StatusTarget {
     None,
     Stdout,
     Stderr,
     #[cfg(unix)]
     File(File),
+    #[cfg(test)]
+    Recorder(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>),
+}
+
+struct StatusSink {
+    target: StatusTarget,
+    buf: Vec<u8>,
 }
 
 impl StatusSink {
     fn open(fd: Option<u32>) -> Result<Self, ToolError> {
-        match fd {
-            None => Ok(Self::None),
-            Some(1) => Ok(Self::Stdout),
-            Some(2) => Ok(Self::Stderr),
-            Some(n) => open_extra_fd(n),
+        let target = match fd {
+            None => StatusTarget::None,
+            Some(1) => StatusTarget::Stdout,
+            Some(2) => StatusTarget::Stderr,
+            Some(n) => open_extra_fd(n)?,
+        };
+        Ok(Self {
+            target,
+            buf: Vec::new(),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_recorder(recorder: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) -> Self {
+        Self {
+            target: StatusTarget::Recorder(recorder),
+            buf: Vec::new(),
         }
     }
 
     fn write_line(&mut self, line: &str) {
-        match self {
-            Self::None => {}
-            Self::Stdout => {
+        if matches!(self.target, StatusTarget::None) {
+            return;
+        }
+        self.buf.extend_from_slice(line.as_bytes());
+        self.buf.push(b'\n');
+    }
+
+    fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        match &mut self.target {
+            StatusTarget::None => {}
+            StatusTarget::Stdout => {
                 let mut out = io::stdout().lock();
-                let _ = out.write_all(line.as_bytes());
-                let _ = out.write_all(b"\n");
+                let _ = out.write_all(&self.buf);
                 let _ = out.flush();
             }
-            Self::Stderr => {
+            StatusTarget::Stderr => {
                 let mut err = io::stderr().lock();
-                let _ = err.write_all(line.as_bytes());
-                let _ = err.write_all(b"\n");
+                let _ = err.write_all(&self.buf);
                 let _ = err.flush();
             }
             #[cfg(unix)]
-            Self::File(file) => {
-                let _ = file.write_all(line.as_bytes());
-                let _ = file.write_all(b"\n");
+            StatusTarget::File(file) => {
+                let _ = file.write_all(&self.buf);
                 let _ = file.flush();
             }
+            #[cfg(test)]
+            StatusTarget::Recorder(chunks) => {
+                chunks
+                    .lock()
+                    .expect("status recorder mutex poisoned")
+                    .push(self.buf.clone());
+            }
         }
+        self.buf.clear();
+    }
+}
+
+impl Drop for StatusSink {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
 #[cfg(unix)]
-fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
+fn open_extra_fd(fd: u32) -> Result<StatusTarget, ToolError> {
     let path = PathBuf::from(format!("/dev/fd/{fd}"));
     let file = fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .map_err(|source| ToolError::Io { path, source })?;
-    Ok(StatusSink::File(file))
+    Ok(StatusTarget::File(file))
 }
 
 #[cfg(not(unix))]
-fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
+fn open_extra_fd(fd: u32) -> Result<StatusTarget, ToolError> {
     Err(ToolError::GitSigner(format!(
         "unsupported --status-fd={fd} on this platform (expected 1 or 2)"
     )))
@@ -517,6 +558,7 @@ fn run_verify(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolE
         "[GNUPG:] VALIDSIG {key_id_upper} {date_part} {unix_secs} 0 4 0 22 10 00 {key_id_upper}"
     ));
     status.write_line("[GNUPG:] TRUST_ULTIMATE 0 pgp");
+    status.flush();
 
     crate::errln!(
         "pqvcs-sign: Good signature from {signer_label} [key {}] ({})",
@@ -529,7 +571,7 @@ fn run_verify(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolE
 /// Runs `pqvcs-sign git-signer`.
 pub fn git_signer_with_mode(args: &GitSignerArgs, _mode: OutputMode) -> Result<(), ToolError> {
     let mut status = StatusSink::open(args.status_fd)?;
-    if args.verify {
+    let result = if args.verify {
         run_verify(args, &mut status)
     } else if args.sign || args.detach_sign || args.armor {
         run_sign(args, &mut status)
@@ -537,11 +579,15 @@ pub fn git_signer_with_mode(args: &GitSignerArgs, _mode: OutputMode) -> Result<(
         Err(ToolError::GitSigner(
             "expected signing flags (-bsau) or --verify".to_owned(),
         ))
-    }
+    };
+    status.flush();
+    result
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     #[test]
@@ -557,5 +603,55 @@ mod tests {
     #[test]
     fn dearmor_rejects_missing_block() {
         assert!(dearmor_signature("not a signature").is_err());
+    }
+
+    #[test]
+    fn status_sink_batches_lines_in_order_and_flushes_once() {
+        let chunks = Arc::new(Mutex::new(Vec::new()));
+        let mut sink = StatusSink::with_recorder(Arc::clone(&chunks));
+        sink.write_line("[GNUPG:] NEWSIG");
+        sink.write_line("[GNUPG:] GOODSIG 0123456789ABCDEF alice");
+        sink.write_line("[GNUPG:] VALIDSIG 0123456789ABCDEF 2026-01-01 0 0 4 0 22 10 00");
+        sink.write_line("[GNUPG:] TRUST_ULTIMATE 0 pgp");
+
+        assert!(chunks.lock().unwrap().is_empty());
+
+        sink.flush();
+        drop(sink);
+
+        let recorded = chunks.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            String::from_utf8(recorded[0].clone()).unwrap(),
+            "[GNUPG:] NEWSIG\n\
+             [GNUPG:] GOODSIG 0123456789ABCDEF alice\n\
+             [GNUPG:] VALIDSIG 0123456789ABCDEF 2026-01-01 0 0 4 0 22 10 00\n\
+             [GNUPG:] TRUST_ULTIMATE 0 pgp\n"
+        );
+    }
+
+    #[test]
+    fn status_sink_drop_flushes_on_early_return() {
+        let chunks = Arc::new(Mutex::new(Vec::new()));
+        {
+            let mut sink = StatusSink::with_recorder(Arc::clone(&chunks));
+            sink.write_line("[GNUPG:] NEWSIG");
+            sink.write_line("[GNUPG:] BADSIG 0000000000000000 pqvcs-sign");
+            assert!(chunks.lock().unwrap().is_empty());
+        }
+        let recorded = chunks.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            String::from_utf8(recorded[0].clone()).unwrap(),
+            "[GNUPG:] NEWSIG\n[GNUPG:] BADSIG 0000000000000000 pqvcs-sign\n"
+        );
+    }
+
+    #[test]
+    fn status_sink_none_discards_without_buffering() {
+        let mut sink = StatusSink::open(None).unwrap();
+        sink.write_line("[GNUPG:] NEWSIG");
+        assert!(sink.buf.is_empty());
+        sink.flush();
     }
 }

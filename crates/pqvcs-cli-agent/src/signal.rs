@@ -16,8 +16,15 @@
 
 #![allow(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
+use std::path::Path;
+use std::process::{Child, ExitStatus};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::error::CliError;
 
 #[cfg(unix)]
 mod imp {
@@ -33,14 +40,18 @@ mod imp {
     extern "C" fn handle_signal(sig: libc::c_int) {
         let prev = SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst);
         if prev == 0 {
-            if sig == libc::SIGTERM {
+            if sig == libc::SIGTERM || sig == libc::SIGINT {
                 let pid = CHILD_PID.load(Ordering::SeqCst);
                 if pid > 0 {
                     // SAFETY: `libc::kill` is async-signal-safe and `pid > 0`
-                    // targets only the supervised child process while it is
-                    // still live (cleared immediately after `child.wait()`).
+                    // targets only the supervised child process group (or PID
+                    // fallback) while it is still live (cleared immediately
+                    // after waiting).
                     unsafe {
-                        let _ = libc::kill(pid, libc::SIGTERM);
+                        let pgid = pid.checked_neg();
+                        if pgid.is_none_or(|g| libc::kill(g, sig) != 0) {
+                            let _ = libc::kill(pid, sig);
+                        }
                     }
                 }
             }
@@ -121,6 +132,25 @@ mod imp {
 
         pub(super) fn clear_child(&self) {
             CHILD_PID.store(0, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn terminate_child_group(child_pid: u32, force: bool) {
+        let Ok(pid) = i32::try_from(child_pid) else {
+            return;
+        };
+        if pid <= 0 {
+            return;
+        }
+        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: `libc::kill` with `-pid` signals the supervised child's own
+        // process group created via `CommandExt::process_group(0)`, falling
+        // back to `pid` if the process group is not separately addressable.
+        unsafe {
+            let pgid = pid.checked_neg();
+            if pgid.is_none_or(|g| libc::kill(g, sig) != 0) {
+                let _ = libc::kill(pid, sig);
+            }
         }
     }
 
@@ -210,6 +240,164 @@ mod imp {
 
         pub(super) fn clear_child(&self) {}
     }
+}
+
+/// Polling interval while supervising a child process against a wall-clock deadline.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Grace period between `SIGTERM` and `SIGKILL` when a child exceeds its deadline.
+const TERM_GRACE_PERIOD: Duration = Duration::from_secs(2);
+
+/// Reserve before delegation `expiry` so `Agent_Key` can still sign `RUN_END`.
+const FINALIZATION_RESERVE: Duration = Duration::from_secs(2);
+
+/// Result of supervising a child process with a wall-clock deadline.
+#[derive(Debug, Clone)]
+pub(crate) struct ChildWaitOutcome {
+    /// Final process exit status after reaping the child.
+    pub(crate) status: ExitStatus,
+    /// Whether the child exceeded the supervision deadline and was terminated.
+    pub(crate) timed_out: bool,
+    /// Whether force-kill (`SIGKILL` / `TerminateProcess`) was needed after the grace period.
+    pub(crate) forced_kill: bool,
+    /// Effective deadline limit in milliseconds when `timed_out` is true.
+    pub(crate) limit_ms: Option<u64>,
+    /// Formatted limit label (e.g. `2s`, `15m`) when `timed_out` is true.
+    limit_label: Option<String>,
+    /// Why the deadline triggered (`"timeout"` or `"delegation ttl"`).
+    reason: &'static str,
+}
+
+impl ChildWaitOutcome {
+    /// Converts a timeout outcome into [`CliError::AgentTimeout`].
+    pub(crate) fn timeout_error(&self) -> Option<CliError> {
+        if !self.timed_out {
+            return None;
+        }
+        Some(CliError::AgentTimeout {
+            limit: self.limit_label.clone().unwrap_or_default(),
+            reason: self.reason,
+            forced_kill: self.forced_kill,
+        })
+    }
+}
+
+/// Supervises `child` against the earlier of `timeout` and `ttl` (minus a short
+/// finalization reserve so `Agent_Key` can still sign `RUN_END`).
+pub(crate) fn wait_for_agent_child(
+    child: &mut Child,
+    ttl: Duration,
+    timeout: Option<Duration>,
+    program: &OsStr,
+) -> Result<ChildWaitOutcome, CliError> {
+    let reserve = FINALIZATION_RESERVE.min(ttl.checked_div(4).unwrap_or(Duration::ZERO));
+    let half_reserve = reserve.checked_div(2).unwrap_or(Duration::ZERO);
+    let delegation_budget = ttl.saturating_sub(reserve);
+    let (budget, limit, reason, grace) = match timeout {
+        Some(t) if t <= delegation_budget => {
+            let max_grace = ttl.saturating_sub(t).saturating_sub(half_reserve);
+            let grace = TERM_GRACE_PERIOD.min(max_grace.max(Duration::from_millis(200)));
+            (t, t, "timeout", grace)
+        }
+        _ => {
+            let grace = TERM_GRACE_PERIOD.min(half_reserve.max(Duration::from_millis(100)));
+            (delegation_budget, ttl, "delegation ttl", grace)
+        }
+    };
+    let deadline = Instant::now()
+        .checked_add(budget)
+        .unwrap_or_else(Instant::now);
+    let mut outcome = wait_for_child_with_deadline(child, deadline, grace, program)?;
+    if outcome.timed_out {
+        outcome.limit_ms = Some(u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
+        outcome.limit_label = Some(crate::prefs::AgentDuration::format(limit));
+        outcome.reason = reason;
+    }
+    Ok(outcome)
+}
+
+/// Waits for `child` to exit before `deadline`. If `deadline` elapses first,
+/// sends `SIGTERM` to the child process group on Unix (or terminates the child
+/// on Windows), waits up to `grace` for a clean exit, escalates to `SIGKILL`
+/// if needed, and reaps the child before returning.
+pub(crate) fn wait_for_child_with_deadline(
+    child: &mut Child,
+    deadline: Instant,
+    grace: Duration,
+    program: &OsStr,
+) -> Result<ChildWaitOutcome, CliError> {
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| CliError::io(Path::new(program), e))?
+        {
+            return Ok(ChildWaitOutcome {
+                status,
+                timed_out: false,
+                forced_kill: false,
+                limit_ms: None,
+                limit_label: None,
+                reason: "",
+            });
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    }
+
+    // Deadline expired: request graceful termination first on Unix, or terminate on Windows.
+    let child_pid = child.id();
+    #[cfg(unix)]
+    imp::terminate_child_group(child_pid, false);
+    #[cfg(not(unix))]
+    {
+        let _ = child_pid;
+        let _ = child.kill();
+    }
+
+    let kill_at = Instant::now()
+        .checked_add(grace)
+        .unwrap_or_else(Instant::now);
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| CliError::io(Path::new(program), e))?
+        {
+            return Ok(ChildWaitOutcome {
+                status,
+                timed_out: true,
+                forced_kill: false,
+                limit_ms: None,
+                limit_label: None,
+                reason: "",
+            });
+        }
+        let now = Instant::now();
+        if now >= kill_at {
+            break;
+        }
+        let remaining = kill_at.saturating_duration_since(now);
+        thread::sleep(remaining.min(POLL_INTERVAL));
+    }
+
+    // Grace period elapsed: escalate to SIGKILL / hard kill and reap.
+    #[cfg(unix)]
+    imp::terminate_child_group(child_pid, true);
+    let _ = child.kill();
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
+    Ok(ChildWaitOutcome {
+        status,
+        timed_out: true,
+        forced_kill: true,
+        limit_ms: None,
+        limit_label: None,
+        reason: "",
+    })
 }
 
 /// RAII signal guard active while `ord agent` supervises its child process.
