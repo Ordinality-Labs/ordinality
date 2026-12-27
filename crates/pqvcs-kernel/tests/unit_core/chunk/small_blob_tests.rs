@@ -83,3 +83,99 @@ fn read_small_file_blob_encodes_without_reallocation_and_handles_threshold_bound
         assert_eq!(encoded, Blob { content: data }.encode().unwrap());
     }
 }
+
+#[test]
+fn store_file_reader_with_prefix_handles_grown_and_shrunken_files() {
+    use pqvcs_kernel::chunk::store_file_reader_with_prefix;
+
+    let param_sets = [
+        ChunkerParams::default(),
+        ChunkerParams {
+            min: 16 << 10,
+            avg: 64 << 10,
+            max: 256 << 10,
+            normalization: 1,
+        },
+        ChunkerParams {
+            min: 256 << 10,
+            avg: 1 << 20,
+            max: 4 << 20,
+            normalization: 1,
+        },
+    ];
+
+    // 1. Grown-file prefix handoff: read_small_file_blob reaches CHUNK_THRESHOLD,
+    //    then store_file_reader_with_prefix consumes prefix directly with remaining reader.
+    for params in &param_sets {
+        for size in [MIB, MIB + 1, 3 * MIB + 137] {
+            let data = filler(size);
+            let mut reader = ShortReader::new(&data, 65_537);
+            let prefix = match read_small_file_blob(&mut reader, 4_096).unwrap() {
+                SmallFileBlob::ReachedThreshold { prefix } => prefix,
+                SmallFileBlob::Blob { .. } => panic!("expected ReachedThreshold at size {size}"),
+            };
+            assert_eq!(prefix.len(), MIB);
+
+            let s_ref = MemoryStore::new(HashAlgorithm::Sha384);
+            let s_pref = MemoryStore::new(HashAlgorithm::Sha384);
+            let expected_id = store_file(&s_ref, HashAlgorithm::Sha384, &data, params).unwrap();
+            let (got_id, got_len) = store_file_reader_with_prefix(
+                &s_pref,
+                HashAlgorithm::Sha384,
+                prefix,
+                &mut reader,
+                params,
+            )
+            .unwrap();
+            assert_eq!(got_id, expected_id);
+            assert_eq!(got_len, size as u64);
+            assert_eq!(
+                s_pref.get(&got_id).unwrap(),
+                s_ref.get(&expected_id).unwrap()
+            );
+            assert_eq!(read_file(&s_pref, &got_id).unwrap(), data);
+        }
+    }
+
+    // 2. Partial prefix (< CHUNK_THRESHOLD) that either reaches threshold or ends as a Blob.
+    let default_params = ChunkerParams::default();
+    let large = filler(2 * MIB + 512);
+    let (prefix_part, tail_part) = large.split_at(128 << 10);
+    let s_ref = MemoryStore::new(HashAlgorithm::Sha384);
+    let s_part = MemoryStore::new(HashAlgorithm::Sha384);
+    let expected_large =
+        store_file(&s_ref, HashAlgorithm::Sha384, &large, &default_params).unwrap();
+    let (got_large, got_len) = store_file_reader_with_prefix(
+        &s_part,
+        HashAlgorithm::Sha384,
+        prefix_part.to_vec(),
+        ShortReader::new(tail_part, 32 << 10),
+        &default_params,
+    )
+    .unwrap();
+    assert_eq!(got_large, expected_large);
+    assert_eq!(got_len, large.len() as u64);
+
+    // 3. Shrunken file (empty or small prefix, EOF below CHUNK_THRESHOLD) falls back to Blob.
+    for size in [0, 17, 4_096, MIB - 1] {
+        let data = filler(size);
+        let s_ref = MemoryStore::new(HashAlgorithm::Sha384);
+        let s_shrunk = MemoryStore::new(HashAlgorithm::Sha384);
+        let expected_id =
+            store_file(&s_ref, HashAlgorithm::Sha384, &data, &default_params).unwrap();
+        let (got_id, got_len) = store_file_reader_with_prefix(
+            &s_shrunk,
+            HashAlgorithm::Sha384,
+            Vec::new(),
+            ShortReader::new(&data, 8_192),
+            &default_params,
+        )
+        .unwrap();
+        assert_eq!(got_id, expected_id);
+        assert_eq!(got_len, size as u64);
+        assert_eq!(
+            s_shrunk.get(&got_id).unwrap(),
+            s_ref.get(&expected_id).unwrap()
+        );
+    }
+}
