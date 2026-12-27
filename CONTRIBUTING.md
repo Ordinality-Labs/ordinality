@@ -53,10 +53,13 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
   ```
 
 **Entropy source configuration:** `.cargo/config.toml` sets
-`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` (without `force = true`) so workspace and
-container builds seed AWS-LC's DRBG from the OS CSPRNG plus hardware RNG
-(`RDRAND` or `RNDR`) instead of running AWS-LC's unoptimized CPU jitter entropy
-initialization. Ordinality ships no FIPS-validated build; override with
+`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` (without `force = true`) for workspace and
+container builds (including `cargo build`, `cargo test`,
+`scripts/install-ord.sh`, `scripts/install-ord.ps1`, `scripts/repro-record.ps1`,
+and `Dockerfile`). Because Ordinality ships no FIPS-validated build, disabling
+`aws-lc-sys`'s unoptimized CPU jitter entropy module removes its 60-83 ms
+cold-start stall and seeds AWS-LC's DRBG directly from the OS CSPRNG plus
+hardware RNG (`RDRAND` on x86-64 or `RNDR` on AArch64). Override with
 `AWS_LC_SYS_NO_JITTER_ENTROPY=0` in your environment if needed.
 
 **Prebuilt local AWS-LC static prefix:** `scripts/cargo-env.sh` (sourced by
@@ -79,6 +82,49 @@ To opt out and force a source build, set `ORD_DISABLE_AWS_LC_PREFIX=1` or set
 `AWS_LC_SYS_SYSTEM_DIR=""` (or a custom directory) in your environment. Setting
 `AWS_LC_SYS_NO_JITTER_ENTROPY=0` also rejects a prefix built with
 `AWS_LC_SYS_NO_JITTER_ENTROPY=1` and falls back to source compilation.
+
+## Building and installing from source
+
+Build the two command-line tools with the pinned toolchain:
+
+```console
+rustup toolchain install
+cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
+```
+
+Output binaries:
+
+```text
+target/release-dist/ord              # Linux / macOS
+target/release-dist/pqvcs-sign       # Linux / macOS
+target\release-dist\ord.exe          # Windows
+target\release-dist\pqvcs-sign.exe   # Windows
+```
+
+To build and install locally with the collision-aware installer (which refuses
+to overwrite or shadow an unrelated `ord` on `PATH`), pass `--from-source` /
+`-FromSource`, or pass `--bin PATH` / `-Bin PATH` for an already-built binary:
+
+```console
+# Linux / macOS
+scripts/install-ord.sh --bin target/release-dist/ord --alias-only
+# or: scripts/install-ord.sh --from-source --alias-only
+ordinality version --json
+```
+
+```powershell
+# Native Windows (PowerShell 7)
+pwsh scripts/install-ord.ps1 -Bin target\release-dist\ord.exe -AliasOnly
+# or: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
+ordinality version --json
+```
+
+Pass `--with-sign` (Linux / macOS) or `-WithSign` (Windows) to also install
+`pqvcs-sign` alongside `ordinality` (or override its path with `--sign-bin PATH`
+/ `-SignBin PATH`). `scripts/install-ord.ps1` installs into
+`%LOCALAPPDATA%\Ordinality\bin` by default (override with `-Prefix DIR`) and
+verifies binary identity through `ord version --json` (and
+`pqvcs-sign --version --json`).
 
 ## Local validation entrypoints
 

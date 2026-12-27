@@ -411,4 +411,63 @@ fn bugreport_generates_sanitized_markdown_json_and_file_without_leaking_secrets(
         outside_md.contains("not inside an `ord` repository"),
         "{outside_md}"
     );
+    assert!(outside_md.contains("- Commit: "), "{outside_md}");
+    assert!(
+        outside_md.contains("## Doctor Checks (Redacted)"),
+        "{outside_md}"
+    );
+}
+
+#[test]
+fn bugreport_completes_nonblocking_under_active_writer_lock_with_redacted_doctor_and_metadata() {
+    let ord = OrdHarness::new("bugreport-lock-safe");
+    ok(ord.run(["init", "--no-git"]), "init");
+    fs::write(
+        ord.work().join("secret.txt"),
+        b"TOP_SECRET_UNDER_LOCK_CONTENT\n",
+    )
+    .unwrap();
+    ok(ord.run(["save", "-m", "save before lock"]), "save");
+
+    // Hold an exclusive write lock on `.ord/lock` so any blocking LockMode::Read
+    // open would hang or time out.
+    let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
+
+    let repo_abs = ord.work().to_string_lossy().to_string();
+    let key_dir_abs = ord.key_dir().to_string_lossy().to_string();
+
+    // Markdown output completes immediately and includes all diagnostic sections.
+    let md = ok(ord.run(["bugreport"]), "bugreport markdown under lock");
+    assert!(md.contains("# Ordinality Bug Report"), "{md}");
+    assert!(md.contains("- Commit: "), "{md}");
+    assert!(md.contains("- Git: "), "{md}");
+    assert!(md.contains("## Doctor Checks (Redacted)"), "{md}");
+    assert!(
+        md.contains("## Repository Configuration (Redacted)"),
+        "{md}"
+    );
+    assert!(md.contains("- lock_status: writer_active"), "{md}");
+    assert!(md.contains("## Orphan Scan (Redacted)"), "{md}");
+    assert!(md.contains(".ord/lock"), "{md}");
+    assert!(md.contains("## Recent Operations"), "{md}");
+    assert!(!md.contains("TOP_SECRET_UNDER_LOCK_CONTENT"), "{md}");
+    assert!(!md.contains(&repo_abs), "leaked repo path in:\n{md}");
+    assert!(!md.contains(&key_dir_abs), "leaked key dir in:\n{md}");
+
+    // JSON output completes immediately and includes commit, git_version, doctor_checks, lock_status, and orphans.
+    let js = ok(
+        ord.run(["bugreport", "--json"]),
+        "bugreport json under lock",
+    );
+    assert!(js.contains("\"command\":\"bugreport\""), "{js}");
+    assert!(js.contains("\"commit\":\""), "{js}");
+    assert!(js.contains("\"git_version\":"), "{js}");
+    assert!(js.contains("\"doctor_checks\":["), "{js}");
+    assert!(js.contains("\"repository_found\":true"), "{js}");
+    assert!(js.contains("\"lock_status\":\"writer_active\""), "{js}");
+    assert!(js.contains("\"orphans\":{"), "{js}");
+    assert!(js.contains("\"recent_operations\":["), "{js}");
+    assert!(!js.contains("TOP_SECRET_UNDER_LOCK_CONTENT"), "{js}");
+    assert!(!js.contains(&repo_abs), "leaked repo path in json:\n{js}");
+    assert!(!js.contains(&key_dir_abs), "leaked key dir in json:\n{js}");
 }

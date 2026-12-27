@@ -50,7 +50,9 @@ pub mod lifecycle_journal;
 pub use control_plane::{kernel_proof_verifier, ControlPlaneService, ServerClock};
 #[doc(hidden)]
 pub use control_plane::{snap, Plane, EV_REVIEW, JOURNAL_HEAD_BYTES};
-pub use control_plane_audit::{hosted_scope_digest, ControlPlaneOperationsAudit};
+pub use control_plane_audit::{
+    hosted_scope_digest, ControlPlaneOperationsAudit, JsonlAuditExporter, SIEM_AUDIT_SCHEMA,
+};
 pub(crate) use lifecycle::decode_export_artifact;
 pub use lifecycle::{
     canonical_input_bytes, decode_archive_payload, decode_export_payload, encode_archive_payload,

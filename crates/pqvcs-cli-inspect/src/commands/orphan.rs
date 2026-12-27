@@ -7,6 +7,7 @@
 //! non-blocking on both Linux and Windows.
 
 mod locks;
+pub(crate) use locks::detect_foreign_path;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, TryLockError};
@@ -278,6 +279,14 @@ pub(crate) fn scan_repo(
         &known_run_hexes,
         &mut items,
     )?;
+
+    // Read-only validation of local HEAD and bisect session state files.
+    if let Err(err) = pqvcs_cli_core::head::read(repo) {
+        metadata_errors.push(err.to_string());
+    }
+    if let Err(err) = super::bisect::state::BisectState::load(repo) {
+        metadata_errors.push(err.to_string());
+    }
 
     let metadata_status = if !metadata_errors.is_empty() {
         WorkingCopyMetadataStatus::Error(metadata_errors.join("; "))

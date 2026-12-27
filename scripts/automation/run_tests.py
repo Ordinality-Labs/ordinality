@@ -113,6 +113,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/nightly.yml": ("test_workflow_cache_keys",),
+    ".github/workflows/preview-release.yml": (
+        "test_ci_scope_workflow_contracts",
+        "test_workflow_cache_keys",
+    ),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
@@ -180,6 +184,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_generate_firewall_graph",
         "test_gha_sccache_and_scoped_caches",
         "test_githooks_worker",
+        "test_no_default_package_parity",
         "test_sparse_registry_config",
         "test_worker_overlap",
     ),
@@ -189,15 +194,22 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_ps1",
         "test_check_static_workers",
         "test_generate_firewall_graph",
+        "test_no_default_package_parity",
         "test_sparse_registry_config",
         "test_windows_pr_core_sharding",
         "test_windows_secondary_sharding",
+    ),
+    "crates/pqvcs-server-qualification/src/feature_qualification.rs": (
+        "test_no_default_package_parity",
+    ),
+    "crates/pqvcs-feature-qualification-adapter/src/commands.rs": (
+        "test_no_default_package_parity",
     ),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
     "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
     ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
-    ".config/nextest.toml": ("test_macos_weighted_shard",),
+    ".config/nextest.toml": ("test_macos_weighted_shard", "test_windows_pr_core_sharding"),
     ".config/nextest-archive-bins.txt": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
@@ -257,6 +269,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/install-ord.sh": ("test_install_ord",),
     "scripts/install-ord.ps1": ("test_install_ord",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
+    "actions/setup-ci-tools/action.yml": (
+        "test_ci_scope_workflow_contracts",
+        "test_gha_sccache_and_scoped_caches",
+        "test_workflow_cache_keys",
+    ),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
@@ -345,6 +362,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("deploy/appliance/", ("test_ci_runner",)),

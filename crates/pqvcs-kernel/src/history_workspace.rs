@@ -2,7 +2,7 @@
 
 use crate::error::{DecodeError, KernelError};
 use crate::hash::ObjectId;
-use crate::history::View;
+use crate::history::{check_branches, View};
 
 fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
@@ -26,6 +26,13 @@ pub(crate) fn check_workspaces(workspaces: &[(Vec<u8>, ObjectId)]) -> Result<(),
 }
 
 impl View {
+    /// Explicit accessor for the `default` workspace's Working_Copy_Change
+    /// Revision. Prefer `Repo::workspace_working_copy` when operating on the
+    /// active workspace.
+    pub fn default_working_copy(&self) -> &ObjectId {
+        &self.working_copy
+    }
+
     /// The secondary workspaces, sorted by name bytes. Does not include
     /// [`Self::DEFAULT_WORKSPACE`] (which is always [`Self::working_copy`]).
     pub fn workspaces(&self) -> &[(Vec<u8>, ObjectId)] {
@@ -50,6 +57,70 @@ impl View {
     pub fn all_working_copies(&self) -> impl Iterator<Item = (&[u8], &ObjectId)> {
         std::iter::once((Self::DEFAULT_WORKSPACE, &self.working_copy))
             .chain(self.workspaces.iter().map(|(n, id)| (n.as_slice(), id)))
+    }
+
+    /// Returns a copy of this `View` with `branches` replaced (sorted by name
+    /// bytes and validated for uniqueness), preserving `working_copy`, `tags`,
+    /// and all secondary `workspaces`.
+    pub fn with_branches(
+        &self,
+        mut branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        branches.sort_by(|a, b| a.0.cmp(&b.0));
+        check_branches(&branches)?;
+        Ok(Self {
+            working_copy: self.working_copy.clone(),
+            branches,
+            tags: self.tags.clone(),
+            workspaces: self.workspaces.clone(),
+        })
+    }
+
+    /// Returns a copy of this `View` with `working_copy`, every branch tip, and
+    /// every secondary workspace revision remapped through `remap`, preserving
+    /// `tags` and all workspace registrations.
+    pub fn remap_revisions<F>(&self, mut remap: F) -> Self
+    where
+        F: FnMut(&ObjectId) -> ObjectId,
+    {
+        let working_copy = remap(&self.working_copy);
+        let branches = self
+            .branches
+            .iter()
+            .map(|(name, tip)| (name.clone(), remap(tip)))
+            .collect();
+        let workspaces = self
+            .workspaces
+            .iter()
+            .map(|(name, rev)| (name.clone(), remap(rev)))
+            .collect();
+        Self {
+            working_copy,
+            branches,
+            tags: self.tags.clone(),
+            workspaces,
+        }
+    }
+
+    /// Returns a copy of this `View` with every workspace (`default` and all
+    /// secondary workspaces) remapped through `remap(workspace_name, rev)`,
+    /// preserving `branches`, `tags`, and all workspace registrations.
+    pub fn remap_workspaces<F>(&self, mut remap: F) -> Self
+    where
+        F: FnMut(&[u8], &ObjectId) -> ObjectId,
+    {
+        let working_copy = remap(Self::DEFAULT_WORKSPACE, &self.working_copy);
+        let workspaces = self
+            .workspaces
+            .iter()
+            .map(|(name, rev)| (name.clone(), remap(name.as_slice(), rev)))
+            .collect();
+        Self {
+            working_copy,
+            branches: self.branches.clone(),
+            tags: self.tags.clone(),
+            workspaces,
+        }
     }
 
     /// Returns a copy of this `View` with workspace `name` pointing at
