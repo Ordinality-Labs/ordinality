@@ -204,7 +204,7 @@ fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
     pqvcs_server_sim_test_support::hosted::ord_in(&ord_binary(), work, keys, sign_keys, args)
 }
 
-use pqvcs_server_sim_test_support::hosted::{python_executable, run_git, scope};
+use pqvcs_server_sim_test_support::hosted::{run_git, scope};
 
 fn proof_path(output: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(output)
@@ -678,31 +678,9 @@ fn split_offline_runner(command_line: &str) -> Vec<String> {
     }
 }
 
-pub(crate) const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"
-import os
-import subprocess
-import sys
+pub(crate) const LINUX_SHELL_EXECUTABLE: &str = "/bin/sh";
 
-if len(sys.argv) < 4 or sys.argv[2] != "--":
-    sys.exit(64)
-mount_program = sys.argv[1]
-child_command = sys.argv[3:]
-if not child_command:
-    sys.exit(64)
-root = os.getcwd()
-
-def mount(args):
-    proc = subprocess.run([mount_program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
-        sys.exit(70)
-
-mount(["--make-rprivate", "/"])
-mount(["--bind", root, root])
-mount(["-o", "remount,bind,ro", root])
-os.chdir(root)
-os.execvp(child_command[0], child_command)
-"#;
+pub(crate) const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"if [ "$#" -lt 3 ] || [ "$2" != "--" ]; then exit 64; fi; mount_bin=$1; shift 2; root=$(pwd -P); "$mount_bin" --bind -- "$root" "$root"; "$mount_bin" -o remount,bind,ro -- "$root"; cd -- "$root"; exec "$@""#;
 
 fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
     let unshare = executable_on_path("unshare")?;
@@ -710,23 +688,34 @@ fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
     for (label, namespace_args) in [
         (
             "linux-unshare-user-net",
-            vec!["--user", "--map-root-user", "--net", "--mount"],
+            vec![
+                "--user",
+                "--map-root-user",
+                "--net",
+                "--mount",
+                "--propagation",
+                "private",
+            ],
         ),
-        ("linux-unshare-net", vec!["--net", "--mount"]),
+        (
+            "linux-unshare-net",
+            vec!["--net", "--mount", "--propagation", "private"],
+        ),
     ] {
         let bootstrap = [
-            python_executable(),
-            "-c".to_owned(),
+            LINUX_SHELL_EXECUTABLE.to_owned(),
+            "-euc".to_owned(),
             LINUX_READ_ONLY_BOOTSTRAP.to_owned(),
+            "m6-ro-bootstrap".to_owned(),
             mount.to_string_lossy().into_owned(),
             "--".to_owned(),
         ];
         let probe = Command::new(&unshare)
             .args(&namespace_args)
             .args(&bootstrap)
-            .arg(python_executable())
+            .arg(LINUX_SHELL_EXECUTABLE)
             .arg("-c")
-            .arg("pass")
+            .arg(":")
             .output();
         if probe.is_ok_and(|output| output.status.success()) {
             let mut prefix = vec![unshare.to_string_lossy().into_owned()];
