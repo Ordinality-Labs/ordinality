@@ -9,6 +9,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::repo::{case_probe, normalization_probe};
+use pqvcs_cli_wc::wc::portable::NameFolding;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -43,6 +45,17 @@ impl IsolatedDir {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Probes the filesystem volume hosting this isolated directory for case
+    /// sensitivity and Unicode normalization folding.
+    pub(crate) fn probe_name_folding(&self) -> Result<NameFolding, CliError> {
+        let case = case_probe(&self.path)?;
+        let normalization = normalization_probe(&self.path)?;
+        Ok(NameFolding {
+            case,
+            normalization,
+        })
+    }
 }
 
 impl Drop for IsolatedDir {
@@ -58,8 +71,9 @@ pub(crate) fn materialize_tree_diff(
     root: &Path,
     from_tree: &ObjectId,
     to_tree: &ObjectId,
+    folding: NameFolding,
 ) -> Result<(), CliError> {
-    pqvcs_cli_wc::wc::materialize::materialize_tree_diff(store, root, from_tree, to_tree)
+    pqvcs_cli_wc::wc::materialize::materialize_tree_diff(store, root, from_tree, to_tree, folding)
 }
 
 /// Materializes all entries of `tree_id` into an empty directory `target_dir`.
@@ -67,6 +81,7 @@ pub(crate) fn materialize_tree_full(
     store: &dyn ObjectStore,
     target_dir: &Path,
     tree_id: &ObjectId,
+    folding: NameFolding,
 ) -> Result<(), CliError> {
-    pqvcs_cli_wc::wc::materialize::materialize_tree_full(store, target_dir, tree_id)
+    pqvcs_cli_wc::wc::materialize::materialize_tree_full(store, target_dir, tree_id, folding)
 }

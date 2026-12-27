@@ -1,5 +1,5 @@
 use pqvcs_kernel::crypto::keys::Profile;
-use pqvcs_kernel::crypto::KeyPair;
+use pqvcs_kernel::crypto::{KeyPair, Signature};
 use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::identity::VerifiedDelegation;
@@ -752,5 +752,131 @@ fn enforce_warrant_with_verified_delegation_avoids_reverification_on_500_paths()
             },
             "expected VerifiedDelegation path to avoid delegation reverification, key parsing, and Entry_ID hashing for {profile:?}"
         );
+    }
+}
+
+fn tamper_signature<T>(record: &SignedRecord<T>) -> SignedRecord<T> {
+    let mut bytes = record.signature.bytes().to_vec();
+    if let Some(first) = bytes.first_mut() {
+        *first ^= 0xff;
+    }
+    SignedRecord::from_parts(
+        record.payload.clone(),
+        Signature::new(record.signature.alg(), bytes),
+    )
+}
+
+#[test]
+fn batched_verification_preserves_error_precedence_and_exact_retry_counters() {
+    let empty_state = WarrantUseState::default();
+
+    for profile in [Profile::Default, Profile::Strict] {
+        let f = ProfiledFixture::new(
+            profile,
+            vec![b"src/change.rs".to_vec()],
+            vec![b"src/change.rs".to_vec()],
+        );
+        let bad_warrant = tamper_signature(&f.warrant);
+        let bad_action = tamper_signature(&f.action);
+        let bad_delegation = tamper_signature(&f.delegation);
+        let malformed_action = SignedRecord::<ActionRecord>::from_parts(
+            b"not-a-valid-action-header".to_vec(),
+            f.action.signature.clone(),
+        );
+
+        // 1. Bad warrant signature + bad action signature -> DeviceSignature wins.
+        let ctx = WarrantContext {
+            action: &bad_action,
+            delegation: &bad_delegation,
+            ..f.uncached_context(&empty_state, &f.proposal)
+        };
+        reset_enforcement_test_counters();
+        assert!(
+            matches!(
+                enforce_warrant(&bad_warrant, &ctx),
+                Err(WarrantEnforcementError::DeviceSignature(_))
+            ),
+            "expected DeviceSignature before ActionSignature for {profile:?}"
+        );
+        assert_eq!(enforcement_test_counters().delegation_verifications, 0);
+
+        // 2. Bad warrant signature + malformed action header (1-task inline batch) -> DeviceSignature wins.
+        let ctx = WarrantContext {
+            action: &malformed_action,
+            ..f.uncached_context(&empty_state, &f.proposal)
+        };
+        reset_enforcement_test_counters();
+        assert!(
+            matches!(
+                enforce_warrant(&bad_warrant, &ctx),
+                Err(WarrantEnforcementError::DeviceSignature(_))
+            ),
+            "expected DeviceSignature before malformed action header for {profile:?}"
+        );
+        assert_eq!(enforcement_test_counters().delegation_verifications, 0);
+
+        // 3. Good warrant + bad action signature + bad delegation signature -> ActionSignature wins.
+        let ctx = WarrantContext {
+            action: &bad_action,
+            delegation: &bad_delegation,
+            ..f.uncached_context(&empty_state, &f.proposal)
+        };
+        reset_enforcement_test_counters();
+        assert!(
+            matches!(
+                enforce_warrant(&f.warrant, &ctx),
+                Err(WarrantEnforcementError::ActionSignature(_))
+            ),
+            "expected ActionSignature before delegation failure for {profile:?}"
+        );
+        assert_eq!(enforcement_test_counters().delegation_verifications, 0);
+
+        // 4. Good warrant + good action + bad delegation on ExactRetry -> ExactRetry with 0 delegation verifications.
+        let warrant_record = f.warrant.decode_record().unwrap();
+        let retry_state = WarrantUseState {
+            accepted: Some(AcceptedWarrantUse {
+                repository: warrant_record.repository,
+                warrant_id: warrant_record.warrant_id,
+                nonce: warrant_record.nonce,
+                proposal: warrant_record.proposal,
+                branch_or_target: warrant_record.branch_or_target,
+                policy_digest: warrant_record.policy_digest,
+                policy_epoch: warrant_record.policy_epoch,
+                previous_revision: warrant_record.previous_revision,
+                previous_tree: warrant_record.previous_tree,
+                paths: warrant_record.paths,
+                warrant_payload: f.warrant.payload.clone(),
+                action_payload: f.action.payload.clone(),
+                receipt: b"retry-receipt".to_vec(),
+            }),
+        };
+        let retry_ctx = WarrantContext {
+            delegation: &bad_delegation,
+            ..f.uncached_context(&retry_state, &f.proposal)
+        };
+        reset_enforcement_test_counters();
+        assert_eq!(
+            enforce_warrant(&f.warrant, &retry_ctx),
+            Ok(WarrantEnforcementResult::ExactRetry {
+                receipt: b"retry-receipt".to_vec(),
+            }),
+            "expected ExactRetry to short-circuit before delegation verification for {profile:?}"
+        );
+        assert_eq!(enforcement_test_counters().delegation_verifications, 0);
+
+        // 5. Same tampered delegation without ExactRetry -> DelegationRejected(BadSignature) with 1 delegation verification.
+        let bad_del_ctx = WarrantContext {
+            delegation: &bad_delegation,
+            ..f.uncached_context(&empty_state, &f.proposal)
+        };
+        reset_enforcement_test_counters();
+        assert_eq!(
+            enforce_warrant(&f.warrant, &bad_del_ctx),
+            Err(WarrantEnforcementError::DelegationRejected(
+                DelegationError::BadSignature
+            )),
+            "expected tampered delegation to be rejected when not retrying for {profile:?}"
+        );
+        assert_eq!(enforcement_test_counters().delegation_verifications, 1);
     }
 }
