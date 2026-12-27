@@ -71,9 +71,10 @@ pub mod test_hooks {
     };
     pub use crate::cli::fast_path::{match_fast_path, FastPath, FastPathCommand};
     pub use crate::cli::help::{
-        help_topic_text, match_top_level_help_kind, resolve_top_level_help, TopLevelHelpKind,
-        TopLevelHelpStream, COMMAND_CATEGORIES, CORE_COMMANDS, TOP_LEVEL_LONG_HELP_ANSI,
-        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+        cached_categorized_help_sections, help_topic_text, match_top_level_help_kind,
+        resolve_top_level_help, TopLevelHelpKind, TopLevelHelpStream, COMMAND_CATEGORIES,
+        CORE_COMMANDS, TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN,
+        TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
     pub use crate::cli::{build_cli_command, parse_lock_timeout, run_with_sinks, Cli};
 

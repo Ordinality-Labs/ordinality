@@ -136,6 +136,54 @@ fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
 }
 
 #[test]
+fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
+    use pqvcs_cli::test_hooks::{
+        build_shallow_top_level_command, cached_categorized_help_sections, TopCommand,
+    };
+
+    let (compact, full) = cached_categorized_help_sections();
+    for top in TopCommand::ALL {
+        let name = top.cli_name();
+        if top.is_hidden() {
+            assert!(
+                !full.contains(&format!("  {name} ")),
+                "hidden command `{name}` must not appear in cached full help"
+            );
+            continue;
+        }
+        assert!(
+            full.contains(&format!("  {name} ")) && full.contains(top.about()),
+            "cached full help missing `{name}` or its about text:\n{full}"
+        );
+        for &alias in top.visible_aliases() {
+            assert!(
+                full.contains(alias),
+                "cached full help missing visible alias `{alias}` for `{name}`"
+            );
+        }
+    }
+    for &name in CORE_COMMANDS {
+        assert!(
+            compact.contains(&format!("  {name} ")),
+            "cached compact help missing core command `{name}`:\n{compact}"
+        );
+    }
+
+    let mut full_cmd = build_cli_command();
+    let mut shallow_cmd = build_shallow_top_level_command();
+    assert_eq!(
+        shallow_cmd.render_help().to_string(),
+        full_cmd.render_help().to_string(),
+        "cached shallow short help drifted from build_cli_command()"
+    );
+    assert_eq!(
+        shallow_cmd.render_long_help().to_string(),
+        full_cmd.render_long_help().to_string(),
+        "cached shallow long help drifted from build_cli_command()"
+    );
+}
+
+#[test]
 fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_conflicting_flags() {
     use std::ffi::OsString;
 

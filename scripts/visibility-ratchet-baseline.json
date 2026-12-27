@@ -26,12 +26,12 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
-      "unreferenced_pub": 135,
+      "unreferenced_pub": 138,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 63,
-      "own_test_only_pub": 361
+      "unreferenced_pub": 62,
+      "own_test_only_pub": 357
     },
     "pqvcs-cli-hosted": {
       "unreferenced_pub": 10,
@@ -42,7 +42,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {
-      "unreferenced_pub": 39,
+      "unreferenced_pub": 12,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-proof": {
