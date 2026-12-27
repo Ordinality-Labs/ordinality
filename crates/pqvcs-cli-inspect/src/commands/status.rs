@@ -6,6 +6,7 @@ use std::io::Write;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
+use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::{git::lfs, BridgeContextGitExt};
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -32,7 +33,6 @@ use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
