@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 
 use pqvcs_cli_engine::commands::{finish_sync_with_context, open_index_write, prepare_sync};
 use pqvcs_cli_git::git::remotes::{
-    branches_needing_export, collect_stack_branches, current_attached_branch, resolve_remote_trunk,
+    branches_needing_export, current_attached_branch, filter_pushable_stack_branches,
+    resolve_remote_trunk,
 };
 use pqvcs_cli_git::git::GitUnavailablePolicy;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -92,59 +93,15 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
 
-    // Pre-export check for `--push`: when Ordinality has unexported commits on
-    // any branch to be pushed, run the `pqvcs-cli-git` export flow under
-    // `LockMode::Write` and release the lock before any network / forge CLI.
-    // When no export is needed for `--stack`, retain the computed pushable stack
-    // branches so Phase 1 does not recompute `collect_stack_branches`.
-    let mut precomputed_push_branches: Option<Vec<String>> = None;
-    if args.push && !args.dry_run {
-        let (needs_export, candidate_stack_branches) = {
-            let repo = ctx.open_repo(LockMode::Read)?;
-            if !crate::git::colocate::is_colocated(&repo) {
-                return Err(CliError::NotColocated);
-            }
-            let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
-                command: "git".to_owned(),
-                status: None,
-                stderr: reason.0.to_owned(),
-            })?;
-            let (_target, remote_opt) = resolve_from_git(&git, &overrides)?;
-            let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
-            let idx = open_index_read_only(&repo)?;
-            let candidate_branches = if args.stack {
-                collect_stack_branches(&repo, &idx, &git, &remote, false)?
-            } else if let Some(head) = args.head.as_deref() {
-                validate_branch_name(head)?;
-                vec![head.to_owned()]
-            } else if let Some(head) = current_attached_branch(&git) {
-                vec![head]
-            } else {
-                Vec::new()
-            };
-            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
-            let needs_export = !stale.is_empty() || crate::git::sync::has_pending_export(&repo);
-            let reusable = if args.stack && !needs_export {
-                Some(candidate_branches)
-            } else {
-                None
-            };
-            (needs_export, reusable)
-        };
-        if needs_export {
-            export_colocated_git(ctx)?;
-        } else {
-            precomputed_push_branches = candidate_stack_branches;
-        }
-    }
-
     // Phase 1: open repository under LockMode::Read, gather all local metadata
     // (target, trunk, stack order, descriptions, unpushed branches, verified
     // .ocp proof summaries), and drop the lock before any network / forge CLI.
-    let repo = ctx.open_repo(LockMode::Read)?;
+    // For `--push` (without `--dry-run`), check whether any candidate branch
+    // needs export; only release the read lock, export under LockMode::Write,
+    // and re-read when an export is actually required.
+    let mut repo = ctx.open_repo(LockMode::Read)?;
     let repo_root = repo.root().to_path_buf();
-    let colocated = crate::git::colocate::is_colocated(&repo);
-    if !colocated {
+    if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
     let git = Git::find(&repo_root).map_err(|reason| CliError::Git {
@@ -154,7 +111,7 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     })?;
     let (target, remote_opt) = resolve_from_git(&git, &overrides)?;
     let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
-    let idx = open_index_read_only(&repo)?;
+    let mut idx = open_index_read_only(&repo)?;
     let trunk = match args.base.as_deref() {
         Some(base) => {
             validate_branch_name(base)?;
@@ -167,7 +124,20 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
     let mut push_branches = Vec::new();
 
     if args.stack {
-        let stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+        let mut stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+        if args.push && !args.dry_run {
+            let candidate_branches: Vec<String> =
+                stack.iter().map(|entry| entry.head_ref.clone()).collect();
+            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
+            if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
+                drop(idx);
+                drop(repo);
+                export_colocated_git(ctx)?;
+                repo = ctx.open_repo(LockMode::Read)?;
+                idx = open_index_read_only(&repo)?;
+                stack = collect_ordered_stack(&repo, &idx, &git, &remote, &trunk)?;
+            }
+        }
         if stack.is_empty() {
             return Err(CliError::Forge(
                 "no local stack branches found ahead of trunk; create a branch and save changes first"
@@ -175,10 +145,12 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             ));
         }
         if args.push {
-            push_branches = match precomputed_push_branches {
-                Some(branches) => branches,
-                None => collect_stack_branches(&repo, &idx, &git, &remote, false)?,
-            };
+            let ordered_branches: Vec<(String, _)> = stack
+                .iter()
+                .map(|entry| (entry.head_ref.clone(), entry.revision.clone()))
+                .collect();
+            push_branches =
+                filter_pushable_stack_branches(&repo, &idx, &git, &remote, &ordered_branches)?;
         }
         for entry in stack {
             validate_branch_name(&entry.head_ref)?;
@@ -218,6 +190,24 @@ pub(super) fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliErr
             });
         }
     } else {
+        if args.push && !args.dry_run {
+            let candidate_branches = if let Some(head) = args.head.as_deref() {
+                validate_branch_name(head)?;
+                vec![head.to_owned()]
+            } else if let Some(head) = current_attached_branch(&git) {
+                vec![head]
+            } else {
+                Vec::new()
+            };
+            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
+            if !stale.is_empty() || crate::git::sync::has_pending_export(&repo) {
+                drop(idx);
+                drop(repo);
+                export_colocated_git(ctx)?;
+                repo = ctx.open_repo(LockMode::Read)?;
+                idx = open_index_read_only(&repo)?;
+            }
+        }
         let head_ref = match args.head.as_deref() {
             Some(head) => head.to_owned(),
             None => current_attached_branch(&git).ok_or_else(|| {

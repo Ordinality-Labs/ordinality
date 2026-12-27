@@ -8,7 +8,7 @@
     "crates/pqvcs-cli-core/src/ops.rs": 1074,
     "crates/pqvcs-cli-core/src/repo.rs": 1141,
     "crates/pqvcs-cli-core/src/wc/tree.rs": 1892,
-    "crates/pqvcs-cli-engine/src/revset.rs": 2035,
+    "crates/pqvcs-cli-engine/src/revset.rs": 2033,
     "crates/pqvcs-cli-git/src/git/export.rs": 1267,
     "crates/pqvcs-cli-git/src/git/import.rs": 1625,
     "crates/pqvcs-cli-git/src/git/refs.rs": 1377,
