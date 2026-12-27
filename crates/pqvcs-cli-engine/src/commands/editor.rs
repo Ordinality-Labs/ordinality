@@ -412,7 +412,12 @@ pub fn prompt_raw_with(
     let file_path = tmp.path().join(filename);
     write_private_file(&file_path, initial_template.as_bytes())?;
 
-    let mut cmd = crate::executable::command_for(&spec.program, None);
+    let mut cmd = crate::executable::command_for_script(&spec.program, None).map_err(|source| {
+        CliError::Editor(format!(
+            "failed to launch editor '{}': {source}",
+            escape(spec.program.as_encoded_bytes())
+        ))
+    })?;
     cmd.args(&spec.args).arg(&file_path);
 
     let status = cmd.status().map_err(|source| {

@@ -497,3 +497,43 @@ fn deferred_oplog_verification_rejects_foreign_owner_before_reading_frames() {
     let (_idx, _report) = crate::ops::OpIndex::open_read_only(&deferred).unwrap();
     assert!(deferred.oplog_owner_checked.load(Ordering::Acquire));
 }
+
+#[test]
+fn discover_dir_checked_skips_owner_check_when_no_repo_exists() {
+    let dir = TestDir::new();
+    let nested = dir.0.join("a").join("b").join("c");
+    fs::create_dir_all(&nested).unwrap();
+
+    let mut owner_checks = 0usize;
+    let found = Repo::discover_dir_checked(&nested, |_path, _subject| {
+        owner_checks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(found, None);
+    assert_eq!(
+        owner_checks, 0,
+        "discover_dir_checked must not invoke owner checks when no .ord directory exists"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn discover_dir_outside_repo_does_not_query_windows_owner_token() {
+    let dir = TestDir::new();
+    let nested = dir.0.join("no-repo").join("deep");
+    fs::create_dir_all(&nested).unwrap();
+
+    let token_opens_before = crate::windows_owner::open_process_token_count();
+    let token_info_before = crate::windows_owner::get_token_information_count();
+    let found = Repo::discover_dir(&nested).unwrap();
+    assert_eq!(found, None);
+    assert_eq!(
+        crate::windows_owner::open_process_token_count(),
+        token_opens_before
+    );
+    assert_eq!(
+        crate::windows_owner::get_token_information_count(),
+        token_info_before
+    );
+}

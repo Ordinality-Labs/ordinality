@@ -14,5 +14,8 @@ pub mod compare;
 pub mod output;
 pub mod prng;
 pub mod runner;
+pub(crate) mod scratch;
 pub mod stats;
+pub mod storage;
+pub mod suites;
 pub mod workload;
