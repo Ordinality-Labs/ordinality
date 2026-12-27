@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::history::Conflict;
 use pqvcs_kernel::store::MemoryStore;
@@ -690,31 +690,24 @@ fn first_conflict_path_stops_lexicographically_and_memoizes_clean_subtrees() {
 
     store.clear_gets();
     let mut cache = TreeCache::new(&store);
-    let mut clean_trees = HashSet::new();
 
     // First call: scans `aaa` (marks clean), hits `foo-bar` BEFORE `foo/z.txt`,
     // and never reads `foo` or `zzz`.
-    let first =
-        first_conflict_path_with_cache(&mut cache, &mut clean_trees, &root_conflict_id).unwrap();
+    let first = first_conflict_path_with_cache(&mut cache, &root_conflict_id).unwrap();
     assert_eq!(first, Some(b"foo-bar".to_vec()));
     assert_eq!(store.get_count(&aaa_id), 1);
     assert_eq!(store.get_count(&foo_id), 0);
     assert_eq!(store.get_count(&zzz_id), 0);
-    assert!(clean_trees.contains(&aaa_id));
-    assert!(!clean_trees.contains(&root_conflict_id));
 
     // Second call on a clean root sharing `aaa`: `aaa` is skipped in O(1)
     // without another store read.
-    let second =
-        first_conflict_path_with_cache(&mut cache, &mut clean_trees, &root_clean_id).unwrap();
+    let second = first_conflict_path_with_cache(&mut cache, &root_clean_id).unwrap();
     assert_eq!(second, None);
     assert_eq!(store.get_count(&aaa_id), 1);
-    assert!(clean_trees.contains(&root_clean_id));
 
     // Third call on the same clean root: even root_clean_id is skipped.
     store.clear_gets();
-    let third =
-        first_conflict_path_with_cache(&mut cache, &mut clean_trees, &root_clean_id).unwrap();
+    let third = first_conflict_path_with_cache(&mut cache, &root_clean_id).unwrap();
     assert_eq!(third, None);
     assert_eq!(store.get_count(&root_clean_id), 0);
 }
