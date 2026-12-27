@@ -273,7 +273,13 @@ fn edit_todo_file(spec: &EditorCommand, initial_template: &str) -> Result<String
     let todo_path = tmp.0.join("ORD_REBASE_TODO");
     write_private_file(&todo_path, initial_template.as_bytes())?;
 
-    let mut cmd = pqvcs_cli_core::executable::command_for(&spec.program, None);
+    let mut cmd =
+        pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
+            CliError::Editor(format!(
+                "failed to launch editor '{}': {source}",
+                crate::display::escape(spec.program.as_encoded_bytes())
+            ))
+        })?;
     cmd.args(&spec.args).arg(&todo_path);
 
     let status = cmd.status().map_err(|source| {
