@@ -1,5 +1,12 @@
 use pqvcs_cli_core::windows_owner::*;
+use std::io;
 use std::mem::{align_of, size_of};
+use std::ptr;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows_sys::Win32::Security::SECURITY_MAX_SID_SIZE;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
+};
 
 #[test]
 fn classify_dir_attributes_filters_missing_non_dir_and_reparse_points() {

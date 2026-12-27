@@ -1212,7 +1212,7 @@ pub struct Ctx<'a> {
     temp_seq: u64,
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
-    dirty_dirs: BTreeSet<PathBuf>,
+    pub dirty_dirs: BTreeSet<PathBuf>,
     /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
@@ -1224,7 +1224,7 @@ pub struct Ctx<'a> {
     pub force_link_fallback: bool,
     /// Handle to the lazily initialized process-wide bounded worker pool for
     /// fallback/non-Linux file and directory syncs.
-    sync_pool: SyncPool,
+    pub sync_pool: SyncPool,
     /// On Linux, whether `syncfs(2)` batch barriers are still enabled for this
     /// checkout. Flipped to `false` if the kernel/sandbox returns `ENOSYS` or
     /// `EPERM`.

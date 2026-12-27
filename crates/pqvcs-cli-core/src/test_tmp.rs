@@ -7,10 +7,10 @@
 //! suites remain safe when `/dev/shm` is mounted `noexec`.
 
 use std::ffi::OsStr;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", debug_assertions))]
 use std::path::Path;
 use std::path::PathBuf;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", debug_assertions))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
@@ -25,7 +25,7 @@ pub const DEV_SHM: &str = "/dev/shm";
 #[cfg(target_os = "linux")]
 static SHM_WRITABLE: OnceLock<bool> = OnceLock::new();
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", debug_assertions))]
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Returns `true` when `value` disables Linux `/dev/shm` tmpfs temp roots.
@@ -70,7 +70,7 @@ pub fn temp_root() -> PathBuf {
     std::env::temp_dir()
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", debug_assertions))]
 #[doc(hidden)]
 pub fn is_writable_dir(dir: &Path) -> bool {
     if !dir.is_dir() {

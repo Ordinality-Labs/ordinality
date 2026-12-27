@@ -1,5 +1,5 @@
 use std::ffi::OsStr;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 use pqvcs_cli_core::test_tmp::*;

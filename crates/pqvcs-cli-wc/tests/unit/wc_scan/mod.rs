@@ -1,6 +1,8 @@
 use pqvcs_cli_core::error::CliError;
+#[cfg(unix)]
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::repo::Repo;
+#[cfg(unix)]
 use pqvcs_cli_core::wc::state::reason;
 use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_cli_core::wc::tree::TreeCache;
@@ -12,6 +14,7 @@ use pqvcs_cli_wc::wc::scan::paths::has_key_under;
 use pqvcs_cli_wc::wc::scan::paths::{
     ancestors, folded_path_key, keys_under, resolve_include_path, under,
 };
+#[cfg(unix)]
 use pqvcs_cli_wc::wc::state::mtime_ns;
 use pqvcs_cli_wc::wc::state::{Entry, PathState, WcRecord, WcState};
 use pqvcs_cli_wc::wc::tree::EmptyDirs;
@@ -22,6 +25,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, EntryKind, View};
+#[cfg(unix)]
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;

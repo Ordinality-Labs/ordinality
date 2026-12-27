@@ -3,14 +3,14 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use std::borrow::Cow;
 use std::fs;
-#[cfg(not(unix))]
-use std::fs::OpenOptions;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(windows)]
-use pqvcs_cli_core::repo::owner_tests::{current_token_is_admin_member, owner_sid_is};
+use crate::repo_owner_tests::{current_token_is_admin_member, owner_sid_is};
 use pqvcs_cli_core::repo::*;
 use pqvcs_cli_core::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};

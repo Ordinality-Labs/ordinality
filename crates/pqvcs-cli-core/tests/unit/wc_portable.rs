@@ -1,5 +1,3 @@
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::wc::portable::*;

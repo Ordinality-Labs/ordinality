@@ -6,6 +6,8 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry as KernelTreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use pqvcs_cli_core::tree_path::*;
 

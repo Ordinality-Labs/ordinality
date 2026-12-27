@@ -3,6 +3,7 @@ use pqvcs_cli_engine::commands::ext_tool::{
 };
 use pqvcs_cli_engine::commands::mergetool::*;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
 

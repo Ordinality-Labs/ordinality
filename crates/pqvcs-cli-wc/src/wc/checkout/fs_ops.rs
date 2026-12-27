@@ -258,6 +258,13 @@ impl<'a> Ctx<'a> {
         self.inspect_with_store(store, path, with_content)
     }
 
+    /// Returns `true` when `inspect` classifies `path` as `Disk::Alias`.
+    #[cfg(all(debug_assertions, windows))]
+    #[doc(hidden)]
+    pub fn inspect_is_alias(&mut self, path: &[u8], with_content: bool) -> Result<bool, CliError> {
+        Ok(matches!(self.inspect(path, with_content)?, Disk::Alias))
+    }
+
     /// Like [`Self::inspect`], writing any stored objects into `store` (for
     /// example an [`FsStoreBatch`] during Step 3 prepass or Step 4 rescue).
     pub(super) fn inspect_with_store(

@@ -3,6 +3,7 @@ use crate::test_support::{
     snap_changed as snap, write,
 };
 use fault::Point;
+#[cfg(unix)]
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::test_support::Fixture;
 use pqvcs_cli_core::repo::Repo;
@@ -26,6 +27,7 @@ use pqvcs_kernel::KernelError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::fs::File;
+#[cfg(unix)]
 use std::io;
 use std::path::Path;
 use std::time::Duration;

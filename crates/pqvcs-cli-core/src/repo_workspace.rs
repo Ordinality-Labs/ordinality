@@ -25,7 +25,8 @@ use crate::repo::{
 use crate::temp_name;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileAccess {
+#[doc(hidden)]
+pub enum FileAccess {
     Read,
     ReadWrite,
     #[cfg(windows)]

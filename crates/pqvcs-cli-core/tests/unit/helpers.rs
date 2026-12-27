@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::path::{Path, Prefix};
 
 use pqvcs_cli_core::helpers::*;

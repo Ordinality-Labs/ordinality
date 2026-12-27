@@ -1,8 +1,6 @@
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
-#[cfg(not(unix))]
-use std::fs::OpenOptions;
 use std::fs::{self};
 use std::io::{self};
 use std::path::Path;
