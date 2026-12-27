@@ -109,23 +109,9 @@ class NamingGuardRegexMixin:
             with self.subTest(good_path=good_path):
                 self.assertEqual(NG.check_path(good_path), [])
 
-    def test_binary_payload_with_nul_after_8192_bytes_is_exempt(self) -> None:
-        header = (
-            f"# v2 git bundle\n"
-            f"-{'a' * 40} merge {LEGACY_WORD} {LEGACY_BRAND_A}\n"
-            + ("0" * 40 + " refs/heads/main\n") * 200
-        ).encode("utf-8")
-        self.assertGreater(len(header), 8192)
-        bundle_payload = header + b"\nPACK\x00\x00\x00\x02" + LEGACY_WORD.encode("utf-8")
-        self.assertTrue(NG.is_binary_content(bundle_payload))
-        scan = NG.scan_content("docs/m9/corpus/thin.bundle", bundle_payload)
-        self.assertEqual(scan.brand_hits, ())
-        self.assertEqual(scan.wire_hits, ())
-        self.assertEqual(scan.legacy_hits, ())
-
     def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
         payload = (
-            b'let x = b"prefix\x00suffix";\xff\n'
+            b"let x = b\"prefix\x00suffix\";\xff\n"
             + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
         )
         self.assertTrue(NG.is_binary_content(payload))

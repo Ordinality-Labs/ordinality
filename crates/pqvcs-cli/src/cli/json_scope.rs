@@ -281,7 +281,8 @@ pub(super) fn supports_json(command: &Command) -> bool {
             },
         },
         Command::Pr(cmd) => match cmd {
-            PrCommand::List(_)
+            PrCommand::Check(_)
+            | PrCommand::List(_)
             | PrCommand::View(_)
             | PrCommand::Create(_)
             | PrCommand::Review(_)
