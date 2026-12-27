@@ -602,7 +602,7 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
 }
 
 /// All Revisions reachable from `view` using `store`.
-pub fn all_reachable_with(
+pub(crate) fn all_reachable_with(
     store: &dyn ObjectStore,
     view: Option<&View>,
 ) -> Result<HashSet<ObjectId>, CliError> {
