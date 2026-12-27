@@ -31,6 +31,7 @@ from scripts.artifact_schema_fixtures import (
     SCHEMA_BUILDERS,
     build_contract_vector_packet,
     build_final_unresolved_items_packet,
+    build_independent_acceptance_packet,
     build_platform_artifact,
     build_public_release_packet,
     sha64,
@@ -723,6 +724,147 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         bad = copy.deepcopy(test_m9_schemas.repair_package())
         bad["data"]["advisory"] = False
         self.assertTrue(validate_instance(bad, pkg_schema))
+
+    def test_property_names_validation_enforced_and_edge_cases(self) -> None:
+        min_len_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names.schema.json",
+            "title": "PropertyNames minLength test",
+            "type": "object",
+            "propertyNames": {"minLength": 1, "pattern": "^[a-z][a-z0-9_-]*$"},
+            "additionalProperties": {"type": "string"},
+        }
+        self.assertEqual(validate_metaschema(min_len_schema, source="prop-names"), [])
+        self.assertEqual(validate_instance({"ord-cli": "ok"}, min_len_schema), [])
+        self.assertEqual(validate_instance({}, min_len_schema), [])
+
+        empty_key_errors = validate_instance({"": "invalid-empty-key"}, min_len_schema)
+        self.assertTrue(
+            any("<propertyName:''>" in e and "minLength" in e for e in empty_key_errors),
+            f"expected minLength error for empty key, got: {empty_key_errors}",
+        )
+
+        bad_pattern_errors = validate_instance({"BAD_KEY": "val"}, min_len_schema)
+        self.assertTrue(
+            any("<propertyName:'BAD_KEY'>" in e and "pattern" in e for e in bad_pattern_errors),
+            f"expected pattern error for BAD_KEY, got: {bad_pattern_errors}",
+        )
+
+        # Boolean propertyNames schemas (`true` and `false`).
+        true_prop_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names-true.schema.json",
+            "title": "Boolean true propertyNames",
+            "type": "object",
+            "propertyNames": True,
+        }
+        self.assertEqual(validate_metaschema(true_prop_schema), [])
+        self.assertEqual(validate_instance({"": 1, "a": 2}, true_prop_schema), [])
+
+        false_prop_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names-false.schema.json",
+            "title": "Boolean false propertyNames",
+            "type": "object",
+            "propertyNames": False,
+        }
+        self.assertEqual(validate_metaschema(false_prop_schema), [])
+        self.assertEqual(validate_instance({}, false_prop_schema), [])
+        false_errors = validate_instance({"any": 1}, false_prop_schema)
+        self.assertTrue(
+            any("rejected by false schema" in e for e in false_errors),
+            f"expected false schema rejection, got: {false_errors}",
+        )
+
+        # Non-object instances ignore propertyNames per Draft 2020-12.
+        untyped_prop_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names-any.schema.json",
+            "title": "Untyped propertyNames",
+            "propertyNames": False,
+        }
+        self.assertEqual(validate_metaschema(untyped_prop_schema), [])
+        for non_object in ("hello", [1, 2], 42, True, None):
+            with self.subTest(non_object=non_object):
+                self.assertEqual(validate_instance(non_object, untyped_prop_schema), [])
+
+        # Metaschema validation recurses into propertyNames subschema.
+        bad_subschema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/property-names-bad.schema.json",
+            "title": "Invalid propertyNames subschema",
+            "type": "object",
+            "propertyNames": {"pattern": "[unclosed"},
+        }
+        meta_errors = validate_metaschema(bad_subschema)
+        self.assertTrue(
+            any("propertyNames.pattern" in e for e in meta_errors),
+            f"expected recursive metaschema error in propertyNames, got: {meta_errors}",
+        )
+
+    def test_unsupported_draft_2020_12_keywords_fail_closed(self) -> None:
+        unsupported_cases = (
+            ("if", {"type": "object"}),
+            ("then", {"required": ["a"]}),
+            ("else", {"required": ["b"]}),
+            ("patternProperties", {"^a": {"type": "string"}}),
+            ("unevaluatedProperties", False),
+            ("format", "date-time"),
+            ("multipleOf", 2),
+            ("minProperties", 1),
+            ("maxProperties", 5),
+            ("dependentRequired", {"a": ["b"]}),
+        )
+        for keyword, value in unsupported_cases:
+            with self.subTest(keyword=keyword):
+                schema = {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$id": f"https://ordinality.local/test/unsupported-{keyword}.schema.json",
+                    "title": f"Unsupported {keyword}",
+                    "type": "object",
+                    keyword: value,
+                }
+                meta_errors = validate_metaschema(schema)
+                self.assertTrue(
+                    any(f"unsupported Draft 2020-12 keyword {keyword!r}" in e for e in meta_errors),
+                    f"validate_metaschema should reject {keyword!r}, got: {meta_errors}",
+                )
+                inst_errors = validate_instance({}, schema)
+                self.assertTrue(
+                    any(f"unsupported Draft 2020-12 keyword {keyword!r}" in e for e in inst_errors),
+                    f"validate_instance should reject {keyword!r}, got: {inst_errors}",
+                )
+
+        # Non-validating annotation keywords remain accepted.
+        annotated_schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://ordinality.local/test/annotations.schema.json",
+            "$defs": {"unusedOk": {"type": "string"}},
+            "$comment": "non-validating metadata",
+            "title": "Annotated schema",
+            "description": "Exercises all allowed annotation keywords",
+            "default": {},
+            "deprecated": False,
+            "readOnly": True,
+            "writeOnly": False,
+            "examples": [{}],
+            "type": "object",
+        }
+        self.assertEqual(validate_metaschema(annotated_schema), [])
+        self.assertEqual(validate_instance({}, annotated_schema), [])
+
+    def test_independent_acceptance_rejects_unknown_vector_family(self) -> None:
+        schema = load_json_strict(
+            REPO_ROOT
+            / "artifacts/independent-acceptance/independent-acceptance-packet.schema.json"
+        )
+        pkt = build_independent_acceptance_packet()
+        pkt["corpus"]["vector_families"][0]["family"] = "unknown-vector-family"
+        errors = validate_instance(pkt, schema)
+        self.assertTrue(
+            any("not in enum" in e for e in errors),
+            f"expected enum rejection for unknown vector family, got: {errors}",
+        )
 
 
 if __name__ == "__main__":
