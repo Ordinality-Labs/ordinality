@@ -31,6 +31,7 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
@@ -85,6 +86,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
+use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
@@ -264,6 +266,9 @@ enum Command {
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
+    /// Replay revisions linearly onto the active branch or working copy.
+    #[command(name = "cherry-pick", visible_alias = "pick")]
+    CherryPick(CherryPickArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -377,6 +382,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
@@ -674,6 +680,7 @@ fn run_with_sinks(
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
+        Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
@@ -734,6 +741,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Apply(_) => "apply",
@@ -772,55 +780,6 @@ fn command_label(command: &Command) -> &'static str {
 
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-}
-
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
-            }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
-            {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
-            }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
-        }
-    }
 }
 
 fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
@@ -884,6 +843,13 @@ pub fn run_binary() -> ExitCode {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
+        }
+        if let Some(top_help) = help::resolve_top_level_help(
+            &raw_args,
+            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        ) {
+            return top_help.write_and_exit_code();
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);

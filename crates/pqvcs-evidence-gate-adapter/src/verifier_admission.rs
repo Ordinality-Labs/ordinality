@@ -180,15 +180,14 @@ fn parse_case<'a>(value: &'a Value, path: &str) -> Result<CaseParts<'a>, Adapter
     })
 }
 
-/// Parse and evaluate one immutable verifier/admission checkpoint packet.
-pub fn verify_verifier_admission_packet(
-    path: &Path,
+/// Evaluate one already-parsed verifier/admission checkpoint packet value.
+pub fn verify_verifier_admission_value(
+    value: &Value,
     commit: &str,
     tree: &str,
 ) -> Result<VerifierAdmissionVerification, AdapterError> {
-    let value = read_json_file(path)?;
     require_keys(
-        &value,
+        value,
         "packet",
         &[
             "schema_version",
@@ -197,19 +196,29 @@ pub fn verify_verifier_admission_packet(
             "cases",
         ],
     )?;
-    let freeze = parse_freeze(object(&value, "packet", "freeze")?, "packet.freeze")?;
+    let freeze = parse_freeze(object(value, "packet", "freeze")?, "packet.freeze")?;
     let mut parts = Vec::new();
-    for (index, row) in array(&value, "packet", "cases")?.iter().enumerate() {
+    for (index, row) in array(value, "packet", "cases")?.iter().enumerate() {
         let row_path = format!("packet.cases[{index}]");
         parts.push(parse_case(row, &row_path)?);
     }
     let rows: Vec<_> = parts.iter().map(CaseParts::evidence).collect();
     let packet = VerifierAdmissionPacket {
-        schema_version: text(&value, "packet", "schema_version")?,
-        inventory_schema_version: text(&value, "packet", "inventory_schema_version")?,
+        schema_version: text(value, "packet", "schema_version")?,
+        inventory_schema_version: text(value, "packet", "inventory_schema_version")?,
         freeze,
         cases: &rows,
     };
     evaluate_verifier_admission_checkpoint(FreezeTree { commit, tree }, &packet)
         .map_err(AdapterError::VerifierAdmissionCheckpoint)
+}
+
+/// Parse and evaluate one immutable verifier/admission checkpoint packet.
+pub fn verify_verifier_admission_packet(
+    path: &Path,
+    commit: &str,
+    tree: &str,
+) -> Result<VerifierAdmissionVerification, AdapterError> {
+    let value = read_json_file(path)?;
+    verify_verifier_admission_value(&value, commit, tree)
 }
