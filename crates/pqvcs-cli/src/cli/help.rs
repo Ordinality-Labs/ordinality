@@ -314,25 +314,5 @@ pub(super) use top_level::{
 };
 pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
 
-/// Resolves and writes pre-rendered top-level help directly to stdout/stderr
-/// when `raw_args` matches a fast-path top-level help invocation, returning the
-/// exit code to exit with.
-pub(super) fn try_emit_top_level_help(raw_args: &[OsString]) -> Option<u8> {
-    let top_help = resolve_top_level_help(
-        raw_args,
-        || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-        || std::io::IsTerminal::is_terminal(&std::io::stderr()),
-    )?;
-    match top_help.stream {
-        TopLevelHelpStream::Stdout => {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-        }
-        TopLevelHelpStream::Stderr => {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-        }
-    }
-    Some(top_help.exit_code)
-}
-
 #[cfg(test)]
 pub(super) mod tests;
