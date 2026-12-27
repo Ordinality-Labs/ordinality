@@ -21,6 +21,7 @@ fn oidc_pruning_removes_expired_peers_secrets_and_revocations_preserving_bootstr
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
@@ -297,6 +298,7 @@ fn oidc_pruning_bounds_state_and_config_size_across_1000_expired_logins() {
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
