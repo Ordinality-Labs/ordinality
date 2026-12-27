@@ -540,6 +540,21 @@ pub trait BridgeProvider: Debug + Send + Sync {
         branches: &[String],
     ) -> Result<(), CliError>;
 
+    /// Returns the subset of `branches` needing export to colocated Git before push.
+    fn branches_needing_export(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        branches: &[String],
+    ) -> Result<Vec<String>, CliError>;
+
+    /// Runs `git fetch --prune <remote> <branch>` against `repo_root`.
+    fn git_fetch_prune(&self, repo_root: &Path, remote: &str, branch: &str)
+        -> Result<(), CliError>;
+
+    /// Best-effort fast-forward of local `refs/heads/<trunk>` to `refs/remotes/<remote>/<trunk>`.
+    fn git_fast_forward_local_trunk(&self, repo_root: &Path, remote: &str, trunk: &str);
+
     // --- Mutate (`init`, `workspace`) ---
 
     /// Runs Git colocation preflight before `ord init`.
@@ -584,17 +599,17 @@ pub trait BridgeProvider: Debug + Send + Sync {
     /// Reads `.ord/git/config` and returns its [`ObjectFormat`] if colocated.
     fn read_colocate_object_format(&self, repo: &Repo) -> Result<Option<ObjectFormat>, CliError>;
 
-    /// Emits a staleness warning if colocated Git refs moved since the last sync.
-    fn warn_if_git_stale(&self, repo: &Repo, idx: &OpIndex);
+    /// Returns a staleness warning if colocated Git refs moved since the last sync.
+    fn stale_git_warning(&self, repo: &Repo, idx: &OpIndex) -> Option<&'static str>;
 
-    /// Emits a staleness warning reusing a pre-loaded mapping and format.
-    fn warn_if_git_stale_with_mapping(
+    /// Returns a staleness warning reusing a pre-loaded mapping and format.
+    fn stale_git_warning_with_mapping(
         &self,
         repo: &Repo,
         idx: &OpIndex,
         mapping: Option<&dyn GitMappingView>,
         format: ObjectFormat,
-    );
+    ) -> Option<&'static str>;
 
     /// Loads the read-only Git-to-Ordinality mapping using `store`.
     fn load_mapping_read_only(

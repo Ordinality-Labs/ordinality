@@ -194,3 +194,36 @@ pub fn git_push_branches(
     }
     Err(unregistered_provider_error())
 }
+
+/// Returns the subset of `branches` whose Ordinality revision is ahead of the
+/// corresponding colocated Git branch ref and needs export before pushing.
+pub fn branches_needing_export(
+    repo: &Repo,
+    idx: &OpIndex,
+    branches: &[String],
+) -> Result<Vec<String>, CliError> {
+    if let Some(p) = provider() {
+        return p.branches_needing_export(repo, idx, branches);
+    }
+    Err(unregistered_provider_error())
+}
+
+/// Runs `git fetch --prune <remote> <branch>` against `repo_root`.
+pub fn git_fetch_prune(
+    repo_root: &std::path::Path,
+    remote: &str,
+    branch: &str,
+) -> Result<(), CliError> {
+    if let Some(p) = provider() {
+        return p.git_fetch_prune(repo_root, remote, branch);
+    }
+    Err(unregistered_provider_error())
+}
+
+/// Best-effort fast-forward of local `refs/heads/<trunk>` to `refs/remotes/<remote>/<trunk>`
+/// when not currently attached to `trunk`.
+pub fn git_fast_forward_local_trunk(repo_root: &std::path::Path, remote: &str, trunk: &str) {
+    if let Some(p) = provider() {
+        p.git_fast_forward_local_trunk(repo_root, remote, trunk);
+    }
+}

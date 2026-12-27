@@ -25,7 +25,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
-use pqvcs_cli_bridge_api::inspect::{read_colocate_object_format, warn_if_git_stale_with_mapping};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -183,7 +182,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 repo.root(),
                 ctx.work_dir(),
                 path,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -206,13 +205,10 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let warn = |r: &Repo| warn_unreadable_key(r, ctx);
     let mut listing = Listing::open_with_presentation(&repo, &idx, warn, ctx.presentation())?;
     // Share `.ord/git/config` and (for revision listings) the read-only Git
-    // mapping across the staleness check and rendering; skip decoding for `--ops`.
-    if let Ok(Some(object_format)) = read_colocate_object_format(&repo) {
-        let mapping = (!args.ops && !idx.git_sync_entries().is_empty())
-            .then(|| listing.ensure_git_mapping_with_format(Some(object_format)))
-            .transpose()?;
-        warn_if_git_stale_with_mapping(&repo, &idx, mapping, object_format);
-    }
+    // mapping across the staleness check and rendering; skip decoding for `--ops`, `--json`, or `-q`.
+    super::warn_if_git_stale_for_log(ctx, &repo, &idx, args.ops, |format| {
+        listing.ensure_git_mapping_with_format(Some(format))
+    })?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -444,9 +440,14 @@ fn revisions<S: ObjectStore>(
     if let Some(df) = query.diff_filter
         && !selected.is_empty()
     {
-        let ci = listing.repo().config().case_insensitive;
-        selected =
-            df.filter_revisions(listing.store(), &selected, &mut changes, query.paths, ci)?;
+        let folding = listing.repo().config().name_folding();
+        selected = df.filter_revisions(
+            listing.store(),
+            &selected,
+            &mut changes,
+            query.paths,
+            folding,
+        )?;
     }
 
     if selected.is_empty() {
@@ -576,7 +577,7 @@ fn revisions_bounded<S: ObjectStore>(
                 &mut changes,
                 &mut tree_cache,
                 query.paths,
-                listing.repo().config().case_insensitive,
+                listing.repo().config().name_folding(),
             )?;
         }
         if keep {

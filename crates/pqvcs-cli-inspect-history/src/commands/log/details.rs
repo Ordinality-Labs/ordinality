@@ -287,8 +287,7 @@ pub(in crate::commands) fn operations<S: ObjectStore>(
         }
         let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
             listing
-                .ensure_git_operations()?
-                .get(&op.position)
+                .git_operation_info(op)?
                 .map_or_else(String::new, |info| {
                     format!("  {}", render_git_operation(op.op_type, info))
                 })

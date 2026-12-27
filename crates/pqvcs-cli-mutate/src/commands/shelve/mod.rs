@@ -12,8 +12,6 @@ use super::stash::{
 use super::RunContext;
 use crate::error::CliError;
 
-pub use super::shelve_store::collect_gc_roots;
-
 /// Subcommands of `ord shelve` (compatibility alias for `ord stash`).
 #[derive(Debug, Subcommand)]
 pub enum ShelveCommand {

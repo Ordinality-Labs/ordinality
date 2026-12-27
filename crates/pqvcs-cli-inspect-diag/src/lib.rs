@@ -33,4 +33,6 @@ pub(crate) use pqvcs_cli_runtime::term;
 pub(crate) use pqvcs_cli_runtime::trust;
 
 #[cfg(test)]
+pub(crate) use pqvcs_cli_core::env;
+#[cfg(test)]
 pub(crate) use pqvcs_cli_core::test_tmp;

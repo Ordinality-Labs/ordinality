@@ -1,6 +1,7 @@
 //! Stack topology ordering and Git/Ordinality branch metadata helpers for `ord pr`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 
 use pqvcs_cli_bridge_api::inspect::load_mapping_read_only;
 use pqvcs_cli_bridge_api::refs::{base_for_parked_branch, is_excluded_trunk};
@@ -266,6 +267,130 @@ pub(super) fn split_description(description: &str, fallback_title: &str) -> (Str
     (title, body)
 }
 
+const STACK_BEGIN_MARKER: &str = "<!-- ord-stack:begin -->";
+const STACK_END_MARKER: &str = "<!-- ord-stack:end -->";
+
+/// One entry in a rendered PR/MR stack navigation section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackLink {
+    pub(super) number: u64,
+    pub(super) head_ref: String,
+    pub(super) base_ref: String,
+    pub(super) url: String,
+}
+
+/// Renders a deterministic Markdown stack navigation block delimited by HTML comments.
+pub(super) fn format_stack_section(links: &[StackLink], current_head: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{STACK_BEGIN_MARKER}");
+    let _ = writeln!(out, "### Stack");
+    for (idx, link) in links.iter().enumerate() {
+        let pos = idx.saturating_add(1);
+        let label = if link.number > 0 && !link.url.is_empty() {
+            format!("[#{}]({})", link.number, link.url)
+        } else if link.number > 0 {
+            format!("#{}", link.number)
+        } else {
+            format!("`{}`", link.head_ref)
+        };
+        if link.head_ref == current_head {
+            let _ = writeln!(
+                out,
+                "{pos}. **{label} `{}`** <- `{}` (this PR)",
+                link.head_ref, link.base_ref
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{pos}. {label} `{}` <- `{}`",
+                link.head_ref, link.base_ref
+            );
+        }
+    }
+    let _ = write!(out, "{STACK_END_MARKER}");
+    out
+}
+
+/// Idempotently inserts or replaces the `<!-- ord-stack:begin -->` ... `<!-- ord-stack:end -->`
+/// section inside `body`.
+pub(super) fn upsert_stack_section(body: &mut String, links: &[StackLink], current_head: &str) {
+    let section = format_stack_section(links, current_head);
+    if let Some(start) = body.find(STACK_BEGIN_MARKER)
+        && let Some(end_rel) = body.get(start..).and_then(|s| s.find(STACK_END_MARKER))
+    {
+        let end = start
+            .saturating_add(end_rel)
+            .saturating_add(STACK_END_MARKER.len());
+        body.replace_range(start..end, &section);
+        return;
+    }
+    if !body.trim().is_empty() {
+        let trimmed = body.trim_end().to_owned();
+        *body = trimmed;
+        body.push_str("\n\n");
+    }
+    body.push_str(&section);
+}
+
+/// Planned sync disposition for one branch in a local stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SyncBranchPlan {
+    pub(super) head_ref: String,
+    pub(super) old_base_ref: String,
+    pub(super) new_base_ref: String,
+    pub(super) merged: bool,
+    pub(super) pr_number: Option<u64>,
+    pub(super) pr_base_ref: Option<String>,
+}
+
+/// Computes merged/surviving classification and reparented base branches for
+/// each branch in a bottom-to-top `stack`.
+pub(super) fn compute_sync_plan(
+    stack: &[(String, String)],
+    forge_state_by_head: &BTreeMap<String, (u64, String, String)>,
+    trunk: &str,
+) -> Vec<SyncBranchPlan> {
+    let mut merged_branches: HashSet<&str> = HashSet::new();
+    let mut parent_by_head: BTreeMap<&str, &str> = BTreeMap::new();
+    for (head, base) in stack {
+        parent_by_head.insert(head.as_str(), base.as_str());
+        if let Some((_, state, _)) = forge_state_by_head.get(head)
+            && state.eq_ignore_ascii_case("MERGED")
+        {
+            merged_branches.insert(head.as_str());
+        }
+    }
+
+    let mut plans = Vec::with_capacity(stack.len());
+    for (head, old_base) in stack {
+        let merged = merged_branches.contains(head.as_str());
+        let mut cursor = old_base.as_str();
+        let mut hops = 0usize;
+        while merged_branches.contains(cursor) && hops <= stack.len() {
+            hops = hops.saturating_add(1);
+            cursor = parent_by_head.get(cursor).copied().unwrap_or(trunk);
+        }
+        let new_base = if merged_branches.contains(cursor) {
+            trunk.to_owned()
+        } else {
+            cursor.to_owned()
+        };
+        let (pr_number, pr_base_ref) = match forge_state_by_head.get(head) {
+            Some((num, _, pr_base)) => (Some(*num), Some(pr_base.clone())),
+            None => (None, None),
+        };
+        plans.push(SyncBranchPlan {
+            head_ref: head.clone(),
+            old_base_ref: old_base.clone(),
+            new_base_ref: new_base,
+            merged,
+            pr_number,
+            pr_base_ref,
+        });
+    }
+    plans
+}
+
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
@@ -316,5 +441,59 @@ mod tests {
             split_description("   ", "feat/x"),
             ("feat/x".to_owned(), String::new())
         );
+    }
+
+    #[test]
+    fn upserts_stack_navigation_section_idempotently() {
+        let links = vec![
+            StackLink {
+                number: 10,
+                head_ref: "feat/base".to_owned(),
+                base_ref: "main".to_owned(),
+                url: "https://github.com/acme/widgets/pull/10".to_owned(),
+            },
+            StackLink {
+                number: 11,
+                head_ref: "feat/top".to_owned(),
+                base_ref: "feat/base".to_owned(),
+                url: "https://github.com/acme/widgets/pull/11".to_owned(),
+            },
+        ];
+        let mut body = "User description".to_owned();
+        upsert_stack_section(&mut body, &links, "feat/top");
+        assert!(body.contains("User description"));
+        assert!(body.contains("[#10](https://github.com/acme/widgets/pull/10)"));
+        assert!(body.contains("**[#11](https://github.com/acme/widgets/pull/11) `feat/top`**"));
+        let once = body.clone();
+        upsert_stack_section(&mut body, &links, "feat/top");
+        assert_eq!(body, once, "second upsert must be idempotent");
+    }
+
+    #[test]
+    fn computes_sync_plan_reparenting_children_past_merged_ancestors() {
+        let stack = vec![
+            ("feat/one".to_owned(), "main".to_owned()),
+            ("feat/two".to_owned(), "feat/one".to_owned()),
+            ("feat/three".to_owned(), "feat/two".to_owned()),
+        ];
+        let mut states = BTreeMap::new();
+        states.insert(
+            "feat/one".to_owned(),
+            (10, "MERGED".to_owned(), "main".to_owned()),
+        );
+        states.insert(
+            "feat/two".to_owned(),
+            (11, "OPEN".to_owned(), "feat/one".to_owned()),
+        );
+        states.insert(
+            "feat/three".to_owned(),
+            (12, "OPEN".to_owned(), "feat/two".to_owned()),
+        );
+        let plan = compute_sync_plan(&stack, &states, "main");
+        assert!(plan[0].merged);
+        assert!(!plan[1].merged);
+        assert_eq!(plan[1].new_base_ref, "main");
+        assert!(!plan[2].merged);
+        assert_eq!(plan[2].new_base_ref, "feat/two");
     }
 }

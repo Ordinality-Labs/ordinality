@@ -35,7 +35,7 @@ pub enum GitCommand {
     Clone(CloneArgs),
     /// Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality.
     Fetch(FetchArgs),
-    /// Fetch from a Git remote and fast-forward or rebase the active branch onto its upstream.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Export local changes, push to a Git remote, and sync updated remote-tracking refs.
     Push(PushArgs),
@@ -229,7 +229,12 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
                 .collect();
         json_output::print_mapping_json(ctx, &entries, &warnings)
     } else {
-        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
+        if !ctx.presentation().is_quiet()
+            && let Some(warning) =
+                pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
+        {
+            ctx.write_warning(warning);
+        }
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
@@ -247,10 +252,16 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
     }
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("initializing Git colocation...");
     crate::git::colocate::colocate(&repo)?;
+    progress.phase("importing Git history and snapshotting working copy...");
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
+    progress.phase("exporting repository to Git...");
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    progress.finish();
     if ctx.is_json() {
         return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
     }
@@ -274,8 +285,11 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         GitUnavailablePolicy::Fail
     };
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("importing from Git...");
     let (report, import_summary, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &signer, policy)?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
     let export_summary = if args.allow_unavailable && import_summary.unavailable {
         ExportSummary {
@@ -283,8 +297,10 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..ExportSummary::default()
         }
     } else {
+        progress.phase("exporting to Git...");
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
+    progress.finish();
     if ctx.is_json() {
         let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
@@ -493,7 +509,12 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    if !ctx.is_json()
+        && !ctx.presentation().is_quiet()
+        && let Some(warning) = crate::git::import::stale_git_warning(&repo, &idx)
+    {
+        ctx.write_warning(warning);
+    }
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
     if ctx.is_json() {

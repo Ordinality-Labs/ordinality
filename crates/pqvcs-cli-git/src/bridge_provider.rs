@@ -37,6 +37,7 @@ use crate::hooks;
 
 mod inspect_impl;
 mod mutate_impl;
+mod pr_impl;
 mod proof_impl;
 mod rehearse_impl;
 
@@ -547,6 +548,28 @@ impl BridgeProvider for GitBridgeProvider {
         rehearse_impl::git_push_branches(repo_root, remote, branches)
     }
 
+    fn branches_needing_export(
+        &self,
+        repo: &Repo,
+        idx: &OpIndex,
+        branches: &[String],
+    ) -> Result<Vec<String>, CliError> {
+        pr_impl::branches_needing_export(repo, idx, branches)
+    }
+
+    fn git_fetch_prune(
+        &self,
+        repo_root: &Path,
+        remote: &str,
+        branch: &str,
+    ) -> Result<(), CliError> {
+        pr_impl::git_fetch_prune(repo_root, remote, branch)
+    }
+
+    fn git_fast_forward_local_trunk(&self, repo_root: &Path, remote: &str, trunk: &str) {
+        pr_impl::git_fast_forward_local_trunk(repo_root, remote, trunk);
+    }
+
     // --- Mutate (`init`, `workspace`) ---
 
     fn preflight_init(&self, root: &Path) -> Result<Option<Box<dyn PreflightGitHandle>>, CliError> {
@@ -598,18 +621,18 @@ impl BridgeProvider for GitBridgeProvider {
         inspect_impl::read_colocate_object_format(repo)
     }
 
-    fn warn_if_git_stale(&self, repo: &Repo, idx: &OpIndex) {
-        inspect_impl::warn_if_git_stale(repo, idx);
+    fn stale_git_warning(&self, repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+        inspect_impl::stale_git_warning(repo, idx)
     }
 
-    fn warn_if_git_stale_with_mapping(
+    fn stale_git_warning_with_mapping(
         &self,
         repo: &Repo,
         idx: &OpIndex,
         mapping: Option<&dyn GitMappingView>,
         format: ObjectFormat,
-    ) {
-        inspect_impl::warn_if_git_stale_with_mapping(repo, idx, mapping, format);
+    ) -> Option<&'static str> {
+        inspect_impl::stale_git_warning_with_mapping(repo, idx, mapping, format)
     }
 
     fn load_mapping_read_only(

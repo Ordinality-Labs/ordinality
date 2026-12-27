@@ -164,7 +164,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             from_tree.as_ref(),
             &to_change.tree,
             &include,
-            repo.config().case_insensitive,
+            repo.config().name_folding(),
             args.find_renames,
             args.find_copies,
             tool,
@@ -192,7 +192,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         from_tree.as_ref(),
         &to_change.tree,
         &include,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         options,
     )?;
 
@@ -238,7 +238,7 @@ fn launch_external_difftool(
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     find_renames: Option<u8>,
     find_copies: Option<u8>,
     tool: &str,
@@ -249,7 +249,7 @@ fn launch_external_difftool(
         from_tree,
         to_tree,
         include,
-        case_insensitive,
+        folding,
         find_renames,
         find_copies,
     )?;

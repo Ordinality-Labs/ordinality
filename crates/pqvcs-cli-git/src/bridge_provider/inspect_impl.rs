@@ -57,23 +57,23 @@ pub(super) fn read_colocate_object_format(repo: &Repo) -> Result<Option<ObjectFo
     Ok(colocate::read_config(repo)?.map(|bridge| bridge.object_format))
 }
 
-pub(super) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    import::warn_if_git_stale(repo, idx);
+pub(super) fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+    import::stale_git_warning(repo, idx)
 }
 
-pub(super) fn warn_if_git_stale_with_mapping(
+pub(super) fn stale_git_warning_with_mapping(
     repo: &Repo,
     idx: &OpIndex,
     mapping_view: Option<&dyn GitMappingView>,
     format: ObjectFormat,
-) {
+) -> Option<&'static str> {
     let concrete = mapping_view
         .and_then(|v| v.as_any().downcast_ref::<MappingAdapter>())
         .map(|a| &a.0);
     let bridge = colocate::BridgeConfig {
         object_format: format,
     };
-    import::warn_if_git_stale_with_bridge(repo, idx, concrete, bridge);
+    import::stale_git_warning_with_bridge(repo, idx, concrete, bridge)
 }
 
 pub(super) fn load_mapping_read_only(

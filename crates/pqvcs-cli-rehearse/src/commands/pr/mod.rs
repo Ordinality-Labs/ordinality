@@ -1,41 +1,44 @@
 //! Top-level `ord pr` command: multi-forge pull request and merge request
-//! workflows (`list`, `view`, `create`, `review`, `merge`).
+//! workflows (`check`, `list`, `view`, `create`, `sync`, `checkout`, `checks`,
+//! `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
 //!
 //! All network transport and authentication are delegated to `gh` (`ORD_GH`)
 //! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
 //! Repository locks are always released before invoking external forge CLIs.
 
+mod create;
+mod lifecycle;
 mod proof;
 mod stack;
+mod sync;
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
-use self::proof::{append_proof_summary, load_and_verify_proof_for_branch};
+pub use self::lifecycle::{
+    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs,
+    PrStatusArgs,
+};
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
-use self::stack::split_description;
 pub use self::stack::{
     branch_revision_and_description, collect_ordered_stack, collect_ordered_stack_without_git,
     git_rev_parse_head,
 };
+pub use self::sync::PrSyncArgs;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverrides};
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_list_state, validate_pr_number,
-    ChangeRequestSummary, CreateChangeRequest, ForgeKind, ForgeTarget, MergeMethod,
+    adapter_for, validate_line_number, validate_list_state, validate_pr_number,
+    validate_review_path, ChangeRequestSummary, ForgeKind, ForgeTarget, MergeMethod,
     MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::json::{self, Json};
 use crate::repo::LockMode;
-use pqvcs_cli_bridge_api::rehearse::{
-    collect_stack_branches, current_attached_branch, git_push_branches, resolve_remote_trunk,
-};
 
 const DEFAULT_LIST_LIMIT: usize = 30;
 const MAX_LIST_LIMIT: usize = 1000;
@@ -51,7 +54,25 @@ pub enum PrCommand {
     View(PrViewArgs),
     /// Create a single or stacked pull request / merge request.
     Create(PrCreateArgs),
-    /// Submit a review (approve, comment, or request changes) on a request.
+    /// Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget).
+    Sync(PrSyncArgs),
+    /// Check out a pull request or merge request branch locally.
+    Checkout(PrCheckoutArgs),
+    /// Show CI check or pipeline statuses for a pull request or merge request.
+    Checks(PrChecksArgs),
+    /// Edit title, body, base branch, or labels on a pull request or merge request.
+    Edit(PrEditArgs),
+    /// Close an open pull request or merge request.
+    Close(PrCloseArgs),
+    /// Reopen a closed pull request or merge request.
+    Reopen(PrReopenArgs),
+    /// Mark a draft pull request or merge request ready for review (or convert back to draft).
+    Ready(PrReadyArgs),
+    /// Print the unified diff for a pull request or merge request.
+    Diff(PrDiffArgs),
+    /// Show pull/merge request status for the current branch and authenticated user.
+    Status(PrStatusArgs),
+    /// Submit a review (approve, comment, request changes, or inline comment) on a request.
     Review(PrReviewArgs),
     /// Merge a pull request or merge request.
     Merge(PrMergeArgs),
@@ -214,6 +235,12 @@ pub struct PrReviewArgs {
     /// Review comment body.
     #[arg(short = 'b', long, value_name = "TEXT")]
     pub body: Option<String>,
+    /// Repository-relative file path for an inline review comment (requires `--line`).
+    #[arg(long, alias = "file", value_name = "PATH", requires = "line")]
+    pub path: Option<String>,
+    /// 1-based line number for an inline review comment (requires `--path`).
+    #[arg(long, value_name = "LINE", requires = "path")]
+    pub line: Option<u64>,
     /// Print the planned forge command without contacting the network.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -260,7 +287,16 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         )),
         PrCommand::List(args) => list(args, ctx),
         PrCommand::View(args) => view(args, ctx),
-        PrCommand::Create(args) => create(args, ctx),
+        PrCommand::Create(args) => create::create(args, ctx),
+        PrCommand::Sync(args) => sync::sync(args, ctx),
+        PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
+        PrCommand::Checks(args) => lifecycle::checks(args, ctx),
+        PrCommand::Edit(args) => lifecycle::edit(args, ctx),
+        PrCommand::Close(args) => lifecycle::close(args, ctx),
+        PrCommand::Reopen(args) => lifecycle::reopen(args, ctx),
+        PrCommand::Ready(args) => lifecycle::ready(args, ctx),
+        PrCommand::Diff(args) => lifecycle::diff(args, ctx),
+        PrCommand::Status(args) => lifecycle::status(args, ctx),
         PrCommand::Review(args) => review(args, ctx),
         PrCommand::Merge(args) => merge(args, ctx),
     }
@@ -405,372 +441,25 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-/// One planned branch item in a single or stacked `ord pr create`.
-#[derive(Debug, Clone)]
-struct PlannedBranchRequest {
-    request: CreateChangeRequest,
-    proof_digest: Option<String>,
-}
-
-/// Result of executing or planning one branch request in `ord pr create`.
-#[derive(Debug, Clone)]
-struct CreateOutcome {
-    action: &'static str,
-    number: u64,
-    head_ref: String,
-    base_ref: String,
-    title: String,
-    url: String,
-    draft: bool,
-    proof_digest: Option<String>,
-    command: Option<Vec<String>>,
-}
-
-fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let overrides = args.overrides.to_overrides();
-    let attach_proof = args.attach_proof || args.proof.is_some();
-    let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
-
-    // Phase 1: open repository under LockMode::Read, gather all local metadata
-    // (target, trunk, stack order, descriptions, unpushed branches, verified
-    // .ocp proof summaries), and drop the lock before any network / forge CLI.
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let repo_root = repo.root().to_path_buf();
-    let colocated = pqvcs_cli_bridge_api::is_colocated(&repo, None);
-    if !colocated {
-        return Err(CliError::NotColocated);
-    }
-    let (target, remote_opt) = resolve_from_git(&repo, &overrides)?;
-    let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
-    let idx = super::open_index_read_only(&repo)?;
-    let trunk = match args.base.as_deref() {
-        Some(base) => {
-            validate_branch_name(base)?;
-            base.to_owned()
-        }
-        None => resolve_remote_trunk(&repo, &remote)?.unwrap_or_else(|| "main".to_owned()),
-    };
-
-    let mut planned = Vec::new();
-    let mut push_branches = Vec::new();
-
-    if args.stack {
-        let stack = collect_ordered_stack(&repo, &idx, &remote, &trunk)?;
-        if stack.is_empty() {
-            return Err(CliError::Forge(
-                "no local stack branches found ahead of trunk; create a branch and save changes first"
-                    .to_owned(),
-            ));
-        }
-        if args.push {
-            push_branches = collect_stack_branches(&repo, &idx, &remote, false)?;
-        }
-        for entry in stack {
-            validate_branch_name(&entry.head_ref)?;
-            validate_branch_name(&entry.base_ref)?;
-            let (default_title, default_body) =
-                split_description(&entry.description, &entry.head_ref);
-            let title = if planned.is_empty() {
-                args.title.clone().unwrap_or(default_title)
-            } else {
-                default_title
-            };
-            let mut body = args.body.clone().unwrap_or(default_body);
-            let proof_digest = if attach_proof {
-                let summary = load_and_verify_proof_for_branch(
-                    &repo_root,
-                    &entry.head_ref,
-                    Some(&entry.revision),
-                    entry.git_head.as_deref(),
-                    explicit_proof_path.as_deref(),
-                )?;
-                append_proof_summary(&mut body, &summary);
-                Some(summary.proof_digest)
-            } else {
-                None
-            };
-            planned.push(PlannedBranchRequest {
-                request: CreateChangeRequest {
-                    title,
-                    body,
-                    base_ref: entry.base_ref,
-                    head_ref: entry.head_ref,
-                    draft: args.draft,
-                },
-                proof_digest,
-            });
-        }
-    } else {
-        let head_ref = match args.head.as_deref() {
-            Some(head) => head.to_owned(),
-            None => current_attached_branch(&repo)?.ok_or_else(|| {
-                CliError::Forge(
-                    "HEAD is detached; switch to a branch or pass --head <BRANCH>".to_owned(),
-                )
-            })?,
-        };
-        validate_branch_name(&head_ref)?;
-        validate_branch_name(&trunk)?;
-        if head_ref == trunk {
-            return Err(CliError::Forge(format!(
-                "head branch '{head_ref}' matches base branch '{trunk}'; switch to a feature branch or pass --base"
-            )));
-        }
-        if args.push {
-            push_branches.push(head_ref.clone());
-        }
-        let (rev_opt, desc) = branch_revision_and_description(&repo, &idx, &head_ref)?;
-        let git_head = git_rev_parse_head(&repo, &head_ref);
-        let (default_title, default_body) = split_description(&desc, &head_ref);
-        let title = args.title.clone().unwrap_or(default_title);
-        let mut body = args.body.clone().unwrap_or(default_body);
-        let proof_digest = if attach_proof {
-            let summary = load_and_verify_proof_for_branch(
-                &repo_root,
-                &head_ref,
-                rev_opt.as_ref(),
-                git_head.as_deref(),
-                explicit_proof_path.as_deref(),
-            )?;
-            append_proof_summary(&mut body, &summary);
-            Some(summary.proof_digest)
-        } else {
-            None
-        };
-        planned.push(PlannedBranchRequest {
-            request: CreateChangeRequest {
-                title,
-                body,
-                base_ref: trunk,
-                head_ref,
-                draft: args.draft,
-            },
-            proof_digest,
-        });
-    }
-
-    // Release the Ordinality repository lock before invoking external Git or forge CLIs.
-    drop(idx);
-    drop(repo);
-
-    let adapter = adapter_for(target.kind);
-
-    if args.dry_run {
-        let outcomes: Vec<CreateOutcome> = planned
-            .iter()
-            .map(|item| {
-                let command = adapter.plan_command(&target, PlannedForgeOp::Create(&item.request));
-                CreateOutcome {
-                    action: "would-create",
-                    number: 0,
-                    head_ref: item.request.head_ref.clone(),
-                    base_ref: item.request.base_ref.clone(),
-                    title: item.request.title.clone(),
-                    url: String::new(),
-                    draft: item.request.draft,
-                    proof_digest: item.proof_digest.clone(),
-                    command: Some(command),
-                }
-            })
-            .collect();
-        return render_create_output(
-            ctx,
-            &target,
-            true,
-            args.stack,
-            &push_branches,
-            &outcomes,
-            ctx.is_json(),
-        );
-    }
-
-    // Optional push of unpushed branches before opening requests.
-    if args.push && !push_branches.is_empty() {
-        git_push_branches(&repo_root, &remote, &push_branches)?;
-    }
-
-    // For `--stack`, inspect existing open requests once so already-open stack
-    // branches can have their base branch updated instead of failing on duplicate creation.
-    let existing_by_head: BTreeMap<String, ChangeRequestSummary> = if args.stack {
-        adapter
-            .list(&target, "open", 100)?
-            .into_iter()
-            .map(|item| (item.head_ref.clone(), item))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
-
-    let mut outcomes = Vec::with_capacity(planned.len());
-    for item in planned {
-        if let Some(existing) = existing_by_head.get(&item.request.head_ref) {
-            if existing.base_ref != item.request.base_ref {
-                let updated =
-                    adapter.update_base(&target, existing.number, &item.request.base_ref)?;
-                let url = if updated.url.is_empty() {
-                    existing.url.clone()
-                } else {
-                    updated.url
-                };
-                outcomes.push(CreateOutcome {
-                    action: "updated",
-                    number: existing.number,
-                    head_ref: item.request.head_ref,
-                    base_ref: item.request.base_ref,
-                    title: if existing.title.is_empty() {
-                        item.request.title
-                    } else {
-                        existing.title.clone()
-                    },
-                    url,
-                    draft: item.request.draft,
-                    proof_digest: item.proof_digest,
-                    command: None,
-                });
-            } else {
-                outcomes.push(CreateOutcome {
-                    action: "unchanged",
-                    number: existing.number,
-                    head_ref: item.request.head_ref,
-                    base_ref: item.request.base_ref,
-                    title: if existing.title.is_empty() {
-                        item.request.title
-                    } else {
-                        existing.title.clone()
-                    },
-                    url: existing.url.clone(),
-                    draft: item.request.draft,
-                    proof_digest: item.proof_digest,
-                    command: None,
-                });
-            }
-        } else {
-            let created = adapter.create(&target, &item.request)?;
-            outcomes.push(CreateOutcome {
-                action: "created",
-                number: created.number,
-                head_ref: item.request.head_ref,
-                base_ref: item.request.base_ref,
-                title: item.request.title,
-                url: created.url,
-                draft: item.request.draft,
-                proof_digest: item.proof_digest,
-                command: None,
-            });
-        }
-    }
-
-    render_create_output(
-        ctx,
-        &target,
-        false,
-        args.stack,
-        &push_branches,
-        &outcomes,
-        ctx.is_json(),
-    )
-}
-
-fn render_create_output(
-    ctx: &RunContext,
-    target: &ForgeTarget,
-    dry_run: bool,
-    stack: bool,
-    pushed: &[String],
-    outcomes: &[CreateOutcome],
-    as_json: bool,
-) -> Result<(), CliError> {
-    if as_json {
-        let requests = outcomes
-            .iter()
-            .map(|o| {
-                let mut fields = vec![
-                    ("action", Json::text(o.action)),
-                    ("number", Json::Number(o.number)),
-                    ("head_ref", Json::text(&o.head_ref)),
-                    ("base_ref", Json::text(&o.base_ref)),
-                    ("title", Json::text(&o.title)),
-                    ("url", Json::text(&o.url)),
-                    ("draft", Json::Bool(o.draft)),
-                    (
-                        "proof_digest",
-                        o.proof_digest.as_deref().map_or(Json::Null, Json::text),
-                    ),
-                ];
-                if let Some(cmd) = &o.command {
-                    fields.push(("command", Json::Array(cmd.iter().map(Json::text).collect())));
-                }
-                Json::Object(fields)
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("dry_run", Json::Bool(dry_run)),
-            ("stack", Json::Bool(stack)),
-            (
-                "pushed_branches",
-                Json::Array(pushed.iter().map(Json::text).collect()),
-            ),
-            ("requests", Json::Array(requests)),
-        ]);
-        ctx.print_stdout(&json::success("pr create", data))
-    } else {
-        let mut out = String::new();
-        if dry_run && !pushed.is_empty() {
-            let _ = writeln!(out, "Would push branches: {}", pushed.join(", "));
-        }
-        for o in outcomes {
-            if dry_run {
-                let _ = writeln!(
-                    out,
-                    "Would create {} for {} -> {}: {}",
-                    target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref,
-                    escape(o.title.as_bytes())
-                );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
-                }
-                if let Some(cmd) = &o.command {
-                    let _ = writeln!(out, "  command: {}", cmd.join(" "));
-                }
-            } else {
-                let num_part = if o.number > 0 {
-                    format!(" #{}", o.number)
-                } else {
-                    String::new()
-                };
-                let url_part = if o.url.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", o.url)
-                };
-                let _ = writeln!(
-                    out,
-                    "{} {}{num_part}: {} -> {}{url_part}",
-                    o.action,
-                    target.kind.short_label(),
-                    o.head_ref,
-                    o.base_ref
-                );
-                if let Some(digest) = &o.proof_digest {
-                    let _ = writeln!(out, "  proof: {digest}");
-                }
-            }
-        }
-        ctx.print_human(&out)
-    }
-}
-
 fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_pr_number(args.number)?;
+    if let Some(path) = args.path.as_deref() {
+        validate_review_path(path)?;
+    }
+    if let Some(line) = args.line {
+        validate_line_number(line)?;
+    }
+    let is_inline = args.path.is_some() || args.line.is_some();
+    if is_inline && args.body.as_deref().is_none_or(|b| b.trim().is_empty()) {
+        return Err(CliError::Forge(
+            "inline review comments (--path/--line) require a non-empty --body <TEXT>".to_owned(),
+        ));
+    }
     let action = if args.approve {
         ReviewAction::Approve
     } else if args.request_changes {
         ReviewAction::RequestChanges
-    } else if args.comment || args.body.as_deref().is_some_and(|b| !b.is_empty()) {
+    } else if args.comment || is_inline || args.body.as_deref().is_some_and(|b| !b.is_empty()) {
         ReviewAction::Comment
     } else {
         return Err(CliError::Forge(
@@ -790,6 +479,8 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         number: args.number,
         action,
         body: args.body.clone(),
+        path: args.path.clone(),
+        line: args.line,
     };
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request));
 
@@ -805,6 +496,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("action", Json::text(action.as_str())),
             ("dry_run", Json::Bool(args.dry_run)),
         ];
+        if let Some(path) = &args.path {
+            fields.push(("path", Json::text(path)));
+        }
+        if let Some(line) = args.line {
+            fields.push(("line", Json::Number(line)));
+        }
         if args.dry_run {
             fields.push((
                 "command",
@@ -814,9 +511,13 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         ctx.print_stdout(&json::success("pr review", Json::Object(fields)))
     } else if args.dry_run {
         let mut out = String::new();
+        let loc = match (&args.path, args.line) {
+            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "Would review {} #{} ({}) in {}.",
+            "Would review {} #{} ({}){loc} in {}.",
             target.kind.short_label(),
             args.number,
             action.as_str(),
@@ -825,8 +526,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
         ctx.print_human(&out)
     } else {
+        let loc = match (&args.path, args.line) {
+            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            _ => String::new(),
+        };
         ctx.print_human(&format!(
-            "Reviewed {} #{} ({}) in {}.\n",
+            "Reviewed {} #{} ({}){loc} in {}.\n",
             target.kind.short_label(),
             args.number,
             action.as_str(),

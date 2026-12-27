@@ -183,23 +183,19 @@ pub fn read_colocate_object_format(repo: &Repo) -> Result<Option<ObjectFormat>, 
     Err(unregistered_provider_error())
 }
 
-/// Emits a staleness warning to stderr if colocated Git refs moved since the last sync.
-pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    if let Some(p) = provider() {
-        p.warn_if_git_stale(repo, idx);
-    }
+/// Returns a staleness warning if colocated Git refs moved since the last sync.
+pub fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+    provider().and_then(|p| p.stale_git_warning(repo, idx))
 }
 
-/// Emits a staleness warning reusing a pre-loaded mapping and bridge format.
-pub fn warn_if_git_stale_with_mapping(
+/// Returns a staleness warning reusing a pre-loaded mapping and bridge format.
+pub fn stale_git_warning_with_mapping(
     repo: &Repo,
     idx: &OpIndex,
     mapping: Option<&dyn GitMappingView>,
     format: ObjectFormat,
-) {
-    if let Some(p) = provider() {
-        p.warn_if_git_stale_with_mapping(repo, idx, mapping, format);
-    }
+) -> Option<&'static str> {
+    provider().and_then(|p| p.stale_git_warning_with_mapping(repo, idx, mapping, format))
 }
 
 /// Loads the read-only Git-to-Ordinality mapping using `store`.

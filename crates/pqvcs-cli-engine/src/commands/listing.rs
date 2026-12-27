@@ -2,16 +2,16 @@
 //! Git correspondence, and revset evaluation across inspect command crates.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use pqvcs_cli_bridge_api::inspect::{
-    load_mapping_and_git_operations, load_mapping_read_only, GitMappingView, GitOperationSummary,
-};
+use pqvcs_cli_bridge_api::inspect::{load_mapping_read_only, GitMappingView, GitOperationSummary};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, ObjectFormat, Origin};
+use pqvcs_kernel::git::{
+    parse_commit_body, GitCommitRecord, GitId, GitSyncRecord, ObjectFormat, Origin,
+};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
@@ -118,8 +118,10 @@ pub struct Listing<'a, S: ObjectStore = FsStore> {
     git_sync_records: HashMap<ObjectId, GitSyncRecord>,
     /// Lazily resolved Git author and committer claims per revision.
     observed_identities: HashMap<ObjectId, Option<ObservedIdentity>>,
+    /// Lazily built operation positions corresponding 1:1 with `idx.git_syncs()`.
+    git_sync_positions: Option<Vec<usize>>,
     /// Lazily loaded Git import/export summaries by Operation position.
-    git_operations: Option<HashMap<usize, GitOperationSummary>>,
+    git_operations: HashMap<usize, GitOperationSummary>,
     /// Read-through cache of Git objects read by this listing so cold-cache
     /// fallbacks and lazy lookups never read the same object twice.
     git_object_cache: HashMap<ObjectId, Vec<u8>>,
@@ -195,7 +197,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             git_mapping: None,
             git_sync_records: HashMap::new(),
             observed_identities: HashMap::new(),
-            git_operations: None,
+            git_sync_positions: None,
+            git_operations: HashMap::new(),
             git_object_cache: HashMap::new(),
             presentation,
             now_ms: SystemClock.now(),
@@ -366,25 +369,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         Ok(self.observed_identities.get(id).and_then(Option::as_ref))
     }
 
-    /// Loads operation-level Git import/export summaries lazily on demand.
-    pub fn ensure_git_operations(
-        &mut self,
-    ) -> Result<&HashMap<usize, GitOperationSummary>, CliError> {
-        if self.git_operations.is_none() {
-            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-            let (mapping, ops) =
-                load_mapping_and_git_operations(self.repo, &cached_store, self.idx)?;
-            if self.git_mapping.is_none() {
-                self.git_mapping = Some(mapping);
-            }
-            self.git_operations = Some(ops);
-        }
-        self.git_operations
-            .as_ref()
-            .ok_or(CliError::GitData("git operations not loaded"))
-    }
-
-    /// Returns the Git import/export summary for `op` if it is a Git sync operation.
+    /// Returns the Git import/export summary for `op` if it is a Git sync operation,
+    /// loading only its `GitSyncRecord` and immediate predecessor on demand.
     pub fn git_operation_info(
         &mut self,
         op: &IndexedOp,
@@ -392,7 +378,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
             return Ok(None);
         }
-        Ok(self.ensure_git_operations()?.get(&op.position))
+        if !self.git_operations.contains_key(&op.position) {
+            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
+            let info = resolve_git_operation_info(
+                &cached_store,
+                self.idx,
+                op.position,
+                &mut self.git_sync_positions,
+                &mut self.git_sync_records,
+            )?;
+            self.git_operations.insert(op.position, info);
+        }
+        Ok(self.git_operations.get(&op.position))
     }
 
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
@@ -618,4 +615,103 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         }
         Ok(Some(fields))
     }
+}
+
+fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -> Vec<Vec<u8>> {
+    let before: BTreeMap<&[u8], &GitId> = previous.map_or_else(BTreeMap::new, |sync| {
+        sync.refs()
+            .iter()
+            .map(|(name, id)| (name.as_slice(), id))
+            .collect()
+    });
+    let after: BTreeMap<&[u8], &GitId> = current
+        .refs()
+        .iter()
+        .map(|(name, id)| (name.as_slice(), id))
+        .collect();
+    let mut refs: Vec<Vec<u8>> = after
+        .iter()
+        .filter(|(name, id)| before.get(*name) != Some(*id))
+        .map(|(name, _)| (*name).to_vec())
+        .chain(
+            before
+                .keys()
+                .filter(|name| !after.contains_key(*name))
+                .map(|name| (*name).to_vec()),
+        )
+        .collect();
+    refs.sort();
+    if previous.is_none_or(|sync| {
+        sync.head != current.head || sync.workspace_heads() != current.workspace_heads()
+    }) {
+        let mut out = vec![b"HEAD".to_vec()];
+        out.extend(refs);
+        out
+    } else {
+        refs
+    }
+}
+
+fn ensure_git_sync_record(
+    store: &impl ObjectStore,
+    sync_id: &ObjectId,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<(), CliError> {
+    if !git_sync_records.contains_key(sync_id) {
+        let bytes = store.get(sync_id)?;
+        let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
+        git_sync_records.insert(sync_id.clone(), sync);
+    }
+    Ok(())
+}
+
+fn resolve_git_operation_info(
+    store: &impl ObjectStore,
+    idx: &OpIndex,
+    op_position: usize,
+    git_sync_positions: &mut Option<Vec<usize>>,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<GitOperationSummary, CliError> {
+    let missing = || CliError::GitData("git sync operation has no Git_Sync_Record output");
+    let positions = match git_sync_positions {
+        Some(positions) => positions,
+        None => {
+            let collected: Vec<usize> = idx
+                .ops()
+                .iter()
+                .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+                .map(|op| op.position)
+                .collect();
+            if collected.len() != idx.git_syncs().len() {
+                return Err(missing());
+            }
+            git_sync_positions.insert(collected)
+        }
+    };
+    let sync_index = positions
+        .binary_search(&op_position)
+        .map_err(|_| missing())?;
+    let sync_id = idx.git_syncs().get(sync_index).ok_or_else(missing)?;
+    let prev_sync_id = sync_index
+        .checked_sub(1)
+        .and_then(|prev| idx.git_syncs().get(prev));
+    ensure_git_sync_record(store, sync_id, git_sync_records)?;
+    if let Some(prev_id) = prev_sync_id {
+        ensure_git_sync_record(store, prev_id, git_sync_records)?;
+    }
+    let sync = git_sync_records
+        .get(sync_id)
+        .ok_or(CliError::GitData("git sync record not loaded"))?;
+    let previous = match prev_sync_id {
+        Some(prev_id) => Some(
+            git_sync_records
+                .get(prev_id)
+                .ok_or(CliError::GitData("git sync record not loaded"))?,
+        ),
+        None => None,
+    };
+    Ok(GitOperationSummary {
+        commits: sync.commits.len(),
+        refs_since_previous_sync: changed_git_refs(previous, sync),
+    })
 }

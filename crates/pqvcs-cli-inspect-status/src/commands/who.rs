@@ -58,14 +58,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     if ctx.is_json() {
         let out = match &args.path {
-            None => {
-                if pqvcs_cli_bridge_api::is_colocated(&repo, None)
-                    && let Ok(idx) = super::open_index_read_only(&repo)
-                {
-                    pqvcs_cli_bridge_api::inspect::warn_if_git_stale(&repo, &idx);
-                }
-                key_report_json(&repo)?
-            }
+            None => key_report_json(&repo)?,
             Some(path) => path_report_json(&repo, ctx, path, args.revision.as_deref(), limit)?,
         };
         return write_stdout(ctx, &out);
@@ -73,10 +66,11 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let text = match &args.path {
         None => {
-            if pqvcs_cli_bridge_api::is_colocated(&repo, None)
+            if !presentation.is_quiet()
+                && pqvcs_cli_bridge_api::is_colocated(&repo, None)
                 && let Ok(idx) = super::open_index_read_only(&repo)
             {
-                pqvcs_cli_bridge_api::inspect::warn_if_git_stale(&repo, &idx);
+                super::warn_if_git_stale(ctx, &repo, &idx);
             }
             key_report(&repo, presentation.style())?
         }
@@ -143,10 +137,9 @@ fn path_report_json(
         repo.root(),
         ctx.work_dir(),
         path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(repo)?;
-    pqvcs_cli_bridge_api::inspect::warn_if_git_stale(repo, &idx);
     let mut listing = Listing::open_with_presentation(
         repo,
         &idx,
@@ -328,10 +321,10 @@ fn path_report(
         repo.root(),
         ctx.work_dir(),
         path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(repo)?;
-    pqvcs_cli_bridge_api::inspect::warn_if_git_stale(repo, &idx);
+    super::warn_if_git_stale(ctx, repo, &idx);
     let mut listing = Listing::open_with_presentation(
         repo,
         &idx,
