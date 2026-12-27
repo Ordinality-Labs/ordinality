@@ -3,6 +3,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
 
 use super::*;
+use crate::ops::record;
 use crate::wc::state::Entry;
 
 #[test]
