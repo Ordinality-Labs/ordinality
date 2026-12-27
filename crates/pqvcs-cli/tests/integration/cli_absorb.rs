@@ -410,3 +410,90 @@ fn absorb_supports_from_and_paths_filter_and_refuses_conflicts() {
         "expected unresolved conflict error, got: {err}"
     );
 }
+
+#[test]
+fn absorb_refuses_conflicted_blamed_target_when_source_is_clean() {
+    let ord = OrdHarness::shared("absorb-conflicted-blamed-target");
+    init_repo(&ord);
+
+    // Base commit with two files: c.txt (will conflict) and clean.txt.
+    write(&ord, "c.txt", b"base\n");
+    write(&ord, "clean.txt", b"clean-1\nclean-2\nclean-3\n");
+    ok(ord.run(["save", "-m", "base"]));
+    let base_rev = inspect(&ord, |repo, idx| {
+        let wc = current_change(repo, idx);
+        hex::encode(wc.parents[0].digest())
+    });
+
+    // Side A edits c.txt.
+    write(&ord, "c.txt", b"side-a\n");
+    ok(ord.run(["save", "-m", "side-a"]));
+    let side_a = inspect(&ord, |repo, idx| {
+        let wc = current_change(repo, idx);
+        hex::encode(wc.parents[0].digest())
+    });
+
+    // Side B branches from base, edits c.txt (conflicts with side-a) and clean.txt.
+    ok(ord.run(["switch", "--detach", &base_rev[..12]]));
+    write(&ord, "c.txt", b"side-b\n");
+    write(&ord, "clean.txt", b"clean-1\nclean-2-b\nclean-3\n");
+    ok(ord.run(["save", "-m", "side-b"]));
+
+    // Rebase side-b onto side-a so side-b has an unresolved conflict in c.txt.
+    ok(ord.run(["rebase", "-s", "@-", "-d", &side_a[..12]]));
+
+    // Resolve c.txt in @ so @ itself is clean while its parent (side-b) remains conflicted.
+    ok(ord.run(["resolve", "--take", "ours", "c.txt"]));
+    write(&ord, "clean.txt", b"clean-1\nclean-2-b-fixed\nclean-3\n");
+
+    let failed = ord.run(["absorb"]);
+    assert!(
+        !failed.status.success(),
+        "absorb must refuse when a blamed mutable target has an unresolved conflict"
+    );
+    let err = stderr(&failed);
+    assert!(
+        err.contains("cannot absorb into revision") && err.contains("unresolved conflict"),
+        "expected 'cannot absorb into revision ... unresolved conflict', got: {err}"
+    );
+}
+
+#[test]
+fn absorb_enforces_into_revset_and_skips_out_of_scope_hunks() {
+    let ord = OrdHarness::shared("absorb-into-scope");
+    init_repo(&ord);
+
+    write(&ord, "doc.txt", b"a1\na2\na3\n");
+    ok(ord.run(["save", "-m", "commit A"]));
+
+    write(&ord, "doc.txt", b"a1\na2\na3\nb1\nb2\nb3\n");
+    ok(ord.run(["save", "-m", "commit B"]));
+
+    // Edit lines from both A and B, but restrict --into to @- (commit B only).
+    write(&ord, "doc.txt", b"a1\na2-fix\na3\nb1\nb2-fix\nb3\n");
+    let json_out = stdout(&ok(ord.run(["absorb", "--into", "@-", "--json"])));
+    assert!(json_out.contains("\"absorbed_hunk_count\":1"), "{json_out}");
+    assert!(json_out.contains("\"skipped_hunk_count\":1"), "{json_out}");
+    assert!(
+        json_out.contains("\"reason\":\"out_of_scope\""),
+        "{json_out}"
+    );
+
+    inspect(&ord, |repo, idx| {
+        let wc = current_change(repo, idx);
+        let b: Change = get(repo, &wc.parents[0]);
+        let a: Change = get(repo, &b.parents[0]);
+        // Commit A was out of scope and remains untouched.
+        assert_eq!(read_tree_file(repo, &a.tree, "doc.txt"), b"a1\na2\na3\n");
+        // Commit B absorbed its hunk.
+        assert_eq!(
+            read_tree_file(repo, &b.tree, "doc.txt"),
+            b"a1\na2\na3\nb1\nb2-fix\nb3\n"
+        );
+        // Working copy retains only the unabsorbed edit to A's line.
+        assert_eq!(
+            read_tree_file(repo, &wc.tree, "doc.txt"),
+            b"a1\na2-fix\na3\nb1\nb2-fix\nb3\n"
+        );
+    });
+}
