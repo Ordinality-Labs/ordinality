@@ -312,7 +312,7 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
     assert_eq!(rejected.len(), 1);
 
     let output = String::from_utf8(out).unwrap();
-    assert!(output.contains("Invalid response; enter y, n, s, k, u, a, d, q, or ?.\n"));
+    assert!(output.contains("Invalid response; enter y, n, s, e, k, g, u, a, d, q, or ?.\n"));
     assert!(output.contains("[1/3] Squash this hunk"));
     assert!(output.contains("[2/3] Squash this hunk"));
     assert!(output.contains("done: 2 hunks selected, 1 skipped\n"));

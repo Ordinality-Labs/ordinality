@@ -255,7 +255,9 @@ pub(super) fn changed_git_refs(
         )
         .collect();
     refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
+    if previous.is_none_or(|sync| {
+        sync.head != current.head || sync.workspace_heads() != current.workspace_heads()
+    }) {
         let mut out = vec![b"HEAD".to_vec()];
         out.extend(refs);
         out
@@ -417,7 +419,7 @@ pub(super) fn revision_patch_lines(
         parent_tree.as_ref(),
         &change.tree,
         path_filters,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         super::super::diff::DiffOptions::default(),
     )?;
     if diffs.is_empty() {

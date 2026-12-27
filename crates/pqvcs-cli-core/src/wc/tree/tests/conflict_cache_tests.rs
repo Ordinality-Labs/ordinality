@@ -411,3 +411,200 @@ fn has_conflict_enforces_tree_budget_on_cached_clean_dag_subtrees() {
         "unexpected path byte error: {path_err:?}"
     );
 }
+
+#[test]
+fn first_conflict_path_enforces_tree_budget_on_cached_clean_dag_subtrees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let leaf_target = ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf");
+
+    // 1. Cached clean subtree mounted deep enough to exceed MAX_DEPTH.
+    let deep_leaf = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"leaf".to_vec(),
+            kind: EntryKind::File,
+            target: leaf_target.clone(),
+        }],
+    );
+    let cached_two_level = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"inner".to_vec(),
+            kind: EntryKind::Directory,
+            target: deep_leaf,
+        }],
+    );
+    let mut depth_cache = TreeCache::new(&store);
+    assert_eq!(
+        depth_cache.first_conflict_path(&cached_two_level).unwrap(),
+        None
+    );
+    let mut deep_root = cached_two_level;
+    for _ in 0..(MAX_DEPTH - 1) {
+        deep_root = put_tree(
+            &store,
+            vec![TreeEntry {
+                name: b"d".to_vec(),
+                kind: EntryKind::Directory,
+                target: deep_root,
+            }],
+        );
+    }
+    let depth_err = depth_cache.first_conflict_path(&deep_root).unwrap_err();
+    assert!(
+        matches!(
+            depth_err,
+            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                field: "working-copy tree depth limit",
+            }))
+        ),
+        "unexpected depth error: {depth_err:?}"
+    );
+
+    // 2. Cached clean subtree reused in a DAG exceeding MAX_ENTRIES.
+    let mut entry_dag = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"x".to_vec(),
+            kind: EntryKind::File,
+            target: leaf_target.clone(),
+        }],
+    );
+    let mut entry_cache = TreeCache::new(&store);
+    for _ in 0..19 {
+        assert_eq!(entry_cache.first_conflict_path(&entry_dag).unwrap(), None);
+        entry_dag = put_tree(
+            &store,
+            vec![
+                TreeEntry {
+                    name: b"a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: entry_dag.clone(),
+                },
+                TreeEntry {
+                    name: b"b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: entry_dag,
+                },
+            ],
+        );
+    }
+    let entry_err = entry_cache.first_conflict_path(&entry_dag).unwrap_err();
+    assert!(
+        matches!(
+            entry_err,
+            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                field: "working-copy tree entry limit",
+            }))
+        ),
+        "unexpected entry error: {entry_err:?}"
+    );
+
+    // 3. Cached clean subtree reused in a DAG exceeding MAX_PATH_BYTES while under MAX_ENTRIES.
+    let long_a = vec![b'a'; 200];
+    let long_b = vec![b'b'; 200];
+    let mut path_dag = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: vec![b'f'; 200],
+            kind: EntryKind::File,
+            target: leaf_target,
+        }],
+    );
+    let mut path_cache = TreeCache::new(&store);
+    for _ in 0..13 {
+        assert_eq!(path_cache.first_conflict_path(&path_dag).unwrap(), None);
+        path_dag = put_tree(
+            &store,
+            vec![
+                TreeEntry {
+                    name: long_a.clone(),
+                    kind: EntryKind::Directory,
+                    target: path_dag.clone(),
+                },
+                TreeEntry {
+                    name: long_b.clone(),
+                    kind: EntryKind::Directory,
+                    target: path_dag,
+                },
+            ],
+        );
+    }
+    assert_eq!(path_cache.first_conflict_path(&path_dag).unwrap(), None);
+    path_dag = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: long_a,
+                kind: EntryKind::Directory,
+                target: path_dag.clone(),
+            },
+            TreeEntry {
+                name: long_b,
+                kind: EntryKind::Directory,
+                target: path_dag,
+            },
+        ],
+    );
+    let path_err = path_cache.first_conflict_path(&path_dag).unwrap_err();
+    assert!(
+        matches!(
+            path_err,
+            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                field: "working-copy tree path byte limit",
+            }))
+        ),
+        "unexpected path byte error: {path_err:?}"
+    );
+}
+
+#[test]
+fn collect_and_first_conflict_path_still_traverse_cached_conflicted_subtrees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let conflict_target = ObjectId::of_encoded(HashAlgorithm::Sha384, b"conflict");
+    let conflicted_sub = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"boom.txt".to_vec(),
+            kind: EntryKind::Conflict,
+            target: conflict_target,
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"dir1".to_vec(),
+                kind: EntryKind::Directory,
+                target: conflicted_sub.clone(),
+            },
+            TreeEntry {
+                name: b"dir2".to_vec(),
+                kind: EntryKind::Directory,
+                target: conflicted_sub,
+            },
+        ],
+    );
+
+    let mut cache = TreeCache::new(&store);
+    // Warm `conflict_summaries` with `Conflicted` via `has_conflict`.
+    assert!(cache.has_conflict(&root).unwrap());
+
+    // `first_conflict_path` must still traverse the cached `Conflicted` subtree.
+    assert_eq!(
+        cache.first_conflict_path(&root).unwrap(),
+        Some(b"dir1/boom.txt".to_vec())
+    );
+
+    // `collect_conflict_paths` must still traverse both mounted `Conflicted` subtrees.
+    let mut budget = TreeBudget::default();
+    let mut paths = Vec::new();
+    cache
+        .collect_conflict_paths(&root, b"", 0, &mut budget, &mut paths)
+        .unwrap();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![b"dir1/boom.txt".to_vec(), b"dir2/boom.txt".to_vec()]
+    );
+}

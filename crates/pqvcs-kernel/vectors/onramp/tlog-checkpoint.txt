@@ -1,0 +1,14 @@
+# Golden transparency log checkpoint signing payload vector (signing on-ramp). Part of the open file-format spec.
+# Single-leaf tree containing vectors/onramp/tlog-leaf.txt; checkpoint_time_ms is 1735689601000 (2025-01-01T00:00:01Z).
+# encoding = "pqvcs/tlog-checkpoint/v1" || 0x00 || enc(origin) || u64(tree_size) || enc(hash_algorithm) || enc(root_hash) || u64(checkpoint_time_ms).
+# Signed raw without SignedHeader.
+# Format: `key = lowercasehex`; text fields are ASCII bytes in hex.
+
+tcId = tlog-checkpoint
+origin = 6f7264696e616c6974792e6578616d706c652f746c6f672f7631
+tree_size = 0000000000000001
+hash_algorithm = 736861333834
+root_hash = 6552f104db6ba03c024ffd75122627409b70e0ee4b71cec2728b9a24eec006f32e6552757ea635e9343e88191d44e7cc
+checkpoint_time_ms = 000001941f297fe8
+encoding = 70717663732f746c6f672d636865636b706f696e742f7631000000001a6f7264696e616c6974792e6578616d706c652f746c6f672f7631000000000000000100000006736861333834000000306552f104db6ba03c024ffd75122627409b70e0ee4b71cec2728b9a24eec006f32e6552757ea635e9343e88191d44e7cc000001941f297fe8
+sha384 = 5496c5e97eb740121188b236416682ef688a7d21e3f10660bc20caf63382596ec1f819fdf5f83832f63faedb9c0c8c81
