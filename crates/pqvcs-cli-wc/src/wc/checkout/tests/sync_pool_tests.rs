@@ -199,3 +199,66 @@ fn sync_pool_concurrent_callers_isolate_errors_and_complete_all_tasks() {
         "expected shared workers to be spawned for above-threshold batches"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn sync_pool_sync_files_captures_windows_metadata_for_inline_and_pooled_batches() {
+    let f = setup();
+    let r = root(&f);
+    let pool = SyncPool::new_isolated();
+
+    // Inline batch (<= SYNC_INLINE_THRESHOLD) captures metadata keyed by batch index
+    // without spawning workers.
+    let inline_indices = [1usize, 4, 7];
+    let mut inline_paths = Vec::new();
+    let mut inline_pending = Vec::new();
+    for (n, &idx) in inline_indices.iter().enumerate() {
+        let p = r.join(format!("win-inline-{idx}.txt"));
+        let mut file = File::create_new(&p).unwrap();
+        let payload = format!("inline-payload-{n}");
+        std::io::Write::write_all(&mut file, payload.as_bytes()).unwrap();
+        inline_paths.push((idx, p.clone()));
+        inline_pending.push((idx, p, file));
+    }
+    let inline_meta = pool.sync_files(inline_pending).unwrap();
+    assert_eq!(pool.worker_count(), 0);
+    assert_eq!(pool.dispatched_batches(), 0);
+    assert_eq!(inline_meta.len(), inline_indices.len());
+    for (idx, path) in &inline_paths {
+        let captured = inline_meta
+            .get(idx)
+            .copied()
+            .expect("inline sync_files must capture metadata for each batch index");
+        let on_disk = pqvcs_cli_core::windows_file_info::record_metadata_for_path(path).unwrap();
+        assert_eq!(captured, on_disk);
+        assert!(matches!(captured.2, Some(WcFingerprint::Windows { .. })));
+    }
+
+    // Pooled batch (> SYNC_INLINE_THRESHOLD) captures metadata across worker threads
+    // keyed by batch index.
+    let pooled_len = super::super::sync::SYNC_INLINE_THRESHOLD + 4;
+    let mut pooled_paths = Vec::with_capacity(pooled_len);
+    let mut pooled_pending = Vec::with_capacity(pooled_len);
+    for i in 0..pooled_len {
+        let idx = i * 3 + 2;
+        let p = r.join(format!("win-pooled-{idx}.txt"));
+        let mut file = File::create_new(&p).unwrap();
+        let payload = format!("pooled-payload-{idx}");
+        std::io::Write::write_all(&mut file, payload.as_bytes()).unwrap();
+        pooled_paths.push((idx, p.clone()));
+        pooled_pending.push((idx, p, file));
+    }
+    let pooled_meta = pool.sync_files(pooled_pending).unwrap();
+    assert!(pool.worker_count() > 0);
+    assert_eq!(pool.dispatched_batches(), 1);
+    assert_eq!(pooled_meta.len(), pooled_len);
+    for (idx, path) in &pooled_paths {
+        let captured = pooled_meta
+            .get(idx)
+            .copied()
+            .expect("pooled sync_files must capture metadata for each batch index");
+        let on_disk = pqvcs_cli_core::windows_file_info::record_metadata_for_path(path).unwrap();
+        assert_eq!(captured, on_disk);
+        assert!(matches!(captured.2, Some(WcFingerprint::Windows { .. })));
+    }
+}

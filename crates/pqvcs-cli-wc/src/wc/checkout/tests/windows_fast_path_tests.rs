@@ -519,3 +519,152 @@ fn windows_single_open_inspection_handles_unreadable_file_fallback() {
     drop(untracked_handle);
     drop(locked_handle);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_checkout_captures_staged_handle_metadata_and_falls_back_for_symlinks_and_absent() {
+    let mut f = setup();
+    let count = super::super::sync::SYNC_INLINE_THRESHOLD + 2;
+    let mut map = current_flat(&f);
+    for i in 0..count {
+        let name = format!("batch_{i}.txt");
+        let payload = format!("batched-regular-file-{i}");
+        map = with(map, &name, Some(file(&f, payload.as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let c = checkout_probe::counts();
+    assert_eq!(r.written.len(), count);
+    assert_eq!(
+        c.windows_set_record_captured_hits, count as u64,
+        "batched regular file writes must reuse metadata captured from staged handles: {c:?}"
+    );
+    assert_eq!(
+        c.windows_set_record_path_opens, 0,
+        "batched regular file writes must not reopen paths in set_record: {c:?}"
+    );
+
+    let state_after_batch = WcState::load(&f.repo).unwrap();
+    for i in 0..count {
+        let name = format!("batch_{i}.txt");
+        let rec = state_after_batch
+            .records
+            .get(name.as_bytes())
+            .expect("written regular file must be recorded");
+        let on_disk =
+            pqvcs_cli_core::windows_file_info::record_metadata_for_path(&root(&f).join(&name))
+                .unwrap();
+        assert_eq!((rec.size, rec.mtime_ns, rec.fingerprint), on_disk);
+        assert!(matches!(
+            rec.fingerprint,
+            Some(WcFingerprint::Windows { .. })
+        ));
+    }
+
+    // Exercise Ctx::write directly for a single regular file, plus symlink and
+    // Staged::Absent fallback behavior.
+    let wc_root = root(&f);
+    let single_entry = file(&f, b"single-ctx-write-payload");
+    let sym_entry = Entry {
+        kind: EntryKind::Symlink,
+        target: blob(&f, b"single_write.txt"),
+    };
+    let absent_conflict = Entry {
+        kind: EntryKind::Conflict,
+        target: blob(&f, b"absent-conflict"),
+    };
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        state_after_batch,
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+
+    checkout_probe::reset();
+    ctx.write(b"single_write.txt", &single_entry).unwrap();
+    let c_single = checkout_probe::counts();
+    assert_eq!(
+        c_single.windows_set_record_captured_hits, 1,
+        "Ctx::write must reuse metadata captured from its staged File handle: {c_single:?}"
+    );
+    assert_eq!(
+        c_single.windows_set_record_path_opens, 0,
+        "Ctx::write must not reopen the written file in set_record: {c_single:?}"
+    );
+    let single_rec = ctx
+        .next_record(b"single_write.txt")
+        .expect("single_write.txt must be recorded");
+    let single_on_disk = pqvcs_cli_core::windows_file_info::record_metadata_for_path(
+        &wc_root.join("single_write.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        (single_rec.size, single_rec.mtime_ns, single_rec.fingerprint),
+        single_on_disk
+    );
+
+    // Symlink checkout: when the OS permits true symlinks (no PendingSync::File),
+    // set_record falls back to record_metadata_for_path and records fingerprint = None.
+    checkout_probe::reset();
+    ctx.write(b"sym_entry.txt", &sym_entry).unwrap();
+    let c_sym = checkout_probe::counts();
+    let sym_rec = ctx
+        .next_record(b"sym_entry.txt")
+        .expect("sym_entry.txt must be recorded");
+    if matches!(sym_rec.state, PathState::Normal(_)) {
+        assert_eq!(
+            c_sym.windows_set_record_captured_hits, 0,
+            "true symlinks do not hold a PendingSync::File handle: {c_sym:?}"
+        );
+        assert_eq!(
+            c_sym.windows_set_record_path_opens, 1,
+            "true symlinks must fall back to record_metadata_for_path: {c_sym:?}"
+        );
+        assert_eq!(sym_rec.fingerprint, None);
+    }
+
+    // Staged::Absent has no staged file handle and must fall back to
+    // record_metadata_for_path (returning (0, 0, None) when absent on disk).
+    let absent_prepared = PreparedWrite::Staged {
+        abs: wc_root.join("absent_conflict.txt"),
+        staged: Staged::Absent {
+            state: PathState::ConflictWritten {
+                conflict: absent_conflict.target.clone(),
+                written: None,
+            },
+        },
+        pending_sync: PendingSync::None,
+    };
+    checkout_probe::reset();
+    ctx.commit_prepared_write(b"absent_conflict.txt", &absent_conflict, absent_prepared)
+        .unwrap();
+    let c_absent = checkout_probe::counts();
+    assert_eq!(
+        c_absent.windows_set_record_captured_hits, 0,
+        "Staged::Absent must not report a captured handle hit: {c_absent:?}"
+    );
+    assert_eq!(
+        c_absent.windows_set_record_path_opens, 1,
+        "Staged::Absent must fall back to record_metadata_for_path: {c_absent:?}"
+    );
+    let absent_rec = ctx
+        .next_record(b"absent_conflict.txt")
+        .expect("absent_conflict.txt must be recorded");
+    assert_eq!(
+        (absent_rec.size, absent_rec.mtime_ns, absent_rec.fingerprint),
+        (0, 0, None)
+    );
+}

@@ -71,6 +71,10 @@ pub(in crate::wc::checkout) use self::probe::{
 };
 #[cfg(any(unix, windows))]
 pub(in crate::wc::checkout) use self::probe::{note_recheck_hit, note_settled_prepass_hit};
+#[cfg(windows)]
+pub(in crate::wc::checkout) use self::probe::{
+    note_windows_set_record_captured_hit, note_windows_set_record_path_open,
+};
 
 #[cfg(unix)]
 pub(super) fn dir_fd_cache_cap_for_nofile(soft_limit: Option<u64>) -> usize {

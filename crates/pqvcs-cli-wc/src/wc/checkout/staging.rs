@@ -3,7 +3,53 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use super::{PendingSync, Staged};
+use crate::wc::state::PathState;
+#[cfg(windows)]
+use crate::wc::state::WcFingerprint;
+
+use super::{remove_entry, Ctx, PendingSync};
+use crate::wc::state::Entry;
+use pqvcs_cli_core::error::CliError;
+
+#[cfg(windows)]
+pub(super) type WindowsRecordMetadata = (u64, u64, Option<WcFingerprint>);
+
+pub(super) enum Staged {
+    Temp {
+        temp: PathBuf,
+        dir_link: bool,
+        state: PathState,
+        #[cfg(windows)]
+        metadata: Option<WindowsRecordMetadata>,
+    },
+    Absent {
+        state: PathState,
+    },
+}
+
+impl Staged {
+    pub(super) fn cleanup(&self) {
+        if let Self::Temp { temp, dir_link, .. } = self {
+            let _ = remove_entry(temp, *dir_link);
+        }
+    }
+}
+
+pub(super) struct StagedGuard(pub(super) Option<Staged>);
+
+impl StagedGuard {
+    pub(super) fn cleanup(&mut self) {
+        if let Some(staged) = self.0.take() {
+            staged.cleanup();
+        }
+    }
+}
+
+impl Drop for StagedGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
 
 pub(super) enum PreparedWrite {
     Skip,
@@ -38,5 +84,38 @@ impl Drop for BatchGuard {
         for item in &mut self.0 {
             item.cleanup();
         }
+    }
+}
+
+impl<'a> Ctx<'a> {
+    /// Writes the target entry `e` at `path` (design.md, "CLI: checkout",
+    /// step 4).
+    pub(super) fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
+        let mut prepared = self.stage_write(path, e)?;
+        if let PreparedWrite::Staged {
+            abs,
+            staged,
+            pending_sync,
+        } = &mut prepared
+            && let PendingSync::File(file) = std::mem::take(pending_sync)
+        {
+            let res = file.sync_all();
+            #[cfg(windows)]
+            let captured = if res.is_ok() {
+                pqvcs_cli_core::windows_file_info::query_record_metadata(&file).ok()
+            } else {
+                None
+            };
+            drop(file);
+            if let Err(err) = res {
+                staged.cleanup();
+                return Err(CliError::io(abs.as_path(), err));
+            }
+            #[cfg(windows)]
+            if let Staged::Temp { metadata, .. } = staged {
+                *metadata = captured;
+            }
+        }
+        self.commit_prepared_write(path, e, prepared)
     }
 }
