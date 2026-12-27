@@ -389,6 +389,7 @@ pub(super) fn pull_stack(
             out.push_str(&format_conflict_summary(
                 &outcome.conflicted_revs,
                 &outcome.working_copy,
+                ctx.presentation().style(),
             ));
         }
     }
