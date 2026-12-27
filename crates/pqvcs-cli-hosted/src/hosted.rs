@@ -36,15 +36,18 @@ use super::hosted_bundle::{
 };
 #[cfg(feature = "hosted-client")]
 pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
-use super::hosted_render::{
-    names, preview_text, status_text, status_unenrolled_text, write_preview_json,
-    write_status_json, write_status_unenrolled_json,
-};
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 use crate::RunContext;
+
+mod render;
+
+use render::{
+    names, preview_text, status_text, status_unenrolled_text, write_preview_json,
+    write_status_json, write_status_unenrolled_json,
+};
 
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
@@ -311,7 +314,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
             w.object(|obj| write_preview_json(obj, &preview, digest));
         })?;
     } else {
-        ctx.print_human(&preview_text(&preview, digest))?;
+        ctx.print_human(&preview_text(&preview, digest, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -478,7 +481,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(|obj| write_status_json(obj, &pin));
                 })?;
             } else {
-                ctx.print_human(&status_text(&pin))?;
+                ctx.print_human(&status_text(&pin, ctx.presentation().style()))?;
             }
         }
         None => {
@@ -487,7 +490,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(write_status_unenrolled_json);
                 })?;
             } else {
-                ctx.print_human(&status_unenrolled_text())?;
+                ctx.print_human(&status_unenrolled_text(ctx.presentation().style()))?;
             }
         }
     }
