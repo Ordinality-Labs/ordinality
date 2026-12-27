@@ -512,20 +512,35 @@ impl<'a> Scan<'a> {
         if let Some((rec, id)) = known {
             let current_fp = fingerprint_of_metadata(meta);
             if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
-                let fp = file_fingerprint(abs, meta, meta.len(), mtime);
-                self.apply_file_outcome(
-                    FileOutcome {
-                        path,
-                        size: meta.len(),
-                        mtime,
-                        fingerprint: fp,
-                        kind,
-                        git_link_target,
-                        old_state: state,
-                    },
-                    id.clone(),
-                )?;
-                return Ok(());
+                #[cfg(windows)]
+                let fast_path_fp = match rec.fingerprint {
+                    Some(recorded_fp) => {
+                        pqvcs_cli_core::windows_file_info::cached_metadata_matches_fingerprint(
+                            meta,
+                            recorded_fp,
+                        )
+                        .then_some(Some(recorded_fp))
+                    }
+                    None => Some(None),
+                };
+                #[cfg(not(windows))]
+                let fast_path_fp = Some(current_fp);
+
+                if let Some(fp) = fast_path_fp {
+                    self.apply_file_outcome(
+                        FileOutcome {
+                            path,
+                            size: meta.len(),
+                            mtime,
+                            fingerprint: fp,
+                            kind,
+                            git_link_target,
+                            old_state: state,
+                        },
+                        id.clone(),
+                    )?;
+                    return Ok(());
+                }
             }
         }
         #[cfg(any(test, debug_assertions))]
@@ -556,7 +571,7 @@ impl<'a> Scan<'a> {
                 }
                 Err(err) => return Err(err.into()),
             };
-            let fp = file_fingerprint(abs, meta, size, mtime);
+            let fp = file_fingerprint(&file, meta, size, mtime);
             return self.enqueue_small_file(
                 encoded,
                 FileOutcome {
@@ -573,7 +588,7 @@ impl<'a> Scan<'a> {
         if meta.len() < CHUNK_THRESHOLD {
             match read_small_file_blob(&mut file, meta.len()) {
                 Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    let fp = file_fingerprint(&file, meta, size, mtime);
                     return self.enqueue_small_file(
                         encoded,
                         FileOutcome {
@@ -588,11 +603,12 @@ impl<'a> Scan<'a> {
                     );
                 }
                 Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
-                    let (id, size) = match self.store_streamed_file(&path, Some(prefix), file)? {
-                        Read::Stored(id, size) => (id, size),
-                        Read::Gone | Read::Failed => return Ok(()),
-                    };
-                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    let (id, size) =
+                        match self.store_streamed_file(&path, Some(prefix), &mut file)? {
+                            Read::Stored(id, size) => (id, size),
+                            Read::Gone | Read::Failed => return Ok(()),
+                        };
+                    let fp = file_fingerprint(&file, meta, size, mtime);
                     self.apply_file_outcome(
                         FileOutcome {
                             path,
@@ -617,11 +633,11 @@ impl<'a> Scan<'a> {
                 }
             }
         }
-        let (id, size) = match self.store_streamed_file(&path, None, file)? {
+        let (id, size) = match self.store_streamed_file(&path, None, &mut file)? {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
-        let fp = file_fingerprint(abs, meta, size, mtime);
+        let fp = file_fingerprint(&file, meta, size, mtime);
         self.apply_file_outcome(
             FileOutcome {
                 path,

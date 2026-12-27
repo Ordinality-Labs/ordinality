@@ -1,8 +1,7 @@
 //! Bounded small-file blob batching and streamed file fallback for [`Scan`].
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
 use std::io::{self, Read as _};
-use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::chunk::{read_file, store_file_reader};
@@ -16,9 +15,10 @@ use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
 use super::helpers::{ReusableBufReader, READ_BUF_CAPACITY};
 use super::Scan;
 
-/// Captures a platform file fingerprint when the bytes read match `meta.len()`.
+/// Captures a platform file fingerprint from an already-open regular-file
+/// handle when the bytes read match `meta.len()`.
 pub(super) fn file_fingerprint(
-    abs: &Path,
+    file: &File,
     meta: &Metadata,
     size: u64,
     mtime: u64,
@@ -28,8 +28,7 @@ pub(super) fn file_fingerprint(
     }
     #[cfg(windows)]
     {
-        let _ = meta;
-        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+        pqvcs_cli_core::windows_file_info::query_regular_file_info(file)
             .ok()
             .flatten()
             .filter(|info| info.size == size && info.mtime_ns == mtime)
@@ -37,7 +36,7 @@ pub(super) fn file_fingerprint(
     }
     #[cfg(not(windows))]
     {
-        let _ = (abs, mtime);
+        let _ = (file, mtime);
         crate::wc::state::fingerprint_of_metadata(meta)
     }
 }

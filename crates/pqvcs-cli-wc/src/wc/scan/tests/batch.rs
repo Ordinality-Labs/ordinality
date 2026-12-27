@@ -444,3 +444,247 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         }
     }
 }
+
+#[test]
+fn single_handle_fingerprinting_covers_small_and_streamed_files_and_drift() {
+    use crate::wc::scan::batch::file_fingerprint;
+    use crate::wc::state::{mtime_ns, WcFingerprint};
+    use pqvcs_kernel::regular_file::open_read_only;
+
+    let f = setup();
+    let small_bytes = b"small single-handle file".to_vec();
+    let streamed_bytes: Vec<u8> = (0..(CHUNK_THRESHOLD as usize + 8_192))
+        .map(|i| ((i * 17) % 251) as u8)
+        .collect();
+    write(&f, "small.txt", &small_bytes);
+    write(&f, "streamed.bin", &streamed_bytes);
+
+    reset_file_open_count();
+    let include = vec![b"streamed.bin".to_vec()];
+    let scan = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &include,
+        &[],
+        f.repo.store(),
+        None,
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(file_open_count(), 2);
+
+    let small_fp = scan.state.records[b"small.txt".as_slice()].fingerprint;
+    let streamed_fp = scan.state.records[b"streamed.bin".as_slice()].fingerprint;
+    #[cfg(unix)]
+    {
+        assert!(matches!(small_fp, Some(WcFingerprint::Unix { .. })));
+        assert!(matches!(streamed_fp, Some(WcFingerprint::Unix { .. })));
+    }
+    #[cfg(windows)]
+    {
+        assert!(matches!(small_fp, Some(WcFingerprint::Windows { .. })));
+        assert!(matches!(streamed_fp, Some(WcFingerprint::Windows { .. })));
+    }
+
+    // Direct open-handle fingerprinting succeeds when size/mtime match and
+    // returns None on size drift.
+    let small_path = root(&f).join("small.txt");
+    let meta = fs::symlink_metadata(&small_path).unwrap();
+    let mtime = mtime_ns(&meta);
+    let file = open_read_only(&small_path).unwrap();
+    assert_eq!(file_fingerprint(&file, &meta, meta.len(), mtime), small_fp);
+    assert_eq!(file_fingerprint(&file, &meta, meta.len() + 1, mtime), None);
+
+    // On Windows, concurrent modification through another handle (changing
+    // size or mtime) must be detected on the open handle and return None.
+    #[cfg(windows)]
+    {
+        use std::io::Write as _;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        // 1. Same-size concurrent write with bumped mtime -> mtime_ns drift.
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .open(&small_path)
+            .unwrap();
+        writer.write_all(b"SMALL SINGLE-HANDLE FILE").unwrap();
+        writer.flush().unwrap();
+        let bumped = UNIX_EPOCH + Duration::from_nanos(mtime.saturating_add(5_000_000_000));
+        writer.set_modified(bumped).unwrap();
+        assert_eq!(file_fingerprint(&file, &meta, meta.len(), mtime), None);
+
+        // 2. Concurrent size growth through another handle -> size drift.
+        writer.write_all(b"-extra").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(file_fingerprint(&file, &meta, meta.len(), mtime), None);
+    }
+}
+
+#[test]
+fn clean_fast_path_reuses_persisted_fingerprint_without_opening_files() {
+    use crate::wc::state::{WcFingerprint, FAST_PATH_MARGIN_NS};
+
+    let f = setup();
+    write(&f, "clean.txt", b"unchanged content");
+    write(&f, "legacy.txt", b"legacy record without fingerprint");
+
+    let initial = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        f.repo.store(),
+        None,
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+
+    let mut settled = initial.state.clone();
+    let recorded_clean_fp = settled.records[b"clean.txt".as_slice()].fingerprint;
+    #[cfg(any(unix, windows))]
+    assert!(recorded_clean_fp.is_some());
+
+    // Simulate an older `.ord/wc-state` record without a fingerprint.
+    settled
+        .records
+        .get_mut(b"legacy.txt".as_slice())
+        .unwrap()
+        .fingerprint = None;
+
+    // Advance `written_ms` well past every timestamp + FAST_PATH_MARGIN_NS so
+    // `is_fresh` succeeds deterministically without sleeping.
+    let max_ts = settled
+        .records
+        .values()
+        .map(|r| match r.fingerprint {
+            Some(WcFingerprint::Unix { ctime_ns, .. }) => r.mtime_ns.max(ctime_ns),
+            Some(WcFingerprint::Windows {
+                creation_time_ns, ..
+            }) => r.mtime_ns.max(creation_time_ns),
+            None => r.mtime_ns,
+        })
+        .max()
+        .unwrap_or(0);
+    settled.written_ms = max_ts.saturating_add(FAST_PATH_MARGIN_NS) / 1_000_000 + 10_000;
+
+    reset_file_open_count();
+    let second = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        f.repo.store(),
+        None,
+        GitWcRules::default(),
+        Some(settled),
+    )
+    .unwrap();
+
+    assert_eq!(
+        file_open_count(),
+        0,
+        "clean fast path must not open any files"
+    );
+    assert_eq!(
+        second.state.records[b"clean.txt".as_slice()].fingerprint,
+        recorded_clean_fp
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        second.state.records[b"legacy.txt".as_slice()].fingerprint,
+        None,
+        "legacy Windows record with fingerprint == None must stay None on clean fast path"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_fast_path_invalidates_on_attribute_or_creation_time_change() {
+    use crate::wc::state::{WcFingerprint, FAST_PATH_MARGIN_NS};
+
+    let f = setup();
+    write(&f, "attr.txt", b"attribute change");
+    write(&f, "ctime.txt", b"creation time change");
+
+    let initial = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        f.repo.store(),
+        None,
+        GitWcRules::default(),
+        None,
+    )
+    .unwrap();
+
+    let mut settled = initial.state.clone();
+    let max_ts = settled
+        .records
+        .values()
+        .map(|r| r.mtime_ns)
+        .max()
+        .unwrap_or(0);
+    settled.written_ms = max_ts.saturating_add(FAST_PATH_MARGIN_NS) / 1_000_000 + 10_000;
+
+    // 1. Toggle FILE_ATTRIBUTE_READONLY on `attr.txt` without changing size or mtime.
+    let attr_path = root(&f).join("attr.txt");
+    let mut perms = fs::metadata(&attr_path).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&attr_path, perms).unwrap();
+    let expected_attr_fp =
+        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&attr_path)
+            .unwrap()
+            .unwrap()
+            .wc_fingerprint();
+
+    // 2. Stale `creation_time_ns` in `settled` for `ctime.txt`.
+    let expected_ctime_fp = settled.records[b"ctime.txt".as_slice()]
+        .fingerprint
+        .unwrap();
+    if let Some(WcFingerprint::Windows {
+        creation_time_ns, ..
+    }) = settled
+        .records
+        .get_mut(b"ctime.txt".as_slice())
+        .unwrap()
+        .fingerprint
+        .as_mut()
+    {
+        *creation_time_ns = creation_time_ns.wrapping_add(100);
+    }
+
+    reset_file_open_count();
+    let rescanned = scan_revision_with_store_and_rules(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        f.repo.store(),
+        None,
+        GitWcRules::default(),
+        Some(settled),
+    )
+    .unwrap();
+
+    // Restore writable before assertions so fixture teardown succeeds on Windows.
+    let mut perms = fs::metadata(&attr_path).unwrap().permissions();
+    perms.set_readonly(false);
+    fs::set_permissions(&attr_path, perms).unwrap();
+
+    assert_eq!(
+        file_open_count(),
+        2,
+        "attribute and creation-time mismatches must fall through to slow path"
+    );
+    assert_eq!(
+        rescanned.state.records[b"attr.txt".as_slice()].fingerprint,
+        Some(expected_attr_fp)
+    );
+    assert_eq!(
+        rescanned.state.records[b"ctime.txt".as_slice()].fingerprint,
+        Some(expected_ctime_fp)
+    );
+}
