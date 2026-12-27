@@ -9,8 +9,8 @@ use pqvcs_cli_runtime::term::UiPreferences;
 
 use super::{
     color, complete, dispatch, execute_fast_path_binary, expand_cli_aliases_from, finish_exit_code,
-    help, help_topic_text, json_command, load_ui_preferences, match_fast_path, run_with_sinks,
-    Command,
+    help, help_topic_text, is_repo_independent_command, json_command, load_ui_preferences,
+    match_fast_path, run_with_sinks, Command, StartupUiContext,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::RunContext;
@@ -88,8 +88,8 @@ pub fn run_binary() -> ExitCode {
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let ui_prefs = if json_cmd.is_some() {
-        UiPreferences::default()
+    let startup = if json_cmd.is_some() || is_repo_independent_command(&cli.command) {
+        StartupUiContext::default()
     } else {
         load_ui_preferences(
             None,
@@ -103,30 +103,21 @@ pub fn run_binary() -> ExitCode {
         cli.global.time,
         json_cmd.is_some(),
         verbosity,
-        &ui_prefs,
+        &startup.ui_prefs,
     );
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let ctx = RunContext::current();
-    match ctx {
-        Ok(ctx) => {
-            let ctx = ctx.with_presentation(presentation);
-            ExitCode::from(finish_exit_code(
-                run_with_sinks(
-                    &cli,
-                    Some(ctx.work_dir()),
-                    None,
-                    presentation,
-                    ui_prefs.pager,
-                ),
-                json_cmd,
-                is_proof_verify,
-                &ctx,
-            ))
-        }
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            ExitCode::FAILURE
-        }
-    }
+    let finish_ctx = RunContext::without_directory(presentation);
+    ExitCode::from(finish_exit_code(
+        run_with_sinks(
+            &cli,
+            None,
+            None,
+            presentation,
+            startup.ui_prefs.pager,
+            startup.resolved_ctx,
+        ),
+        json_cmd,
+        is_proof_verify,
+        &finish_ctx,
+    ))
 }
