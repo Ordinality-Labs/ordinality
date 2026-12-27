@@ -4,7 +4,7 @@ Scope: readers-first rollout control, design-section-6 load accounting, syntheti
 
 ## Local executable drill
 
-`crates/pqvcs-hosted-service/tests/rollout_drill.rs` implements the local integration drill. It uses the real hosted reducers, the durable `LifecycleWorker` state/fence machine, the shared review queue reducer, frozen real proof bytes, and the frozen `rostertransition/v1` epoch-one vector. It does not use external tenant data and does not claim G1/G2/G3 approval.
+`crates/pqvcs-hosted-service/tests/integration/rollout_drill.rs` implements the local integration drill. It uses the real hosted reducers, the durable `LifecycleWorker` state/fence machine, the shared review queue reducer, frozen real proof bytes, and the frozen `rostertransition/v1` epoch-one vector. It does not use external tenant data and does not claim G1/G2/G3 approval.
 
 The measured eligible workload is exactly the frozen design mix:
 

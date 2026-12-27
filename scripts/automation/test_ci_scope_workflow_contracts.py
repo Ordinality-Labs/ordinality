@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from ci_scope_test_support import (
     CiScopeTestBase,
     GRAPH_HELPER,
     ROOT,
+    SCRIPT,
     expected_check_outputs,
     git,
     parse_kv,
@@ -515,6 +517,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
+            "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
             "scripts/check-cli-mldsa-cfg.py",
@@ -523,6 +526,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             "scripts/check-visibility-ratchet.py",
             "scripts/visibility-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",
+            "scripts/artifact_schema_fixtures.py",
             "scripts/test_artifact_schemas.py",
             "scripts/test_artifact_schemas_batch.py",
             "scripts/validate_artifact_schemas.py",
@@ -644,6 +648,66 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
         )
 
+    def test_tracked_scripts_no_unlisted_fallthrough(self) -> None:
+        tracked_scripts = [p for p in git(ROOT, "ls-files", "scripts/").splitlines() if p]
+        self.assertGreater(len(tracked_scripts), 0)
+
+        # Cross-OS Rust scripts intentionally rely on the all-OS `*)` fallthrough branch
+        # because both scripts/check.sh (Linux) and scripts/check.ps1 (Windows) invoke them.
+        intentional_all_os_fallthrough = {
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+        }
+        actual_all_os_fallthrough: set[str] = set()
+        for path in tracked_scripts:
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            if (
+                scoped["linux_rust"] == "true"
+                and scoped["windows_rust"] == "true"
+                and scoped["macos_rust"] == "true"
+                and scoped["macos_specific"] == "false"
+            ):
+                actual_all_os_fallthrough.add(path)
+
+        self.assertEqual(
+            actual_all_os_fallthrough,
+            intentional_all_os_fallthrough,
+            "Tracked scripts/ files fell through to the all-OS wildcard branch in scripts/ci-scope.sh; "
+            "classify them explicitly or document why they require cross-OS Rust checks",
+        )
+
+        # Unknown/untracked paths must still fail closed via the `*)` wildcard branch.
+        unknown_out = self.run_classify_stdin(
+            "scripts/__unlisted_fallthrough_sentinel__.sh\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(
+            {
+                k: unknown_out[k]
+                for k in (
+                    "rust",
+                    "linux_rust",
+                    "windows_rust",
+                    "macos_rust",
+                    "macos_specific",
+                    "static_scripts",
+                    "tier",
+                    "affected_crates",
+                )
+            },
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "macos_rust": "true",
+                "macos_specific": "false",
+                "static_scripts": "false",
+                "tier": "high-risk-core",
+                "affected_crates": "",
+            },
+        )
+
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
         cases = (
             ("crates/pqvcs-cli/src/main.rs\n", "true"),
@@ -651,6 +715,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             ("Cargo.lock\n", "true"),
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
+            ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
             ("scripts/onramp-action-test.sh\n", "true"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
@@ -667,6 +732,41 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             with self.subTest(paths=paths.strip() or "<empty>"):
                 out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_rust"], expected_macos_rust)
+
+        smoke_out = self.run_classify_stdin(
+            "scripts/agent-workflows-doc-smoke.sh\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(
+            {
+                k: smoke_out[k]
+                for k in (
+                    "rust",
+                    "linux_rust",
+                    "windows_rust",
+                    "macos_rust",
+                    "macos_specific",
+                    "static_scripts",
+                    "deps",
+                )
+            },
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "false",
+                "macos_rust": "false",
+                "macos_specific": "false",
+                "static_scripts": "false",
+                "deps": "false",
+            },
+        )
+        self.assertEqual(
+            self.classify_graph_in_process(
+                ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
+            ),
+            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+        )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
         repo, base_sha = self.init_repo()
@@ -857,6 +957,107 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
         ).read_text(encoding="utf-8")
         self.assertIn("aarch64-apple-darwin", toolchain_action)
         self.assertIn("x86_64-apple-darwin", toolchain_action)
+
+    def _expand_check_workflow_job_names(self, workflow_text: str) -> list[str]:
+        jobs_section = workflow_text.split("\njobs:\n", 1)[1]
+        full_outputs = expected_check_outputs(True, True)
+        dynamic_matrix_values = {
+            "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
+        }
+        expanded: list[str] = []
+        for match in re.finditer(
+            r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            jobs_section,
+            flags=re.MULTILINE | re.DOTALL,
+        ):
+            job_id, body = match.group(1), match.group(2)
+            if job_id == "scope":
+                continue
+            name_match = re.search(r"^    name:\s*(.+)$", body, flags=re.MULTILINE)
+            template = name_match.group(1).strip().strip("'\"") if name_match else job_id
+            matrix_match = re.search(r"^      matrix:\n((?:        .*\n)+)", body, flags=re.MULTILINE)
+            if not matrix_match:
+                self.assertNotIn("${{", template, f"unexpanded expression in job {job_id}: {template}")
+                expanded.append(template)
+                continue
+            axes: list[tuple[str, list[str]]] = []
+            for line in matrix_match.group(1).splitlines():
+                axis_match = re.match(r"^        ([A-Za-z0-9_-]+):\s*(.+)$", line)
+                if not axis_match:
+                    continue
+                key, raw_val = axis_match.group(1), axis_match.group(2).strip()
+                scope_out_match = re.search(r"needs\.scope\.outputs\.([A-Za-z0-9_]+)", raw_val)
+                if scope_out_match:
+                    out_name = scope_out_match.group(1)
+                    self.assertIn(out_name, dynamic_matrix_values, f"unknown dynamic matrix output {out_name}")
+                    axes.append((key, [str(v) for v in dynamic_matrix_values[out_name]]))
+                elif raw_val.startswith("[") and raw_val.endswith("]"):
+                    axes.append((key, [str(v) for v in json.loads(raw_val)]))
+                else:
+                    self.fail(f"unsupported matrix definition for {job_id}.{key}: {raw_val}")
+            for combo in itertools.product(*(vals for _, vals in axes)):
+                job_name = template
+                for (key, _), val in zip(axes, combo):
+                    job_name = job_name.replace(f"${{{{ matrix.{key} }}}}", val)
+                self.assertNotIn("${{", job_name, f"unexpanded expression in job {job_id}: {job_name}")
+                expanded.append(job_name)
+        return expanded
+
+    def _find_unmapped_check_workflow_jobs(self, workflow_text: str) -> tuple[list[str], list[str]]:
+        expanded = self._expand_check_workflow_job_names(workflow_text)
+        script_text = SCRIPT.read_text(encoding="utf-8")
+        fn_match = re.search(
+            r"^(reset_forced_scope_flags\(\)\s*\{.*?^map_failed_job_to_flags\(\)\s*\{.*?^\})",
+            script_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(fn_match, "could not extract map_failed_job_to_flags from scripts/ci-scope.sh")
+        assert fn_match is not None
+        probe = (
+            fn_match.group(1)
+            + "\nmode=check\n"
+            + 'while IFS= read -r job_name; do\n'
+            + '  [[ -z "$job_name" ]] && continue\n'
+            + '  reset_forced_scope_flags\n'
+            + '  if ! map_failed_job_to_flags "$job_name"; then printf "%s\\n" "$job_name"; fi\n'
+            + "done\n"
+        )
+        res = subprocess.run(
+            [BASH, "-euo", "pipefail", "-c", probe],
+            input="\n".join(expanded) + "\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        unmapped = [line for line in res.stdout.splitlines() if line]
+        return expanded, unmapped
+
+    def test_check_workflow_jobs_map_in_ci_scope(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        expanded, unmapped = self._find_unmapped_check_workflow_jobs(workflow_text)
+        self.assertGreaterEqual(len(expanded), 51)
+        for required_job in (
+            "check (macos build)",
+            "check (macos clippy)",
+            "check (macos shard 1)",
+            "check (macos FaultInjection)",
+            "check (macos NoDefaultBackend)",
+            "check (macos apple silicon)",
+            "check (windows NoDefaultTests)",
+        ):
+            self.assertIn(required_job, expanded)
+        self.assertEqual(unmapped, [], f"unmapped check.yml jobs in map_failed_job_to_flags: {unmapped}")
+
+        synthetic_workflow = (
+            workflow_text
+            + "\n  synthetic_unmapped:\n"
+            + "    name: check (synthetic unmapped lane)\n"
+            + "    runs-on: ubuntu-latest\n"
+        )
+        _, synthetic_unmapped = self._find_unmapped_check_workflow_jobs(synthetic_workflow)
+        self.assertEqual(synthetic_unmapped, ["check (synthetic unmapped lane)"])
 
 
 if __name__ == "__main__":

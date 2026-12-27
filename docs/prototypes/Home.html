@@ -5,6 +5,7 @@
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>Ordinality — Engineering Workspace</title>
   <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./pr-workbench.css">
   <style>
     *,
     *::before,
@@ -765,7 +766,7 @@
             <a class="ord-walkthrough-link" href="HowItWorks.html">How It Works</a>
             <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
           </div>
-          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+          <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality" aria-label="GitHub repository: Ordinality-Labs/ordinality">GitHub</a>
         </nav>
       </div>
     </div>
@@ -803,6 +804,16 @@
             <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
           </div>
           <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
+        </div>
+
+        <!-- Interactive Hunk Selection Patch Bar (-p) -->
+        <div class="hunk-patch-bar" id="hunk-patch-bar" data-purpose="hunk-patch-bar">
+          <span class="hunk-patch-summary" id="hunk-selection-summary">2/2 hunks selected for -p</span>
+          <div class="hunk-patch-actions" role="group" aria-label="Patch hunk selection commands">
+            <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
+            <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
+            <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button>
+          </div>
         </div>
 
         <!-- Inline Unified Diff View -->
@@ -856,6 +867,7 @@
   <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
+  <script src="./hunk-selection.js"></script>
   <script src="./home-workbench.js"></script>
 </body>
 </html>
