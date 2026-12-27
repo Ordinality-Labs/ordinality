@@ -11,6 +11,7 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
+use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::{init_repo, inspect, text, with_write_repo, write_work, OrdHarness};
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
@@ -117,6 +118,33 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
     let status_out = text(&status.stdout);
     assert!(status_out.contains("entry"), "{status_out}");
     assert!(status_out.contains("symlink"), "{status_out}");
+
+    // Validate live `ord resolve --list --json` and `--show --json` payloads
+    // for a real symlink conflict against `resolve-v1.schema.json`.
+    let list_json_out = ord.run(["resolve", "--list", "--json"]);
+    assert_eq!(
+        list_json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&list_json_out.stderr)
+    );
+    let list_json = text(&list_json_out.stdout);
+    assert!(list_json.contains("\"kind\":\"symlink\""), "{list_json}");
+    assert!(list_json.contains("\"hunk_count\":null"), "{list_json}");
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &list_json);
+
+    let show_json_out = ord.run(["resolve", "--show", "entry", "--json"]);
+    assert_eq!(
+        show_json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&show_json_out.stderr)
+    );
+    let show_json = text(&show_json_out.stdout);
+    assert!(show_json.contains("\"kind\":\"symlink\""), "{show_json}");
+    assert!(show_json.contains("\"hunk_count\":null"), "{show_json}");
+    assert!(show_json.contains("\"preview\":"), "{show_json}");
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &show_json);
 
     // Resolving with `--ours` restores the symlink entry and a real symlink on Unix.
     let ours = ord.run(["resolve", "--take", "ours", "entry"]);

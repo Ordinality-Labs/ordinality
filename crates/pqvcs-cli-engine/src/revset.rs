@@ -734,7 +734,7 @@ pub fn resolve_set_with_cached(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
-        case_insensitive: repo.config().case_insensitive,
+        folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view,
@@ -787,7 +787,7 @@ pub fn resolve_log_set_cached(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
-        case_insensitive: repo.config().case_insensitive,
+        folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view: view.as_ref(),
@@ -1645,7 +1645,7 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
 struct Evaluator<'a, C: RevsetContext> {
     store: &'a dyn ObjectStore,
     hash: HashAlgorithm,
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     workspace_name: &'a [u8],
     idx: &'a OpIndex,
     view: Option<&'a View>,
@@ -1847,7 +1847,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                         self.changes,
                         &mut tree_cache,
                         path_filters,
-                        self.case_insensitive,
+                        self.folding,
                     )? {
                         matched.insert(id);
                     }
@@ -2022,7 +2022,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         if let Some(entry) = cache.get(root) {
             return Ok(entry.clone());
         }
-        let entry = tree_path::lookup_in_store(self.store, root, names, self.case_insensitive)?;
+        let entry = tree_path::lookup_in_store(self.store, root, names, self.folding)?;
         cache.insert(root.clone(), entry.clone());
         Ok(entry)
     }

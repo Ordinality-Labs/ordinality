@@ -302,7 +302,7 @@ fn compute_absorb(
                 hash_alg,
                 &base_tree,
                 per_file_hunks,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
 
             let new_target = Change {
@@ -442,17 +442,13 @@ fn apply_target_hunks(
     hash_alg: pqvcs_kernel::hash::HashAlgorithm,
     base_tree: &ObjectId,
     per_file_hunks: &BTreeMap<Vec<u8>, Vec<Hunk>>,
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<ObjectId, CliError> {
     let mut patches: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     for (path, hunks) in per_file_hunks {
         let segments: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(|seg| seg.to_vec()).collect();
-        let Some((kind, blob_id)) = pqvcs_cli_core::tree_path::lookup_cached(
-            cache,
-            base_tree,
-            &segments,
-            case_insensitive,
-        )?
+        let Some((kind, blob_id)) =
+            pqvcs_cli_core::tree_path::lookup_cached(cache, base_tree, &segments, folding)?
         else {
             return Err(CliError::Integrate(format!(
                 "target revision no longer contains regular file {}",

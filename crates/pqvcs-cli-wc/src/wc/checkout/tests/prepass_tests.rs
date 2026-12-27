@@ -401,6 +401,7 @@ fn coarse_whole_second_unix_timestamps_enforce_two_second_margin_in_prepasses() 
         checkout_probe::reset();
         let res = Ctx::try_settled_prepass(
             &f.repo,
+            None,
             &old,
             observed_ns,
             &mut prepass_files,
@@ -431,6 +432,7 @@ fn coarse_whole_second_unix_timestamps_enforce_two_second_margin_in_prepasses() 
     old.written_ms = 10_100;
     let res = Ctx::try_settled_prepass(
         &f.repo,
+        None,
         &old,
         10_100_000_000,
         &mut prepass_files,

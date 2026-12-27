@@ -37,6 +37,7 @@ pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
 pqvcs-wire.workspace = true
 rcgen.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
