@@ -838,6 +838,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "config",
         "lock",
         "lock.info",
+        "loose-objects.cache",
         "objects",
         "opindex.cache",
         "oplog",

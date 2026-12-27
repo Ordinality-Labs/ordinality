@@ -216,6 +216,8 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         editor: None,
         excludes_file: None,
         attributes_file: None,
+        attributes_file_exists: false,
+        info_attributes_exists: false,
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout,
@@ -227,6 +229,9 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
         partial_clone_remote: None,
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        remote_fetches: std::collections::BTreeMap::new(),
     }
 }
 

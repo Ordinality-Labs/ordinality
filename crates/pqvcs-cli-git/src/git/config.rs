@@ -82,6 +82,12 @@ pub struct GitConfig {
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
     pub attributes_file: Option<PathBuf>,
+    /// Whether `attributes_file` (resolved against the repository work tree)
+    /// existed on disk when Git configuration was probed.
+    pub attributes_file_exists: bool,
+    /// Whether `.git/info/attributes` (under the Git common directory) existed
+    /// on disk when Git configuration was probed.
+    pub info_attributes_exists: bool,
     /// The repository's Git object ID format.
     pub object_format: ObjectFormat,
     /// The ref storage backend.
@@ -109,6 +115,13 @@ pub struct GitConfig {
     /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
     /// disabled.
     pub hooks_path: Option<PathBuf>,
+    /// Configured `branch.<name>.remote` values, keyed by case-sensitive branch name.
+    pub branch_remotes: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `branch.<name>.merge` values, keyed by case-sensitive branch name.
+    pub branch_merges: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `remote.<name>.fetch` refspec lists in precedence order, keyed
+    /// by case-sensitive remote name.
+    pub remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
 }
 
 impl GitConfig {
@@ -116,6 +129,13 @@ impl GitConfig {
     /// promisor repository (`extensions.partialclone` or `remote.<name>.promisor`).
     pub fn is_partial_clone(&self) -> bool {
         self.partial_clone_remote.is_some()
+    }
+
+    /// Returns `true` when either the configured global attributes file
+    /// (`core.attributesFile` or default `~/.config/git/attributes`) or
+    /// `.git/info/attributes` existed on disk when Git configuration was probed.
+    pub fn has_external_attributes(&self) -> bool {
+        self.attributes_file_exists || self.info_attributes_exists
     }
 }
 
@@ -303,8 +323,17 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let candidates = config_candidates(git.exe(), git.git_dir(), &files);
-    let config = effective_config(&entries)?;
+    let mut config = effective_config(&entries)?;
+    let (candidates, attributes_file_exists, info_attributes_exists) = config_candidates(
+        git.exe(),
+        git.git_dir(),
+        git.common_dir(),
+        git.work_tree(),
+        &config,
+        &files,
+    );
+    config.attributes_file_exists = attributes_file_exists;
+    config.info_attributes_exists = info_attributes_exists;
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
@@ -407,7 +436,13 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
         ],
         b"",
     )?;
-    let config = effective_config(&parse_config_output(&output)?)?;
+    let mut config = effective_config(&parse_config_output(&output)?)?;
+    config.attributes_file_exists = config
+        .attributes_file
+        .as_ref()
+        .is_some_and(|file| stat_key(&git.work_tree().join(file)).is_ok());
+    config.info_attributes_exists =
+        stat_key(&git.common_dir().join("info").join("attributes")).is_ok();
     super::colocate::validate_supported_layout(&config)?;
     Ok(config)
 }
@@ -540,6 +575,8 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         editor: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
+        attributes_file_exists: true,
+        info_attributes_exists: true,
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
@@ -551,8 +588,44 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         non_deterministic_filters: BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
+        branch_remotes: BTreeMap::new(),
+        branch_merges: BTreeMap::new(),
+        remote_fetches: BTreeMap::new(),
     };
     for entry in entries {
+        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .branch_remotes
+                    .insert(branch.to_vec(), entry.value.clone());
+            } else {
+                config.branch_remotes.remove(branch);
+            }
+            continue;
+        }
+        if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .branch_merges
+                    .insert(branch.to_vec(), entry.value.clone());
+            } else {
+                config.branch_merges.remove(branch);
+            }
+            continue;
+        }
+        if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {
+            if entry.has_value && !entry.value.is_empty() {
+                config
+                    .remote_fetches
+                    .entry(remote.to_vec())
+                    .or_default()
+                    .push(entry.value.clone());
+            } else {
+                // An empty `remote.<name>.fetch` entry resets the refspec list.
+                config.remote_fetches.remove(remote);
+            }
+            continue;
+        }
         if is_filter_command_key(&entry.key) {
             // The last value wins, and an empty one disables the filter.
             if entry.has_value && !entry.value.is_empty() {
@@ -662,11 +735,21 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
     Ok(files)
 }
 
-/// The files Git would read configuration from if they existed, each with
-/// its stat key or an absent marker. `--show-origin` names only files that
-/// supplied an entry, so a file missing or empty at the reading is invisible
+/// The files Git would read configuration from if they existed, plus external
+/// Git attribute files (`core.attributesFile` and `<common-dir>/info/attributes`),
+/// each with its stat key or an absent marker. `--show-origin` names only files
+/// that supplied an entry, so a file missing or empty at the reading is invisible
 /// there; keying the candidates makes one appearing later a cache mismatch.
-fn config_candidates(exe: &Path, git_dir: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
+///
+/// Returns `(candidates, attributes_file_exists, info_attributes_exists)`.
+fn config_candidates(
+    exe: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    work_tree: &Path,
+    config: &GitConfig,
+    existing_files: &[FileKey],
+) -> (Vec<CandidateFile>, bool, bool) {
     let mut raw: Vec<PathBuf> = Vec::new();
     raw.push(git_dir.join("config.worktree"));
     if let Some(home) = home_dir() {
@@ -679,16 +762,27 @@ fn config_candidates(exe: &Path, git_dir: &Path, existing_files: &[FileKey]) -> 
         raw.extend(system_config_paths(exe));
     }
     let mut candidates = Vec::new();
-    for path in raw {
-        if existing_files.iter().any(|f| f.path == path)
-            || candidates.iter().any(|c: &CandidateFile| c.path == path)
-        {
-            continue;
+    let mut push_candidate = |path: PathBuf| -> bool {
+        if existing_files.iter().any(|f| f.path == path) {
+            return true;
+        }
+        if let Some(existing) = candidates.iter().find(|c: &&CandidateFile| c.path == path) {
+            return existing.key.is_some();
         }
         let key = stat_key(&path).ok();
+        let exists = key.is_some();
         candidates.push(CandidateFile { path, key });
+        exists
+    };
+    for path in raw {
+        let _ = push_candidate(path);
     }
-    candidates
+    let attributes_file_exists = config
+        .attributes_file
+        .as_ref()
+        .is_some_and(|file| push_candidate(work_tree.join(file)));
+    let info_attributes_exists = push_candidate(common_dir.join("info").join("attributes"));
+    (candidates, attributes_file_exists, info_attributes_exists)
 }
 
 /// Whether Git skips the system-wide configuration file. An unparseable
@@ -825,6 +919,25 @@ fn parse_ref_storage(value: &[u8]) -> Result<RefStorage, CliError> {
 /// ASCII-lowercases a key or enum value.
 fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
+}
+
+/// Extracts the case-sensitive `<name>` subsection from a `<section>.<name>.<var>`
+/// key where `<section>` and `<var>` are matched ASCII-case-insensitively.
+fn subsection_key<'a>(key: &'a [u8], prefix: &[u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    let min_len = prefix.len().saturating_add(suffix.len());
+    if key.len() <= min_len {
+        return None;
+    }
+    let (head, rest) = key.split_at_checked(prefix.len())?;
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let name_len = rest.len().checked_sub(suffix.len())?;
+    let (name, tail) = rest.split_at_checked(name_len)?;
+    if name.is_empty() || !tail.eq_ignore_ascii_case(suffix) {
+        return None;
+    }
+    Some(name)
 }
 
 /// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`

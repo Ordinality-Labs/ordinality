@@ -117,4 +117,15 @@ fn pkcs11_open_with_options_returns_actionable_error_when_feature_disabled() {
     )
     .expect_err("PQVCS_PKCS11_MODULE must also return feature-disabled error");
     assert!(env_err.to_string().contains("--features pkcs11"));
+
+    let meta_err = Pkcs11Signer::load_metadata_with_options(
+        Some("hsm"),
+        "release-key",
+        Some("0"),
+        Some("/usr/lib/libsofthsm2.so"),
+        "pkcs11:token=hsm;object=release-key;module-path=/usr/lib/libsofthsm2.so",
+        |_| None,
+    )
+    .expect_err("native metadata lookup must fail when pkcs11 feature is disabled");
+    assert!(meta_err.to_string().contains("--features pkcs11"));
 }

@@ -181,3 +181,108 @@ fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
         })
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_ancestor_paths_work_across_daily_commands() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::new("symlink-ancestor-paths");
+    init_repo(&ord);
+    write_work(&ord, "src/main.rs", b"fn main() { println!(\"v1\"); }\n");
+    write_work(&ord, "other.txt", b"unrelated\n");
+
+    let work = ord.work();
+    let real_parent = work.parent().unwrap();
+    let link_parent = real_parent.join("sym-ancestor");
+    symlink(real_parent, &link_parent).unwrap();
+    let sym_work = link_parent.join(work.file_name().unwrap());
+    let sym_main = sym_work.join("src").join("main.rs");
+    let sym_main_str = sym_main.to_str().unwrap();
+
+    // `ord save` accepts an existing nested path through a symlinked ancestor.
+    ok(ord.run(["save", "-m", "initial", sym_main_str]));
+
+    // `ord log`, `ord who`, `ord show`, `ord file show`, and `ord file list` all accept it.
+    let log_out = ok(ord.run(["log", sym_main_str]));
+    assert!(
+        String::from_utf8_lossy(&log_out.stdout).contains("initial"),
+        "expected commit in log output: {}",
+        String::from_utf8_lossy(&log_out.stdout)
+    );
+    let who_out = ok(ord.run(["who", sym_main_str]));
+    assert!(
+        !who_out.stdout.is_empty(),
+        "expected history output from ord who"
+    );
+    let show_out = ok(ord.run(["show", "@-", sym_main_str]));
+    assert!(
+        String::from_utf8_lossy(&show_out.stdout).contains("src/main.rs"),
+        "expected src/main.rs in show output: {}",
+        String::from_utf8_lossy(&show_out.stdout)
+    );
+    let file_show = ok(ord.run(["file", "show", "-r", "@-", sym_main_str]));
+    assert_eq!(file_show.stdout, b"fn main() { println!(\"v1\"); }\n");
+    let file_list = ok(ord.run(["file", "list", "-r", "@-", sym_main_str]));
+    assert_eq!(
+        String::from_utf8_lossy(&file_list.stdout).trim(),
+        "src/main.rs"
+    );
+
+    // Modify the file, then inspect with `ord diff`, shelve, and restore via symlinked ancestor.
+    write_work(&ord, "src/main.rs", b"fn main() { println!(\"v2\"); }\n");
+    let diff_out = ok(ord.run(["diff", sym_main_str]));
+    assert!(
+        String::from_utf8_lossy(&diff_out.stdout).contains("v2"),
+        "expected modified line in diff output: {}",
+        String::from_utf8_lossy(&diff_out.stdout)
+    );
+    ok(ord.run(["shelve", "push", "sym-shelf", sym_main_str]));
+    assert_eq!(
+        std::fs::read(work.join("src/main.rs")).unwrap(),
+        b"fn main() { println!(\"v1\"); }\n"
+    );
+
+    // Delete the file on disk and verify `ord log`, `ord file show -r @-`, and `ord restore`
+    // work for a missing target through the symlinked ancestor.
+    std::fs::remove_file(work.join("src/main.rs")).unwrap();
+    let deleted_log = ok(ord.run(["log", sym_main_str]));
+    assert!(
+        String::from_utf8_lossy(&deleted_log.stdout).contains("initial"),
+        "expected commit in log output for deleted file: {}",
+        String::from_utf8_lossy(&deleted_log.stdout)
+    );
+    let deleted_file_show = ok(ord.run(["file", "show", "-r", "@-", sym_main_str]));
+    assert_eq!(
+        deleted_file_show.stdout,
+        b"fn main() { println!(\"v1\"); }\n"
+    );
+    ok(ord.run(["restore", sym_main_str]));
+    assert_eq!(
+        std::fs::read(work.join("src/main.rs")).unwrap(),
+        b"fn main() { println!(\"v1\"); }\n"
+    );
+
+    // `ord resolve --mark-resolved` accepts the symlinked ancestor path (no conflict error, not
+    // an OutsideRepository error).
+    let resolve_out = ord.run(["resolve", "--mark-resolved", sym_main_str]);
+    let resolve_stderr = String::from_utf8_lossy(&resolve_out.stderr);
+    assert!(
+        !resolve_stderr.contains("outside the repository"),
+        "resolve must not reject symlinked-ancestor repo path: {resolve_stderr}"
+    );
+
+    // Outside path through the symlinked ancestor is still rejected as outside the repository.
+    let outside_via_link = link_parent.join("outside.txt");
+    let outside_str = outside_via_link.to_str().unwrap();
+    for args in [
+        vec!["save", "-m", "bad", outside_str],
+        vec!["diff", outside_str],
+        vec!["log", outside_str],
+        vec!["restore", outside_str],
+        vec!["file", "show", outside_str],
+    ] {
+        let out = ord.run(args.iter().copied());
+        assert_user_path_error(&args, &out, "outside the repository");
+    }
+}
