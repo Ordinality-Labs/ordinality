@@ -879,24 +879,12 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         set_fail_closed_scope_defaults
     else
         classify_paths "$changed"
-        [[ "$force_rust" == true ]] && rust=true
-        [[ "$force_linux_rust" == true ]] && linux_rust=true
-        [[ "$force_windows_rust" == true ]] && windows_rust=true
-        [[ "$force_macos_rust" == true ]] && macos_rust=true
-        [[ "$force_static_scripts" == true ]] && static_scripts=true
-        [[ "$force_conformance_static" == true ]] && conformance_static=true
-        [[ "$force_docs_static" == true ]] && docs_static=true
-        [[ "$force_prototype_browser" == true ]] && prototype_browser=true
-        [[ "$force_actions" == true ]] && actions=true
-        [[ "$force_automation" == true ]] && automation=true
-        [[ "$force_m8_lab" == true ]] && m8_lab=true
-        [[ "$force_cache_pruning" == true ]] && cache_pruning=true
-        [[ "$force_sign_action" == true ]] && sign_action=true
-        [[ "$force_verify_proof_action" == true ]] && verify_proof_action=true
-        [[ "$force_action_cold" == true ]] && action_cold=true
-        [[ "$force_sentry_sidecar" == true ]] && sentry_sidecar=true
-        [[ "$force_pulumi" == true ]] && pulumi=true
-        [[ "$force_appliance_container" == true ]] && appliance_container=true
+        for _flag in rust linux_rust windows_rust macos_rust static_scripts conformance_static \
+            docs_static prototype_browser actions automation m8_lab cache_pruning \
+            sign_action verify_proof_action action_cold sentry_sidecar pulumi appliance_container; do
+            _force_var="force_${_flag}"
+            [[ "${!_force_var}" == true ]] && printf -v "$_flag" '%s' true
+        done
         if [[ "$linux_rust" == true || "$windows_rust" == true || "$macos_rust" == true ]]; then
             rust=true
         fi
@@ -976,6 +964,18 @@ if [[ "$mode" == "check" ]]; then
     [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
     [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
+fi
+
+if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_base" ]]; then
+    main_push_commit_count="unknown"
+    if git cat-file -e "${resolved_base}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null && git merge-base --is-ancestor "$resolved_base" "$HEAD_SHA" 2>/dev/null; then
+        main_push_commit_count="$(git rev-list --count "${resolved_base}..${HEAD_SHA}" 2>/dev/null || echo unknown)"
+    fi
+    echo "Resolved main push base: ${resolved_base}..${HEAD_SHA} (commits=${main_push_commit_count})"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf '### CI Scope (`main` push)\n- Resolved base SHA: `%s`\n- Head SHA: `%s`\n- Commits in diff: `%s`\n' \
+            "$resolved_base" "${HEAD_SHA:-unknown}" "$main_push_commit_count" >> "$GITHUB_STEP_SUMMARY"
+    fi
 fi
 
 if [[ "$mode" == "check" ]]; then
