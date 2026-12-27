@@ -73,7 +73,7 @@ pub(super) fn prompt_save_hunk_selection<'a>(
             &base_tree,
             &current.tree,
             &save_paths,
-            repo.config().case_insensitive,
+            repo.config().name_folding(),
         )?;
         if candidates.is_empty() && !args.allow_empty {
             return Err(CliError::NothingToSave);

@@ -39,8 +39,8 @@
         "path": "Cargo.toml",
         "role": "shared-manifest",
         "required": true,
-        "bytes": 13773,
-        "sha384": "sha384:4f084b0229ad913fcd6742ea016a2a0574691eac5b701eee290a050ff450b19babaa63be7cb5488d81b5b2cf619ba2ea",
+        "bytes": 13796,
+        "sha384": "sha384:bcc4ffa3a7354f85efbb9423db6b55523dc6154be4c0154cbdb07b198b702314433c923ca76d0d345c3ea352f37cd3e3",
         "notes": "workspace dependency pins, feature requests and workspace membership"
       },
       {
@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 52584,
-        "sha384": "sha384:5aab600c0ef2c04395e230cad4e354945187fd7214fd8c2534f8dcdcdb7b15ef83ae9d28e23a7a2eff1d36c1efbc8eed",
+        "bytes": 53020,
+        "sha384": "sha384:d47ce4262694867296f670af1260dd47353febd64f99453e8fb8cf8dce17f96a6a5f07ae06d572edced8bad7c87f5c76",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 47513,
-        "sha384": "sha384:fb7d5cd3ef1303f5a853c2820c53d863a7bddf8843c397639499605de68b50c284911d8712f6bf6f70a90e51d8cfbc3c",
+        "bytes": 47899,
+        "sha384": "sha384:717c93bea2d9a88855a6ae4017c0d93b5c411406488c9b0b047ad768b58b0555b83840664551cfd34cfad1d7a83bc939",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -102,8 +102,8 @@
         "path": "crates/pqvcs-cli/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 5510,
-        "sha384": "sha384:38de8aef05f1d129518a60843c695871d4571bad3a9e240ca77b4777748afb4a6096ff5facdded86bed065e9f84d45e8",
+        "bytes": 5539,
+        "sha384": "sha384:c0483471bcf4d87638e403dcc512fa0a47ed5f2d81a187d5dfbff9e5e58d1ac7f375b3f7f89a4ee2dc019acfc444f71c",
         "notes": "integrator-owned manifest for pqvcs-cli"
       },
       {
@@ -551,30 +551,30 @@
         "MIT",
         "Unicode-3.0"
       ],
-      "packageCount": 231,
+      "packageCount": 233,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 47513,
-        "sha384": "sha384:fb7d5cd3ef1303f5a853c2820c53d863a7bddf8843c397639499605de68b50c284911d8712f6bf6f70a90e51d8cfbc3c"
+        "bytes": 47899,
+        "sha384": "sha384:717c93bea2d9a88855a6ae4017c0d93b5c411406488c9b0b047ad768b58b0555b83840664551cfd34cfad1d7a83bc939"
       }
     },
     "lockfile": {
       "path": "Cargo.lock",
       "formatVersion": 4,
-      "packageCount": 231,
-      "registryPackageCount": 181,
+      "packageCount": 233,
+      "registryPackageCount": 183,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 52584,
-        "sha384": "sha384:5aab600c0ef2c04395e230cad4e354945187fd7214fd8c2534f8dcdcdb7b15ef83ae9d28e23a7a2eff1d36c1efbc8eed"
+        "bytes": 53020,
+        "sha384": "sha384:d47ce4262694867296f670af1260dd47353febd64f99453e8fb8cf8dce17f96a6a5f07ae06d572edced8bad7c87f5c76"
       }
     },
     "workspaceManifest": {
       "path": "Cargo.toml",
       "pin": {
         "path": "Cargo.toml",
-        "bytes": 13773,
-        "sha384": "sha384:4f084b0229ad913fcd6742ea016a2a0574691eac5b701eee290a050ff450b19babaa63be7cb5488d81b5b2cf619ba2ea"
+        "bytes": 13796,
+        "sha384": "sha384:bcc4ffa3a7354f85efbb9423db6b55523dc6154be4c0154cbdb07b198b702314433c923ca76d0d345c3ea352f37cd3e3"
       }
     },
     "denyPolicy": {
