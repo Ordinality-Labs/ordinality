@@ -1,10 +1,39 @@
 //! CLI argument definition for `ord agent`.
 
 use std::ffi::OsString;
+use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, ValueEnum};
+
+use pqvcs_cli_core::prefs::{AgentDuration, ScopeViolationAction};
 
 use super::AgentCommand;
+
+/// CLI value for `--on-scope-violation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OnScopeViolation {
+    /// Automatically revert rejected out-of-scope paths on disk to their pre-run state.
+    Revert,
+    /// Preserve rejected out-of-scope paths on disk and print the `ord restore` hint.
+    Keep,
+}
+
+impl From<OnScopeViolation> for ScopeViolationAction {
+    fn from(value: OnScopeViolation) -> Self {
+        match value {
+            OnScopeViolation::Revert => Self::Revert,
+            OnScopeViolation::Keep => Self::Keep,
+        }
+    }
+}
+
+fn parse_ttl_arg(raw: &str) -> Result<Duration, String> {
+    AgentDuration::parse_ttl_arg(raw)
+}
+
+fn parse_timeout_arg(raw: &str) -> Result<Duration, String> {
+    AgentDuration::parse_timeout_arg(raw)
+}
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
@@ -19,9 +48,18 @@ pub struct AgentArgs {
     /// The agent's name, recorded as the workload ID `local:<name>` (defaults to configured preference or `"agent"`).
     #[arg(long)]
     pub name: Option<String>,
-    /// How long the agent's delegation lasts, 1 to 168 hours (defaults to configured preference or 8).
-    #[arg(long)]
+    /// How long the agent's delegation lasts, 1 to 168 hours (backward-compatible alias for `--ttl`; conflicts with `--ttl`).
+    #[arg(long, conflicts_with = "ttl")]
     pub hours: Option<u64>,
+    /// How long the agent's delegation lasts, supporting `s`, `m`, and `h` units from 1s to 168h (defaults to configured preference or `8h`).
+    #[arg(long = "ttl", value_name = "DURATION", value_parser = parse_ttl_arg, conflicts_with = "hours")]
+    pub ttl: Option<Duration>,
+    /// Maximum wall-clock runtime for the child command, supporting `s`, `m`, and `h` units (for example `30s`, `15m`, `2h`).
+    #[arg(long = "timeout", value_name = "DURATION", value_parser = parse_timeout_arg)]
+    pub timeout: Option<Duration>,
+    /// Action when the run ends with out-of-scope edits (`revert` or `keep`; defaults to configured preference or `revert`).
+    #[arg(long = "on-scope-violation", value_enum, value_name = "MODE")]
+    pub on_scope_violation: Option<OnScopeViolation>,
     /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
     #[arg(long = "scope", value_name = "GLOB")]
     pub scope: Vec<String>,
@@ -62,6 +100,9 @@ impl AgentArgs {
             profile: None,
             name: None,
             hours: None,
+            ttl: None,
+            timeout: None,
+            on_scope_violation: None,
             scope: Vec::new(),
             deny_path: Vec::new(),
             message: None,

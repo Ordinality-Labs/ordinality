@@ -32,6 +32,7 @@ const WORKSPACES_DIR_ENV: &str = "ORD_WORKSPACES_DIR";
 /// Magic headers for `.ord/runs/<run>/metadata` used when probing active runs.
 const RUN_META_V1_MAGIC: &[u8] = b"ord/run-meta/v1\0";
 const RUN_META_V2_MAGIC: &[u8] = b"ord/run-meta/v2\0";
+const RUN_META_V3_MAGIC: &[u8] = b"ord/run-meta/v3\0";
 const MAX_RUN_META_BYTES: u64 = 65_536;
 const MAX_RUN_META_MESSAGE_BYTES: usize = 4_096;
 const MAX_RUN_META_COMMAND_ARGS: usize = 1_024;
@@ -380,17 +381,18 @@ fn parse_workspace_registry(
     Ok(map)
 }
 
-/// Extracts the workspace name from encoded `ord/run-meta/v1` or
-/// `ord/run-meta/v2` bytes without depending on `pqvcs-cli-agent`.
+/// Extracts the workspace name from encoded `ord/run-meta/v1`,
+/// `ord/run-meta/v2`, or `ord/run-meta/v3` bytes without depending on
+/// `pqvcs-cli-agent`.
 fn decode_run_metadata_workspace(bytes: &[u8]) -> Option<String> {
     let max_len = usize::try_from(MAX_RUN_META_BYTES).ok()?;
     if bytes.len() > max_len {
         return None;
     }
-    if bytes.starts_with(RUN_META_V1_MAGIC) {
+    if bytes.starts_with(RUN_META_V1_MAGIC) || bytes.starts_with(RUN_META_V2_MAGIC) {
         return Some(DEFAULT_WORKSPACE_NAME.to_owned());
     }
-    let mut rest = bytes.strip_prefix(RUN_META_V2_MAGIC)?;
+    let mut rest = bytes.strip_prefix(RUN_META_V3_MAGIC)?;
     // description
     match take_u8(&mut rest)? {
         0 => {}
@@ -423,6 +425,19 @@ fn decode_run_metadata_workspace(bytes: &[u8]) -> Option<String> {
         0 => {}
         1 => {
             let _ = take_bytes(&mut rest, 4)?;
+        }
+        _ => return None,
+    }
+    // timed_out
+    match take_u8(&mut rest)? {
+        0 | 1 => {}
+        _ => return None,
+    }
+    // timeout_ms
+    match take_u8(&mut rest)? {
+        0 => {}
+        1 => {
+            let _ = take_bytes(&mut rest, 8)?;
         }
         _ => return None,
     }

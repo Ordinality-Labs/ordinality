@@ -357,6 +357,8 @@ fn agent_ephemeral_keeps_workspace_with_warning_when_finalization_fails() {
             "--ephemeral",
             "--scope",
             "allowed/**",
+            "--on-scope-violation",
+            "keep",
             "--",
             "sh",
             "-c",
