@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
-    evaluate_verified_with_objects, missing_dependencies, sha384, IncompleteProof,
-    MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
-    PCC_MAX_BYTES, W_PATHS, W_PRESENT,
+    evaluate_verified_with_objects, missing_dependencies, IncompleteProof, MissingDependency,
+    PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode, PCC_MAX_BYTES, W_PATHS,
+    W_PRESENT,
 };
 use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
@@ -19,8 +19,9 @@ use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_
 use super::proof_output;
 use super::proof_trust;
 use super::proof_verify_decode::{
-    detect_proof_version, load_verify_repo_config, load_verify_witness_trust_anchors,
-    map_bundle_decode_error, map_trust_anchor_load_error, VerifyRefusalContext,
+    decode_object_root_bytes, detect_proof_version, load_verify_repo_config,
+    load_verify_witness_trust_anchors, map_bundle_decode_error, map_trust_anchor_load_error,
+    VerifyRefusalContext,
 };
 use super::RunContext;
 use crate::error::CliError;
@@ -326,19 +327,20 @@ fn verify_object_candidate(
         return Ok(None);
     }
     increment_files_seen(files_seen, budget.max_files, path)?;
-    let object_bytes = read_object_root_file(
+    let raw_bytes = read_object_root_file(
         path,
         budget.max_file_bytes,
         *total_bytes,
         budget.max_total_bytes,
     )?;
-    *total_bytes =
-        total_bytes.saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-    if sha384(&object_bytes) == *expected_id {
-        Ok(Some(object_bytes))
-    } else {
-        Ok(None)
-    }
+    decode_object_root_bytes(
+        path,
+        expected_id,
+        raw_bytes,
+        budget.max_file_bytes,
+        budget.max_total_bytes,
+        total_bytes,
+    )
 }
 
 fn resolve_objects_from_roots_with_budget(
@@ -418,15 +420,20 @@ fn resolve_objects_from_roots_with_budget(
                 if let Some(object_id) = candidate_object_id(&child)
                     && remaining.contains(&object_id)
                 {
-                    let object_bytes = read_object_root_file(
+                    let raw_bytes = read_object_root_file(
                         &child,
                         budget.max_file_bytes,
                         total_bytes,
                         budget.max_total_bytes,
                     )?;
-                    total_bytes = total_bytes
-                        .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-                    if sha384(&object_bytes) == object_id {
+                    if let Some(object_bytes) = decode_object_root_bytes(
+                        &child,
+                        &object_id,
+                        raw_bytes,
+                        budget.max_file_bytes,
+                        budget.max_total_bytes,
+                        &mut total_bytes,
+                    )? {
                         objects.insert(object_id.to_vec(), object_bytes);
                         remaining.remove(&object_id);
                         if remaining.is_empty() {
@@ -467,15 +474,20 @@ fn objects_from_roots_with_budget(
             } else if metadata.is_file() {
                 increment_files_seen(&mut files_seen, budget.max_files, &child)?;
                 if let Some(object_id) = candidate_object_id(&child) {
-                    let object_bytes = read_object_root_file(
+                    let raw_bytes = read_object_root_file(
                         &child,
                         budget.max_file_bytes,
                         total_bytes,
                         budget.max_total_bytes,
                     )?;
-                    total_bytes = total_bytes
-                        .saturating_add(u64::try_from(object_bytes.len()).unwrap_or(u64::MAX));
-                    if sha384(&object_bytes) == object_id {
+                    if let Some(object_bytes) = decode_object_root_bytes(
+                        &child,
+                        &object_id,
+                        raw_bytes,
+                        budget.max_file_bytes,
+                        budget.max_total_bytes,
+                        &mut total_bytes,
+                    )? {
                         objects.insert(object_id.to_vec(), object_bytes);
                     }
                 }
@@ -787,7 +799,7 @@ mod tests {
     }
 
     fn write_object(dir: &Path, body: &[u8]) -> [u8; 48] {
-        let id = sha384(body);
+        let id = pqvcs_wire_proofs::change_proof::sha384(body);
         fs::write(dir.join(hex::encode(id)), body).unwrap();
         id
     }
@@ -814,7 +826,7 @@ mod tests {
 
     #[test]
     fn candidate_object_id_accepts_flat_and_sharded_layouts() {
-        let digest = sha384(b"hello");
+        let digest = pqvcs_wire_proofs::change_proof::sha384(b"hello");
         let hex_digest = hex::encode(digest);
         let flat = PathBuf::from("/tmp/root").join(&hex_digest);
         assert_eq!(candidate_object_id(&flat), Some(digest));
@@ -894,7 +906,7 @@ mod tests {
 
         // Non-hex files are counted against max_files when a fallback walk is triggered.
         fs::write(dir.0.join("notes.txt"), b"x").unwrap();
-        let missing_id = sha384(b"missing");
+        let missing_id = pqvcs_wire_proofs::change_proof::sha384(b"missing");
         let err = resolve_objects_from_roots_with_budget(
             std::slice::from_ref(&dir.0),
             &BTreeSet::from([missing_id]),
