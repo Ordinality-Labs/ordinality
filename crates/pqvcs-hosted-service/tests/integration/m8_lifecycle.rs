@@ -3,9 +3,9 @@
 
 use pqvcs_hosted_service::LifecycleWorker;
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_archive::ExportArtifact;
-use pqvcs_server_hosted::hosted_exit::{verify_export_portable, TrustedServiceTime};
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_server_hosted_runtime::hosted_archive::ExportArtifact;
+use pqvcs_server_hosted_runtime::hosted_exit::{verify_export_portable, TrustedServiceTime};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller};
 use pqvcs_wire::hosted_enrollment::HostedGrant;
 
 use crate::support::exit_harness::{
@@ -39,7 +39,8 @@ fn m8_lifecycle_checked_intervals_gate_freeze_release_expiry_and_purge() {
             )
             .unwrap(),
     );
-    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&export).unwrap();
+    let decoded =
+        pqvcs_server_hosted_runtime::hosted_archive::verify_export_inventory(&export).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     assert_eq!(decoded.proof_sets.len(), 1);
     assert_eq!(decoded.proof_sets[0].objects.len(), input.objects.len() + 1);
@@ -314,8 +315,10 @@ fn m8_lifecycle_interrupted_purge_resumes_without_duplication_or_resurrection() 
         .bytes
         .clone();
     let service =
-        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
-            .unwrap();
+        pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
+            &snapshot,
+        )
+        .unwrap();
     assert!(matches!(
         service.read_proof_set(
             fixture.client,
@@ -423,23 +426,24 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
             .unwrap(),
     );
 
-    let decoded = pqvcs_server_hosted::hosted_archive::verify_export_inventory(&artifact).unwrap();
+    let decoded =
+        pqvcs_server_hosted_runtime::hosted_archive::verify_export_inventory(&artifact).unwrap();
     assert_eq!(decoded.proof_ids, vec![receipt.proof_id]);
     let replay = verify_export_portable(&artifact.bytes, &produced().trust_anchors).unwrap();
     assert_eq!(replay.proof_ids, vec![receipt.proof_id]);
     assert!(matches!(
         verify_export_portable(
             &artifact.bytes,
-            &pqvcs_server_proofs::change_proof::ProofTrustAnchors::empty(),
+            &pqvcs_server_proofs_change::change_proof::ProofTrustAnchors::empty(),
         ),
-        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted_runtime::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
 
     let mut altered_package = artifact.bytes.clone();
     let last = altered_package.len() - 1;
     altered_package[last] ^= 1;
     assert!(
-        pqvcs_server_hosted::hosted_archive::verify_export_inventory(&ExportArtifact {
+        pqvcs_server_hosted_runtime::hosted_archive::verify_export_inventory(&ExportArtifact {
             receipt: artifact.receipt.clone(),
             bytes: altered_package,
         })
@@ -447,7 +451,10 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     );
     let mut false_receipt = artifact.clone();
     false_receipt.receipt.object_count += 1;
-    assert!(pqvcs_server_hosted::hosted_archive::verify_export_inventory(&false_receipt).is_err());
+    assert!(
+        pqvcs_server_hosted_runtime::hosted_archive::verify_export_inventory(&false_receipt)
+            .is_err()
+    );
 
     let snapshot = worker
         .store_mut()
@@ -457,10 +464,14 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
         .bytes
         .clone();
     assert!(
-        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&snapshot)
-            .is_ok()
+        pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
+            &snapshot
+        )
+        .is_ok()
     );
-    assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+    assert!(
+        snapshot.starts_with(pqvcs_server_hosted_runtime::hosted_archive::STATE_SNAPSHOT_V2_TAG)
+    );
     let proof_bytes = produced().proof_bytes.as_slice();
     assert!(
         snapshot
@@ -476,8 +487,10 @@ fn m8_lifecycle_rebuilt_false_inventory_is_detected_before_portable_release() {
     let mut rebuilt = snapshot;
     rebuilt[digest_offset] ^= 1;
     assert!(
-        pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(&rebuilt)
-            .is_err()
+        pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
+            &rebuilt
+        )
+        .is_err()
     );
 }
 
@@ -560,9 +573,9 @@ mod f2_transactional_lifecycle {
     };
     use pqvcs_server_error::StorageFailure;
     use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
-    use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
-    use pqvcs_server_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
-    use pqvcs_server_proofs::change_proof::sha384;
+    use pqvcs_server_hosted_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+    use pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore;
+    use pqvcs_server_proofs_change::change_proof::sha384;
     use pqvcs_server_sim::SimArchiveStore;
     use pqvcs_wire::hosted_enrollment::HostedScope;
 
@@ -1570,7 +1583,7 @@ mod f2_transactional_lifecycle {
         scope: &HostedScope,
         padding_bytes: usize,
         label: &str,
-    ) -> pqvcs_server_hosted::hosted_archive::ProofSetInput {
+    ) -> pqvcs_server_hosted_runtime::hosted_archive::ProofSetInput {
         let mut proof_input = input(scope);
         let mut payload = vec![0x5a_u8; padding_bytes];
         for (idx, b) in label.as_bytes().iter().enumerate() {
@@ -1579,16 +1592,16 @@ mod f2_transactional_lifecycle {
             }
         }
         let object_id = sha384(&payload);
-        proof_input
-            .objects
-            .push(pqvcs_server_hosted::hosted_archive::ArchiveObjectInput {
+        proof_input.objects.push(
+            pqvcs_server_hosted_runtime::hosted_archive::ArchiveObjectInput {
                 name: format!("objects/{label}.bin"),
-                kind: pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::Policy,
+                kind: pqvcs_server_hosted_runtime::hosted_archive::ArchiveObjectKind::Policy,
                 class: pqvcs_wire::hosted_enrollment::EvidenceClass::DependencyObjects,
                 object_id,
                 bytes: payload,
                 in_declared_closure: false,
-            });
+            },
+        );
         proof_input
             .objects
             .sort_by(|left, right| left.name.cmp(&right.name));
@@ -1605,7 +1618,7 @@ mod f2_transactional_lifecycle {
         use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
         let mut reader = Reader::new(v2_bytes);
         reader
-            .tag(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG)
+            .tag(pqvcs_server_hosted_runtime::hosted_archive::STATE_SNAPSHOT_V2_TAG)
             .expect("v2 tag");
 
         let mut out = Vec::new();
@@ -1790,17 +1803,20 @@ mod f2_transactional_lifecycle {
 
         // Materialize a compacted checkpoint from the seeded store so we can
         // convert its v2 snapshot payload into an authentic legacy v1 snapshot.
-        let mut replay_service = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        let mut replay_service =
+            pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::new();
         for (_, payload) in seed_store.journal_entries() {
-            if payload.starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG) {
+            if payload
+                .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_CHECKPOINT_TAG)
+            {
                 replay_service =
-                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_checkpoint(
+                    pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_checkpoint(
                         &payload,
                     )
                     .unwrap();
             } else {
                 for delta in
-                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(
+                    pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_deltas(
                         &payload,
                     )
                     .unwrap()
@@ -1879,7 +1895,7 @@ mod f2_transactional_lifecycle {
         assert_eq!(journal_after.len(), 1);
         assert!(journal_after[0]
             .1
-            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
         assert!(
             journal_after[0].1.len() < v1_bytes.len(),
             "compacted v2 checkpoint ({} B) should be smaller than legacy v1 ({} B)",
@@ -1908,7 +1924,7 @@ mod f2_transactional_lifecycle {
             HostOutcome::DenyScope
         ));
         let decoded_service =
-            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_checkpoint(
+            pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_checkpoint(
                 &journal_after[0].1,
             )
             .unwrap();
@@ -2149,11 +2165,13 @@ mod f2_transactional_lifecycle {
         assert!(!store.is_published(&fixture.scope, receipt.proof_id));
         assert!(!store.is_export_published(&fixture.scope, export.receipt.export_digest));
 
-        let mut service = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        let mut service = pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::new();
         for (_, payload) in store.journal_entries() {
             for delta in
-                pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(&payload)
-                    .unwrap()
+                pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_deltas(
+                    &payload,
+                )
+                .unwrap()
             {
                 service.apply_delta(&delta).unwrap();
             }
@@ -2239,7 +2257,8 @@ mod f2_transactional_lifecycle {
         );
 
         // Committed retries via TransactionCoordinator perform 0 decode_state_snapshot calls.
-        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_before =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
         set_ctx(&mut worker, "c1", &fixture1.scope, b"rc-arch-1");
         assert!(matches!(
             worker
@@ -2268,7 +2287,8 @@ mod f2_transactional_lifecycle {
                 .unwrap(),
             HostOutcome::InertRetry(_)
         ));
-        let decodes_after = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_after =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
         assert_eq!(
             decodes_after - decodes_before,
             0,
@@ -2366,7 +2386,8 @@ mod f2_transactional_lifecycle {
         }
         let dl_total_us = dl_start.elapsed().as_micros();
 
-        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_before =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
         let retry_start = Instant::now();
         for _ in 0..50 {
             set_ctx(&mut worker, "bench-client", &fixture.scope, b"bench-arch-0");
@@ -2384,7 +2405,8 @@ mod f2_transactional_lifecycle {
         }
         let retry_total_us = retry_start.elapsed().as_micros();
         let decodes_delta =
-            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before;
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count()
+                - decodes_before;
         assert_eq!(decodes_delta, 0);
 
         let first10_avg = archive_durations_us[..10].iter().sum::<u128>() / 10;
@@ -2401,7 +2423,8 @@ mod f2_transactional_lifecycle {
         let store = SharedTxLifecycleStore::default();
         let coverage = ToggleCoverage::new(true);
         let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
-        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_before =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
 
         let mut first_fixture = None;
         let mut first_proof_id = None;
@@ -2457,7 +2480,8 @@ mod f2_transactional_lifecycle {
 
         // 50 consecutive download_export calls.
         let load_journal_before_dl = store.load_journal_calls();
-        let decodes_before_dl = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_before_dl =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
         for _ in 0..50 {
             let out = worker
                 .download_export_checked(
@@ -2476,12 +2500,14 @@ mod f2_transactional_lifecycle {
             "steady-state download_export must not reload state from store"
         );
         assert_eq!(
-            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before_dl,
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count()
+                - decodes_before_dl,
             0,
             "steady-state download_export must perform zero snapshot decodes"
         );
         assert!(
-            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count()
+                - decodes_before
                 <= 1,
             "50 mutations and 50 downloads must trigger at most one initial snapshot decode"
         );
@@ -2663,17 +2689,20 @@ mod f2_transactional_lifecycle {
         // 4. Legacy v2 monolithic snapshot upgrade: seed a store with a monolithic
         //    v2 snapshot and empty journal, verify download works immediately and
         //    next mutation transitions cleanly to journal-head + checkpoint.
-        let mut replay = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        let mut replay = pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::new();
         for (_, payload) in store.journal_entries() {
             for delta in
-                pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(&payload)
-                    .unwrap()
+                pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_deltas(
+                    &payload,
+                )
+                .unwrap()
             {
                 replay.apply_delta(&delta).unwrap();
             }
         }
         let legacy_v2 = replay.encode_state_snapshot().unwrap();
-        assert!(legacy_v2.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        assert!(legacy_v2
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::STATE_SNAPSHOT_V2_TAG));
 
         let v2_store = SharedTxLifecycleStore::default();
         let rev = store.state_revision();
@@ -2719,7 +2748,7 @@ mod f2_transactional_lifecycle {
         assert_eq!(v2_store.journal_entries().len(), 1);
         assert!(v2_store.journal_entries()[0]
             .1
-            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
     }
 
     #[test]
@@ -2767,17 +2796,18 @@ mod f2_transactional_lifecycle {
         assert_eq!(entries.len(), 25);
         assert!(entries[9]
             .1
-            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
         assert!(entries[19]
             .1
-            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
         assert!(entries[24]
             .1
-            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_DELTA_TAG));
+            .starts_with(pqvcs_server_hosted_runtime::hosted_archive::LIFECYCLE_DELTA_TAG));
 
         // Restarting a fresh worker decodes the checkpoint at seq 20 (1 decode)
         // and replays only the 5 trailing deltas (21..=25).
-        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let decodes_before =
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count();
         let mut restarted = open_tx_worker(store.clone(), coverage, EXIT_NOW + 30);
         // Exporting proof #0 (from before checkpoint 10) and proof #24 (after checkpoint 20)
         // proves complete state preservation across compaction.
@@ -2813,7 +2843,8 @@ mod f2_transactional_lifecycle {
                 .unwrap(),
         );
         assert_eq!(
-            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before,
+            pqvcs_server_hosted_runtime::hosted_archive::state_snapshot_decode_count()
+                - decodes_before,
             1,
             "cold-start hydration after compaction should decode exactly 1 checkpoint"
         );
@@ -2988,13 +3019,14 @@ mod f2_transactional_lifecycle {
 
         let checkpoints = [10_usize, 500_usize, 2_000_usize];
         let mut durations_us = Vec::with_capacity(2_000);
-        let mut baseline_archive = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        let mut baseline_archive =
+            pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::new();
 
         for idx in 0..2_000_usize {
             let mut team_id = [0u8; 16];
             team_id[..8].copy_from_slice(&(idx as u64 + 1).to_be_bytes());
             let scope = test_store::proof_scope(team_id);
-            let mut scopes = pqvcs_server_hosted::hosted_scope::HostedScopeService::new();
+            let mut scopes = pqvcs_server_hosted_runtime::hosted_scope::HostedScopeService::new();
             let client_grants = default_exit_client_grants();
             let preview = crate::support::exit_harness::exit_enrollment(
                 &scope,
@@ -3014,7 +3046,7 @@ mod f2_transactional_lifecycle {
             scopes
                 .set_proof_trust_anchors(&scope, produced().trust_anchors.clone())
                 .unwrap();
-            let client = pqvcs_server_hosted::hosted_scope::HostedCaller::enrolled(
+            let client = pqvcs_server_hosted_runtime::hosted_scope::HostedCaller::enrolled(
                 team_id,
                 test_store::CLIENT,
             );
@@ -3050,10 +3082,11 @@ mod f2_transactional_lifecycle {
                 .expect("journal entry")
                 .1
                 .clone();
-            for delta in pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(
-                &last_entry,
-            )
-            .unwrap()
+            for delta in
+                pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_deltas(
+                    &last_entry,
+                )
+                .unwrap()
             {
                 baseline_archive.apply_delta(&delta).unwrap();
             }
@@ -3072,7 +3105,7 @@ mod f2_transactional_lifecycle {
                 let _ = sha384(&mono_snap);
                 let _ = sha384(&mono_snap);
                 let _ =
-                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
+                    pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveService::decode_state_snapshot(
                         &mono_snap,
                     )
                     .unwrap();

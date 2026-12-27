@@ -98,7 +98,9 @@ use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 use pqvcs_cli_runtime::term::UiPreferences;
 
-use self::help::{help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
+use self::help::{
+    help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
+};
 
 /// Global options accepted before or after any `ord` subcommand.
 #[derive(Debug, Default, PartialEq, Eq, Args)]
@@ -287,15 +289,7 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
-    ///
-    /// Default builds keep all `ord hosted` subcommands strictly offline on local
-    /// pins, policies, and transfer gates without contacting a remote host.
-    /// Building with `--features hosted-client` opts into TLS appliance sync
-    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
-    /// fetches; `disable-sync` and `enable-sync` always remain offline local
-    /// transfer gate controls.
-    #[command(subcommand, hide = true)]
+    #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]

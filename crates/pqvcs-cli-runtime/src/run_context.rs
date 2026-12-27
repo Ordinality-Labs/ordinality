@@ -517,9 +517,16 @@ impl RunContext {
     }
 
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
-    /// timeout override and command label.
+    /// timeout override and command label, deferring `.ord/oplog` ownership
+    /// verification until `OpIndex` verifies the opened oplog handle or
+    /// [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
-        Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
+        Repo::open_without_oplog_check_with_options(
+            self.repo_dir(),
+            mode,
+            self.lock_timeout,
+            self.command_label,
+        )
     }
 
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
