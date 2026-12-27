@@ -51,6 +51,9 @@
         "subject": {
           "type": ["string", "null"]
         },
+        "email": {
+          "type": ["string", "null"]
+        },
         "audience": {
           "type": "array",
           "items": {
