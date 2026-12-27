@@ -405,7 +405,9 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
     let snapshot_op = report.op.clone();
 
     let (view, resolved) = (|| -> Result<_, CliError> {
@@ -439,28 +441,37 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
             )
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-            let text = if ctx.is_json() {
-                let mut fields = vec![
-                    ("label", Json::text(format!("stash@{{{index}}}"))),
-                    ("dry_run", Json::Bool(false)),
-                    ("dropped", Json::Bool(true)),
-                ];
-                if let Some(n) = name {
-                    fields.push(("name", Json::text(escape(n.as_bytes()))));
-                }
-                json::success("stash drop", Json::Object(fields))
-            } else {
-                format!(
-                    "dropped stash@{{{index}}} ({})\n",
-                    hex_prefix(entry.revision.digest(), HEX_PREFIX),
-                )
-            };
-            let write_res = if ctx.is_json() {
-                write_stdout(ctx, &text)
-            } else {
-                ctx.print_human(&text)
-            };
-            write_res
+            if ctx.is_json() {
+                let stash_label = format!("stash@{{{index}}}");
+                let stash_name = name
+                    .as_deref()
+                    .map(|n| escape(n.as_bytes()))
+                    .unwrap_or_else(|| stash_label.clone());
+                let out = json::success_stream("stash drop", 256, |w| {
+                    w.object(|obj| {
+                        obj.field_str("label", &stash_label);
+                        obj.field_bool("dry_run", false);
+                        obj.field_bool("dropped", true);
+                        obj.field_str("op_id", &op.render());
+                        obj.field_u64("index", index as u64);
+                        obj.field_str("name", &stash_name);
+                        obj.field_str("stash_op_id", &entry.op_id.render());
+                        obj.field_str("revision", &entry.revision.render());
+                    });
+                });
+                return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+                    .and_then(|()| write_stdout(ctx, &out))
+                    .map_err(|source| CliError::RecordedThenFailed {
+                        op: id_prefix(&op),
+                        source: Box::new(source),
+                    });
+            }
+
+            let text = format!(
+                "dropped stash@{{{index}}} ({})\n",
+                hex_prefix(entry.revision.digest(), HEX_PREFIX),
+            );
+            ctx.print_human(&text)
                 .and_then(|()| {
                     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
                 })

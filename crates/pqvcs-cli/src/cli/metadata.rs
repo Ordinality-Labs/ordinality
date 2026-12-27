@@ -4,25 +4,15 @@ use crate::commands::file::FileCommand;
 use crate::commands::git::GitCommand;
 use crate::commands::hosted::HostedCommand;
 use crate::commands::key::KeyCommand;
-use crate::commands::op::OpCommand;
 use crate::commands::proof_show::ProofCommand;
-use crate::commands::stash::StashCommand;
 
 use super::Command;
 
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
-        Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
-            false
-        }
         Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
-        Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(
-            args.subcommand,
-            None | Some(StashCommand::List(_) | StashCommand::Show(_))
-        ),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
@@ -39,8 +29,14 @@ pub(super) fn supports_json(command: &Command) -> bool {
             | HostedCommand::DisableSync
             | HostedCommand::EnableSync => false,
         },
-        Command::Tag(_) => true,
-        Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
+        Command::Key(cmd) => matches!(
+            cmd,
+            KeyCommand::List(_)
+                | KeyCommand::Export(_)
+                | KeyCommand::Label(_)
+                | KeyCommand::Trust(_)
+                | KeyCommand::Untrust(_)
+        ),
         _ => true,
     }
 }

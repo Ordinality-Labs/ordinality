@@ -265,8 +265,8 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let target_change = load_change(&repo, &target)?;
-    let write_res = if ctx.is_json() {
-        let output = format_tag_set_json(
+    if ctx.is_json() {
+        let body = format_tag_set_json(
             name_bytes,
             &target,
             &target_change,
@@ -274,29 +274,33 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(&op),
             false,
         );
-        ctx.write_stdout(&output)
-    } else {
-        let style = ctx.presentation().style();
-        let change_id = target_change.id.render();
-        let rev_hex = hex::encode(target.digest());
-        let text = format!(
-            "{} {} -> {} {}\n",
-            style.ok("tagged"),
-            style.branch_badge(&escape(name_bytes)),
-            style.format_unique_prefix(
-                prefix(&change_id, CHANGE_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::change_id_unique,
-            ),
-            style.format_unique_prefix(
-                prefix(&rev_hex, HEX_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::revision_id_unique,
-            ),
-        );
-        ctx.print_human(&text)
-    };
-    write_res
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| ctx.write_stdout(&body))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: hex_prefix(op.digest(), HEX_PREFIX),
+                source: Box::new(source),
+            });
+    }
+
+    let style = ctx.presentation().style();
+    let change_id = target_change.id.render();
+    let rev_hex = hex::encode(target.digest());
+    let text = format!(
+        "{} {} -> {} {}\n",
+        style.ok("tagged"),
+        style.branch_badge(&escape(name_bytes)),
+        style.format_unique_prefix(
+            prefix(&change_id, CHANGE_PREFIX),
+            MIN_UNIQUE_PREFIX,
+            Style::change_id_unique,
+        ),
+        style.format_unique_prefix(
+            prefix(&rev_hex, HEX_PREFIX),
+            MIN_UNIQUE_PREFIX,
+            Style::revision_id_unique,
+        ),
+    );
+    ctx.print_human(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -427,19 +431,23 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
 
-    let write_res = if ctx.is_json() {
-        let output = format_tag_delete_json(name_bytes, &previous, Some(&op), false);
-        ctx.write_stdout(&output)
-    } else {
-        let style = ctx.presentation().style();
-        let text = format!(
-            "{} tag {}\n",
-            style.ok("deleted"),
-            style.branch_badge(&escape(name_bytes)),
-        );
-        ctx.print_human(&text)
-    };
-    write_res
+    if ctx.is_json() {
+        let body = format_tag_delete_json(name_bytes, &previous, Some(&op), false);
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| ctx.write_stdout(&body))
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: hex_prefix(op.digest(), HEX_PREFIX),
+                source: Box::new(source),
+            });
+    }
+
+    let style = ctx.presentation().style();
+    let text = format!(
+        "{} tag {}\n",
+        style.ok("deleted"),
+        style.branch_badge(&escape(name_bytes)),
+    );
+    ctx.print_human(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),

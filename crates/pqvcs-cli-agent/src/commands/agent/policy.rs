@@ -68,6 +68,13 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
             "--message must be 1 to 4096 UTF-8 bytes",
         ));
     }
+    if let Some(path) = args.result_json.as_deref()
+        && path.as_os_str().is_empty()
+    {
+        return Err(CliError::BadAgentArgs(
+            "--result-json path must not be empty",
+        ));
+    }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }
@@ -591,4 +598,38 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
         let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
     }
     crate::commands::log::print(&out, ctx)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::{check_args, AgentArgs};
+    use crate::error::CliError;
+
+    #[test]
+    fn check_args_validates_message_length_bounds() {
+        let base_args = |message: Option<String>| AgentArgs {
+            message,
+            ..AgentArgs::for_command(vec![OsString::from("true")])
+        };
+        assert!(check_args(&base_args(None)).is_ok());
+        assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
+        assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+        assert!(matches!(
+            check_args(&base_args(Some(String::new()))),
+            Err(CliError::BadAgentArgs(_))
+        ));
+        assert!(matches!(
+            check_args(&base_args(Some("x".repeat(4097)))),
+            Err(CliError::BadAgentArgs(_))
+        ));
+        let mut empty_result_json = base_args(None);
+        empty_result_json.result_json = Some(PathBuf::new());
+        assert!(matches!(
+            check_args(&empty_result_json),
+            Err(CliError::BadAgentArgs(_))
+        ));
+    }
 }

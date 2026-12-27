@@ -175,7 +175,7 @@ fn status_json_outside_repository_emits_error_envelope_on_stderr() {
     );
 }
 
-fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
+pub(super) fn assert_valid_envelope(text: &str, expected_command: &str, expected_ok: bool) {
     assert!(
         text.ends_with('\n'),
         "envelope must end with newline: {text:?}"
@@ -267,6 +267,10 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
     assert!(
         agent_err.contains("\"kind\":\"json_unsupported\""),
         "{agent_err}"
+    );
+    assert!(
+        agent_err.contains("--result-json"),
+        "expected --result-json hint in bare agent error: {agent_err}"
     );
 }
 

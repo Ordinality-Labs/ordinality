@@ -1310,22 +1310,3 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
     );
     assert_eq!(summary.exit_code, Some(9));
 }
-
-#[test]
-fn check_args_validates_message_length_bounds() {
-    let base = |message: Option<String>| AgentArgs {
-        message,
-        ..AgentArgs::for_command(vec![OsString::from("true")])
-    };
-    assert!(check_args(&base(None)).is_ok());
-    assert!(check_args(&base(Some("Fix tests".to_owned()))).is_ok());
-    assert!(check_args(&base(Some("x".repeat(4096)))).is_ok());
-    assert!(matches!(
-        check_args(&base(Some(String::new()))),
-        Err(CliError::BadAgentArgs(_))
-    ));
-    assert!(matches!(
-        check_args(&base(Some("x".repeat(4097)))),
-        Err(CliError::BadAgentArgs(_))
-    ));
-}

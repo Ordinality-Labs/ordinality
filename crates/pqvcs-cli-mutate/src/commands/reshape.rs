@@ -12,7 +12,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::dry_run::{render_wc_diff, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::integrate::{
     after_snapshot, format_conflict_summary, format_dry_run_conflicts, load_current_view,
 };
@@ -21,6 +21,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -202,6 +203,7 @@ pub(crate) fn run_reshape<F>(
     ctx: &RunContext,
     key_store: &KeyStore,
     force: bool,
+    command: &str,
     compute: F,
 ) -> Result<(), CliError>
 where
@@ -212,10 +214,41 @@ where
         key_store,
         force,
         |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
-        |ctx, plan, _op, ()| {
-            let Some(plan) = plan else {
+        |ctx, plan, op, ()| {
+            let (Some(plan), Some(op)) = (plan, op) else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                let out = json::success_stream(command, 384, |w| {
+                    w.object(|obj| {
+                        obj.field_bool("dry_run", false);
+                        obj.field_str("op_id", &op.render());
+                        obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                        obj.field_array("created_revisions", |arr| {
+                            for rev in &plan.created {
+                                arr.str(&rev.render());
+                            }
+                        });
+                        obj.field_array("conflicts", |arr| {
+                            for (rev, paths) in &plan.conflicted_revs {
+                                arr.object(|c| {
+                                    c.field_str("revision", &rev.render());
+                                    c.field_bool(
+                                        "is_working_copy",
+                                        *rev == plan.next_view.working_copy,
+                                    );
+                                    c.field_array("paths", |p_arr| {
+                                        for p in paths {
+                                            p_arr.str(&String::from_utf8_lossy(p));
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    });
+                });
+                return write_stdout(ctx, &out);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {
@@ -311,12 +344,17 @@ where
         bridge.set_wc_state(wc_state);
     }
 
-    emit(ctx, Some(&plan), Some(&op), extra)
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+    let finish_result = if ctx.is_json() {
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| emit(ctx, Some(&plan), Some(&op), extra))
+    } else {
+        emit(ctx, Some(&plan), Some(&op), extra)
+            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+    };
+    finish_result.map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })
 }
 
 /// Read-only `--dry-run` runner shared by the reshaping commands. Opens under
@@ -340,6 +378,40 @@ where
             let Some(plan) = plan else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                let json_cmd = command.strip_prefix("ord ").unwrap_or(command);
+                let wc_diff = compute_wc_diff(store, &plan.old_wc_tree, &plan.new_wc_tree)?;
+                let out = json::success_stream(json_cmd, 384, |w| {
+                    w.object(|obj| {
+                        obj.field_bool("dry_run", true);
+                        obj.field_opt_str("op_id", None);
+                        obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                        obj.field_array("created_revisions", |arr| {
+                            for rev in &plan.created {
+                                arr.str(&rev.render());
+                            }
+                        });
+                        obj.field_array("conflicts", |arr| {
+                            for (rev, paths) in &plan.conflicted_revs {
+                                arr.object(|c| {
+                                    c.field_str("revision", &rev.render());
+                                    c.field_bool(
+                                        "is_working_copy",
+                                        *rev == plan.next_view.working_copy,
+                                    );
+                                    c.field_array("paths", |p_arr| {
+                                        for p in paths {
+                                            p_arr.str(&String::from_utf8_lossy(p));
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        write_wc_diff_fields(obj, &wc_diff);
+                    });
+                });
+                return write_stdout(ctx, &out);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {

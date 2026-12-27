@@ -122,6 +122,11 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    if args.patch && ctx.is_json() {
+        return Err(CliError::Editor(
+            "ord squash -p/--patch cannot be used with --json".to_owned(),
+        ));
+    }
     if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord squash -p/--patch requires an interactive terminal".to_owned(),
@@ -218,6 +223,7 @@ fn squash_with_terminal_and_input(
         && args.paths.is_empty()
         && !args.patch
         && ctx.is_interactive(is_terminal)
+        && !ctx.is_json()
     {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
@@ -258,20 +264,26 @@ fn squash_with_terminal_and_input(
         args.message.clone()
     };
 
-    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
-        let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_squash(
-            repo,
-            store,
-            idx,
-            view,
-            args,
-            &repo_paths,
-            interactive.as_ref(),
-            message.as_deref(),
-            false,
-        )
-    })
+    run_reshape(
+        ctx,
+        key_store,
+        args.force,
+        "squash",
+        |repo, store, idx, view| {
+            let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+            compute_squash(
+                repo,
+                store,
+                idx,
+                view,
+                args,
+                &repo_paths,
+                interactive.as_ref(),
+                message.as_deref(),
+                false,
+            )
+        },
+    )
 }
 
 fn resolve_source_and_dest(

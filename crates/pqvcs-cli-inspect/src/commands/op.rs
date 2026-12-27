@@ -21,7 +21,7 @@ use super::diff::{
     diff_path_entries, render_patches_styled, render_stat_entries_styled,
     render_stat_summary_styled, FileDiff, PatchRenderMode,
 };
-use super::dry_run::{render_wc_diff, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::after_snapshot;
 use super::log::{
@@ -528,6 +528,19 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     bridge.set_wc_state(wc_state);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
+            if ctx.is_json() {
+                let body = json::success_stream("op restore", 384, |w| {
+                    w.object(|obj| {
+                        obj.field_bool("dry_run", false);
+                        obj.field_str("op_id", &op.render());
+                        obj.field_str("restored_op", &target.op_id.render());
+                        obj.field_str("restored_op_type", &type_name(target.op_type));
+                        obj.field_str("working_copy", &view.working_copy.render());
+                        obj.field_str("output_view", &target.output_view.render());
+                    });
+                });
+                return print(&body, ctx);
+            }
             print(
                 &format!(
                     "restored operation {} ({}) as {}\n",
@@ -552,6 +565,23 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
         let from = working_copy_tree(state.repo, state.overlay, &current_view)?;
         let to = working_copy_tree(state.repo, state.overlay, &target_view)?;
         let branches = diff_branches(Some(&current_view), &target_view);
+
+        if ctx.is_json() {
+            let wc_diff = compute_wc_diff(state.overlay, &from, &to)?;
+            let body = json::success_stream("op restore", 512, |w| {
+                w.object(|obj| {
+                    obj.field_bool("dry_run", true);
+                    obj.field_opt_str("op_id", None);
+                    obj.field_str("restored_op", &target.op_id.render());
+                    obj.field_str("restored_op_type", &type_name(target.op_type));
+                    obj.field_str("working_copy", &target_view.working_copy.render());
+                    obj.field_str("output_view", &target.output_view.render());
+                    obj.field_array("branches", |arr| write_branch_deltas_json(arr, &branches));
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return print(&body, ctx);
+        }
 
         let mut out = String::new();
         let _ = writeln!(

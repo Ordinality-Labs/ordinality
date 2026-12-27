@@ -18,7 +18,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::dry_run::{compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields};
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -250,7 +250,7 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
+    if args.patch && (ctx.is_json() || !is_terminal) {
         return Err(CliError::Editor(
             "ord stash push -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -346,7 +346,9 @@ fn push_with_terminal_and_input(
     }
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
     let snapshot_op = report.op.clone();
 
     let (view, current, stashed_tree, new_wc_tree) = (|| -> Result<_, CliError> {
@@ -444,7 +446,7 @@ fn push_with_terminal_and_input(
         resolved_signer,
         op_type::STASH_PUSH,
         &next_view,
-        &[stashed_rev.clone(), new_wc_rev],
+        &[stashed_rev.clone(), new_wc_rev.clone()],
         None,
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -457,21 +459,24 @@ fn push_with_terminal_and_input(
     )?;
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("op_id", Json::text(op.render())),
-            ("revision", Json::text(stashed_rev.render())),
-            ("change_id", Json::text(stashed_change.id.render())),
-            ("dry_run", Json::Bool(false)),
-        ];
-        if let Some(name) = args.name.as_deref() {
-            fields.push(("name", Json::text(escape(name.as_bytes()))));
-        }
-        if let Some(msg) = args.message.as_deref() {
-            fields.push(("message", Json::text(escape(msg.as_bytes()))));
-        }
-        let body = json::success("stash push", Json::Object(fields));
-        return write_stdout(ctx, &body)
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        let message_text = escape(args.message.as_deref().unwrap_or("").as_bytes());
+        let name_text = args.name.as_deref().map(|n| escape(n.as_bytes()));
+        let out = json::success_stream("stash push", 384, |w| {
+            w.object(|obj| {
+                obj.field_str("op_id", &op.render());
+                obj.field_str("revision", &stashed_rev.render());
+                obj.field_str("change_id", &stashed_change.id.render());
+                obj.field_str("working_copy", &new_wc_rev.render());
+                obj.field_bool("dry_run", false);
+                if let Some(name) = name_text.as_deref() {
+                    obj.field_str("name", name);
+                }
+                obj.field_str("message", &message_text);
+                obj.field_u64("time", stashed_change.time);
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -653,7 +658,9 @@ pub(crate) fn apply_or_pop(
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
     let snapshot_op = report.op.clone();
 
     let (view, plan) = (|| -> Result<_, CliError> {
@@ -748,23 +755,52 @@ pub(crate) fn apply_or_pop(
         } else {
             "stash apply"
         };
-        let conflict_items = plan
-            .conflicts
-            .iter()
-            .map(|p| Json::text(escape(p)))
-            .collect();
-        let mut fields = vec![
-            ("label", Json::text(plan.resolved.display_label())),
-            ("dry_run", Json::Bool(false)),
-            ("dropped", Json::Bool(should_drop)),
-            ("conflicts", Json::Array(conflict_items)),
-        ];
-        if let Some(name) = plan.resolved.name() {
-            fields.push(("name", Json::text(escape(name.as_bytes()))));
-        }
-        let body = json::success(cmd, Json::Object(fields));
-        return write_stdout(ctx, &body)
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        let label = plan.resolved.display_label();
+        let out = json::success_stream(cmd, 384, |w| {
+            w.object(|obj| {
+                obj.field_str("label", &label);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("dropped", should_drop);
+                obj.field_str("op_id", &op.render());
+                match &plan.resolved {
+                    ResolvedStash::Signed {
+                        index,
+                        entry,
+                        name,
+                        message,
+                        change,
+                        ..
+                    } => {
+                        let stash_name = name
+                            .as_deref()
+                            .map(|n| escape(n.as_bytes()))
+                            .unwrap_or_else(|| format!("stash@{{{index}}}"));
+                        obj.field_u64("index", *index as u64);
+                        obj.field_str("name", &stash_name);
+                        obj.field_str("stash_op_id", &entry.op_id.render());
+                        obj.field_str("revision", &entry.revision.render());
+                        obj.field_str("change_id", &change.id.render());
+                        obj.field_str("working_copy", &new_wc_rev.render());
+                        obj.field_str("message", &escape(message.as_bytes()));
+                    }
+                    ResolvedStash::Legacy(manifest) => {
+                        obj.field_str("name", &escape(manifest.name.as_bytes()));
+                        obj.field_str("working_copy", &new_wc_rev.render());
+                        obj.field_str(
+                            "message",
+                            &escape(manifest.message.as_deref().unwrap_or("").as_bytes()),
+                        );
+                    }
+                }
+                obj.field_array("conflicts", |arr| {
+                    for p in &plan.conflicts {
+                        arr.str(&escape(p));
+                    }
+                });
+            });
+        });
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -858,25 +894,54 @@ fn apply_or_pop_dry_run(
             } else {
                 "stash apply"
             };
-            let conflict_items = plan
-                .conflicts
-                .iter()
-                .map(|p| Json::text(escape(p)))
-                .collect();
-            let mut fields = vec![
-                ("label", Json::text(plan.resolved.display_label())),
-                ("dry_run", Json::Bool(true)),
-                (
-                    "would_drop",
-                    Json::Bool(drop_after && plan.conflicts.is_empty()),
-                ),
-                ("conflicts", Json::Array(conflict_items)),
-            ];
-            if let Some(name) = plan.resolved.name() {
-                fields.push(("name", Json::text(escape(name.as_bytes()))));
-            }
-            let body = json::success(cmd, Json::Object(fields));
-            return write_stdout(ctx, &body);
+            let label = plan.resolved.display_label();
+            let wc_diff = compute_wc_diff(state.overlay, &plan.current_wc.tree, &plan.merged_tree)?;
+            let active_wc = state.repo.workspace_working_copy(&view)?;
+            let out = json::success_stream(cmd, 384, |w| {
+                w.object(|obj| {
+                    obj.field_str("label", &label);
+                    obj.field_bool("dry_run", true);
+                    obj.field_opt_str("op_id", None);
+                    obj.field_bool("would_drop", drop_after && plan.conflicts.is_empty());
+                    match &plan.resolved {
+                        ResolvedStash::Signed {
+                            index,
+                            entry,
+                            name,
+                            message,
+                            change,
+                            ..
+                        } => {
+                            let stash_name = name
+                                .as_deref()
+                                .map(|n| escape(n.as_bytes()))
+                                .unwrap_or_else(|| format!("stash@{{{index}}}"));
+                            obj.field_u64("index", *index as u64);
+                            obj.field_str("name", &stash_name);
+                            obj.field_str("stash_op_id", &entry.op_id.render());
+                            obj.field_str("revision", &entry.revision.render());
+                            obj.field_str("change_id", &change.id.render());
+                            obj.field_str("working_copy", &active_wc.render());
+                            obj.field_str("message", &escape(message.as_bytes()));
+                        }
+                        ResolvedStash::Legacy(manifest) => {
+                            obj.field_str("name", &escape(manifest.name.as_bytes()));
+                            obj.field_str("working_copy", &active_wc.render());
+                            obj.field_str(
+                                "message",
+                                &escape(manifest.message.as_deref().unwrap_or("").as_bytes()),
+                            );
+                        }
+                    }
+                    obj.field_array("conflicts", |arr| {
+                        for p in &plan.conflicts {
+                            arr.str(&escape(p));
+                        }
+                    });
+                    write_wc_diff_fields(obj, &wc_diff);
+                });
+            });
+            return write_stdout(ctx, &out);
         }
         let mut header = format!("would {verb} {}", plan.resolved.display_label());
         if !plan.resolved.message().is_empty() {

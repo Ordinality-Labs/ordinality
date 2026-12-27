@@ -1,6 +1,7 @@
 //! CLI argument definition for `ord agent`.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
@@ -75,6 +76,9 @@ pub struct AgentArgs {
     /// Preserve the child process exit status even if the delegation expires before the run closes.
     #[arg(long = "allow-expired-exit")]
     pub allow_expired_exit: bool,
+    /// Write a structured `ordinality.cli.v1` run summary JSON file atomically to `<PATH>` after the run finishes.
+    #[arg(long = "result-json", value_name = "PATH")]
+    pub result_json: Option<PathBuf>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -96,6 +100,7 @@ impl AgentArgs {
             message: None,
             no_default_deny: false,
             allow_expired_exit: false,
+            result_json: None,
             command,
         }
     }

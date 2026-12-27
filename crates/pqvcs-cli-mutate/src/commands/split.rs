@@ -95,6 +95,11 @@ fn split_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
+    if args.patch && ctx.is_json() {
+        return Err(CliError::Editor(
+            "ord split -p/--patch cannot be used with --json".to_owned(),
+        ));
+    }
     if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord split -p/--patch requires an interactive terminal".to_owned(),
@@ -185,19 +190,25 @@ fn split_with_terminal_and_input(
             )
         });
     }
-    run_reshape(ctx, key_store, args.force, |repo, store, idx, view| {
-        let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
-        compute_split(
-            repo,
-            store,
-            idx,
-            view,
-            args,
-            &repo_paths,
-            interactive.as_ref(),
-            false,
-        )
-    })
+    run_reshape(
+        ctx,
+        key_store,
+        args.force,
+        "split",
+        |repo, store, idx, view| {
+            let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+            compute_split(
+                repo,
+                store,
+                idx,
+                view,
+                args,
+                &repo_paths,
+                interactive.as_ref(),
+                false,
+            )
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
