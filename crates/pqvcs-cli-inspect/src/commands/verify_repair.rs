@@ -131,6 +131,8 @@ struct LocalMetadataIssues {
     wc_state_issue: Option<WcStateIssue>,
     wc_rev_corrupt: Option<String>,
     checkout_pending_corrupt: Option<String>,
+    head_corrupt: Option<String>,
+    bisect_state_corrupt: Option<String>,
 }
 
 impl LocalMetadataIssues {
@@ -138,6 +140,8 @@ impl LocalMetadataIssues {
         self.wc_state_issue.is_none()
             && self.wc_rev_corrupt.is_none()
             && self.checkout_pending_corrupt.is_none()
+            && self.head_corrupt.is_none()
+            && self.bisect_state_corrupt.is_none()
     }
 
     fn rebuilds_wc_state_from_scratch(&self) -> bool {
@@ -151,6 +155,12 @@ impl LocalMetadataIssues {
         }
         if let Some(ref reason) = self.checkout_pending_corrupt {
             items.push(format!(".ord/checkout-pending ({reason})"));
+        }
+        if let Some(ref reason) = self.head_corrupt {
+            items.push(format!(".ord/head ({reason})"));
+        }
+        if let Some(ref reason) = self.bisect_state_corrupt {
+            items.push(format!(".ord/bisect-state.json ({reason})"));
         }
         match &self.wc_state_issue {
             Some(WcStateIssue::TruncatedJournalTail) => {
@@ -181,6 +191,12 @@ fn inspect_local_metadata(repo: &Repo) -> LocalMetadataIssues {
     }
     if let Err(err) = checkout::validate_marker(repo) {
         issues.checkout_pending_corrupt = Some(err.to_string());
+    }
+    if let Err(err) = pqvcs_cli_core::head::read(repo) {
+        issues.head_corrupt = Some(err.to_string());
+    }
+    if let Err(err) = super::bisect::state::BisectState::load(repo) {
+        issues.bisect_state_corrupt = Some(err.to_string());
     }
     issues
 }
@@ -577,6 +593,16 @@ fn report_local_metadata_dry_run(
             "warning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed; .ord will be backed up before any changes\n",
         );
     }
+    if issues.head_corrupt.is_some() {
+        out.push_str(
+            "warning: rebuilding .ord/head drops unrecoverable local HEAD transition history entries; .ord will be backed up before any changes\n",
+        );
+    }
+    if issues.bisect_state_corrupt.is_some() {
+        out.push_str(
+            "warning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -598,11 +624,22 @@ fn confirm_local_metadata_repair(
     let mut input = stdin.lock();
     let mut output = ctx.stdout_writer();
     let items = issues.describe_items().join(", ");
-    let warning = if issues.rebuilds_wc_state_from_scratch() {
-        "\nWarning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed."
-    } else {
-        ""
-    };
+    let mut warning = String::new();
+    if issues.rebuilds_wc_state_from_scratch() {
+        warning.push_str(
+            "\nWarning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed.",
+        );
+    }
+    if issues.head_corrupt.is_some() {
+        warning.push_str(
+            "\nWarning: rebuilding .ord/head drops unrecoverable local HEAD transition history entries.",
+        );
+    }
+    if issues.bisect_state_corrupt.is_some() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' afterward.",
+        );
+    }
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
@@ -674,6 +711,35 @@ fn apply_local_metadata_repair(
         }
         flush_dir(repo.workspace_dir())?;
         repaired_items.push("removed corrupt .ord/checkout-pending".to_owned());
+    }
+
+    if issues.head_corrupt.is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "rebuilding .ord/head from the current view (backup saved at {backup_display}); unrecoverable local HEAD transition history entries were dropped"
+            ));
+        }
+        let desired = if let Some(ref view) = current_view {
+            let ws_rev = repo.workspace_working_copy(view)?;
+            let wc_change =
+                Change::decode(&repo.store().get(ws_rev)?).map_err(KernelError::from)?;
+            pqvcs_cli_core::head::reconcile_for_view(view, wc_change.parents.first(), None, false)
+                .unwrap_or(pqvcs_cli_core::head::LocalHead::Detached)
+        } else {
+            pqvcs_cli_core::head::LocalHead::Detached
+        };
+        pqvcs_cli_core::head::replace(repo, &desired)?;
+        repaired_items.push("rebuilt .ord/head atomically from current view".to_owned());
+    }
+
+    if issues.bisect_state_corrupt.is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/bisect-state.json (backup saved at {backup_display}); the pre-bisect tree cannot be restored automatically — verify your working-copy files with 'ord status'"
+            ));
+        }
+        super::bisect::state::BisectState::remove_force(repo)?;
+        repaired_items.push("removed corrupt .ord/bisect-state.json".to_owned());
     }
 
     match &issues.wc_state_issue {

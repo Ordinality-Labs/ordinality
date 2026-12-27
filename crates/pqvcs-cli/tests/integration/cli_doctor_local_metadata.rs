@@ -357,3 +357,281 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
         "{doctor_stdout}"
     );
 }
+
+#[test]
+fn corrupt_head_recovery_via_branch_list_doctor_and_verify_repair() {
+    let ord = OrdHarness::shared("corrupt-head-recovery");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+    assert_ok(
+        &ord.run_in_process(["branch", "create", "feat"]),
+        "create feat branch",
+    );
+
+    let ord_dir = ord.work().join(".ord");
+    let head_path = ord_dir.join("head");
+
+    let cases: &[(&str, Option<Vec<u8>>)] = &[
+        ("invalid text", Some(b"broken-head\n".to_vec())),
+        ("empty", Some(Vec::new())),
+        ("oversized", Some(vec![b'x'; 32 * 1024 + 1])),
+        ("directory", None),
+    ];
+
+    for (label, content) in cases {
+        if head_path.is_dir() {
+            fs::remove_dir_all(&head_path).unwrap();
+        } else if head_path.exists() {
+            fs::remove_file(&head_path).unwrap();
+        }
+        match content {
+            Some(bytes) => fs::write(&head_path, bytes).unwrap(),
+            None => fs::create_dir(&head_path).unwrap(),
+        }
+
+        // `ord save` exits non-zero with CorruptLocalMetadata hint pointing to doctor & verify --repair.
+        fs::write(ord.work().join("a.txt"), format!("edit {label}\n")).unwrap();
+        let save_out = ord.run_in_process(["save", "-m", "blocked"]);
+        assert_eq!(save_out.status.code(), Some(1), "{label}: save must fail");
+        let save_err = String::from_utf8(save_out.stderr).unwrap();
+        assert!(
+            save_err.contains("corrupt local metadata"),
+            "{label}: {save_err}"
+        );
+        assert!(save_err.contains("ord doctor"), "{label}: {save_err}");
+        assert!(
+            save_err.contains("ord verify --repair"),
+            "{label}: {save_err}"
+        );
+
+        // `ord branch list` warns instead of crashing and displays existing branches without `* `.
+        let branch_out = ord.run_in_process(["branch", "list"]);
+        assert_ok(&branch_out, &format!("branch list ({label})"));
+        let branch_stdout = String::from_utf8(branch_out.stdout).unwrap();
+        let branch_stderr = String::from_utf8(branch_out.stderr).unwrap();
+        assert!(branch_stdout.contains("main"), "{label}: {branch_stdout}");
+        assert!(branch_stdout.contains("feat"), "{label}: {branch_stdout}");
+        assert!(
+            !branch_stdout.contains("* "),
+            "{label}: expected no active marker: {branch_stdout}"
+        );
+        assert!(
+            branch_stderr.contains("corrupt local metadata")
+                && branch_stderr.contains("ord verify --repair"),
+            "{label}: expected warning on stderr: {branch_stderr}"
+        );
+
+        // `ord doctor --strict` exits 1 and never mutates `.ord/`.
+        let before = snapshot_tree(&ord_dir);
+        let doc_out = ord.run_in_process(["doctor", "--strict"]);
+        assert_eq!(
+            doc_out.status.code(),
+            Some(1),
+            "{label}: doctor --strict must exit 1"
+        );
+        let doc_stdout = String::from_utf8(doc_out.stdout).unwrap();
+        assert!(doc_stdout.contains(".ord/head"), "{label}: {doc_stdout}");
+        assert_eq!(
+            before,
+            snapshot_tree(&ord_dir),
+            "{label}: doctor must remain read-only"
+        );
+    }
+
+    // Dry-run reports `.ord/head` (currently a directory) without mutating `.ord/`.
+    let before = snapshot_tree(&ord_dir);
+    let dry = ord.run_in_process(["verify", "--repair", "--dry-run"]);
+    assert_ok(&dry, "verify --repair --dry-run on corrupt head");
+    let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_stdout.contains(".ord/head"), "{dry_stdout}");
+    assert!(dry_stdout.contains("warning:"), "{dry_stdout}");
+    assert_eq!(before, snapshot_tree(&ord_dir));
+
+    let dry_json = ord.run_in_process(["verify", "--repair", "--dry-run", "--json"]);
+    assert_ok(
+        &dry_json,
+        "verify --repair --dry-run --json on corrupt head",
+    );
+    let dry_json_stdout = String::from_utf8(dry_json.stdout).unwrap();
+    assert!(
+        dry_json_stdout.contains("\"status\":\"repairable_local_metadata\""),
+        "{dry_json_stdout}"
+    );
+    assert!(dry_json_stdout.contains(".ord/head"), "{dry_json_stdout}");
+    assert_eq!(before, snapshot_tree(&ord_dir));
+
+    // `--yes` backs up `.ord/`, rebuilds `.ord/head`, warns about transition history, and unblocks writes.
+    let rep = ord.run_in_process(["verify", "--repair", "--yes"]);
+    assert_ok(&rep, "verify --repair --yes on corrupt head");
+    let rep_stdout = String::from_utf8(rep.stdout).unwrap();
+    let rep_stderr = String::from_utf8(rep.stderr).unwrap();
+    assert!(rep_stdout.contains("backed up .ord to"), "{rep_stdout}");
+    assert!(rep_stdout.contains(".ord/head"), "{rep_stdout}");
+    assert!(
+        rep_stderr.contains("transition history"),
+        "expected history warning on stderr: {rep_stderr}"
+    );
+    assert!(head_path.is_file());
+
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "after head repair"]),
+        "save after head repair",
+    );
+    assert_ok(
+        &ord.run_in_process(["branch", "list"]),
+        "branch list after head repair",
+    );
+    assert_ok(
+        &ord.run_in_process(["doctor", "--strict"]),
+        "doctor --strict after head repair",
+    );
+}
+
+#[test]
+fn corrupt_bisect_state_recovery_via_doctor_verify_repair_and_force_reset() {
+    let ord = OrdHarness::shared("corrupt-bisect-state-recovery");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let bisect_path = ord_dir.join("bisect-state.json");
+    let head_path = ord_dir.join("head");
+
+    let cases: &[(&str, Option<Vec<u8>>)] = &[
+        (
+            "truncated json",
+            Some(b"{\"schema\":\"pqvcs/bisect".to_vec()),
+        ),
+        ("invalid json", Some(b"not json at all".to_vec())),
+        ("non-utf8", Some(vec![0xff, 0xfe, 0x00, 0x01])),
+        ("oversized", Some(vec![b' '; 4 * 1024 * 1024 + 1])),
+        ("directory", None),
+    ];
+
+    for (label, content) in cases {
+        if bisect_path.is_dir() {
+            fs::remove_dir_all(&bisect_path).unwrap();
+        } else if bisect_path.exists() {
+            fs::remove_file(&bisect_path).unwrap();
+        }
+        match content {
+            Some(bytes) => fs::write(&bisect_path, bytes).unwrap(),
+            None => fs::create_dir(&bisect_path).unwrap(),
+        }
+
+        // `ord save` emits CorruptLocalMetadata with working hints (not bare `ord bisect reset`).
+        fs::write(ord.work().join("a.txt"), format!("edit {label}\n")).unwrap();
+        let save_out = ord.run_in_process(["save", "-m", "blocked"]);
+        assert_eq!(save_out.status.code(), Some(1), "{label}: save must fail");
+        let save_err = String::from_utf8(save_out.stderr).unwrap();
+        assert!(
+            save_err.contains("corrupt local metadata"),
+            "{label}: {save_err}"
+        );
+        assert!(save_err.contains("ord doctor"), "{label}: {save_err}");
+        assert!(
+            save_err.contains("ord verify --repair"),
+            "{label}: {save_err}"
+        );
+        assert!(
+            save_err.contains("ord bisect reset --force"),
+            "{label}: {save_err}"
+        );
+
+        // `ord doctor --strict` exits 1 and does not mutate `.ord/`.
+        let before = snapshot_tree(&ord_dir);
+        let doc_out = ord.run_in_process(["doctor", "--strict"]);
+        assert_eq!(
+            doc_out.status.code(),
+            Some(1),
+            "{label}: doctor --strict must exit 1"
+        );
+        let doc_stdout = String::from_utf8(doc_out.stdout).unwrap();
+        assert!(
+            doc_stdout.contains("bisect-state.json"),
+            "{label}: {doc_stdout}"
+        );
+        assert_eq!(
+            before,
+            snapshot_tree(&ord_dir),
+            "{label}: doctor must remain read-only"
+        );
+    }
+
+    // `ord bisect reset --force` removes an oversized or unreadable bisect-state.json directly.
+    fs::remove_dir_all(&bisect_path).unwrap();
+    fs::write(&bisect_path, vec![b' '; 4 * 1024 * 1024 + 1]).unwrap();
+    let force_reset = ord.run_in_process(["bisect", "reset", "--force"]);
+    assert_ok(&force_reset, "bisect reset --force on oversized state");
+    let reset_stderr = String::from_utf8(force_reset.stderr).unwrap();
+    assert!(
+        reset_stderr.contains("working copy was left unchanged"),
+        "expected warning on stderr: {reset_stderr}"
+    );
+    assert!(!bisect_path.exists());
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "unblocked by force reset"]),
+        "save after bisect reset --force",
+    );
+
+    // Combined repair of both corrupt `.ord/head` and corrupt `.ord/bisect-state.json`.
+    fs::write(&head_path, b"corrupt-head\n").unwrap();
+    fs::write(&bisect_path, b"{truncated").unwrap();
+
+    let before = snapshot_tree(&ord_dir);
+    let dry = ord.run_in_process(["verify", "--repair", "--dry-run"]);
+    assert_ok(&dry, "verify --repair --dry-run combined");
+    let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_stdout.contains(".ord/head"), "{dry_stdout}");
+    assert!(
+        dry_stdout.contains(".ord/bisect-state.json"),
+        "{dry_stdout}"
+    );
+    assert_eq!(before, snapshot_tree(&ord_dir));
+
+    let dry_json = ord.run_in_process(["verify", "--repair", "--dry-run", "--json"]);
+    assert_ok(&dry_json, "verify --repair --dry-run --json combined");
+    let dry_json_stdout = String::from_utf8(dry_json.stdout).unwrap();
+    assert!(dry_json_stdout.contains(".ord/head"), "{dry_json_stdout}");
+    assert!(
+        dry_json_stdout.contains(".ord/bisect-state.json"),
+        "{dry_json_stdout}"
+    );
+    assert_eq!(before, snapshot_tree(&ord_dir));
+
+    let rep = ord.run_in_process(["verify", "--repair", "--yes"]);
+    assert_ok(&rep, "verify --repair --yes combined");
+    let rep_stdout = String::from_utf8(rep.stdout).unwrap();
+    let rep_stderr = String::from_utf8(rep.stderr).unwrap();
+    assert!(rep_stdout.contains("backed up .ord to"), "{rep_stdout}");
+    assert!(rep_stdout.contains(".ord/head"), "{rep_stdout}");
+    assert!(
+        rep_stdout.contains(".ord/bisect-state.json"),
+        "{rep_stdout}"
+    );
+    assert!(
+        rep_stderr.contains("ord status"),
+        "expected working-copy inspection warning: {rep_stderr}"
+    );
+    assert!(!bisect_path.exists());
+
+    fs::write(ord.work().join("a.txt"), b"v-final\n").unwrap();
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "after combined repair"]),
+        "save after combined repair",
+    );
+    assert_ok(
+        &ord.run_in_process(["branch", "list"]),
+        "branch list after combined repair",
+    );
+    assert_ok(
+        &ord.run_in_process(["bisect", "status"]),
+        "bisect status after combined repair",
+    );
+    assert_ok(
+        &ord.run_in_process(["doctor", "--strict"]),
+        "doctor --strict after combined repair",
+    );
+}

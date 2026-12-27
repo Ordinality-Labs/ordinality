@@ -449,7 +449,11 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
                 escape_path(path),
                 escape_controls(reason)
             ),
-            "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata",
+            if path.file_name().and_then(|name| name.to_str()) == Some("bisect-state.json") {
+                "run 'ord doctor' to inspect repository health, 'ord verify --repair' to back up .ord and remove the damaged file, or 'ord bisect reset --force' to clear it directly"
+            } else {
+                "run 'ord doctor' to inspect repository health, or 'ord verify --repair --dry-run' and 'ord verify --repair' to rebuild damaged local metadata"
+            },
         ),
         CliError::Io { path, source } => CliDiagnostic::with_hint(
             format!("{}: {}", escape_path(path), format_io_summary(source)),
