@@ -730,7 +730,7 @@ fn execute_without_checkout(
                 head.sync_file()?;
             }
             head.commit_nosync()?;
-            flush_dir(repo.dir())
+            flush_dir(repo.workspace_dir())
         })()
         .map_err(|source| CliError::RecordedThenFailed {
             op: format_op_prefix(&op),
