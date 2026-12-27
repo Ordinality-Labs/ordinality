@@ -795,5 +795,4 @@ o c1
 }
 
 #[cfg(test)]
-#[path = "log_graph_tests.rs"]
 mod renderer_tests;

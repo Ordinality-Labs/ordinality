@@ -627,5 +627,4 @@ fn resolve_through_skipped(
 }
 
 #[cfg(test)]
-#[path = "stream_tests.rs"]
 mod tests;

@@ -411,5 +411,4 @@ impl std::fmt::Debug for PagedWriter {
 }
 
 #[cfg(test)]
-#[path = "pager_tests.rs"]
 mod tests;
