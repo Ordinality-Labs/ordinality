@@ -10,7 +10,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::error::ToolError;
 use crate::https::{https_get_utf8, HttpsUrl};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 use crate::keys::{create_temp, sync_dir, KEY_DIR_NAME, KEY_DIR_VAR};
 use crate::oidc::{
     JwtVerifyErr, OfflineJwks, ParsedJwt, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_FILE_READ_CAP,
