@@ -39,10 +39,10 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 
 #[test]
 fn doctor_does_not_hang_behind_active_writer_lock() {
-    let ord = OrdHarness::new("doctor-nonblocking-lock");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("doctor-nonblocking-lock");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Hold an exclusive write lock on `.ord/lock` with a command label containing
     // terminal escape bytes, then invoke `ord doctor` and `ord doctor --json`.
@@ -55,7 +55,7 @@ fn doctor_does_not_hang_behind_active_writer_lock() {
     .unwrap();
     let expected_pid = std::process::id();
 
-    let human_out = ord.run(["doctor"]);
+    let human_out = ord.run_in_process(["doctor"]);
     assert_ok(&human_out, "doctor while write lock held");
     let human_stdout = String::from_utf8(human_out.stdout).unwrap();
     assert!(
@@ -87,7 +87,7 @@ fn doctor_does_not_hang_behind_active_writer_lock() {
         "expected non-circular advisory guidance in human output:\n{human_stdout}"
     );
 
-    let out = ord.run(["doctor", "--json"]);
+    let out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&out, "doctor --json while write lock held");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
@@ -115,14 +115,14 @@ fn doctor_does_not_hang_behind_active_writer_lock() {
 
 #[test]
 fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_secondary_workspaces() {
-    let ord = OrdHarness::new("missing-lock-self-heal");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("missing-lock-self-heal");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     let ws2 = ord.work().parent().unwrap().join("ws2");
     assert_ok(
-        &ord.run(["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"]),
+        &ord.run_in_process(["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"]),
         "workspace add ws2",
     );
 
@@ -134,7 +134,7 @@ fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_second
         assert!(!lock_path.exists());
 
         let before = snapshot_tree(&ord_dir);
-        let doctor_human = ord.run(["-C", ws_arg, "doctor"]);
+        let doctor_human = ord.run_in_process(["-C", ws_arg, "doctor"]);
         assert_ok(
             &doctor_human,
             &format!("doctor in {label} with missing lock"),
@@ -149,7 +149,7 @@ fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_second
             "{label}: {human_stdout}"
         );
 
-        let doctor_json = ord.run(["-C", ws_arg, "doctor", "--json"]);
+        let doctor_json = ord.run_in_process(["-C", ws_arg, "doctor", "--json"]);
         assert_ok(
             &doctor_json,
             &format!("doctor --json in {label} with missing lock"),
@@ -172,7 +172,7 @@ fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_second
         );
 
         // `ord status` recreates `.ord/lock` and exits 0.
-        let status_out = ord.run(["-C", ws_arg, "status"]);
+        let status_out = ord.run_in_process(["-C", ws_arg, "status"]);
         assert_ok(&status_out, &format!("status in {label} with missing lock"));
         assert!(
             lock_path.is_file(),
@@ -181,7 +181,7 @@ fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_second
 
         // Delete again and verify `ord verify` also recreates `.ord/lock` and exits 0.
         fs::remove_file(&lock_path).unwrap();
-        let verify_out = ord.run(["-C", ws_arg, "verify"]);
+        let verify_out = ord.run_in_process(["-C", ws_arg, "verify"]);
         assert_ok(&verify_out, &format!("verify in {label} with missing lock"));
         assert!(
             lock_path.is_file(),
@@ -195,7 +195,7 @@ fn missing_lock_reports_read_only_in_doctor_and_self_heals_in_primary_and_second
             b"saved\n",
         )
         .unwrap();
-        let save_out = ord.run(["-C", ws_arg, "save", "-m", &format!("save {label}")]);
+        let save_out = ord.run_in_process(["-C", ws_arg, "save", "-m", &format!("save {label}")]);
         assert_ok(&save_out, &format!("save in {label} with missing lock"));
         assert!(
             lock_path.is_file(),

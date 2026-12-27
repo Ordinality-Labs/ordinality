@@ -32,25 +32,26 @@ fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {
 fn completions_generates_scripts_outside_repository() {
     let ord = OrdHarness::new("ergonomics-completions");
 
-    for shell in ["bash", "zsh", "fish", "powershell"] {
-        let out = ord.run(["completions", shell]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "ord completions {shell} failed: {}",
-            stderr(&out)
-        );
-        let script = stdout(&out);
-        assert!(
-            !script.trim().is_empty() && script.contains("ord"),
-            "expected non-empty completion script for {shell}, got:\n{script}"
-        );
-        assert!(
-            out.stderr.is_empty(),
-            "unexpected stderr for {shell}: {}",
-            stderr(&out)
-        );
-    }
+    // Full four-shell coverage lives in cli_presentation.rs; all shells share
+    // one repository-independent code path, so spawn a single binary here to
+    // keep end-to-end process exit status, stdout wiring, and zero-file checks.
+    let out = ord.run(["completions", "bash"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord completions bash failed: {}",
+        stderr(&out)
+    );
+    let script = stdout(&out);
+    assert!(
+        !script.trim().is_empty() && script.contains("ord"),
+        "expected non-empty completion script for bash, got:\n{script}"
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "unexpected stderr for bash: {}",
+        stderr(&out)
+    );
 
     // Running completions outside a repo should not create any files.
     assert_eq!(fs::read_dir(ord.work()).unwrap().count(), 0);
@@ -328,4 +329,164 @@ fn init_skips_non_utf8_git_identity_with_warning_without_failing() {
     let email = ord.run(["config", "get", "--local", "user.email"]);
     assert_eq!(email.status.code(), Some(0), "{}", stderr(&email));
     assert_eq!(stdout(&email).trim(), "valid@example.com");
+}
+
+fn run_dynamic_complete(ord: &OrdHarness, shell: &str, words: &[&str]) -> std::process::Output {
+    let mut args = vec!["--"];
+    args.extend_from_slice(words);
+    let index = words.len().saturating_sub(1).to_string();
+    let mut cmd = ord.command(&args);
+    cmd.env("COMPLETE", shell)
+        .env("_CLAP_COMPLETE_INDEX", &index)
+        .env("_CLAP_IFS", "\n");
+    cmd.output().unwrap()
+}
+
+#[test]
+fn dynamic_completion_returns_live_repo_candidates_across_shells() {
+    use pqvcs_cli_test_support::run_ok;
+    let ord = OrdHarness::new("ergonomics-dynamic-complete-live");
+    run_ok(ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("notes.txt"), b"hello completion\n").unwrap();
+    run_ok(ord.run(["save", "-m", "dynamic completion change"]), "save");
+    run_ok(
+        ord.run(["branch", "create", "feature/tab-complete"]),
+        "branch create",
+    );
+    run_ok(ord.run(["tag", "set", "v2.1.0"]), "tag set");
+    let ws_dir = ord.dir().join("ws-alpha-dir");
+    run_ok(
+        ord.run([
+            "workspace",
+            "add",
+            ws_dir.to_str().unwrap(),
+            "--name",
+            "ws-alpha",
+        ]),
+        "workspace add",
+    );
+
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        // Branch completion on `ord switch`
+        let sw = run_dynamic_complete(&ord, shell, &["ord", "switch", "fe"]);
+        assert_eq!(sw.status.code(), Some(0), "{shell}: {}", stderr(&sw));
+        assert!(sw.stderr.is_empty(), "{shell} unexpected stderr");
+        let sw_out = stdout(&sw);
+        assert!(
+            sw_out.contains("feature/tab-complete"),
+            "{shell} switch missing branch candidate:\n{sw_out}"
+        );
+        if shell != "bash" {
+            assert!(
+                sw_out.contains("dynamic completion change"),
+                "{shell} switch missing contextual help:\n{sw_out}"
+            );
+        }
+
+        // Tag completion on `ord tag delete`
+        let tg = run_dynamic_complete(&ord, shell, &["ord", "tag", "delete", "v2"]);
+        assert_eq!(tg.status.code(), Some(0), "{shell}: {}", stderr(&tg));
+        assert!(tg.stderr.is_empty());
+        assert!(
+            stdout(&tg).contains("v2.1.0"),
+            "{shell} tag delete missing v2.1.0:\n{}",
+            stdout(&tg)
+        );
+
+        // Revision completion on `ord show`
+        let sh = run_dynamic_complete(&ord, shell, &["ord", "show", ""]);
+        assert_eq!(sh.status.code(), Some(0), "{shell}: {}", stderr(&sh));
+        assert!(sh.stderr.is_empty());
+        let sh_out = stdout(&sh);
+        assert!(sh_out.contains('@'), "{shell} show missing @:\n{sh_out}");
+        assert!(
+            sh_out.contains("feature/tab-complete"),
+            "{shell} show missing branch:\n{sh_out}"
+        );
+        assert!(
+            sh_out.contains("v2.1.0"),
+            "{shell} show missing tag ref:\n{sh_out}"
+        );
+
+        // Config key completion on `ord config get`
+        let cfg = run_dynamic_complete(&ord, shell, &["ord", "config", "get", "log."]);
+        assert_eq!(cfg.status.code(), Some(0), "{shell}: {}", stderr(&cfg));
+        assert!(cfg.stderr.is_empty());
+        let cfg_out = stdout(&cfg);
+        assert!(
+            cfg_out.contains("log.default_revset") && cfg_out.contains("log.template"),
+            "{shell} config get missing log.* keys:\n{cfg_out}"
+        );
+
+        // Workspace completion on `ord workspace forget`
+        let ws = run_dynamic_complete(&ord, shell, &["ord", "workspace", "forget", "ws-"]);
+        assert_eq!(ws.status.code(), Some(0), "{shell}: {}", stderr(&ws));
+        assert!(ws.stderr.is_empty());
+        assert!(
+            stdout(&ws).contains("ws-alpha"),
+            "{shell} workspace forget missing ws-alpha:\n{}",
+            stdout(&ws)
+        );
+    }
+}
+
+#[test]
+fn dynamic_completion_outside_repo_completes_static_and_global_config_keys() {
+    let ord = OrdHarness::new("ergonomics-dynamic-complete-outside");
+
+    let sub = run_dynamic_complete(&ord, "fish", &["ord", "st"]);
+    assert_eq!(sub.status.code(), Some(0));
+    assert!(sub.stderr.is_empty());
+    let sub_out = stdout(&sub);
+    assert!(sub_out.contains("status") && sub_out.contains("stash"));
+
+    let cfg = run_dynamic_complete(&ord, "fish", &["ord", "config", "get", "--global", "log."]);
+    assert_eq!(cfg.status.code(), Some(0));
+    assert!(cfg.stderr.is_empty());
+    assert!(stdout(&cfg).contains("log.default_revset"));
+
+    let sw = run_dynamic_complete(&ord, "fish", &["ord", "switch", ""]);
+    assert_eq!(sw.status.code(), Some(0));
+    assert!(sw.stderr.is_empty());
+    let sw_out = stdout(&sw);
+    assert!(
+        sw_out.contains("--create") && sw_out.contains("--detach"),
+        "expected static flags for `ord switch` outside repo, got:\n{sw_out}"
+    );
+    assert_eq!(fs::read_dir(ord.work()).unwrap().count(), 0);
+}
+
+#[test]
+fn dynamic_completion_returns_cleanly_under_active_write_lock() {
+    use pqvcs_cli_test_support::run_ok;
+    let ord = OrdHarness::new("ergonomics-dynamic-complete-locked");
+    run_ok(ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"locked\n").unwrap();
+    run_ok(ord.run(["save", "-m", "locked commit"]), "save");
+    run_ok(ord.run(["branch", "create", "locked-branch"]), "branch");
+
+    let lock_path = ord.work().join(".ord").join("lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    lock_file.lock().unwrap();
+
+    let out = run_dynamic_complete(&ord, "bash", &["ord", "switch", ""]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    assert!(
+        !stdout(&out).contains("locked-branch"),
+        "expected no live repo candidates while write lock is held, got:\n{}",
+        stdout(&out)
+    );
+
+    drop(lock_file);
+
+    // After releasing the lock, live branch completion succeeds again.
+    let unlocked = run_dynamic_complete(&ord, "bash", &["ord", "switch", ""]);
+    assert_eq!(unlocked.status.code(), Some(0));
+    assert!(unlocked.stderr.is_empty());
+    assert!(stdout(&unlocked).contains("locked-branch"));
 }

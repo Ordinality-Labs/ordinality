@@ -29,7 +29,9 @@ mod scope;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use self::ord_tree::take_ord_attr_tree_decodes;
-use self::ord_tree::{gitattributes_dir, scan_ord_tree, scan_ord_tree_with, OrdTreeAttrScan};
+use self::ord_tree::{
+    gitattributes_dir, scan_ord_tree, scan_ord_tree_cached, scan_ord_tree_with, OrdTreeAttrScan,
+};
 use self::scope::activates_delegated;
 
 /// Parsed attribute rules for one tree.
@@ -181,12 +183,40 @@ impl AttributesLoader {
         scan_ord_tree(store, tree, prefix, &mut self.subtree_cache)
     }
 
+    /// Validates an Ordinality tree against [`TreeBudget`] using `tree_cache`
+    /// and the shared post-order scan cache.
+    pub(crate) fn validate_tree_budget_cached(
+        &mut self,
+        tree_cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+        prefix: &[u8],
+    ) -> Result<(), CliError> {
+        scan_ord_tree_cached(tree_cache, tree, prefix, &mut self.subtree_cache)
+    }
+
     fn build_for_tree(
         &mut self,
         store: &dyn ObjectStore,
         tree: &ObjectId,
     ) -> Result<Attributes, CliError> {
         scan_ord_tree(store, tree, b"", &mut self.subtree_cache)?;
+        self.finish_build_for_tree(store, tree)
+    }
+
+    fn build_for_tree_cached(
+        &mut self,
+        tree_cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+    ) -> Result<Attributes, CliError> {
+        scan_ord_tree_cached(tree_cache, tree, b"", &mut self.subtree_cache)?;
+        self.finish_build_for_tree(tree_cache.store(), tree)
+    }
+
+    fn finish_build_for_tree(
+        &mut self,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+    ) -> Result<Attributes, CliError> {
         self.ensure_disk_attrs()?;
         let (global, info) = self
             .disk_attrs
@@ -232,6 +262,21 @@ impl AttributesLoader {
             return Ok(Rc::clone(cached));
         }
         let attrs = Rc::new(self.build_for_tree(store, tree)?);
+        self.resolved.insert(tree.clone(), Rc::clone(&attrs));
+        Ok(attrs)
+    }
+
+    /// Loads and caches [`Attributes`] for `tree` using `tree_cache` to reuse
+    /// already-decoded Ordinality [`Tree`](pqvcs_kernel::history::Tree) objects.
+    pub(crate) fn load_in_cached(
+        &mut self,
+        tree_cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+    ) -> Result<Rc<Attributes>, CliError> {
+        if let Some(cached) = self.resolved.get(tree) {
+            return Ok(Rc::clone(cached));
+        }
+        let attrs = Rc::new(self.build_for_tree_cached(tree_cache, tree)?);
         self.resolved.insert(tree.clone(), Rc::clone(&attrs));
         Ok(attrs)
     }

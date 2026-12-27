@@ -496,19 +496,10 @@ mod tests {
     use serde_json::json;
 
     use super::super::common::{LiveTopologyObservation, PostgresObservation};
-    use super::super::test_support::empty_runtime;
+    use super::super::test_support::{
+        assert_unknown_case_fails_closed, empty_runtime, test_case, TWO_ENDPOINT_TOPOLOGY_REFS,
+    };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "lifecycle",
-            "topologyRefs": ["SVC-HOSTED-01", "STORE-PG-01"],
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     #[test]
     fn all_lifecycle_cases_require_live_prerequisites_without_unsupported() {
@@ -518,8 +509,12 @@ mod tests {
             "M8Q-LIFE-003",
             "M8Q-LIFE-004",
         ] {
-            let err = execute(&test_case(case_id), &json!({}), &empty_runtime())
-                .expect_err("lifecycle case must require live runtime prerequisites");
+            let err = execute(
+                &test_case("lifecycle", case_id, TWO_ENDPOINT_TOPOLOGY_REFS),
+                &json!({}),
+                &empty_runtime(),
+            )
+            .expect_err("lifecycle case must require live runtime prerequisites");
             assert!(
                 !err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"),
                 "unexpected unsupported error for {case_id}: {err}"
@@ -529,10 +524,12 @@ mod tests {
 
     #[test]
     fn unknown_lifecycle_case_fails_closed() {
-        let err = execute(&test_case("M8Q-LIFE-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown lifecycle case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-LIFE-999"));
+        assert_unknown_case_fails_closed(
+            execute,
+            "lifecycle",
+            "M8Q-LIFE-999",
+            TWO_ENDPOINT_TOPOLOGY_REFS,
+        );
     }
 
     #[test]

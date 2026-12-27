@@ -233,9 +233,15 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
     fs::write(ord.work().join("file.txt"), b"topic-v2\n").unwrap();
     ok(ord_command(&ord, &["save", "-m", "topic v2"]));
 
-    // Make an unsaved edit before switching back to `main`.
+    // Make an unsaved edit before switching back to `main`: default switch refuses, `--discard` succeeds.
     fs::write(ord.work().join("file.txt"), b"topic-unsaved\n").unwrap();
-    ok(ord_command(&ord, &["switch", "main"]));
+    let refused = run_ord(&ord, &["switch", "main"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("file.txt")).unwrap(),
+        "topic-unsaved\n"
+    );
+    ok(ord_command(&ord, &["switch", "main", "--discard"]));
     assert_eq!(
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "main-v1\n"

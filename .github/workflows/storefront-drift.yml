@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'CODE_OF_CONDUCT.md'
+      - '.github/ISSUE_TEMPLATE/**'
       - 'docs/github-storefront-and-branch-hygiene.md'
       - 'scripts/automation/storefront_audit.py'
       - '.github/workflows/storefront-drift.yml'
@@ -21,8 +22,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: storefront-drift-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: storefront-drift-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   storefront-drift:

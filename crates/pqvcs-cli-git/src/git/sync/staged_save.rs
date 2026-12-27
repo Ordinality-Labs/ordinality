@@ -99,6 +99,10 @@ pub(super) fn export_once(
         .and_then(BridgeContextGitExt::take_git_state);
     let initial_state = if interrupted_export { None } else { observed };
     let export_batch = repo.store().batch();
+    let cached_trees = ctx
+        .as_deref()
+        .and_then(BridgeContext::snapshot_tree)
+        .map(|snapshot| snapshot.cached_trees.clone());
     let (report, writer, reader) = if let Some(view_id) = idx.current_view() {
         let view: View = load(repo, view_id)?;
         let (report, writer, reader) = super::super::export::stage_export_with_batch(
@@ -112,6 +116,7 @@ pub(super) fn export_once(
             desired_head,
             &export_batch,
             &view,
+            cached_trees,
         )?;
         (report, Some(writer), reader)
     } else {
@@ -393,6 +398,7 @@ pub(super) fn export_once(
         repo,
         idx,
         signer,
+        &git,
         &cfg,
         Some(&report.observed),
         &actual_state,
@@ -569,6 +575,7 @@ impl StagedSaveExport {
             repo,
             idx,
             signer,
+            &self.git,
             &self.cfg,
             Some(&self.report.observed),
             &actual_state,
@@ -636,6 +643,9 @@ pub fn try_stage_save_export(
     };
     let observed = bridge.take_git_state();
     let desired_head = bridge.take_desired_head();
+    let cached_trees = bridge
+        .snapshot_tree()
+        .map(|snapshot| snapshot.cached_trees.clone());
     let (report, writer, reader) = super::super::export::stage_export_with_batch(
         repo,
         idx,
@@ -647,6 +657,7 @@ pub fn try_stage_save_export(
         desired_head.as_ref(),
         batch,
         next_view,
+        cached_trees,
     )?;
 
     let expected = mapping.sync_point().map(state_from_sync);

@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*.*.*'
+      - '!v*-preview.*'
   workflow_dispatch:
     inputs:
       tag:
@@ -67,6 +68,11 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
 
+      - name: Restore Cargo registry cache
+        uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
+
       - name: Resolve release tag
         id: meta
         shell: bash
@@ -85,6 +91,10 @@ jobs:
           fi
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.+-]+)?$ ]]; then
             echo "::error::Invalid semver release tag: '$tag'" >&2
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "push" && "$tag" == *-preview.* ]]; then
+            echo "::error::Preview tag '$tag' must be published by preview-release.yml, not release.yml" >&2
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
