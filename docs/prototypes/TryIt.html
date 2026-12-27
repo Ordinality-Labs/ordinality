@@ -93,7 +93,7 @@
       <div class="ord-container ord-hero-grid">
         <div class="ord-stack-md">
           <div>
-            <span class="ord-eyebrow">TRY ORDINALITY · SOURCE PREVIEW · APACHE 2.0</span>
+            <span class="ord-eyebrow">TRY ORDINALITY · PREVIEW RELEASE · APACHE 2.0</span>
           </div>
           <h1 class="ord-h1">
             Local-first CLI. Build from source and run on your machine today.
@@ -142,7 +142,7 @@
                 <circle cx="8" cy="8" r="6"></circle>
                 <path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path>
               </svg>
-              <span>Source-only early preview: invoke ./target/release/ord or run scripts/install-ord.sh --bin target/release/ord --alias-only</span>
+              <span>Preview release: download prebuilt binaries from GitHub Releases or build from source and run scripts/install-ord.sh --bin target/release/ord --alias-only</span>
             </div>
           </div>
           <div id="qs-copy-feedback" class="ord-copy-feedback hidden" role="status" aria-live="polite"></div>
@@ -161,7 +161,7 @@
           <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality#build-from-source">Full build docs on GitHub</a>
         </div>
         <p class="ord-body-sm">
-          Ordinality is currently a source-only developer preview (Rust toolchain from <code class="ord-code">rust-toolchain.toml</code>). Build the CLI with Cargo, then either call <code class="ord-code">target/release/ord</code> directly or install the collision-safe <code class="ord-code">ordinality</code> alias:
+          Ordinality ships signed prebuilt preview binaries via GitHub Releases (and Homebrew on macOS/Linux) or can be built locally with the Rust toolchain from <code class="ord-code">rust-toolchain.toml</code>. When building from source with Cargo, either call <code class="ord-code">target/release/ord</code> directly or install the collision-safe <code class="ord-code">ordinality</code> alias:
         </p>
         <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git
 cd ordinality
@@ -342,7 +342,7 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
 
     var checkIconSvg = '<svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>';
     var qsData = {
-      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Source-only early preview: invoke ./target/release/ord or run scripts/install-ord.sh --bin target/release/ord --alias-only</span></div>',
+      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Preview release: download prebuilt binaries from GitHub Releases or build from source and run scripts/install-ord.sh --bin target/release/ord --alias-only</span></div>',
       cli: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent --name coder -- sh -c \'printf "hello\\n" &gt; NOTES.md &amp;&amp; ord save -m "add notes"\'</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent list &amp;&amp; ord undo --run &lt;run-prefix&gt; --dry-run</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Auto-snapshots, delegated agent tracking &amp; local signing active</span></div>',
       git: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord git sync &amp;&amp; ord status</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Existing .git folder untouched and synced with .ord</span></div>',
       proof: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>printf "checkpoint\\n" &gt; NOTES.md &amp;&amp; ord proof create -m "checkpoint" --output bundle.ocp</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord proof verify --trust-anchors .ord/signers bundle.ocp</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Offline verification complete (0 network calls)</span></div>'
