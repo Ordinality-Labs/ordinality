@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -81,7 +81,7 @@ fn summarize_ordered_ranges(
         ctx.presentation(),
     )?;
     let mut tree_cache = TreeCache::new(&overlay);
-    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let mut changes = HashMap::new();
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in left_ids {
         left_revs.push(load_revision_data(
@@ -188,7 +188,7 @@ pub fn summarize_compare(
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let mut changes = HashMap::new();
     let left_set = revset::resolve_set_with_cached(
         repo,
         &overlay,
@@ -244,7 +244,7 @@ pub fn summarize_predecessors(
     let stored_view =
         View::decode(&repo.store().get(stored_view_id)?).map_err(KernelError::from)?;
     let stored_wc = repo.workspace_working_copy(&stored_view)?;
-    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let mut changes = HashMap::new();
     let ordered = order_oldest_first(
         repo.store(),
         idx,
