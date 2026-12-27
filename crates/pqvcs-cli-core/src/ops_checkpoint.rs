@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -32,7 +32,7 @@ use crate::temp_name::{create_prefixed_temp_file, OPINDEX_CACHE_TEMP_PREFIX};
 pub(crate) const CHECKPOINT_FILE: &str = "opindex.cache";
 
 /// Magic header and schema version for `.ord/opindex.cache`.
-const CHECKPOINT_MAGIC: &[u8; 8] = b"ORDIDX\x00\x01";
+const CHECKPOINT_MAGIC: &[u8; 8] = b"ORDIDX\x00\x02";
 
 /// Upper bound on checkpoint file size read into memory (64 MiB).
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
@@ -41,9 +41,21 @@ const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 /// `.ord/oplog`.
 pub(crate) struct LoadedCheckpoint {
     pub(crate) oplog_offset: u64,
+    pub(crate) prefix_digest: Vec<u8>,
     pub(crate) last_op_id: Option<ObjectId>,
     pub(crate) frames: Vec<Frame>,
     pub(crate) index: IndexData,
+}
+
+fn hash_oplog_prefix(file: &fs::File, alg: HashAlgorithm, len: u64) -> Option<Vec<u8>> {
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let mut limited = reader.take(len);
+    let (digest, read_bytes) = alg.digest_reader(&mut limited).ok()?;
+    if read_bytes != len {
+        return None;
+    }
+    Some(digest)
 }
 
 /// Path to `.ord/opindex.cache` for `repo`.
@@ -134,11 +146,14 @@ fn encode_checkpoint(repo: &Repo, log: &OpLogFile, index: &IndexData) -> Option<
     }
 
     let alg = repo.config().hash;
-    let mut out = Vec::with_capacity(index.ops.len().saturating_mul(256).saturating_add(128));
+    let file = log.file.as_ref()?;
+    let prefix_digest = hash_oplog_prefix(file, alg, oplog_offset)?;
+    let mut out = Vec::with_capacity(index.ops.len().saturating_mul(256).saturating_add(192));
     out.extend_from_slice(CHECKPOINT_MAGIC);
     out.extend_from_slice(&repo.config().repository);
     out.push(alg_to_tag(alg));
     out.extend_from_slice(&oplog_offset.to_le_bytes());
+    out.extend_from_slice(&prefix_digest);
     out.extend_from_slice(&op_count.to_le_bytes());
     if let Some(last_op) = index.ops.last() {
         encode_object_id(&mut out, &last_op.op_id);
@@ -272,6 +287,7 @@ fn decode_checkpoint(repo: &Repo, bytes: &[u8]) -> Option<LoadedCheckpoint> {
         return None;
     }
     let oplog_offset = take_u64(&mut cursor)?;
+    let prefix_digest = take_bytes(&mut cursor, alg.len())?.to_vec();
     let op_count = usize::try_from(take_u64(&mut cursor)?).ok()?;
     let last_op_id = if op_count > 0 {
         Some(take_object_id(&mut cursor)?)
@@ -401,6 +417,7 @@ fn decode_checkpoint(repo: &Repo, bytes: &[u8]) -> Option<LoadedCheckpoint> {
         IndexData::from_checkpoint(ops, git_sync_entries, unhydrated_git_syncs, marks_set_by);
     Some(LoadedCheckpoint {
         oplog_offset,
+        prefix_digest,
         last_op_id,
         frames,
         index,
@@ -517,20 +534,33 @@ impl OpIndex {
         let alg = repo.config().hash;
         let map_io = |e: KernelError| map_oplog_io(&path, e);
 
-        if let Some(ckpt) = read_checkpoint(repo) {
+        if let Some(ckpt) = read_checkpoint(repo)
+            && ckpt.oplog_offset > 0
+        {
             let mut index = ckpt.index;
             let expected_last = ckpt.last_op_id;
+            let expected_prefix_digest = ckpt.prefix_digest;
+            let prefix_matches = std::cell::Cell::new(false);
             let mut streamed_tail = false;
             if let Some((log, report, replay_err)) =
                 OpLogFile::open_from_offset_and_stream_verified(
                     &path,
                     ckpt.oplog_offset,
                     ckpt.frames,
-                    |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+                    |file, metadata| {
+                        repo.verify_opened_oplog_owner(&path, file, metadata)?;
+                        prefix_matches.set(
+                            metadata.len() >= ckpt.oplog_offset
+                                && hash_oplog_prefix(file, alg, ckpt.oplog_offset)
+                                    .is_some_and(|digest| digest == expected_prefix_digest),
+                        );
+                        Ok(())
+                    },
                     |payload| {
-                        expected_last
-                            .as_ref()
-                            .is_some_and(|expected| ObjectId::of_encoded(alg, payload) == *expected)
+                        prefix_matches.get()
+                            && expected_last.as_ref().is_some_and(|expected| {
+                                ObjectId::of_encoded(alg, payload) == *expected
+                            })
                     },
                     |position, payload, op| {
                         streamed_tail = true;
@@ -637,10 +667,33 @@ impl OpIndex {
             }
         }
 
+        Self::open_read_only_from_byte_zero(repo, &path, alg, map_io)
+    }
+
+    /// Replays `.ord/oplog` from byte 0 without consulting `.ord/opindex.cache`
+    /// and without mutating `.ord/oplog` or `.ord/opindex.cache`.
+    ///
+    /// Intended for read-only repository diagnostics (such as `ord doctor`)
+    /// that must scan every frame in `.ord/oplog` rather than trusting a cached
+    /// checkpoint prefix.
+    pub fn open_read_only_uncached(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
+        let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
+        let path = repo.dir().join("oplog");
+        let alg = repo.config().hash;
+        let map_io = |e: KernelError| map_oplog_io(&path, e);
+        Self::open_read_only_from_byte_zero(repo, &path, alg, map_io)
+    }
+
+    fn open_read_only_from_byte_zero(
+        repo: &Repo,
+        path: &std::path::Path,
+        alg: HashAlgorithm,
+        map_io: impl FnOnce(KernelError) -> CliError,
+    ) -> Result<(Self, ReadReport), CliError> {
         let mut index = IndexData::default();
         let (log, report, replay_err) = OpLogFile::open_read_only_and_stream_verified(
-            &path,
-            |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+            path,
+            |file, metadata| repo.verify_opened_oplog_owner(path, file, metadata),
             |position, payload, op| {
                 crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
             },
