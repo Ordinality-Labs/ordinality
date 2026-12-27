@@ -3,8 +3,8 @@
 # Builds the production service, consolidated daemon runner, and appliance CLI
 # with PostgreSQL support enabled.
 
-ARG RUST_IMAGE=rust:1.86-bookworm
-ARG RUNTIME_IMAGE=debian:bookworm-slim
+ARG RUST_IMAGE=docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
+ARG RUNTIME_IMAGE=docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef
 
 FROM ${RUST_IMAGE} AS builder
 
@@ -27,6 +27,11 @@ RUN cargo build --release --locked \
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
+LABEL org.opencontainers.image.title="Ordinality Self-Hosted Governance Appliance" \
+      org.opencontainers.image.description="Single-tenant self-hosted Ordinality governance appliance (pqvcs-m8-production-service, pqvcs-hosted-service, pqvcs-appliance) with OIDC IAM and SIEM JSONL audit export." \
+      org.opencontainers.image.source="https://github.com/Ordinality-Labs/ordinality" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -47,6 +52,6 @@ RUN chmod 0755 \
 USER ordinality:ordinality
 WORKDIR /var/lib/ordinality
 
-EXPOSE 8443 8444 8445 8446 8447
+EXPOSE 8443 8444 8445 8446 8447 8448
 ENTRYPOINT ["/usr/local/bin/pqvcs-m8-production-service"]
 CMD ["--config", "/var/lib/ordinality/service-config.json"]

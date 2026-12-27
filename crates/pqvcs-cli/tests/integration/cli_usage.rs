@@ -228,9 +228,9 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "Git colocation",
         "coding-agent attribution",
         "offline proof verification",
-        "no remote server",
-        "daemon",
-        "local-only",
+        "Offline-first by default",
+        "self-hosted",
+        "hosted",
     ] {
         assert!(
             top_stdout.contains(needle),
@@ -242,10 +242,12 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     for needle in [
-        "local-only",
-        "local pins",
-        "never contact a remote host",
-        "no remote server",
+        "enrollment pins",
+        "self-hosted appliance",
+        "login",
+        "policy-pull",
+        "proof-push",
+        "sync-status",
     ] {
         assert!(
             hosted_stdout.contains(needle),
@@ -262,8 +264,8 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
-        top_text.contains("local-only") && top_text.contains("no remote server"),
-        "ord --help must state local-only hosted scope:\n{top_text}"
+        top_text.contains("Offline-first by default") && top_text.contains("self-hosted"),
+        "ord --help must state offline-first default with optional self-hosted appliance:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
@@ -450,12 +452,12 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        46,
-        "expected 46 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        47,
+        "expected 47 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
-        !listed_commands.contains(&"hosted"),
-        "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"hosted"),
+        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
     );
     assert!(
         !listed_commands.contains(&"rehearse"),
@@ -483,6 +485,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
+        "hosted",
         "completions",
         "bugreport",
     ] {
@@ -498,8 +501,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "expected experimental preview notice in `ord --help`:\n{top_text}"
     );
     assert!(
-        top_text.contains("ord hosted --help") && top_text.contains("ord rehearse --help"),
-        "expected opt-in help pointers in `ord --help`:\n{top_text}"
+        top_text.contains("ord rehearse --help"),
+        "expected opt-in help pointer in `ord --help`:\n{top_text}"
     );
 
     // Hidden preview commands remain fully invocable.

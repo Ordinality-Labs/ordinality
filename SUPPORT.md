@@ -1,8 +1,9 @@
 # Support
 
-> **Early developer preview:** Ordinality is a local-first early developer
-> preview with no remote server, daemon, or multi-user landing service. File
-> formats are drafts and are not frozen. Do not rely on preview builds for
+> **Early developer preview:** Ordinality is offline-first by default (zero
+> network access for local CLI usage when unenrolled), with an optional
+> customer-operated [self-hosted single-tenant appliance](deploy/appliance/README.md).
+> File formats are drafts and are not frozen. Do not rely on preview builds for
 > production compliance or cryptographic certification claims.
 
 ## Where to get help

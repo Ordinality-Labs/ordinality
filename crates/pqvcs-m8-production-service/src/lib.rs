@@ -48,7 +48,8 @@ use pqvcs_hosted_service::operations::{FileOperationsSink, ServiceOperationsAdap
 use pqvcs_hosted_service::operators::{IndependentOperatorBinding, IndependentOperatorBindings};
 use pqvcs_hosted_service::recovery::RecoveryCoordinator;
 use pqvcs_hosted_service::{
-    hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, ARCHIVE_STATE_SUBJECT,
+    hosted_scope_digest, ControlPlaneOperationsAudit, ControlPlaneService, JsonlAuditExporter,
+    ARCHIVE_STATE_SUBJECT,
 };
 use pqvcs_hosted_store::custody::{
     cover_journal_entry_before_ack, cover_journal_entry_before_ack_with_digest, CoverageCustodian,
@@ -1172,6 +1173,7 @@ struct ProductionMutationGate<H, C, S, St, Cv> {
     coordinator_configured: bool,
     coordinates: Mutex<DurableCoordinates>,
     inline_lifecycle_transactions: bool,
+    audit_jsonl_exporter: Option<Mutex<JsonlAuditExporter>>,
 }
 
 impl<H, C, S, St, Cv> ProductionMutationGate<H, C, S, St, Cv>
@@ -1229,11 +1231,17 @@ where
             coordinator: Mutex::new(coordinator),
             coordinates: Mutex::new(coordinates),
             inline_lifecycle_transactions: false,
+            audit_jsonl_exporter: None,
         }
     }
 
     fn with_inline_lifecycle_transactions(mut self) -> Self {
         self.inline_lifecycle_transactions = true;
+        self
+    }
+
+    fn with_audit_jsonl_exporter(mut self, exporter: Option<JsonlAuditExporter>) -> Self {
+        self.audit_jsonl_exporter = exporter.map(Mutex::new);
         self
     }
 
@@ -1581,6 +1589,27 @@ where
             {
                 self.sync_inline_lifecycle_audit_chains()?;
             }
+        }
+        if mutating
+            && let Some(exporter_lock) = self.audit_jsonl_exporter.as_ref()
+            && let Ok(exporter) = exporter_lock.lock()
+        {
+            let scope_digest = request_scope_digest.unwrap_or(self.scope_digest);
+            let action = match request.operation.as_str() {
+                "archive" => "proof-push",
+                other => other,
+            };
+            let timestamp_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(self.commit_time_ms);
+            let _ = exporter.append_governance_event(
+                timestamp_ms,
+                identity,
+                &scope_digest,
+                action,
+                &response.outcome,
+            );
         }
         Ok(response)
     }
@@ -2018,6 +2047,13 @@ fn run(config_path: &Path) -> Result<(), String> {
     );
     let (audit_committer, replayed_audit_events) = DurableAuditCommitter::open(audit_store)?;
     let spool_path = resolve_path(&base, &string(operations_config, "telemetrySpoolFile")?)?;
+    let audit_jsonl_exporter = operations_config
+        .get("auditJsonlFile")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|rel| resolve_path(&base, rel))
+        .transpose()?
+        .map(JsonlAuditExporter::new);
     let telemetry_sink = FileOperationsSink::open(
         &spool_path,
         integer(operations_config, "telemetryMaxBytes")?,
@@ -2318,6 +2354,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     .with_configured_scopes(&configured_scopes)
     .map_err(|_| "ERR_M8_SERVICE_CONFIG: mutation gate configured scopes".to_owned())?
     .with_inline_lifecycle_transactions()
+    .with_audit_jsonl_exporter(audit_jsonl_exporter)
     .with_audit_source(Arc::new(move || audit_source_plane.audit_chains()))
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit chain sync".to_owned())?
     .with_lifecycle_audit_source(Arc::new(move || audit_source_lifecycle.audit_chains()))

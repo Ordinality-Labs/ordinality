@@ -1,11 +1,14 @@
-//! `ord hosted`: explicit local enrollment pins and the client sync gate.
+//! `ord hosted`: explicit enrollment pins, signed policies, sync gate, and optional
+//! self-hosted appliance sync commands.
 //!
-//! These commands never contact a host. `preview` only renders the exact scope,
-//! grants, transfer choices, evidence classes and retention terms. `enroll`
-//! installs a canonical local pin only after `--approve-digest` repeats the
-//! preview digest. `disable-sync` changes only the transfer gate: it does not
-//! delete proofs, alter local policy, rewrite the active policy pin or relax
-//! offline verification.
+//! Local subcommands (`preview` with inline flags or a local file, `enroll`,
+//! `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`,
+//! `enable-sync`) never contact a remote host. Online subcommands (`login`,
+//! `policy-pull`, `proof-push`, `sync-status`, and `--from-bundle https://...`)
+//! communicate with the pinned self-hosted appliance over TLS 1.3 only when the
+//! repository is enrolled and sync is enabled. `disable-sync` changes only the
+//! local transfer gate: it does not delete proofs, alter local policy, rewrite
+//! the active policy pin, or relax offline verification.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -35,7 +38,7 @@ use super::hosted_bundle::{
     OptionalPreviewEnrollmentArgs,
 };
 #[cfg(feature = "hosted-client")]
-pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
+pub use super::hosted_online::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -82,9 +85,13 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Local-only enrollment pin, signed policy, and sync-gate management.
+/// Manage enrollment pins, signed policies, local sync gates, and optional
+/// self-hosted appliance sync.
 ///
-/// These subcommands manage local pins and policy state and never contact a remote host.
+/// Local pin, policy-import, and sync-gate subcommands never contact a host.
+/// Remote subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`)
+/// talk to the pinned self-hosted appliance over TLS 1.3 only when enrolled
+/// and sync is enabled.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -103,6 +110,9 @@ pub enum HostedCommand {
     DisableSync,
     /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
+    /// Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance.
+    #[cfg(feature = "hosted-client")]
+    Login(LoginArgs),
     /// Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS.
     #[cfg(feature = "hosted-client")]
     PolicyPull(PolicyPullArgs),
@@ -259,7 +269,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
         #[cfg(feature = "hosted-client")]
-        HostedCommand::PolicyPull(_) => LockMode::Write,
+        HostedCommand::Login(_) | HostedCommand::PolicyPull(_) => LockMode::Write,
     };
     let repo = ctx.open_repo(mode)?;
     match command {
@@ -271,6 +281,8 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false, ctx),
         HostedCommand::EnableSync => set_sync(&repo, true, ctx),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::Login(args) => super::hosted_online::login(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]

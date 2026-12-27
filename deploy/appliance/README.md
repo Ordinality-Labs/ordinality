@@ -7,9 +7,12 @@ operations CLI.
 
 ## Security Guarantees
 
-- **Zero-network offline `ord` by default**: Default `ord` builds do not link
-  any networking crate. Online sync commands (`policy-pull`, `proof-push`,
-  `sync-status`) are strictly opt-in via `--features hosted-client`.
+- **Zero-network offline `ord` by default**: Default release builds of `ord`
+  enable `hosted-client` so `ord hosted` commands work out of the box, while
+  preserving strict zero-network behavior for all local commands when unenrolled
+  or when `ord hosted disable-sync` is active. Air-gapped environments can build
+  an offline-only binary with zero networking crates linked via
+  `cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context`.
 - **Production service & daemon subcommands**: The container image builds
   `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
   `daemon witness-operator`, `daemon backup-custody`, and
@@ -55,20 +58,20 @@ operations CLI.
      hosted-service:/var/lib/ordinality/client-credentials.conf ./client-credentials.conf
    ```
 
-4. Build `ord` with opt-in online sync (`hosted-client`) and enroll a repo:
+4. Enroll a repository using `ord` (release builds include `hosted-client` by default):
 
    ```sh
-   cargo build --release -p pqvcs-cli --features hosted-client
-
    # Inspect the signed bundle locally (no network I/O for local files):
    ord hosted preview --from-bundle ./enrollment-bundle.txt
 
    # Enroll with explicit approval of the preview digest:
    ord hosted enroll \
      --from-bundle ./enrollment-bundle.txt \
-     --client-credentials ./client-credentials.conf \
      --approve-digest <48-BYTE-PREVIEW-DIGEST-HEX>
    ```
+
+   For per-user authentication, configure OIDC IAM (below) and have each
+   developer run `ord hosted login` instead of sharing `client-credentials.conf`.
 
 5. Publish a policy release from the appliance and pull it from a developer repo:
 
@@ -100,3 +103,58 @@ operations CLI.
 
    After stopping the appliance (`docker compose down`), every exported `.ocp`
    proof continues to verify offline using `ord proof verify`.
+
+## Multi-Repository Registration, OIDC IAM, Revocation & SIEM Export
+
+A single-tenant appliance can host multiple repositories with per-user
+short-lived mTLS certificates minted from corporate OIDC tokens (Okta, Microsoft
+Entra ID, Auth0, Keycloak) and tamper-evident SIEM JSONL audit logs:
+
+```sh
+# 1. Register an additional repository under the same single-tenant appliance
+pqvcs-appliance repo-add \
+  --appliance-dir /var/lib/ordinality \
+  --target refs/heads/main
+
+# 2. Configure OIDC JWT verification (pinned JWKS) and group-to-HostedGrant RBAC
+pqvcs-appliance oidc-configure \
+  --appliance-dir /var/lib/ordinality \
+  --issuer https://idp.example.com \
+  --audience ordinality-appliance \
+  --jwks-file /etc/ordinality/jwks.json \
+  --cert-ttl-secs 3600 \
+  --group-binding "engineering=enrolled-reader,evidence-writer" \
+  --group-binding "security-admins=enrolled-reader,policy-publisher,audit-reader"
+
+# 3. Serve the TLS 1.3 OIDC token-exchange endpoint (port 8448)
+pqvcs-appliance oidc-serve \
+  --appliance-dir /var/lib/ordinality \
+  --bind 0.0.0.0:8448
+
+# 4. Developer obtains short-lived per-user mTLS credentials via OIDC
+ord hosted login --id-token-env ORD_OIDC_ID_TOKEN
+# or interactive RFC 8628 device-code flow:
+ord hosted login \
+  --device-authorization-endpoint https://idp.example.com/oauth/device/code \
+  --token-endpoint https://idp.example.com/oauth/token \
+  --client-id ordinality-cli
+
+# 5. Revoke an individual user's mTLS credentials immediately
+pqvcs-appliance user-revoke \
+  --appliance-dir /var/lib/ordinality \
+  --subject alice@example.com
+
+# 6. Export structured, tamper-evident SIEM JSONL audit logs
+pqvcs-appliance audit-export \
+  --appliance-dir /var/lib/ordinality \
+  --output /var/log/ordinality/siem-events.jsonl
+```
+
+## Published Container Image & Kubernetes Helm Chart
+
+- **GHCR image:** `ghcr.io/ordinality-labs/ordinality-appliance:<tag>` (built
+  from `deploy/appliance/Dockerfile` with build provenance attestation).
+- **Kubernetes Helm chart:** See [`deploy/helm/ordinality-appliance/README.md`](../helm/ordinality-appliance/README.md)
+  to deploy `hosted-service`, `postgres`, `witness-operator`, `backup-custody`,
+  `telemetry-server`, and the OIDC exchange endpoint with Kubernetes secrets,
+  TLS, OIDC values, and readiness probes.

@@ -280,3 +280,212 @@ pub(crate) fn replay_control_plane_audit_chains(
     }
     Ok(chains)
 }
+
+/// Schema identifier for structured SIEM JSONL governance audit records.
+pub const SIEM_AUDIT_SCHEMA: &str = "pqvcs/siem-audit-event/v1";
+
+/// Structured tamper-evident governance audit record suitable for SIEM ingestion
+/// (Splunk, Datadog, Elastic, Fluent Bit) as newline-delimited JSON (JSONL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiemAuditRecord {
+    /// Logical/UTC event timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    /// Monotonic chain revision/sequence number.
+    pub revision: u64,
+    /// Authenticated principal identity (e.g. OIDC subject or mTLS peer identity).
+    pub principal_identity: String,
+    /// 16-byte scoped principal alias (hex-encoded in JSONL).
+    pub actor_alias_hex: String,
+    /// 48-byte SHA-384 scope digest (hex-encoded in JSONL).
+    pub scope_digest_hex: String,
+    /// Governance action (e.g. `enroll`, `policy-publish`, `evidence-write`, `proof-push`, `grant-revoke`, `oidc-login`).
+    pub action: String,
+    /// Outcome token (e.g. `host-accepted`, `host-deny-scope`).
+    pub outcome: String,
+    /// 48-byte SHA-384 tamper-evident audit event digest.
+    pub event_digest_hex: String,
+    /// 48-byte SHA-384 previous event digest in the audit chain.
+    pub prev_digest_hex: String,
+}
+
+impl SiemAuditRecord {
+    /// Serializes this record as a single compact JSON line (without trailing newline).
+    pub fn to_json_line(&self) -> String {
+        serde_json::json!({
+            "schema": SIEM_AUDIT_SCHEMA,
+            "timestamp_ms": self.timestamp_ms,
+            "revision": self.revision,
+            "principal_identity": self.principal_identity,
+            "actor_alias": self.actor_alias_hex,
+            "scope_digest": self.scope_digest_hex,
+            "action": self.action,
+            "outcome": self.outcome,
+            "event_digest": self.event_digest_hex,
+            "prev_digest": self.prev_digest_hex,
+        })
+        .to_string()
+    }
+}
+
+/// Converts a canonical [`AuditEvent`] from the control-plane audit chain into
+/// a structured [`SiemAuditRecord`].
+pub fn audit_event_to_siem_record(
+    event: &AuditEvent,
+    principal_identity: Option<&str>,
+) -> SiemAuditRecord {
+    let fact = event.fact();
+    let action = fact.action.as_str();
+    let outcome = match fact.outcome {
+        AuditOutcome::Accepted => "host-accepted",
+        AuditOutcome::InertRetry => "host-inert-retry",
+        AuditOutcome::Conflict => "host-conflict",
+        AuditOutcome::DenyScope => "host-deny-scope",
+        AuditOutcome::Incomplete => "host-incomplete",
+        AuditOutcome::Indeterminate => "host-indeterminate",
+        AuditOutcome::Unavailable => "host-unavailable",
+        AuditOutcome::RetentionExpired => "host-retention-expired",
+    };
+    let actor_alias_hex = hex::encode(fact.actor_alias);
+    let identity = principal_identity
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| actor_alias_hex.clone());
+    SiemAuditRecord {
+        timestamp_ms: fact.time_ms,
+        revision: fact.revision,
+        principal_identity: identity,
+        actor_alias_hex,
+        scope_digest_hex: hex::encode(fact.scope_digest),
+        action: action.to_owned(),
+        outcome: outcome.to_owned(),
+        event_digest_hex: hex::encode(event.digest()),
+        prev_digest_hex: hex::encode(event.prior_event_digest()),
+    }
+}
+
+/// Exports a sequence of canonical [`AuditEvent`]s as newline-delimited JSON (JSONL).
+pub fn export_audit_chain_jsonl(events: &[AuditEvent], principal_identity: Option<&str>) -> String {
+    let mut out = String::new();
+    for event in events {
+        let rec = audit_event_to_siem_record(event, principal_identity);
+        out.push_str(&rec.to_json_line());
+        out.push('\n');
+    }
+    out
+}
+
+/// Append-only JSONL SIEM audit exporter backed by the control-plane audit chain.
+#[derive(Debug, Clone)]
+pub struct JsonlAuditExporter {
+    path: std::path::PathBuf,
+}
+
+impl JsonlAuditExporter {
+    /// Creates an exporter targeting `path` (creating parent directories as needed).
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Returns the target JSONL file path.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// Appends one structured [`SiemAuditRecord`] as a single JSONL line and fsyncs.
+    pub fn append_record(&self, record: &SiemAuditRecord) -> Result<(), String> {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|err| format!("open audit jsonl {}: {err}", self.path.display()))?;
+        let line = record.to_json_line();
+        file.write_all(line.as_bytes())
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.sync_data())
+            .map_err(|err| format!("write audit jsonl {}: {err}", self.path.display()))?;
+        Ok(())
+    }
+
+    /// Appends a canonical [`AuditEvent`] with an optional resolved principal identity.
+    pub fn append_audit_event(
+        &self,
+        event: &AuditEvent,
+        principal_identity: Option<&str>,
+    ) -> Result<SiemAuditRecord, String> {
+        let rec = audit_event_to_siem_record(event, principal_identity);
+        self.append_record(&rec)?;
+        Ok(rec)
+    }
+
+    /// Appends a tamper-evident chained governance event (e.g. OIDC login,
+    /// policy publish, proof push, or user revocation) computing SHA-384 chain
+    /// linkage over the previous line's `event_digest`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_governance_event(
+        &self,
+        timestamp_ms: u64,
+        principal_identity: &str,
+        scope_digest: &[u8; 48],
+        action: &str,
+        outcome: &str,
+    ) -> Result<SiemAuditRecord, String> {
+        let (prev_digest, next_revision) = self.tail_chain_state()?;
+        let actor_alias = operations_actor_alias(scope_digest, principal_identity);
+        let mut preimage = b"pqvcs/siem-audit-event/v1\0".to_vec();
+        preimage.extend_from_slice(&prev_digest);
+        put_u64(&mut preimage, next_revision);
+        put_u64(&mut preimage, timestamp_ms);
+        preimage.extend_from_slice(scope_digest);
+        preimage.extend_from_slice(&actor_alias);
+        preimage.extend_from_slice(principal_identity.as_bytes());
+        preimage.push(0);
+        preimage.extend_from_slice(action.as_bytes());
+        preimage.push(0);
+        preimage.extend_from_slice(outcome.as_bytes());
+        let event_digest = sha384(&preimage);
+        let record = SiemAuditRecord {
+            timestamp_ms,
+            revision: next_revision,
+            principal_identity: principal_identity.to_owned(),
+            actor_alias_hex: hex::encode(actor_alias),
+            scope_digest_hex: hex::encode(scope_digest),
+            action: action.to_owned(),
+            outcome: outcome.to_owned(),
+            event_digest_hex: hex::encode(event_digest),
+            prev_digest_hex: hex::encode(prev_digest),
+        };
+        self.append_record(&record)?;
+        Ok(record)
+    }
+
+    fn tail_chain_state(&self) -> Result<([u8; 48], u64), String> {
+        if !self.path.exists() {
+            return Ok(([0u8; 48], 1));
+        }
+        let text = std::fs::read_to_string(&self.path)
+            .map_err(|err| format!("read audit jsonl {}: {err}", self.path.display()))?;
+        let mut count = 0u64;
+        let mut last_digest = [0u8; 48];
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            count = count.saturating_add(1);
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+                && let Some(hex_digest) = val.get("event_digest").and_then(|v| v.as_str())
+                && let Ok(bytes) = hex::decode(hex_digest)
+                && let Ok(arr) = <[u8; 48]>::try_from(bytes.as_slice())
+            {
+                last_digest = arr;
+            }
+        }
+        Ok((last_digest, count.saturating_add(1)))
+    }
+}

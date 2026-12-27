@@ -56,7 +56,15 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     },
     HelpCategory {
         heading: "Agent control, proofs, and verification",
-        commands: &["agent", "proof", "verify", "provenance", "who", "key"],
+        commands: &[
+            "agent",
+            "proof",
+            "verify",
+            "provenance",
+            "who",
+            "key",
+            "hosted",
+        ],
     },
     HelpCategory {
         heading: "Inspection and Git colocation",
@@ -135,7 +143,7 @@ Additional help topics:
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  Run `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide

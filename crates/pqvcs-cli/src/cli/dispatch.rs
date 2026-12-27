@@ -280,7 +280,7 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted | Self::Rehearse)
+        matches!(self, Self::Rehearse)
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -421,8 +421,8 @@ impl TopCommand {
                 .about("Run a command (a coding agent) under its own key")
                 .long_about(None),
             Self::Hosted => cmd
-                .about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server)")
-                .long_about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server).\n\nThese subcommands manage local pins and policy state and never contact a remote host."),
+                .about("Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync")
+                .long_about("Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact the network, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) only run when explicitly invoked against an enrolled self-hosted appliance."),
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
                 .long_about(None),
@@ -702,7 +702,7 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification")
         .long_about(
-            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord git fetch`, `ord git push`, and `ord rehearse --github`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
+            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nOffline-first by default: all local commands run with zero network calls when unenrolled, contacting the network only for `ord git fetch`, `ord git push`, `ord rehearse --github`, or optional self-hosted appliance commands under `ord hosted`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
         )
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)

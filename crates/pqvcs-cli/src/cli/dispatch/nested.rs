@@ -26,7 +26,7 @@ use crate::commands::hosted::{
     TrustPublisherArgs, UnenrollArgs,
 };
 #[cfg(feature = "hosted-client")]
-use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
+use crate::commands::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
 };
@@ -82,6 +82,8 @@ pub(in crate::cli) enum NestedChild {
     HostedPolicyImport,
     HostedDisableSync,
     HostedEnableSync,
+    #[cfg(feature = "hosted-client")]
+    HostedLogin,
     #[cfg(feature = "hosted-client")]
     HostedPolicyPull,
     #[cfg(feature = "hosted-client")]
@@ -176,6 +178,8 @@ impl NestedChild {
             (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
+            #[cfg(feature = "hosted-client")]
+            (TopCommand::Hosted, "login") => Some(Self::HostedLogin),
             #[cfg(feature = "hosted-client")]
             (TopCommand::Hosted, "policy-pull") => Some(Self::HostedPolicyPull),
             #[cfg(feature = "hosted-client")]
@@ -275,6 +279,8 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => LoginArgs::augment_args(ClapCommand::new("login")),
             #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => PolicyPullArgs::augment_args(ClapCommand::new("policy-pull")),
             #[cfg(feature = "hosted-client")]
@@ -405,6 +411,10 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
+            #[cfg(feature = "hosted-client")]
+            Self::HostedLogin => Command::Hosted(Box::new(HostedCommand::Login(
+                LoginArgs::from_arg_matches(matches)?,
+            ))),
             #[cfg(feature = "hosted-client")]
             Self::HostedPolicyPull => Command::Hosted(Box::new(HostedCommand::PolicyPull(
                 PolicyPullArgs::from_arg_matches(matches)?,

@@ -5,13 +5,17 @@
 [![Reproducible build](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development—no server, no daemon, and no production hosted service.
+> **Early developer preview.** Ordinality is offline-first by default: all local
+> `ord` commands run with zero network calls unless you explicitly enroll a
+> repository in an optional [self-hosted single-tenant governance appliance](deploy/appliance/README.md)
+> (packaged for Docker Compose and [Kubernetes Helm](deploy/helm/ordinality-appliance/README.md)).
 > Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`, Windows
 > `x86_64`, and ad-hoc signed Apple Silicon macOS `aarch64-apple-darwin`, not
-> Apple Developer notarized) and the GHCR evaluation container are provided for
-> inspecting and evaluating the implementation; this is not a numbered stable
-> release, a production-readiness claim, or a compatibility promise.
+> Apple Developer notarized), an air-gapped offline-only CLI build
+> (`--no-default-features --features mldsa-context`), and GHCR evaluation and
+> appliance containers are provided for inspecting and evaluating the
+> implementation; this is not a numbered stable release, a multi-tenant SaaS
+> offering, or a cryptographic certification claim.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -610,14 +614,18 @@ resulting history offline against byte-exact golden vectors.
   under `actions/sign`.
 - **Kernel benchmarks (`pqvcs-bench`):** A benchmark harness used during kernel
   development.
-- **Synthetic hosted-transport qualification binaries:** The source tree also
-  contains optional `pqvcs-hosted-service` service, adapter, and daemon
-  binaries (`pqvcs-hosted-service`, including its `daemon backup-custody`,
-  `daemon telemetry-server`, and `daemon witness-operator` subcommands, plus
-  `pqvcs-m8-production-service` and `pqvcs-m8-production-adapter`) for
-  synthetic, local-only hosted-transport qualification. They are not part of the
-  default `ord` preview or a production service, and no external tenant data is
-  in scope.
+- **Optional self-hosted single-tenant governance appliance:** The workspace
+  also includes a customer-operated single-tenant appliance
+  (`pqvcs-m8-production-service`, `pqvcs-hosted-service` daemons for
+  `witness-operator`, `backup-custody`, and `telemetry-server`, plus the
+  `pqvcs-appliance` management CLI) packaged for Docker Compose
+  ([`deploy/appliance/README.md`](deploy/appliance/README.md)) and Kubernetes
+  ([`deploy/helm/ordinality-appliance/`](deploy/helm/ordinality-appliance/README.md)),
+  with OIDC token exchange (`ord hosted login`), multi-repository registration,
+  group-to-`HostedGrant` RBAC, per-user revocation, and tamper-evident JSONL
+  SIEM audit export. Local `ord` usage remains completely offline when unenrolled
+  or when `ord hosted disable-sync` is active, and `.ocp` proofs always remain
+  independently verifiable offline via `ord proof verify`.
 
 > Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
 > layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
@@ -634,7 +642,9 @@ directories, or jump directly to a guide below:
 - [Local CLI user guide](docs/m2/README.md)
 - [Git colocation user guide](docs/m3/README.md)
 - [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
-- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
+- [Local proof bundles and hosted appliance controls guide](docs/guides/proofs-and-hosted.md)
+- [Self-hosted single-tenant governance appliance guide](deploy/appliance/README.md)
+- [Kubernetes Helm chart for the self-hosted appliance](deploy/helm/ordinality-appliance/README.md)
 - [Signing CLI user guide](docs/onramp/README.md)
 - [Core file-format specification](docs/format-spec/README.md)
 - [Local history formats](docs/m2/format.md)

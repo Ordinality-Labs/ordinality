@@ -197,12 +197,13 @@ fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
 }
 
 /// Local-first signed, undoable version control with Git colocation,
-/// coding-agent attribution, and offline proof verification.
+/// coding-agent attribution, offline proof verification, and optional
+/// self-hosted governance appliance sync.
 ///
-/// Early developer preview: runs locally with no remote server or daemon,
-/// contacting the network only for `ord git fetch`, `ord git push`, and
-/// `ord rehearse --github`. Every change is recorded as a signed operation,
-/// and `ord undo` takes it back.
+/// Offline-first by default: local commands never contact the network unless a
+/// repository is explicitly enrolled with a self-hosted appliance (`ord hosted`)
+/// or you invoke `ord git fetch`, `ord git push`, or `ord rehearse --github`.
+/// Every change is recorded as a signed operation, and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -298,10 +299,8 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
-    ///
-    /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand, hide = true)]
+    /// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.
+    #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -424,6 +423,8 @@ fn command_name(command: &Command) -> &'static str {
             HostedCommand::DisableSync => "hosted disable-sync",
             HostedCommand::EnableSync => "hosted enable-sync",
             #[cfg(feature = "hosted-client")]
+            HostedCommand::Login(_) => "hosted login",
+            #[cfg(feature = "hosted-client")]
             HostedCommand::PolicyPull(_) => "hosted policy-pull",
             #[cfg(feature = "hosted-client")]
             HostedCommand::ProofPush(_) => "hosted proof-push",
@@ -523,7 +524,8 @@ fn supports_json(command: &Command) -> bool {
             | HostedCommand::Status(_)
             | HostedCommand::PolicyImport(_) => true,
             #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
+            HostedCommand::Login(_)
+            | HostedCommand::PolicyPull(_)
             | HostedCommand::ProofPush(_)
             | HostedCommand::SyncStatus(_) => true,
             HostedCommand::Enroll(_)

@@ -10,10 +10,13 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
-    bootstrap_appliance, export_evidence, publish_policy, record_witness, BootstrapOptions,
-    BootstrapOutput,
+    bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, publish_policy,
+    record_witness, register_repository, revoke_user_credential, BootstrapOptions, BootstrapOutput,
+    JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
 };
 
 fn main() {
@@ -28,6 +31,11 @@ fn print_usage() {
         "pqvcs-appliance <subcommand> [options]\n\n\
 Subcommands:\n\
   bootstrap        Provision single-tenant appliance config, TLS/PQ keys, enrollment bundle, and PostgreSQL schema\n\
+  repo-add         Register an additional repository under an existing single-tenant appliance\n\
+  oidc-configure   Configure OIDC JWT verification (JWKs) and group-to-HostedGrant RBAC mappings\n\
+  oidc-serve       Run the TLS 1.3 HTTPS OIDC token-exchange endpoint for `ord hosted login`\n\
+  user-revoke      Revoke a user's per-user mTLS credentials by OIDC subject, identity, or leaf digest\n\
+  audit-export     Export the tamper-evident SIEM JSONL audit log\n\
   policy-publish   Sign and publish a HostedPolicyRelease to the appliance over mTLS\n\
   witness-record   Submit a witness challenge to a witness_operator daemon over mTLS\n\
   export           Export archived .ocp proofs and audit manifest for offline verification"
@@ -57,6 +65,11 @@ fn run() -> Result<(), String> {
     }
     match args[0].as_str() {
         "bootstrap" => run_bootstrap(&args[1..]),
+        "repo-add" => run_repo_add(&args[1..]),
+        "oidc-configure" => run_oidc_configure(&args[1..]),
+        "oidc-serve" => run_oidc_serve(&args[1..]),
+        "user-revoke" => run_user_revoke(&args[1..]),
+        "audit-export" => run_audit_export(&args[1..]),
         "policy-publish" => run_policy_publish(&args[1..]),
         "witness-record" => run_witness_record(&args[1..]),
         "export" => run_export(&args[1..]),
@@ -337,5 +350,260 @@ fn run_export(args: &[String]) -> Result<(), String> {
         summary.export_digest_hex,
         summary.out_dir.display()
     );
+    Ok(())
+}
+
+fn current_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn run_repo_add(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
+    let mut opts = RegisterRepoOptions {
+        now_ms: current_unix_ms(),
+        ..RegisterRepoOptions::default()
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance repo-add --appliance-dir <DIR> [--repository-id <HEX>]\n\
+                     [--target <REF>] [--repository-hash <ALG>] [--repository-profile <PROFILE>]"
+                );
+                return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
+            }
+            "--repository-id" => {
+                let raw = next_arg(args, &mut i, "--repository-id")?;
+                opts.repository_id = Some(parse_fixed_hex::<16>(&raw, "--repository-id")?);
+            }
+            "--target" => opts.target = next_arg(args, &mut i, "--target")?,
+            "--repository-hash" => {
+                opts.repository_hash_algorithm = next_arg(args, &mut i, "--repository-hash")?;
+            }
+            "--repository-profile" => {
+                opts.repository_signature_profile = next_arg(args, &mut i, "--repository-profile")?;
+            }
+            other => return Err(format!("unknown repo-add flag `{other}`")),
+        }
+        i += 1;
+    }
+    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    let record = register_repository(&dir, &opts)?;
+    println!("Registered repository {}", record.repository_id_hex);
+    println!("  enrollment_bundle: {}", record.enrollment_bundle_file);
+    println!("  preview_digest:    {}", record.preview_digest_hex);
+    println!("  scope_digest:      {}", record.scope_digest_hex);
+    Ok(())
+}
+
+fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
+    let (group, rhs) = spec.split_once('=').ok_or_else(|| {
+        format!("invalid --group-binding `{spec}`; expected GROUP=GRANT1,GRANT2[:REPO1,REPO2]")
+    })?;
+    let (grants_part, repos_part) = match rhs.split_once(':') {
+        Some((g, r)) => (g, Some(r)),
+        None => (rhs, None),
+    };
+    let grants: Vec<String> = grants_part
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let repository_ids: Vec<String> = repos_part
+        .map(|r| {
+            r.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(OidcGroupBinding {
+        group: group.trim().to_owned(),
+        grants,
+        repository_ids,
+    })
+}
+
+fn run_oidc_configure(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
+    let mut issuer: Option<String> = None;
+    let mut audience: Option<String> = None;
+    let mut groups_claim = "groups".to_owned();
+    let mut cert_ttl_secs: u64 = 3600;
+    let mut jwks_file: Option<PathBuf> = None;
+    let mut group_bindings: Vec<OidcGroupBinding> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance oidc-configure --appliance-dir <DIR> --issuer <URL> --audience <AUD>\n\
+                     --jwks-file <JSON> --group-binding <GROUP=GRANT1,GRANT2[:REPO1,REPO2]>...\n\
+                     [--groups-claim <CLAIM>] [--cert-ttl-secs <SECS>]"
+                );
+                return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
+            }
+            "--issuer" => issuer = Some(next_arg(args, &mut i, "--issuer")?),
+            "--audience" => audience = Some(next_arg(args, &mut i, "--audience")?),
+            "--groups-claim" => groups_claim = next_arg(args, &mut i, "--groups-claim")?,
+            "--cert-ttl-secs" => {
+                let raw = next_arg(args, &mut i, "--cert-ttl-secs")?;
+                cert_ttl_secs = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --cert-ttl-secs `{raw}`"))?;
+            }
+            "--jwks-file" => {
+                jwks_file = Some(PathBuf::from(next_arg(args, &mut i, "--jwks-file")?))
+            }
+            "--group-binding" => {
+                let raw = next_arg(args, &mut i, "--group-binding")?;
+                group_bindings.push(parse_group_binding_spec(&raw)?);
+            }
+            other => return Err(format!("unknown oidc-configure flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    let jwks_path = jwks_file.ok_or("--jwks-file is required")?;
+    let jwks_bytes = std::fs::read(&jwks_path)
+        .map_err(|err| format!("read JWKS file {}: {err}", jwks_path.display()))?;
+    let jwks_json: serde_json::Value =
+        serde_json::from_slice(&jwks_bytes).map_err(|err| format!("parse JWKS JSON: {err}"))?;
+    let keys_arr = jwks_json
+        .get("keys")
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| jwks_json.as_array())
+        .ok_or_else(|| "JWKS file must be a JSON array or {\"keys\": [...]}".to_owned())?;
+    let jwks: Vec<JwkKey> = keys_arr
+        .iter()
+        .map(JwkKey::from_json)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let cfg = OidcConfig {
+        issuer: issuer.ok_or("--issuer is required")?,
+        audience: audience.ok_or("--audience is required")?,
+        groups_claim,
+        cert_ttl_secs,
+        jwks,
+        group_bindings,
+    };
+    configure_oidc(&dir, cfg, current_unix_ms())?;
+    println!("Configured OIDC IAM on {}", dir.display());
+    Ok(())
+}
+
+fn run_oidc_serve(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
+    let mut bind: SocketAddr = SocketAddr::from(([0, 0, 0, 0], 8448));
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!("pqvcs-appliance oidc-serve --appliance-dir <DIR> [--bind <ADDR>]");
+                return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
+            }
+            "--bind" => {
+                let raw = next_arg(args, &mut i, "--bind")?;
+                bind = raw
+                    .parse::<SocketAddr>()
+                    .map_err(|_| format!("invalid --bind `{raw}`"))?;
+            }
+            other => return Err(format!("unknown oidc-serve flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    let server = OidcExchangeServer::bind(dir, bind)?;
+    let addr = server.local_addr()?;
+    println!("OIDC TLS 1.3 exchange server listening on https://{addr}/v1/oidc/exchange");
+    let stop = AtomicBool::new(false);
+    server.serve_loop(&stop);
+    Ok(())
+}
+
+fn run_user_revoke(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
+    let mut subject: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance user-revoke --appliance-dir <DIR> --subject <SUB_OR_IDENTITY>"
+                );
+                return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
+            }
+            "--subject" => subject = Some(next_arg(args, &mut i, "--subject")?),
+            other => return Err(format!("unknown user-revoke flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    let target = subject.ok_or("--subject is required")?;
+    let res = revoke_user_credential(&dir, &target, current_unix_ms())?;
+    println!(
+        "Revoked {} credential(s) for `{}` (leaf digests: {})",
+        res.revoked_identities.len(),
+        res.target,
+        res.revoked_leaf_digests_hex.join(", ")
+    );
+    Ok(())
+}
+
+fn run_audit_export(args: &[String]) -> Result<(), String> {
+    let mut appliance_dir: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!("pqvcs-appliance audit-export --appliance-dir <DIR> [--output <PATH>]");
+                return Ok(());
+            }
+            "--appliance-dir" => {
+                appliance_dir = Some(PathBuf::from(next_arg(args, &mut i, "--appliance-dir")?))
+            }
+            "--output" => output = Some(PathBuf::from(next_arg(args, &mut i, "--output")?)),
+            other => return Err(format!("unknown audit-export flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let dir = appliance_dir.ok_or("--appliance-dir is required")?;
+    let content = export_audit_jsonl(&dir, output.as_deref())?;
+    if let Some(out) = output {
+        println!(
+            "Exported {} SIEM JSONL audit line(s) to {}",
+            content.lines().filter(|l| !l.trim().is_empty()).count(),
+            out.display()
+        );
+    } else {
+        print!("{content}");
+    }
     Ok(())
 }
