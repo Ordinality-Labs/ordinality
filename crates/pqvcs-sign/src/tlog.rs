@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::artifact::SignatureFile;
 use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::encoding::{Canonical, DomainTag};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::merkle::{leaf_hash, verify_inclusion};
 
@@ -31,10 +31,6 @@ pub(crate) const TLOG_PROOF_SCHEMA: &str = "ordinality.tlog-proof.v1";
 pub(crate) const TLOG_URL_VAR: &str = "PQVCS_TLOG_URL";
 /// Sidecar suffix for per-signature transparency log proof files.
 pub(crate) const TLOG_PROOF_SUFFIX: &str = ".tlog.json";
-/// Domain tag for transparency log leaf commitments.
-const TLOG_LEAF_DOMAIN_TAG: &[u8] = b"pqvcs/tlog-leaf/v1\0";
-/// Domain tag for signed transparency log checkpoints.
-const TLOG_CHECKPOINT_DOMAIN_TAG: &[u8] = b"pqvcs/tlog-checkpoint/v1\0";
 /// Maximum transparency log proof or HTTP response size (128 KiB).
 const MAX_TLOG_PROOF_LEN: usize = 128 * 1024;
 const TLOG_PROOF_READ_CAP: u64 = 131_073;
@@ -61,14 +57,16 @@ pub(crate) struct VerifiedTlogProof {
 /// Computes the canonical transparency log leaf payload binding `statement_bytes`
 /// and `integrated_time_ms`.
 pub fn tlog_leaf_payload(statement_bytes: &[u8], integrated_time_ms: u64) -> Vec<u8> {
+    let tag = DomainTag::TLOG_LEAF.name().as_bytes();
     let mut out = Vec::with_capacity(
-        TLOG_LEAF_DOMAIN_TAG
-            .len()
+        tag.len()
+            .saturating_add(1)
             .saturating_add(4)
             .saturating_add(statement_bytes.len())
             .saturating_add(8),
     );
-    out.extend_from_slice(TLOG_LEAF_DOMAIN_TAG);
+    out.extend_from_slice(tag);
+    out.push(0);
     let len = u32::try_from(statement_bytes.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(statement_bytes);
@@ -85,7 +83,8 @@ pub fn tlog_checkpoint_payload(
     checkpoint_time_ms: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(TLOG_CHECKPOINT_DOMAIN_TAG);
+    out.extend_from_slice(DomainTag::TLOG_CHECKPOINT.name().as_bytes());
+    out.push(0);
     push_len_bytes(&mut out, origin.as_bytes());
     out.extend_from_slice(&tree_size.to_be_bytes());
     push_len_bytes(&mut out, hash_alg.name().as_bytes());
@@ -173,6 +172,9 @@ pub(crate) fn submit_statement_to_tlog(
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
 ) -> Result<(String, VerifiedTlogProof), ToolError> {
+    if crate::rekor::should_use_rekor(tlog_url) {
+        return crate::rekor::submit_statement_to_rekor(tlog_url, sig_bytes, ca_bundle);
+    }
     let sig_file = SignatureFile::decode(sig_bytes)
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
     let statement_id = sig_file
@@ -356,6 +358,15 @@ fn verify_tlog_proof_json_with_mode(
         .ok_or_else(|| {
             ToolError::TlogVerification("transparency log proof missing schema".to_owned())
         })?;
+    if schema == crate::rekor::REKOR_PROOF_SCHEMA {
+        return crate::rekor::verify_rekor_proof_json(
+            text,
+            sig_bytes,
+            pinned_log_key,
+            pinned_root_hex,
+            mode == TlogTrustMode::RequirePinnedAnchor,
+        );
+    }
     if schema != TLOG_PROOF_SCHEMA {
         return Err(ToolError::TlogVerification(format!(
             "unsupported transparency log proof schema '{schema}'"
