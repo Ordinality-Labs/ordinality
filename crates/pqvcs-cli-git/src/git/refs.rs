@@ -521,11 +521,11 @@ fn scan_loose_tags(
         .collect();
     if let Some(sync) = sync_point {
         known_commits.extend(sync.refs().iter().map(|(_, id)| id.clone()));
-        if let HeadState::Detached(id) = &sync.head {
-            known_commits.insert(id.clone());
-        }
+        known_commits.extend(sync.all_heads().filter_map(|(_, h)| match h {
+            HeadState::Detached(id) => Some(id.clone()),
+            _ => None,
+        }));
     }
-
     if has_loose_tags_dir {
         let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
         while let Some((current_dir, current_prefix, depth)) = stack.pop() {
@@ -952,94 +952,6 @@ fn read_single_ref(
     Ok(None)
 }
 
-fn read_folded_ref_via_state(
-    git_dir: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-    name: &[u8],
-) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let state = read_state(git_dir, cfg, git)?;
-    if let Some(id) = state.refs.get(name) {
-        return Ok(Some((name.to_vec(), id.clone())));
-    }
-    Ok(find_folded_ref(&state.refs, name).and_then(|canonical| {
-        state
-            .refs
-            .get(canonical)
-            .map(|id| (canonical.clone(), id.clone()))
-    }))
-}
-
-fn read_folded_packed_ref(
-    git_dir: &Path,
-    packed_path: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-    name: &[u8],
-) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let refs = match read_bounded(packed_path, MAX_PACKED_REFS_BYTES) {
-        Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, cfg.object_format) {
-            Ok((refs, _)) => refs,
-            Err(()) => return read_folded_ref_via_state(git_dir, cfg, git, name),
-        },
-        Ok(BoundedFile::NotFound) => return Ok(None),
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::GitData("Git packed-refs is not a regular file"));
-        }
-        Ok(BoundedFile::TooLarge) => return read_folded_ref_via_state(git_dir, cfg, git, name),
-        Err(e) => return Err(CliError::io(packed_path, e)),
-    };
-    Ok(find_folded_ref(&refs, name).and_then(|canonical| {
-        refs.get(canonical)
-            .map(|id| (canonical.clone(), id.clone()))
-    }))
-}
-
-fn read_files_managed_ref(
-    git_dir: &Path,
-    common_dir: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-    name: &[u8],
-) -> Result<Option<(Vec<u8>, GitId)>, CliError> {
-    let path = loose_ref_path(common_dir, name)?;
-    match read_bounded(&path, MAX_REF_FILE_BYTES) {
-        Ok(BoundedFile::Bytes(data)) => {
-            if !data.starts_with(b"ref:") {
-                let lines = byte_lines(&data);
-                if let [line] = lines.as_slice()
-                    && let Some(id) = parse_git_id(cfg.object_format, line)
-                {
-                    return Ok(Some((name.to_vec(), id)));
-                }
-            }
-            Ok(read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id)))
-        }
-        Ok(BoundedFile::NotFound) => {
-            let packed_path = common_dir.join("packed-refs");
-            if !files_ignorecase(cfg) {
-                if !packed_path.exists() {
-                    return Ok(None);
-                }
-                return Ok(
-                    read_single_ref(git, cfg.object_format, name)?.map(|id| (name.to_vec(), id))
-                );
-            }
-            if packed_path.exists()
-                && let Some(id) = read_single_ref(git, cfg.object_format, name)?
-            {
-                return Ok(Some((name.to_vec(), id)));
-            }
-            read_folded_packed_ref(git_dir, &packed_path, cfg, git, name)
-        }
-        Ok(BoundedFile::NotRegular) => {
-            Err(CliError::GitData("Git loose ref is not a regular file"))
-        }
-        Ok(BoundedFile::TooLarge) => Err(CliError::GitData("Git loose ref exceeds size limit")),
-        Err(e) => Err(CliError::io(path.as_path(), e)),
-    }
-}
-
 /// Reads `HEAD` and its resolved commit without scanning unrelated refs.
 ///
 /// Mirrors `(state.head, state.head_commit().cloned())` from [`read_state`],
@@ -1056,7 +968,13 @@ pub fn read_head_and_commit(
             HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
             HeadLink::Symbolic(target) => {
                 if is_managed_ref_name(&target) {
-                    match read_files_managed_ref(git_dir, git.common_dir(), cfg, git, &target)? {
+                    match head::read_files_managed_ref(
+                        git_dir,
+                        git.common_dir(),
+                        cfg,
+                        git,
+                        &target,
+                    )? {
                         Some((canonical, id)) => Ok((HeadState::Attached(canonical), Some(id))),
                         None => Ok((HeadState::Unborn(target), None)),
                     }

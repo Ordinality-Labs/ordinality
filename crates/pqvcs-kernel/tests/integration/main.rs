@@ -12,6 +12,7 @@ mod test_dir;
 mod test_root;
 mod vector_file;
 
+mod backend_golden_gitsync_v2;
 mod backend_golden_history;
 mod backend_golden_keys;
 mod backend_golden_log;

@@ -16,14 +16,14 @@ use pqvcs_kernel::KernelError;
 
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::term::Style;
+use crate::term::{format_utc_time, Style};
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -123,10 +123,12 @@ pub(in crate::commands) struct ExportInput<'a> {
     pub tag_map: &'a HashMap<ObjectId, Vec<String>>,
     pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
-    pub idx: &'a OpIndex,
 }
 
-pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> String {
+pub(in crate::commands) fn render_export_format<S: ObjectStore>(
+    input: &ExportInput<'_>,
+    listing: &mut Listing<'_, S>,
+) -> String {
     let mut export_nodes = Vec::with_capacity(input.ordered.len());
     for id in input.ordered {
         let Some(change) = input.changes.get(id) else {
@@ -134,11 +136,13 @@ pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> Stri
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let run_id = input
+        let run_id = listing
             .idx
             .creator(id)
             .and_then(|op| op.run.as_deref())
             .map(|run| hex_prefix(run, RUN_PREFIX));
+        let (time, signer, _tag) = listing.revision_origin(id, change);
+        let timestamp = format_utc_time(time);
         let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
         let branches = input.branch_map.get(id).cloned().unwrap_or_default();
@@ -156,6 +160,8 @@ pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> Stri
             change_prefix: prefix(&change.id.render(), CHANGE_PREFIX).to_owned(),
             rev_prefix: hex_prefix(id.digest(), HEX_PREFIX),
             description: escape(&change.description),
+            signer,
+            timestamp,
             branches,
             tags,
             remotes,
@@ -249,7 +255,9 @@ pub(super) fn changed_git_refs(
         )
         .collect();
     refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
+    if previous.is_none_or(|sync| {
+        sync.head != current.head || sync.workspace_heads() != current.workspace_heads()
+    }) {
         let mut out = vec![b"HEAD".to_vec()];
         out.extend(refs);
         out

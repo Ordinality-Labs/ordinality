@@ -474,6 +474,67 @@ pub(crate) fn inflate_zlib_prefix(compressed: &[u8], max_out: usize) -> Option<V
     Some(out)
 }
 
+/// Reads and validates only the `<type> <size>\0` header of a loose Git object
+/// without inflating its full body.
+pub(super) fn read_loose_header(path: &Path) -> io::Result<GitObjectType> {
+    const MAX_HEADER_COMPRESSED_BYTES: u64 = 1024;
+    const MAX_HEADER_UNCOMPRESSED_BYTES: usize = 64;
+
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "loose object path is not a regular file",
+        ));
+    }
+    let mut compressed = Vec::with_capacity(
+        usize::try_from(meta.len().min(MAX_HEADER_COMPRESSED_BYTES)).unwrap_or(0),
+    );
+    file.take(MAX_HEADER_COMPRESSED_BYTES)
+        .read_to_end(&mut compressed)?;
+    let prefix = inflate_zlib_prefix(&compressed, MAX_HEADER_UNCOMPRESSED_BYTES)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid loose zlib header"))?;
+    let nul = prefix
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing git object header"))?;
+    let header_bytes = prefix
+        .get(..nul)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing git object header"))?;
+    let (ty_bytes, size_bytes) = split_field(header_bytes, b' ')
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed git object header"))?;
+    let ty = match ty_bytes {
+        b"blob" => GitObjectType::Blob,
+        b"tree" => GitObjectType::Tree,
+        b"commit" => GitObjectType::Commit,
+        b"tag" => GitObjectType::Tag,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown git object type",
+            ));
+        }
+    };
+    if size_bytes.is_empty() || !size_bytes.iter().all(u8::is_ascii_digit) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid git object size",
+        ));
+    }
+    let expected_size = std::str::from_utf8(size_bytes)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid git object size"))?;
+    if expected_size > CAT_FILE_OBJECT_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized git object",
+        ));
+    }
+    Ok(ty)
+}
+
 enum StoredFastPath {
     Decoded(Vec<u8>),
     NotPureStored,

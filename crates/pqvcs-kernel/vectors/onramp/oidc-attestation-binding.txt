@@ -1,0 +1,13 @@
+# Golden OIDC ephemeral-key binding payload vector (signing on-ramp). Part of the open file-format spec.
+# Uses the published RFC 10073 Appendix E strict test Key_ID (vectors/onramp/secret-key-strict.txt), a deterministic synthetic JWT string, no RFC 3161 timestamp token, and created_at_ms = 1735689600000.
+# encoding = "pqvcs/oidc-attestation/v1" || 0x00 || enc(ephemeral_key_id) || enc(oidc_token) || enc(rfc3161_timestamp_token) || u64(created_at_ms).
+# Signed raw without SignedHeader.
+# Format: `key = lowercasehex`; text fields are ASCII bytes in hex; empty value is zero-length bytes.
+
+tcId = oidc-attestation-binding
+ephemeral_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
+oidc_token = 65794a68624763694f694a46557a49314e694a392e65794a7063334d694f694a6f64485277637a6f764c335276613256754c6d466a64476c76626e4d755a326c306148566964584e6c636d4e76626e526c626e517559323974496e302e63326c6e626d463064584a6c
+rfc3161_timestamp_token = 
+created_at_ms = 000001941f297c00
+encoding = 70717663732f6f6964632d6174746573746174696f6e2f763100000000304e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac3633940000006965794a68624763694f694a46557a49314e694a392e65794a7063334d694f694a6f64485277637a6f764c335276613256754c6d466a64476c76626e4d755a326c306148566964584e6c636d4e76626e526c626e517559323974496e302e63326c6e626d463064584a6c00000000000001941f297c00
+sha384 = c52136889e2323db555c73622580ef3211394fcc8e44cbadf93786cfc0a56038a7a9fb0c8def78ae7b6acaed0e03c794
