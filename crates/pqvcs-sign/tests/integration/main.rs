@@ -78,6 +78,7 @@ mod backend_https_disabled;
 mod backend_https_helpers;
 #[cfg(feature = "https-transport")]
 mod backend_https_pooling;
+mod backend_native_enterprise;
 mod backend_oidc_tlog_tsa;
 mod backend_prop_keystore;
 mod cold_start_entropy;

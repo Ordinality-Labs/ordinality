@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::*;
+use crate::display::escape;
 
 fn merkle_node_hash(alg: pqvcs_kernel::hash::HashAlgorithm, left: &[u8], right: &[u8]) -> Vec<u8> {
     alg.digest_slices(&[&[0x01], left, right])
@@ -46,6 +47,7 @@ fn test_verify_args(files: Vec<PathBuf>, keys: Vec<KeyId>) -> VerifyArgs {
         key_files: Vec::new(),
         oidc_issuer: None,
         oidc_repo: None,
+        oidc_subject: None,
         oidc_jwks: None,
         oidc_attestation: None,
         offline: true,
@@ -255,6 +257,7 @@ fn backend_batch_verify_shared_32_leaf_tlog_checkpoint_verifies_once() {
     let wrong_key = KeyPair::generate(Profile::Default).unwrap().key_id();
     let err_key = verify_tlog_proof_file_cached(
         &first_tlog,
+        &first_sig,
         &first_sf.signed.payload,
         &first_stmt_id,
         Some(&wrong_key),
@@ -266,6 +269,7 @@ fn backend_batch_verify_shared_32_leaf_tlog_checkpoint_verifies_once() {
 
     let err_root = verify_tlog_proof_file_cached(
         &first_tlog,
+        &first_sig,
         &first_sf.signed.payload,
         &first_stmt_id,
         Some(&log_key.key_id()),

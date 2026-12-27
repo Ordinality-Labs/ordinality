@@ -21,10 +21,9 @@ use pqvcs_kernel::encoding::{Canonical, Decoder};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::ArtifactError;
 
-use crate::display::escape;
 use crate::error::ToolError;
 use crate::json;
-use crate::keys::{profile_name, ProfileArg};
+use crate::keys::ProfileArg;
 use crate::oidc::{
     check_signing_time_within_oidc_window, check_witnessed_time_within_oidc_window,
     load_trusted_tsa_keys, resolve_attestation_path, verify_oidc_attestation_with_tsa_keys,
@@ -42,9 +41,7 @@ use crate::tlog::{
     resolve_tlog_proof_path, verify_tlog_proof_file, verify_tlog_proof_file_cached,
     VerifiedTlogProof,
 };
-use crate::verify_output::{
-    print_claims, write_claims_fields, write_verified_fields, write_verified_human,
-};
+use crate::verify_output::{write_verified_fields, write_verified_human};
 
 mod batch;
 mod cache;
@@ -72,14 +69,14 @@ pub struct VerifyArgs {
         long = "key",
         value_name = "KEY_ID",
         value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
     #[arg(
         long = "key-file",
         value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub key_files: Vec<PathBuf>,
     /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
@@ -88,6 +85,9 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
+    pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
     #[arg(long = "oidc-jwks", value_name = "PATH")]
     pub oidc_jwks: Option<PathBuf>,
@@ -364,6 +364,20 @@ fn verify_oidc_for_sig(
             allow_parallel,
         )?
     };
+    if let Some(want_sub) = args.oidc_subject.as_deref() {
+        let matches_sub = att.subject.as_deref() == Some(want_sub);
+        let matches_email = att.email.as_deref() == Some(want_sub);
+        if !matches_sub && !matches_email {
+            let actual = att
+                .subject
+                .as_deref()
+                .or(att.email.as_deref())
+                .unwrap_or("(missing)");
+            return Err(ToolError::OidcVerification(format!(
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+            )));
+        }
+    }
     if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
         return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
             signer: att.key_id,
@@ -564,6 +578,7 @@ fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
 
 fn verify_tlog_for_sig_cached(
     sig_path: &Path,
+    sig_bytes: &[u8],
     statement_bytes: &[u8],
     statement_id: &ObjectId,
     ctx: &VerifyContext,
@@ -574,6 +589,7 @@ fn verify_tlog_for_sig_cached(
     };
     let proof = verify_tlog_proof_file_cached(
         &tlog_path,
+        sig_bytes,
         statement_bytes,
         statement_id,
         ctx.tlog_key.as_ref(),
@@ -626,7 +642,7 @@ fn verify_one_with(
         })?;
     let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
         let statement_bytes = extract_statement_payload(&sig)?;
-        verify_tlog_for_sig_cached(&sig_path, statement_bytes, &v.statement_id, ctx, args)?
+        verify_tlog_for_sig_cached(&sig_path, &sig, statement_bytes, &v.statement_id, ctx, args)?
     } else {
         None
     };
@@ -682,7 +698,8 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         }
     }
 
-    let oidc_mode = args.oidc_repo.is_some() || args.oidc_issuer.is_some();
+    let oidc_mode =
+        args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
     let pins = load_pins(args, oidc_mode)?;
     if let Some(dir) = &args.sig_dir {
         validate_sig_dir(dir)?;
@@ -851,68 +868,8 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
     }
 }
 
-/// `pqvcs-sign inspect`: shows a Signature_File without trusting it
-/// (Requirement 10), formatting output according to `mode`.
-pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let bytes = read_sig(&args.signature)?;
-    let malformed = |e| ToolError::Verify(ArtifactError::Malformed(e));
-    let file = SignatureFile::decode(&bytes).map_err(malformed)?;
-    let statement = file.statement().map_err(malformed)?;
-    let s = &statement.record;
-    let statement_id = file.statement_id()?;
-
-    match mode {
-        OutputMode::Human => {
-            let mut out = BatchOut::default();
-            out.line(format_args!(
-                "not verified: this only shows what the file says"
-            ));
-            out.line(format_args!("  file       {}", args.signature.display()));
-            out.line(format_args!(
-                "  profile    {} ({})",
-                profile_name(statement.header.profile),
-                escape(statement.header.alg.id())
-            ));
-            out.line(format_args!(
-                "  key        {}",
-                hex::encode(s.signer.key_id().as_bytes())
-            ));
-            out.line(format_args!("  digest     {}", s.digest));
-            out.line(format_args!("  length     {}", s.length));
-            out.line(format_args!("  statement  {statement_id}"));
-            out.line(format_args!(
-                "claims made by the signer (not checked by anyone):"
-            ));
-            print_claims(&mut out, &s.claims);
-            out.line(format_args!(
-                "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
-                 Key_ID the project publishes, not the one above."
-            ));
-            out.finish()
-        }
-        OutputMode::Quiet => Ok(()),
-        OutputMode::Json => {
-            let file_str = args.signature.display().to_string();
-            let alg = escape(statement.header.alg.id());
-            let key_id = hex::encode(s.signer.key_id().as_bytes());
-            let digest = s.digest.render();
-            let stmt_id = statement_id.to_string();
-            json::write_success_stream("inspect", |w| {
-                w.object(|obj| {
-                    obj.field_bool("verified", false);
-                    obj.field_str("file", &file_str);
-                    obj.field_str("profile", profile_name(statement.header.profile));
-                    obj.field_str("algorithm", &alg);
-                    obj.field_str("key_id", &key_id);
-                    obj.field_str("digest", &digest);
-                    obj.field_u64("length", s.length);
-                    obj.field_str("statement_id", &stmt_id);
-                    obj.field_object("claims", |claims| write_claims_fields(claims, &s.claims));
-                });
-            })
-        }
-    }
-}
+mod inspect;
+pub use inspect::inspect_with_mode;
 
 #[cfg(test)]
 mod cache_tests;
