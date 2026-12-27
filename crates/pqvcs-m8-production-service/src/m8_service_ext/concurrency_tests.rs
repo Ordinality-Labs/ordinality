@@ -12,18 +12,25 @@ use std::time::{Duration, Instant};
 
 use super::super::{ProductionMutationGate, RecoveryCoordinator};
 use super::concurrency_harness::{
-    fixture_scope, run_with_timeout, signed_policy_request, test_operator_bindings,
-    test_ops_adapter, ConcurrencyStore, HookedCoverage, NoopHandler,
+    fixture_scope, fixture_scope_n, run_with_timeout, signed_policy_request,
+    test_operator_bindings, test_ops_adapter, ConcurrencyStore, HookedCoverage, NoopHandler,
 };
 use super::w3_life_exit::LifecycleExitHandler;
-use pqvcs_hosted_net::{HostedRequest, PeerRole, ServiceHandler};
+use pqvcs_hosted_net::{
+    HostedRequest, HostedScope as WireScope, PeerRole, ServiceHandler, TransportError,
+};
 use pqvcs_hosted_service::admission::{ControlCredential, FixtureControlDomain};
 use pqvcs_hosted_service::ingress::{
     with_control_plane_scope_admission, ControlPlaneAdmissionContext,
 };
-use pqvcs_hosted_service::{payload, ControlPlaneOperationsAudit, ControlPlaneService};
+use pqvcs_hosted_service::{
+    encode_archive_payload, payload, ControlPlaneOperationsAudit, ControlPlaneService,
+    ExpectedArchiveInventory,
+};
 use pqvcs_hosted_store::transaction::TransactionCoordinator;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n};
 use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_archive::ProofSetInput;
 
 #[test]
 fn control_plane_admission_and_reads_complete_while_mutation_blocked() {
@@ -615,5 +622,368 @@ fn benchmark_mixed_read_write_concurrency() {
         all_dl.len(),
         percentile_us(&all_dl, 50),
         percentile_us(&all_dl, 99),
+    );
+}
+
+fn encode_export_ids(ids: &[[u8; 48]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_n(&mut out, ids.len()).expect("encode export count");
+    for id in ids {
+        put_b(&mut out, id).expect("encode proof id");
+    }
+    out
+}
+
+fn synthetic_archive_payload(scope: &pqvcs_wire::hosted_enrollment::HostedScope) -> Vec<u8> {
+    let input = ProofSetInput {
+        scope: scope.clone(),
+        target: scope.target.clone(),
+        proof_name: "proof.bin".to_owned(),
+        proof_bytes: b"synthetic-proof-bytes".to_vec(),
+        objects: Vec::new(),
+        evaluation_time_ms: Some(1_005),
+        object_roots: Vec::new(),
+    };
+    let expected = ExpectedArchiveInventory {
+        objects: Vec::new(),
+        aggregate_bytes: 0,
+    };
+    encode_archive_payload(&input, &expected).expect("encode archive payload")
+}
+
+fn lifecycle_req(scope: &WireScope, op: &str, id: &[u8], payload: Vec<u8>) -> HostedRequest {
+    HostedRequest {
+        scope: scope.clone(),
+        operation: op.to_owned(),
+        request_id: id.to_vec(),
+        expected_revision: 0,
+        payload,
+    }
+}
+
+#[test]
+fn lifecycle_mutations_outcomes_and_audit_chains_regression() {
+    let (core_scope, wire, scope_digest, key, preview) = fixture_scope();
+    let (other_core, other_wire, _, _) = fixture_scope_n(99, &key);
+
+    let cp_store = ConcurrencyStore::default();
+    let control_plane = Arc::new(ControlPlaneService::open(cp_store.clone()).unwrap());
+    control_plane
+        .install_transaction_coordinator(
+            cp_store,
+            HookedCoverage::new(),
+            ControlPlaneOperationsAudit::new(scope_digest, 1_500).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        control_plane
+            .enroll_bootstrap("alice", b"req-reg-enroll".to_vec(), &preview, &["alice"])
+            .unwrap()
+            .outcome,
+        "host-accepted"
+    );
+
+    let lc_store = ConcurrencyStore::default();
+    let trusted_time = TimeIntervalMs::new(1_000, 1_010).unwrap();
+    let handler = LifecycleExitHandler::with_store(
+        Arc::clone(&control_plane),
+        lc_store.clone(),
+        BTreeMap::from([(wire.clone(), core_scope.clone())]),
+        trusted_time,
+    );
+    handler
+        .install_transaction_coordinator(
+            lc_store,
+            HookedCoverage::new(),
+            ControlPlaneOperationsAudit::new(scope_digest, 1_500).unwrap(),
+        )
+        .unwrap();
+
+    // Archive scope mismatch -> host-deny-scope; matching archive/export -> host-incomplete.
+    let mismatch = handler
+        .handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(
+                &wire,
+                "archive",
+                b"req-reg-arch-mismatch",
+                synthetic_archive_payload(&other_core),
+            ),
+        )
+        .expect("archive mismatch");
+    assert_eq!(mismatch.outcome, "host-deny-scope");
+    assert!(mismatch.result.is_empty());
+
+    let arch_err = handler
+        .handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(
+                &wire,
+                "archive",
+                b"req-reg-arch-1",
+                synthetic_archive_payload(&core_scope),
+            ),
+        )
+        .expect_err("synthetic proof bytes reach verifier after scope admission");
+    assert!(matches!(
+        arch_err,
+        TransportError::Rejected(ref msg) if msg.contains("ERR_PCC_SCHEMA_UNSUPPORTED")
+    ));
+
+    let exp = handler
+        .handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(
+                &wire,
+                "export",
+                b"req-reg-exp-1",
+                encode_export_ids(&[[7u8; 48]]),
+            ),
+        )
+        .expect("export");
+    assert_eq!(exp.outcome, "host-incomplete");
+
+    // Cancel and operator purge commit and append inline audit chain events.
+    let cancel = handler
+        .handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(&wire, "cancel", b"req-reg-cancel-1", Vec::new()),
+        )
+        .expect("cancel");
+    assert_eq!(cancel.outcome, "host-accepted");
+    assert!(!cancel.result.is_empty());
+
+    assert!(matches!(
+        handler.handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(&wire, "purge", b"req-reg-purge-denied", Vec::new()),
+        ),
+        Err(TransportError::ScopeDenied)
+    ));
+
+    let purge = handler
+        .handle_authenticated(
+            PeerRole::Operator,
+            "ops-admin",
+            lifecycle_req(&wire, "purge", b"req-reg-purge-1", Vec::new()),
+        )
+        .expect("operator purge");
+    assert_eq!(purge.outcome, "host-accepted");
+    assert!(!purge.result.is_empty());
+
+    let chains = handler.audit_chains().expect("audit chains");
+    assert_eq!(chains.get(&scope_digest).map(|c| c.event_count()), Some(2));
+
+    // Error variants: UnknownFrame, MalformedFrame("requestID"), ScopeDenied.
+    assert!(matches!(
+        handler.handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(&wire, "bogus-op", b"req-reg-unknown", Vec::new()),
+        ),
+        Err(TransportError::UnknownFrame)
+    ));
+    assert!(matches!(
+        handler.handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(&wire, "cancel", b"", Vec::new()),
+        ),
+        Err(TransportError::MalformedFrame("requestID"))
+    ));
+    assert!(matches!(
+        handler.handle_authenticated(
+            PeerRole::Operator,
+            "ops-admin",
+            lifecycle_req(&other_wire, "purge", b"req-reg-unenrolled", Vec::new()),
+        ),
+        Err(TransportError::ScopeDenied)
+    ));
+
+    // Replayed-only scope fallback works for cancel and purge when configured_scopes is empty.
+    let replay_handler = LifecycleExitHandler::with_store(
+        Arc::clone(&control_plane),
+        ConcurrencyStore::default(),
+        BTreeMap::new(),
+        trusted_time,
+    );
+    assert_eq!(
+        replay_handler
+            .handle_authenticated(
+                PeerRole::Client,
+                "alice",
+                lifecycle_req(&wire, "cancel", b"req-replay-cancel", Vec::new()),
+            )
+            .expect("replayed cancel")
+            .outcome,
+        "host-accepted"
+    );
+    assert_eq!(
+        replay_handler
+            .handle_authenticated(
+                PeerRole::Operator,
+                "ops-admin",
+                lifecycle_req(&wire, "purge", b"req-replay-purge", Vec::new()),
+            )
+            .expect("replayed purge")
+            .outcome,
+        "host-accepted"
+    );
+
+    // configured_scopes takes precedence over replayed scope when both exist.
+    let mut override_core = core_scope.clone();
+    override_core.repository.format = 99;
+    let override_handler = LifecycleExitHandler::with_store(
+        Arc::clone(&control_plane),
+        ConcurrencyStore::default(),
+        BTreeMap::from([(wire.clone(), override_core)]),
+        trusted_time,
+    );
+    let override_resp = override_handler
+        .handle_authenticated(
+            PeerRole::Client,
+            "alice",
+            lifecycle_req(
+                &wire,
+                "archive",
+                b"req-override-arch",
+                synthetic_archive_payload(&core_scope),
+            ),
+        )
+        .expect("override precedence");
+    assert_eq!(override_resp.outcome, "host-deny-scope");
+}
+
+fn run_multi_tenant_scaling_case(
+    tenant_count: u32,
+    policies_per_tenant: u64,
+    iterations: u64,
+) -> (u64, u64, u64, u64, u64) {
+    let (primary_core, primary_wire, primary_digest, key, primary_preview) = fixture_scope();
+    let cp_store = ConcurrencyStore::default();
+    let control_plane = Arc::new(ControlPlaneService::open(cp_store.clone()).unwrap());
+    control_plane
+        .install_transaction_coordinator(
+            cp_store,
+            HookedCoverage::new(),
+            ControlPlaneOperationsAudit::new(primary_digest, 1_500).unwrap(),
+        )
+        .unwrap();
+    control_plane
+        .enroll_bootstrap(
+            "alice",
+            b"mt-enroll-0".to_vec(),
+            &primary_preview,
+            &["alice"],
+        )
+        .unwrap();
+
+    let mut configured = BTreeMap::from([(primary_wire.clone(), primary_core.clone())]);
+    for idx in 1..tenant_count {
+        let (core, wire, _, preview) = fixture_scope_n(idx, &key);
+        control_plane
+            .enroll_bootstrap(
+                "alice",
+                format!("mt-enroll-{idx}").into_bytes(),
+                &preview,
+                &["alice"],
+            )
+            .unwrap();
+        let mut prev_digest: Option<[u8; 48]> = None;
+        for ver in 0..policies_per_tenant {
+            let req_id = format!("mt-pol-{idx}-{ver}");
+            let (req, digest) =
+                signed_policy_request(&core, &wire, &key, req_id.as_bytes(), ver, prev_digest);
+            assert_eq!(
+                control_plane
+                    .handle_authenticated(PeerRole::Client, "alice", req)
+                    .unwrap()
+                    .outcome,
+                "host-accepted"
+            );
+            prev_digest = Some(digest);
+        }
+        configured.insert(wire, core);
+    }
+
+    let handler = LifecycleExitHandler::with_store(
+        Arc::clone(&control_plane),
+        ConcurrencyStore::default(),
+        configured,
+        TimeIntervalMs::new(1_000, 1_010).unwrap(),
+    );
+    let arch_payload = synthetic_archive_payload(&primary_core);
+    let exp_payload = encode_export_ids(&[[7u8; 48]]);
+
+    let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for _ in 0..iterations {
+        let t0 = Instant::now();
+        let _ = control_plane.admission_state().unwrap();
+        samples[0].push(t0.elapsed().as_nanos() as u64);
+    }
+    for i in 0..iterations {
+        for (slot, (role, actor, op, payload)) in [
+            (PeerRole::Client, "alice", "archive", arch_payload.clone()),
+            (PeerRole::Client, "alice", "export", exp_payload.clone()),
+            (PeerRole::Client, "alice", "cancel", Vec::new()),
+            (PeerRole::Operator, "ops-admin", "purge", Vec::new()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("mt-{op}-{i}");
+            let t0 = Instant::now();
+            let res = handler.handle_authenticated(
+                role,
+                actor,
+                lifecycle_req(&primary_wire, op, id.as_bytes(), payload),
+            );
+            if op != "archive" {
+                res.unwrap();
+            }
+            samples[slot + 1].push(t0.elapsed().as_nanos() as u64);
+        }
+    }
+    for s in &mut samples {
+        s.sort_unstable();
+    }
+    (
+        percentile_us(&samples[0], 50),
+        percentile_us(&samples[1], 50),
+        percentile_us(&samples[2], 50),
+        percentile_us(&samples[3], 50),
+        percentile_us(&samples[4], 50),
+    )
+}
+
+/// Multi-tenant scaling benchmark comparing `admission_state()` deep-clone
+/// baseline against `LifecycleExitHandler` mutations (`archive`, `export`,
+/// `cancel`, `purge`) as enrolled scopes and audit history grow from N=1 to N=64.
+#[test]
+#[ignore]
+fn benchmark_lifecycle_mutation_multi_tenant_scaling() {
+    let (adm_1, arch_1, exp_1, cancel_1, purge_1) = run_multi_tenant_scaling_case(1, 0, 50);
+    let (adm_64, arch_64, exp_64, cancel_64, purge_64) = run_multi_tenant_scaling_case(64, 4, 50);
+
+    println!(
+        "MULTI_TENANT_BENCHMARK tenants=1  p50_ns: admission_state={} archive={} export={} cancel={} purge={}",
+        adm_1, arch_1, exp_1, cancel_1, purge_1
+    );
+    println!(
+        "MULTI_TENANT_BENCHMARK tenants=64 p50_ns: admission_state={} archive={} export={} cancel={} purge={}",
+        adm_64, arch_64, exp_64, cancel_64, purge_64
+    );
+    println!(
+        "MULTI_TENANT_BENCHMARK scale_64x_ratio: admission_state={:.2}x archive={:.2}x export={:.2}x cancel={:.2}x purge={:.2}x",
+        adm_64 as f64 / adm_1.max(1) as f64,
+        arch_64 as f64 / arch_1.max(1) as f64,
+        exp_64 as f64 / exp_1.max(1) as f64,
+        cancel_64 as f64 / cancel_1.max(1) as f64,
+        purge_64 as f64 / purge_1.max(1) as f64,
     );
 }

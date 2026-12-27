@@ -12,7 +12,7 @@ use pqvcs_cli_wc::wc::scan::helpers::{file_open_count, reset_file_open_count, Wa
 use pqvcs_cli_wc::wc::scan::helpers::{
     list_dir, scan_revision_with_store, scan_revision_with_store_and_rules,
     scan_revision_with_store_scoped, snapshot_with, snapshot_with_rules, ReusableBufReader,
-    SnapshotReport,
+    RevisionScan, SnapshotReport,
 };
 use pqvcs_cli_wc::wc::scan::paths::{
     ancestors, folded_path_key, has_key_under, iter_under, keys_under, resolve_include_path, under,
@@ -24,8 +24,8 @@ use pqvcs_cli_wc::wc::scan::Scan;
 use pqvcs_cli_wc::wc::state::mtime_ns;
 #[cfg(unix)]
 use pqvcs_cli_wc::wc::state::reason;
-use pqvcs_cli_wc::wc::state::{Entry, PathState, WcRecord, WcState};
-use pqvcs_cli_wc::wc::tree::EmptyDirs;
+use pqvcs_cli_wc::wc::state::{Entry, FlatEntries, PathState, WcRecord, WcState};
+use pqvcs_cli_wc::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::chunk::ChunkerParams;
 use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
@@ -845,6 +845,7 @@ fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     assert!(t.contains_key("d.keep"));
 }
 
+mod delta_only;
 mod dirent_and_allocs;
 
 #[test]

@@ -169,7 +169,7 @@ pub enum ToolError {
     /// Transparency log submission, checkpoint, or Merkle inclusion proof verification failed.
     #[error("transparency log verification failed: {0}")]
     TlogVerification(String),
-    /// A pluggable signer backend (OS keychain, PKCS#11 HSM, or cloud KMS) failed.
+    /// A pluggable signer backend (Unix-only OS keychain, external PKCS#11 helper, or external/HTTPS-proxy cloud KMS bridge) failed.
     #[error("signer backend failed: {0}")]
     SignerBackend(String),
     /// A Git signing or verification operation failed.

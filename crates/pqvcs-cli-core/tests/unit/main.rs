@@ -23,6 +23,7 @@ mod wc_ignore;
 mod wc_merge;
 mod wc_myers;
 mod wc_portable;
+mod wc_records;
 mod wc_state;
 mod wc_tree;
 mod wc_tree_budget_memo;

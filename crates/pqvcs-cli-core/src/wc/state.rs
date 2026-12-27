@@ -42,7 +42,7 @@ pub mod journal;
 pub mod records;
 
 pub use journal::WcStateDelta;
-pub use records::WcRecords;
+pub use records::{FlatEntries, WcRecords};
 
 use journal::{
     encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
@@ -708,13 +708,16 @@ impl Canonical for WcState {
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes, Self::TAG)?;
         let written_ms = d.u64()?;
-        let mut list = d.list(MIN_RECORD_LEN, |d| {
-            let path = d.bytes()?.to_vec();
-            check_path(&path)?;
+        let count = d.list_len(MIN_RECORD_LEN)?;
+        let mut records = WcRecords::with_capacity(count);
+        let mut order_ok = true;
+        for _ in 0..count {
+            let path = d.bytes()?;
+            check_path(path)?;
             let code = d.u64()?;
             let kind = d.u64()?;
-            let target = decode_opt_id(d)?;
-            let disk = decode_opt_id(d)?;
+            let target = decode_opt_id(&mut d)?;
+            let disk = decode_opt_id(&mut d)?;
             let size = d.u64()?;
             let mtime_ns = d.u64()?;
             let reason = d.bytes()?.to_vec();
@@ -724,7 +727,7 @@ impl Canonical for WcState {
                 _ => return Err(invalid("wc-state entry")),
             };
             let state = decode_state(code, entry, disk, reason)?;
-            Ok((
+            if !records.push_decoded(
                 path,
                 WcRecord {
                     state,
@@ -732,15 +735,17 @@ impl Canonical for WcState {
                     mtime_ns,
                     fingerprint: None,
                 },
-            ))
-        })?;
+            ) {
+                order_ok = false;
+            }
+        }
         if !d.is_empty() {
             let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
-            if fp_count != list.len() {
+            if fp_count != records.len() {
                 return Err(invalid("wc-state fingerprints"));
             }
             let mut any_some = false;
-            for (_, rec) in &mut list {
+            for rec in records.values_mut() {
                 let fp = match d.u64()? {
                     0 => None,
                     1 => {
@@ -781,12 +786,12 @@ impl Canonical for WcState {
             }
         }
         d.finish()?;
-        if !list.iter().zip(list.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
+        if !order_ok {
             return Err(invalid("wc-state path order"));
         }
         Ok(Self {
             written_ms,
-            records: WcRecords::from_sorted_unique(list),
+            records,
             journal_meta: None,
         })
     }

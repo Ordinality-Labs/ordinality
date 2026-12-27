@@ -1,4 +1,5 @@
 mod checkout;
+mod materialize;
 mod overlay;
 mod scan;
 mod scan_paths;

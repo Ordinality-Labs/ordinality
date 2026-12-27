@@ -454,28 +454,7 @@ child\n",
         vec![change2_id.clone(), change1_id],
     )
     .unwrap();
-    bad_walk.git_syncs.insert(sync_id, bad_sync);
-    let mut verify_bad = Verify::new(&repo);
-    verify_bad.check_bridge(&ops, &bad_walk).unwrap();
-    assert_eq!(
-        verify_bad.first,
-        Some((
-            1,
-            format!(
-                "git commit record {} has mapped parents that aren't the revision's parents in order",
-                commit2_id.render()
-            )
-        ))
-    );
-
-    // When the child revision claims no parents, validate_commit_record passes and
-    // the sync-order check catches child-before-parent from cache.
-    bad_walk
-        .changes
-        .get_mut(&change2_id)
-        .unwrap()
-        .parents
-        .clear();
+    bad_walk.git_syncs.insert(sync_id.clone(), bad_sync);
     let mut verify_order = Verify::new(&repo);
     verify_order.check_bridge(&ops, &bad_walk).unwrap();
     assert_eq!(
@@ -483,6 +462,28 @@ child\n",
         Some((
             1,
             "git sync record lists a child before its parent".to_string()
+        ))
+    );
+
+    // Restoring topological sync order while clearing the child revision's
+    // parents catches ParentMismatch from cached walk data.
+    bad_walk.git_syncs.insert(sync_id, sync);
+    bad_walk
+        .changes
+        .get_mut(&change2_id)
+        .unwrap()
+        .parents
+        .clear();
+    let mut verify_mismatch = Verify::new(&repo);
+    verify_mismatch.check_bridge(&ops, &bad_walk).unwrap();
+    assert_eq!(
+        verify_mismatch.first,
+        Some((
+            1,
+            format!(
+                "git commit record {} has mapped parents that aren't the revision's parents in order",
+                commit2_id.render()
+            )
         ))
     );
 }

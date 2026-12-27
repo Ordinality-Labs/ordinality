@@ -119,6 +119,23 @@ fn safe_stem_and_temp_file_name_include_sanitized_repo_context() {
     assert_eq!(safe_stem(b"dir/my file!.txt").as_deref(), Some("my_file"));
     assert_eq!(safe_stem(b".gitignore"), None);
     assert_eq!(safe_stem(b"CON.txt"), None);
+    assert_eq!(safe_stem(b"COM0.txt"), None);
+    assert_eq!(safe_stem(b"LPT0.txt"), None);
+    assert_eq!(safe_stem("LPT\u{b9}.log".as_bytes()), None);
+    assert_eq!(safe_stem("COM\u{b2}.txt".as_bytes()), None);
+    assert_eq!(safe_stem("COM\u{b3}".as_bytes()), None);
+    assert_eq!(safe_stem(b"CON .txt"), None);
+    assert_eq!(safe_stem(b"COM1 .txt"), None);
+    assert_eq!(safe_stem(b"CON:$DATA"), None);
+    assert_eq!(safe_stem(b"CON!.txt"), None);
+    assert_eq!(
+        temp_file_name(
+            safe_stem("LPT\u{b9}.log".as_bytes()).as_deref(),
+            "left",
+            Some("log")
+        ),
+        "left.log"
+    );
     assert_eq!(
         temp_file_name(safe_stem(b"src/main.rs").as_deref(), "output", Some("rs")),
         "main.output.rs"

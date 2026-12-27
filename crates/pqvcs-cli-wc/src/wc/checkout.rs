@@ -450,8 +450,8 @@ pub fn retry_pending_with_state(
     for (p, r) in &old.records {
         if let PathState::Pending { wanted, disk, .. } = &r.state {
             match wanted {
-                None => pending_removals.push((p.clone(), disk.clone())),
-                Some(entry) => pending_writes.push((p.clone(), entry.clone(), disk.clone())),
+                None => pending_removals.push((p.to_vec(), disk.clone())),
+                Some(entry) => pending_writes.push((p.to_vec(), entry.clone(), disk.clone())),
             }
         }
     }
@@ -473,7 +473,7 @@ pub fn retry_pending_with_state(
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p.to_vec())
         .collect();
     let cache = TreeCache::new(store);
     let mut ctx = Ctx::new(
@@ -791,9 +791,9 @@ pub mod legacy_drop {
             .keys()
             .filter(|k| {
                 super::note_key_scan();
-                k.as_slice() == path || is_below(k, path)
+                *k == path || is_below(k, path)
             })
-            .cloned()
+            .map(<[u8]>::to_vec)
             .collect();
         for k in below {
             super::note_key_probe();
@@ -814,9 +814,9 @@ pub mod legacy_drop {
             .iter()
             .filter(|(k, r)| {
                 super::note_key_scan();
-                k.as_slice() == path || (is_below(k, path) && !keep(r))
+                *k == path || (is_below(k, path) && !keep(r))
             })
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.to_vec())
             .collect();
         for k in below {
             super::note_key_probe();
@@ -832,7 +832,7 @@ pub mod legacy_drop {
 }
 
 /// Every proper ancestor directory of `path`, shallowest first.
-fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
         .filter(|&(_, &b)| b == b'/')
@@ -844,7 +844,7 @@ fn depth(path: &[u8]) -> usize {
 }
 
 /// The parent of `path` and its last component.
-fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|&b| b == b'/') {
         Some(i) => (
             path.get(..i).unwrap_or_default(),
@@ -878,12 +878,12 @@ pub fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
 }
 
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     if is_hfs_repository_alias(c) || windows_name_problem(c).is_some() {
         return None;
     }
@@ -960,7 +960,7 @@ pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// A real directory: not a symlink, junction or other link std reports as one.
 pub fn is_real_dir(m: &Metadata) -> bool {
-    m.file_type().is_dir() && !m.file_type().is_symlink()
+    pqvcs_cli_core::helpers::is_real_dir_metadata(m)
 }
 
 /// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
@@ -1050,13 +1050,13 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
 /// Whether the link `m` is a Windows directory link (or junction), which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
-fn is_dir_link(m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(m: &Metadata) -> bool {
     use std::os::windows::fs::FileTypeExt;
     m.file_type().is_symlink_dir()
 }
 
 #[cfg(not(windows))]
-fn is_dir_link(_m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(_m: &Metadata) -> bool {
     false
 }
 
@@ -1918,8 +1918,7 @@ impl<'a> Ctx<'a> {
             .old
             .records
             .iter()
-            .filter(|(k, _)| !self.next_delta.contains_key(*k))
-            .map(|(k, v)| (k.as_slice(), v));
+            .filter(|(k, _)| !self.next_delta.contains_key(*k));
         let delta_present = self
             .next_delta
             .iter()
@@ -1968,12 +1967,12 @@ impl<'a> Ctx<'a> {
             let mut new_delta = BTreeMap::new();
             for k in self.old.records.keys() {
                 if !merged.contains_key(k) {
-                    new_delta.insert(k.clone(), None);
+                    new_delta.insert(k.to_vec(), None);
                 }
             }
-            for (k, v) in merged {
-                if self.old.records.get(&k) != Some(&v) {
-                    new_delta.insert(k, Some(v));
+            for (k, v) in &merged {
+                if self.old.records.get(k) != Some(v) {
+                    new_delta.insert(k.to_vec(), Some(v.clone()));
                 }
             }
             self.next_delta = new_delta;
@@ -1995,7 +1994,7 @@ impl<'a> Ctx<'a> {
             .range((Included(start.as_slice()), Excluded(end.as_slice())))
             .inspect(|_| note_key_scan())
             .filter(|(k, r)| !self.next_delta.contains_key(*k) && !keep(r))
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.to_vec())
             .collect();
         for k in delta_below {
             note_key_probe();
@@ -3095,7 +3094,7 @@ fn run(
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p.to_vec())
         .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();

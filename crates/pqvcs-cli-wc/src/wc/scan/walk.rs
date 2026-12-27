@@ -465,7 +465,7 @@ impl<'a> Scan<'a> {
                 fingerprint,
             },
         );
-        self.new.insert(path, entry);
+        self.set_logical_entry(path, entry);
     }
 
     #[doc(hidden)]

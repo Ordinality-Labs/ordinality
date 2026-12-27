@@ -2,6 +2,7 @@
 //! checkout, overlay, tree merge, and conflict files (Requirements 8, 9, 10).
 
 pub mod checkout;
+pub mod materialize;
 pub mod overlay;
 pub mod scan;
 pub mod tree_merge;

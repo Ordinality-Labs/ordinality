@@ -104,7 +104,7 @@ pub fn configured_dir_fd_cache_cap() -> usize {
 }
 
 #[cfg(all(not(debug_assertions), unix))]
-pub(super) fn configured_dir_fd_cache_cap() -> usize {
+pub(crate) fn configured_dir_fd_cache_cap() -> usize {
     default_dir_fd_cache_cap()
 }
 
@@ -245,7 +245,7 @@ pub(super) fn is_non_dir_errno(e: Errno) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
+pub(crate) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
     if rel.is_empty() {
         root.to_path_buf()
     } else {

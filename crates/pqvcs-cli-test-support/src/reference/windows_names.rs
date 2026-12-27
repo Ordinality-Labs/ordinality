@@ -51,10 +51,11 @@ pub fn windows_problem(name: &[u8]) -> Option<Why> {
     {
         return Some(Why::BadCharacter);
     }
-    // Everything before the first period, with ASCII letters uppercased.
+    // Everything before the first period, with trailing ASCII spaces trimmed
+    // and ASCII letters uppercased.
     let stem: String = match text.find('.') {
-        Some(at) => text[..at].to_string(),
-        None => text.clone(),
+        Some(at) => text[..at].trim_end_matches(' '),
+        None => text.trim_end_matches(' '),
     }
     .chars()
     .map(|c| c.to_ascii_uppercase())

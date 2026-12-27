@@ -3,26 +3,16 @@
 
 from __future__ import annotations
 
-import importlib.util
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import check_workspace_manifests as CHECKER
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = ROOT / "scripts" / "check-workspace-manifests.py"
-
-
-def _load_checker():
-    spec = importlib.util.spec_from_file_location("check_workspace_manifests", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-CHECKER = _load_checker()
 
 
 def _write_synthetic_workspace(
