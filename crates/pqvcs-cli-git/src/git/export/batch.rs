@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::tree::{CachedTrees, TreeCache};
+use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::history::{Change, View};
 
@@ -97,7 +97,7 @@ pub(crate) fn stage_export_with_batch(
     desired_head: Option<&DesiredHead>,
     batch: &pqvcs_kernel::store::FsStoreBatch,
     view: &View,
-    cached_trees: Option<CachedTrees>,
+    snapshot_tree: Option<&SnapshotTreeState>,
 ) -> Result<(ExportReport, LooseWriter, Option<CatFile>), CliError> {
     let observed = match observed {
         Some(state) => state,
@@ -113,12 +113,24 @@ pub(crate) fn stage_export_with_batch(
     };
     let active_wc = repo.workspace_working_copy(view)?;
     let wc: Change = load_from(batch, active_wc)?;
+    let cached_trees: Option<CachedTrees> =
+        snapshot_tree.map(|snapshot| snapshot.cached_trees.clone());
     let tree_cache = match cached_trees {
         Some(cached) => TreeCache::with_cached_trees(batch, cached),
         None => TreeCache::new(batch),
     };
     let writer = LooseWriter::new(git.common_dir().join("objects"), cfg.object_format);
     writer.enable_export_tree_cache();
+    let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    if let Some(snapshot) = snapshot_tree {
+        for (tree_id, summary) in &snapshot.attr_summaries {
+            attrs_loader.seed_ord_tree_summary(
+                tree_id.clone(),
+                summary.stats,
+                summary.attr_files.clone(),
+            );
+        }
+    }
     let mut exporter = Exporter {
         objects: Objects {
             repo,
@@ -130,7 +142,7 @@ pub(crate) fn stage_export_with_batch(
             reader: None,
             checker: None,
         },
-        attrs_loader: AttributesLoader::new(repo, cfg),
+        attrs_loader,
         scratch: AttributeScratch::new(repo, cfg),
         filter_state: FilterState::load(repo),
         driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
