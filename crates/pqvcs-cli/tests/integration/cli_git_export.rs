@@ -640,8 +640,8 @@ mod tests {
         ok(probe.command(&ord, &["save", "-m", "after staging"]));
         let starts = probe.starts();
         assert!(
-            starts.lines().any(|verb| verb == "write-tree"),
-            "the mutated index did not refresh the staged-tree capture: {starts}"
+            !starts.lines().any(|verb| verb == "write-tree"),
+            "DIRC v2/v3 rescue should write staged trees in process without spawning write-tree: {starts}"
         );
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();

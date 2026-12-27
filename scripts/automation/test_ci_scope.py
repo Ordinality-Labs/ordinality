@@ -38,33 +38,26 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         self.assertEqual(invalid_mode.returncode, 2)
         self.assertIn("Usage:", invalid_mode.stderr)
 
-        high_risk_crate = self.run_classify_stdin(
-            "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(high_risk_crate["tier"], "high-risk-core")
-        self.assertEqual(high_risk_crate["affected_crates"], "pqvcs-kernel")
+        high_risk_crate = self.run_classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True)
+        self.assertEqual((high_risk_crate["tier"], high_risk_crate["affected_crates"], high_risk_crate["rust_workspace"]), ("high-risk-core", "pqvcs-kernel", "false"))
 
-        docs = self.run_classify_stdin(
-            "README.md\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(docs["tier"], "docs")
-        self.assertEqual(docs["affected_crates"], "")
+        docs = self.run_classify_stdin("README.md\n", mode="check", include_metadata=True)
+        self.assertEqual((docs["tier"], docs["affected_crates"], docs["rust_workspace"]), ("docs", "", "false"))
 
-        onramp_fixture = self.run_classify_stdin(
-            "docs/onramp/format.md\n", mode="check", include_metadata=True
-        )
-        self.assertEqual(onramp_fixture["rust"], "true")
-        self.assertEqual(onramp_fixture["affected_crates"], "pqvcs-sign")
+        onramp_fixture = self.run_classify_stdin("docs/onramp/format.md\n", mode="check", include_metadata=True)
+        self.assertEqual((onramp_fixture["rust"], onramp_fixture["affected_crates"], onramp_fixture["rust_workspace"]), ("true", "pqvcs-sign", "false"))
 
-        artifact_fixture = self.run_classify_stdin(
-            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(artifact_fixture["rust"], "true")
-        self.assertEqual(
-            artifact_fixture["affected_crates"], "pqvcs-evidence-gate-adapter"
-        )
+        artifact_fixture = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
+        self.assertEqual((artifact_fixture["rust"], artifact_fixture["affected_crates"], artifact_fixture["rust_workspace"]), ("true", "pqvcs-evidence-gate-adapter", "false"))
+
+        mixed_fixture = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\ndocs/m4/approved-wire-table.json\n", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((mixed_fixture["rust"], mixed_fixture["affected_crates"], mixed_fixture["rust_workspace"]), ("true", "pqvcs-cli,pqvcs-server-sim", "false"))
+
+        roster_fixture = self.run_classify_stdin("docs/m7/roster-transition-vectors/accept-epoch-1-default-profile.bin\n", mode="check", include_metadata=True)
+        self.assertEqual((roster_fixture["rust"], roster_fixture["affected_crates"], roster_fixture["rust_workspace"]), ("true", "pqvcs-hosted-service,pqvcs-server-proofs,pqvcs-wire", "false"))
+
+        mixed_global = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\nscripts/check.sh\n", mode="check", include_metadata=True, use_subprocess=True)
+        self.assertEqual((mixed_global["rust"], mixed_global["affected_crates"], mixed_global["rust_workspace"]), ("true", "pqvcs-cli", "true"))
 
     def test_classify_stdin_empty_diff_fails_open(self) -> None:
         expected = {
