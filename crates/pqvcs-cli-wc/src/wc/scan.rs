@@ -40,9 +40,9 @@ pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
 pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
 pub use helpers::{
-    scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
-    scan_revision_with_store_at, scan_revision_with_store_for_status,
-    scan_revision_with_store_scoped,
+    scan_revision_with_store_against_tree, scan_revision_with_store_and_rules,
+    scan_revision_with_store_and_rules_options, scan_revision_with_store_at,
+    scan_revision_with_store_for_status, scan_revision_with_store_scoped,
 };
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
@@ -69,6 +69,7 @@ fn scan_revision_with_store_and_rules_inner(
     cached_wc_state: Option<WcState>,
     check_portability: bool,
     retain_snapshot_tree: bool,
+    base_tree: Option<&ObjectId>,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_and_rules_configured(
         repo,
@@ -114,15 +115,17 @@ fn scan_revision_with_store_and_rules_configured(
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
     let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
+    let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let old_state_on_disk = match cached_wc_state {
         Some(state) => Some(state),
         None => WcState::load_optional(repo)?,
     };
     let state_existed = old_state_on_disk.is_some();
     let mut old_state = old_state_on_disk.unwrap_or_default();
-    let old_state_was_synced = state_existed && old_state.base_tree.as_ref() == Some(&old_rev.tree);
-    let can_use_state_fast_path = state_existed
-        && old_state.can_derive_flat_entries(&old_rev.tree)
+    let old_state_was_synced = state_existed && old_state.base_tree.as_ref() == Some(base_tree_id);
+    let can_use_state_fast_path = base_tree.is_none()
+        && state_existed
+        && old_state.can_derive_flat_entries(base_tree_id)
         && git_rules.sparse.is_empty()
         && preserve_conflicts.is_empty();
 
@@ -333,7 +336,7 @@ fn scan_revision_with_store_and_rules_configured(
     let mut opaque = Vec::new();
     // Empty-directory markers can carry Git foreign-only structure that the
     // filesystem scan cannot observe; keep them as opaque entries.
-    tree_cache.flatten_entries(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
+    tree_cache.flatten_entries(base_tree_id, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
 
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
@@ -427,8 +430,8 @@ fn scan_revision_with_store_and_rules_configured(
     let changed_parts = if entry_delta.is_empty() {
         None
     } else {
-        let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
-        if root != old_rev.tree {
+        let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
+        if root != *base_tree_id {
             Some(store_changed_view(
                 repo,
                 scan_store,
@@ -453,7 +456,7 @@ fn scan_revision_with_store_and_rules_configured(
     });
     let effective_tree = changed_parts
         .as_ref()
-        .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+        .map_or_else(|| base_tree_id.clone(), |(_, _, _, c)| c.tree.clone());
     let new_base_tree = (!had_kept && (normalized_scope.is_empty() || old_state_was_synced))
         .then_some(effective_tree);
     // Step 6.
