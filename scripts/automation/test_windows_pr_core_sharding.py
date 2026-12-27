@@ -86,8 +86,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
-        self.assertIn("- name: Restore sccache cache", build_body)
-        self.assertIn("- name: Save sccache cache", build_body)
+        self.assertNotIn("- name: Restore sccache cache", build_body)
+        self.assertNotIn("- name: Save sccache cache", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
         self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
         self.assertIn("- name: Restore target cache", build_body)

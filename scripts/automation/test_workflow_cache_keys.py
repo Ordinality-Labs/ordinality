@@ -823,23 +823,28 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 "CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
                 "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
-                "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
                 "scripts/aws-lc-prefix.py cache-key", "scripts/aws-lc-prefix.py verify", 'build-from-source: "true"',
             ):
                 self.assertIn(token, body)
             for forbidden in (
                 "Swatinem/rust-cache", "cargo run ", "cargo build ", "$PWD/target/debug/ord",
-                "Restore target cache", "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
-                "python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+                "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
+                "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
+                "SCCACHE_GHA_ENABLED", "SCCACHE_GHA_RW_MODE",
             ):
                 self.assertNotIn(forbidden, body)
             if job_name == "linux_sign_action":
                 self.assertIn('cache: "true"', body)
+                self.assertIn("Restore target cache", body)
+                self.assertIn("key: rust-target-sign-${{ runner.os }}-${{ runner.arch }}-", body)
+                self.assertIn("python3 scripts/prune-target-cache.py --restore-mtimes --target target", body)
+                self.assertIn("Save target cache", body)
                 next_step = "- name: Run actions/sign"
             else:
+                self.assertNotIn("Restore target cache", body)
+                self.assertNotIn("python3 scripts/prune-target-cache.py --restore-mtimes --target target", body)
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
             self.assertLess(body.index("- name: Activate AWS-LC static prefix"), body.index(next_step))
-            self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 
         sign_action_text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
         cache_block = re.search(r"  cache:\n(?:    .*\n)+", sign_action_text)

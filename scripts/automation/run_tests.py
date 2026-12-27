@@ -326,7 +326,6 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
-    ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("deploy/appliance/", ("test_ci_runner",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),

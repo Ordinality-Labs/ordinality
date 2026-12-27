@@ -384,53 +384,9 @@ jobs:
         uses: ./actions/setup-rust-toolchain
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
       - name: Restore mold cache
         id: mold_cache
@@ -634,7 +590,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -655,54 +611,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust == 'true'
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        if: needs.scope.outputs.linux_rust == 'true'
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        if: needs.scope.outputs.linux_rust == 'true' && runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
       - name: Restore mold cache
         id: mold_cache
@@ -855,7 +766,7 @@ jobs:
           path: ~/.cargo/advisory-dbs
           key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -880,53 +791,9 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        if: runner.environment != 'github-hosted'
         run: scripts/sccache-probe.sh
       - name: Restore mold cache
         id: mold_cache
@@ -1058,7 +925,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -1319,54 +1186,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -1501,15 +1320,51 @@ jobs:
             echo "Failed to verify pqvcs-sign keygen with release-dist binary." >&2
             exit 1
           fi
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-sign-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-sign-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-sign-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-sign-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Prepare target cache pruning
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        run: |
+          active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
+          rm -f "$active_units"
+          python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+          echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Test pqvcs-sign (--features https-transport)
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration --no-run --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
+          fi
           cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
+      - name: Prune stale target artifacts
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
+      - name: Save target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: ${{ steps.target_cache.outputs.cache-primary-key }}
 
   linux_sign_action_cold:
     name: check (linux sign action cold runner)
@@ -1721,54 +1576,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -2002,10 +1809,6 @@ jobs:
           assert by_file[accepted_path]["status"] == "accepted" and by_file[accepted_path]["exit_code"] == 0
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   linux_verify_proof_action_cold:
     name: check (linux verify-proof action cold runner)
@@ -2837,62 +2640,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3067,11 +2814,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_static:
     name: check (windows static)
@@ -3119,62 +2861,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         id: cargo_registry_cache
         if: runner.environment == 'github-hosted'
@@ -3277,11 +2963,6 @@ jobs:
         with:
           path: ~/.cache/aws-lc-prefix
           key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_e5:
     name: check (windows E5)
@@ -3329,62 +3010,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3486,11 +3111,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_secondary_fault_build:
     name: check (windows FaultTests build)
@@ -3538,62 +3158,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3764,11 +3328,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_secondary_fault_shard:
     name: check (windows FaultTests shard ${{ matrix.shard }}/2)
@@ -3889,62 +3448,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4106,11 +3609,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
@@ -4345,62 +3843,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        shell: pwsh
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: ./scripts/sccache-probe.ps1
       - name: Restore packed Cargo registry cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -4491,11 +3933,6 @@ jobs:
         shell: pwsh
         run: |
           python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl" --max-age-days 1 --dry-run
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: sccache --show-stats
 
   windows_pr_core_shard:
     name: check (windows pr core shard ${{ matrix.shard }}/3)
@@ -4935,54 +4372,6 @@ jobs:
         uses: ./actions/cargo-registry-cache
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -5107,10 +4496,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   macos_clippy:
     name: check (macos clippy)
@@ -5152,54 +4537,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -5262,10 +4599,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   macos_secondary:
     name: check (macos ${{ matrix.lane }})
@@ -5290,54 +4623,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -5436,10 +4721,6 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   macos_shard:
     name: check (macos shard ${{ matrix.shard }})
@@ -5524,54 +4805,6 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
       - name: Compute AWS-LC prefix cache key
         id: aws_lc_key
         if: runner.environment == 'github-hosted'
@@ -5883,10 +5116,6 @@ jobs:
       - name: Test pqvcs-sign (--features https-transport)
         run: |
           cargo nextest run --locked --profile ci -p pqvcs-sign --features https-transport --lib --test integration
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        continue-on-error: true
-        run: sccache --show-stats
 
   macos:
     name: check (macos apple silicon)

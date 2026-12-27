@@ -18,7 +18,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PROBE_SCRIPT = ROOT / "scripts" / "sccache-probe.sh"
 PROBE_PS1 = ROOT / "scripts" / "sccache-probe.ps1"
-EXPORT_ACTION_JS = ROOT / "actions" / "export-gha-cache-env" / "index.js"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -102,111 +101,35 @@ esac
         )
 
     @unittest.skipUnless(shutil.which("bash"), "requires bash")
-    def test_gha_mode_fails_open_when_cache_runtime_env_missing(self) -> None:
-        gh_env, gh_out, _ = self._run_probe(
-            '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "READ_ONLY",
-            },
-        )
-        self.assertEqual(gh_out.get("enabled"), "false")
-        self.assertEqual(gh_env.get("RUSTC_WRAPPER"), "")
-        self.assertEqual(gh_env.get("CARGO_BUILD_RUSTC_WRAPPER"), "")
-        self.assertEqual(gh_env.get("SCCACHE_GHA_ENABLED"), "")
-        self.assertEqual(gh_env.get("SCCACHE_GHA_RW_MODE"), "")
-
-    @unittest.skipUnless(shutil.which("bash"), "requires bash")
-    def test_gha_mode_enables_readonly_on_pr_and_readwrite_on_main(self) -> None:
-        pr_env, pr_out, _ = self._run_probe(
-            '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "READ_ONLY",
-                "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-                "ACTIONS_RUNTIME_TOKEN": "tok",
-            },
-        )
-        self.assertEqual(pr_out.get("enabled"), "true")
-        self.assertEqual(pr_env.get("RUSTC_WRAPPER"), "sccache")
-        self.assertEqual(pr_env.get("SCCACHE_GHA_ENABLED"), "true")
-        self.assertEqual(pr_env.get("SCCACHE_GHA_RW_MODE"), "READ_ONLY")
-        self.assertNotIn("SCCACHE_GHA_CACHE_FROM", pr_env)
-        self.assertNotIn("SCCACHE_GHA_CACHE_TO", pr_env)
-        self.assertNotIn("CC", pr_env)
-
-        main_env, main_out, _ = self._run_probe(
-            '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "READ_WRITE",
-                "ACTIONS_CACHE_URL": "https://cache.example.invalid/",
-                "ACTIONS_RUNTIME_TOKEN": "tok",
-            },
-        )
-        self.assertEqual(main_out.get("enabled"), "true")
-        self.assertEqual(main_env.get("RUSTC_WRAPPER"), "sccache")
-        self.assertEqual(main_env.get("SCCACHE_GHA_ENABLED"), "true")
-        self.assertEqual(main_env.get("SCCACHE_GHA_RW_MODE"), "READ_WRITE")
-
-        empty_mode_env, empty_mode_out, _ = self._run_probe(
-            '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "",
-                "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-                "ACTIONS_RUNTIME_TOKEN": "tok",
-            },
-        )
-        self.assertEqual(empty_mode_out.get("enabled"), "true")
-        self.assertEqual(empty_mode_env.get("SCCACHE_GHA_ENABLED"), "true")
-        self.assertNotIn("SCCACHE_GHA_RW_MODE", empty_mode_env)
-
+    def test_local_sccache_probe_enables_wrapper_without_gha_env(self) -> None:
         self_hosted_env, self_hosted_out, _ = self._run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
             extra_env={
-                "SCCACHE_GHA_ENABLED": "",
-                "SCCACHE_GHA_RW_MODE": "",
+                "SCCACHE_DIR": "/tmp/sccache-local",
             },
         )
         self.assertEqual(self_hosted_out.get("enabled"), "true")
+        self.assertEqual(self_hosted_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertNotIn("SCCACHE_GHA_ENABLED", self_hosted_env)
         self.assertNotIn("SCCACHE_GHA_RW_MODE", self_hosted_env)
+        self.assertNotIn("SCCACHE_GHA_CACHE_FROM", self_hosted_env)
+        self.assertNotIn("SCCACHE_GHA_CACHE_TO", self_hosted_env)
 
-    @unittest.skipUnless(shutil.which("node"), "requires node")
-    def test_export_gha_cache_env_action_masks_token_and_exports_urls(self) -> None:
-        github_env = self.tmp_root / "export_github_env"
-        github_env.write_text("", encoding="utf-8")
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "GITHUB_ENV": str(github_env),
-            "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-            "ACTIONS_CACHE_SERVICE_V2": "true",
-            "ACTIONS_RUNTIME_TOKEN": "secret-runtime-token",
-        }
-        res = subprocess.run(
-            [shutil.which("node"), str(EXPORT_ACTION_JS)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertIn("::add-mask::secret-runtime-token", res.stdout)
-        exported = _parse_kv(github_env.read_text(encoding="utf-8"))
-        self.assertEqual(exported.get("ACTIONS_RESULTS_URL"), "https://results.example.invalid/")
-        self.assertEqual(exported.get("ACTIONS_CACHE_SERVICE_V2"), "true")
-        self.assertEqual(exported.get("ACTIONS_RUNTIME_TOKEN"), "secret-runtime-token")
-        self.assertNotIn("ACTIONS_CACHE_URL", exported)
-
-    def test_windows_sccache_probe_fails_open_and_clears_wrapper(self) -> None:
+    def test_probe_scripts_retire_gha_backend_and_clear_wrapper_on_failure(self) -> None:
         ps1_text = PROBE_PS1.read_text(encoding="utf-8")
         sh_text = PROBE_SCRIPT.read_text(encoding="utf-8")
         self.assertIn("RUSTC_WRAPPER=", ps1_text)
         self.assertIn("CARGO_BUILD_RUSTC_WRAPPER=", ps1_text)
-        self.assertIn("SCCACHE_GHA_ENABLED", ps1_text)
-        self.assertIn("SCCACHE_GHA_RW_MODE=", ps1_text)
-        self.assertIn("ACTIONS_RUNTIME_TOKEN", ps1_text)
-        for obsolete in ("SCCACHE_GHA_CACHE_FROM", "SCCACHE_GHA_CACHE_TO"):
+        self.assertFalse((ROOT / "actions" / "export-gha-cache-env").exists())
+        for obsolete in (
+            "SCCACHE_GHA_ENABLED",
+            "SCCACHE_GHA_RW_MODE",
+            "SCCACHE_GHA_CACHE_FROM",
+            "SCCACHE_GHA_CACHE_TO",
+            "ACTIONS_RUNTIME_TOKEN",
+            "ACTIONS_RESULTS_URL",
+            "ACTIONS_CACHE_URL",
+        ):
             self.assertNotIn(obsolete, ps1_text)
             self.assertNotIn(obsolete, sh_text)
 
@@ -312,29 +235,39 @@ cat "{caches_file.as_posix()}"
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(set(deleted_ids), {"8001", "8004", "8008", "8009"})
 
-    def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
+    def test_check_workflow_disables_gha_sccache_and_keeps_self_hosted_probe(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        export_count = text.count("uses: ./actions/export-gha-cache-env")
-        self.assertGreaterEqual(export_count, 9)
-        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), export_count)
-        self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), export_count)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 0)
-        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 0)
-        expected_rw_expr = (
-            "SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && "
-            "((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}"
+        self.assertEqual(text.count("uses: ./actions/export-gha-cache-env"), 0)
+        self.assertEqual(text.count("SCCACHE_GHA_ENABLED"), 0)
+        self.assertEqual(text.count("SCCACHE_GHA_RW_MODE"), 0)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM"), 0)
+        self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO"), 0)
+        self.assertEqual(text.count("Restore sccache cache"), 0)
+        self.assertEqual(text.count("Save sccache cache"), 0)
+        self.assertEqual(text.count("Check preinstalled sccache"), 0)
+        self.assertEqual(text.count("Install sccache"), 0)
+        self.assertEqual(text.count("run: scripts/sccache-probe.sh"), 3)
+        self.assertEqual(text.count("sccache-probe.ps1"), 0)
+        self.assertEqual(text.count("run: sccache --show-stats"), 3)
+        self.assertEqual(
+            text.count("if: always() && runner.environment != 'github-hosted' && steps.sccache.outputs.enabled == 'true'"),
+            3,
         )
-        self.assertEqual(text.count(expected_rw_expr), export_count)
-        self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
-        self.assertEqual(text.count("run: sccache --show-stats"), export_count)
+        for job_name in ("linux_build", "linux_static", "linux_secondary"):
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {job_name}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertIn("runner.environment != 'github-hosted'", job_body)
+            self.assertIn("run: scripts/sccache-probe.sh", job_body)
+            self.assertIn("run: sccache --show-stats", job_body)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
-
-        self.assertGreaterEqual(
-            text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),
-            1,
-        )
         self.assertNotIn("& sccache --version", text)
 
         check_sh = CHECK_SH.read_text(encoding="utf-8")
@@ -449,8 +382,6 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_extra_checks", "macos_secondary"):
-            expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
         for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
             expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
 

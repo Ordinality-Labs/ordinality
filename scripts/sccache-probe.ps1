@@ -11,10 +11,6 @@ function Disable-Sccache([string]$Reason) {
     if ($env:GITHUB_ENV) {
         "RUSTC_WRAPPER=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "CARGO_BUILD_RUSTC_WRAPPER=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        if ($env:SCCACHE_GHA_ENABLED -eq "true" -or -not [string]::IsNullOrEmpty($env:SCCACHE_GHA_RW_MODE)) {
-            "SCCACHE_GHA_ENABLED=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            "SCCACHE_GHA_RW_MODE=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        }
     }
     if ($env:GITHUB_OUTPUT) {
         "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -35,22 +31,6 @@ function Test-SccacheLive([string]$ExePath) {
         return ($statsJson.effective_cache_mode -is [string] -and -not [string]::IsNullOrEmpty($statsJson.effective_cache_mode))
     } catch {
         return $false
-    }
-}
-
-# Remove empty GHA cache variables so sccache sees them as unset rather than empty strings.
-foreach ($varName in @("SCCACHE_GHA_ENABLED", "SCCACHE_GHA_RW_MODE")) {
-    $val = [Environment]::GetEnvironmentVariable($varName)
-    if ([string]::IsNullOrEmpty($val)) {
-        Remove-Item "Env:$varName" -ErrorAction SilentlyContinue
-    }
-}
-
-if ($env:SCCACHE_GHA_ENABLED -eq "true") {
-    $hasToken = -not [string]::IsNullOrEmpty($env:ACTIONS_RUNTIME_TOKEN)
-    $hasUrl = (-not [string]::IsNullOrEmpty($env:ACTIONS_RESULTS_URL)) -or (-not [string]::IsNullOrEmpty($env:ACTIONS_CACHE_URL))
-    if (-not ($hasToken -and $hasUrl)) {
-        Disable-Sccache "GitHub Actions cache runtime environment unavailable"
     }
 }
 
@@ -96,12 +76,6 @@ if (-not $live) {
 if ($live) {
     if ($env:GITHUB_ENV) {
         "RUSTC_WRAPPER=$sccacheExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        if ($env:SCCACHE_GHA_ENABLED -eq "true") {
-            "SCCACHE_GHA_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            if (-not [string]::IsNullOrEmpty($env:SCCACHE_GHA_RW_MODE)) {
-                "SCCACHE_GHA_RW_MODE=$($env:SCCACHE_GHA_RW_MODE)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-            }
-        }
     }
     if ($env:GITHUB_OUTPUT) {
         "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

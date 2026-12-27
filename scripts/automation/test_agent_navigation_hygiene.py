@@ -392,7 +392,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "scripts/automation/run_tests.py",
             "infra/pulumi/index.ts",
             "infra/pulumi/policy/index.ts",
-            "actions/export-gha-cache-env/index.js",
         )
         for rel_path in expected_searchable_paths:
             with self.subTest(searchable_path=rel_path):
@@ -417,7 +416,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         included_product_js_ts = (
             "infra/pulumi/index.ts",
             "infra/pulumi/policy/index.ts",
-            "actions/export-gha-cache-env/index.js",
         )
         for label, ignore_file in (
             (".ignore", IGNORE_PATH),
