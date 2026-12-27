@@ -132,8 +132,12 @@ impl RawBatch {
             Ok(s) => {
                 let task = unsafe { *self.tasks_ptr.add(idx) };
                 match panic::catch_unwind(AssertUnwindSafe(|| {
-                    task.key
-                        .verify_signature_bytes(s, task.payload, task.alg, task.signature)
+                    task.key.verify_signature_bytes_serial(
+                        s,
+                        task.payload,
+                        task.alg,
+                        task.signature,
+                    )
                 })) {
                     Ok(res) => res,
                     Err(_) => Err(SigError::Malformed),
@@ -166,8 +170,12 @@ impl RawBatch {
                 // `remaining == 0`.
                 let task = unsafe { *self.tasks_ptr.add(idx) };
                 match panic::catch_unwind(AssertUnwindSafe(|| {
-                    task.key
-                        .verify_signature_bytes(s, task.payload, task.alg, task.signature)
+                    task.key.verify_signature_bytes_serial(
+                        s,
+                        task.payload,
+                        task.alg,
+                        task.signature,
+                    )
                 })) {
                     Ok(res) => res,
                     Err(_) => Err(SigError::Malformed),
@@ -381,15 +389,25 @@ impl VerifyWorkerPool {
         };
 
         if len == 1 || self.total_workers <= 1 {
+            let allow_parallel_halves = len == 1 && self.total_workers > 1;
             with_local_scratch(|scratch| match scratch {
                 Ok(s) => {
                     for (task, slot) in task_slice.iter().zip(result_slice.iter_mut()) {
-                        *slot = task.key.verify_signature_bytes(
-                            s,
-                            task.payload,
-                            task.alg,
-                            task.signature,
-                        );
+                        *slot = if allow_parallel_halves {
+                            task.key.verify_signature_bytes(
+                                s,
+                                task.payload,
+                                task.alg,
+                                task.signature,
+                            )
+                        } else {
+                            task.key.verify_signature_bytes_serial(
+                                s,
+                                task.payload,
+                                task.alg,
+                                task.signature,
+                            )
+                        };
                     }
                 }
                 Err(err) => {

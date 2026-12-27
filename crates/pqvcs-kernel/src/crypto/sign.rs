@@ -35,6 +35,7 @@ use aws_lc_rs::signature::{ParsedPublicKey, UnparsedPublicKey, ECDSA_P384_SHA384
 use aws_lc_rs::signature::ML_DSA_87;
 
 use super::backend::{backend_of, default_backend, MlDsaBackend, MLDSA87_SIGNATURE_LEN};
+use super::half_worker;
 use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
@@ -125,13 +126,30 @@ impl KeyPair {
             let mut sig =
                 Vec::with_capacity(MLDSA87_SIGNATURE_LEN.saturating_add(MAX_ECDSA_P384_DER_LEN));
             sig.resize(MLDSA87_SIGNATURE_LEN, 0);
+            let mldsa_ctx = mldsa_context(alg);
             // A backend without context support refuses the RFC label, so an
             // interim signature is never produced under the RFC ID (Requirement 6.6).
-            backend.sign_into(mldsa_sk, &m, mldsa_context(alg), &mut sig)?;
-            let ecdsa = ecdsa_sk
-                .key()
-                .sign(&SystemRandom::new(), &m)
-                .map_err(|_| KernelError::InvalidParams("ECDSA P-384 signing failed"))?;
+            let ecdsa = if let Some(worker) = half_worker::try_claim() {
+                let (mldsa_res, ecdsa_opt) = worker.run(
+                    |_| {
+                        ecdsa_sk
+                            .key()
+                            .sign(&SystemRandom::new(), &m)
+                            .map_err(|_| KernelError::InvalidParams("ECDSA P-384 signing failed"))
+                    },
+                    || backend.sign_into(mldsa_sk, &m, mldsa_ctx, &mut sig),
+                );
+                mldsa_res?;
+                ecdsa_opt.unwrap_or(Err(KernelError::InvalidParams(
+                    "ECDSA P-384 signing failed",
+                )))?
+            } else {
+                backend.sign_into(mldsa_sk, &m, mldsa_ctx, &mut sig)?;
+                ecdsa_sk
+                    .key()
+                    .sign(&SystemRandom::new(), &m)
+                    .map_err(|_| KernelError::InvalidParams("ECDSA P-384 signing failed"))?
+            };
             sig.extend_from_slice(ecdsa.as_ref());
             sig
         } else {
@@ -185,10 +203,25 @@ pub fn verify_with_bytes(
             return Err(SigError::Malformed);
         }
         let m = composite_message(payload);
-        backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_context(alg))?;
-        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa_pk)
-            .verify(&m, ecdsa_sig)
-            .map_err(|_| SigError::EcdsaFailed)
+        let mldsa_ctx = mldsa_context(alg);
+        if let Some(worker) = half_worker::try_claim() {
+            let (ecdsa_res, mldsa_opt) = worker.run(
+                |_| backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_ctx),
+                || {
+                    UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa_pk)
+                        .verify(&m, ecdsa_sig)
+                        .map_err(|_| SigError::EcdsaFailed)
+                },
+            );
+            let mldsa_res = mldsa_opt.unwrap_or(Err(SigError::Malformed));
+            mldsa_res?;
+            ecdsa_res
+        } else {
+            backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_ctx)?;
+            UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa_pk)
+                .verify(&m, ecdsa_sig)
+                .map_err(|_| SigError::EcdsaFailed)
+        }
     } else {
         match backend.verify(pk.mldsa(), payload, sig_bytes, b"") {
             Ok(()) => Ok(()),
@@ -364,6 +397,40 @@ impl ParsedVerifyKey {
         alg: SigAlgorithm,
         sig_bytes: &[u8],
     ) -> Result<(), SigError> {
+        self.verify_signature_bytes_impl(scratch, payload, alg, sig_bytes, true)
+    }
+
+    /// Verifies `sig` over `payload` serially on the calling thread, bypassing
+    /// the composite half-worker for batch verification paths.
+    pub(crate) fn verify_signature_serial(
+        &self,
+        scratch: &mut VerifyScratch,
+        payload: &[u8],
+        sig: &Signature,
+    ) -> Result<(), SigError> {
+        self.verify_signature_bytes_serial(scratch, payload, sig.alg, &sig.bytes)
+    }
+
+    /// Verifies borrowed signature bytes over `payload` serially on the calling
+    /// thread, bypassing the composite half-worker for batch verification paths.
+    pub(crate) fn verify_signature_bytes_serial(
+        &self,
+        scratch: &mut VerifyScratch,
+        payload: &[u8],
+        alg: SigAlgorithm,
+        sig_bytes: &[u8],
+    ) -> Result<(), SigError> {
+        self.verify_signature_bytes_impl(scratch, payload, alg, sig_bytes, false)
+    }
+
+    fn verify_signature_bytes_impl(
+        &self,
+        scratch: &mut VerifyScratch,
+        payload: &[u8],
+        alg: SigAlgorithm,
+        sig_bytes: &[u8],
+        allow_parallel_halves: bool,
+    ) -> Result<(), SigError> {
         if alg != self.alg {
             return Err(SigError::AlgorithmMismatch);
         }
@@ -376,7 +443,24 @@ impl ParsedVerifyKey {
                 return Err(SigError::Malformed);
             }
             let m = composite_message(payload);
-            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_context(alg))?;
+            let mldsa_ctx = mldsa_context(alg);
+            if allow_parallel_halves && let Some(worker) = half_worker::try_claim() {
+                let (ecdsa_res, mldsa_opt) = worker.run(
+                    |worker_scratch| match worker_scratch {
+                        Ok(s) => self.verify_mldsa(s, &m, mldsa_sig, mldsa_ctx),
+                        Err(err) => Err(err.clone()),
+                    },
+                    || {
+                        ecdsa_pk
+                            .verify_sig(&m, ecdsa_sig)
+                            .map_err(|_| SigError::EcdsaFailed)
+                    },
+                );
+                let mldsa_res = mldsa_opt.unwrap_or(Err(SigError::Malformed));
+                mldsa_res?;
+                return ecdsa_res;
+            }
+            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_ctx)?;
             ecdsa_pk
                 .verify_sig(&m, ecdsa_sig)
                 .map_err(|_| SigError::EcdsaFailed)
@@ -480,7 +564,7 @@ pub(crate) fn verify_signatures_parallel(tasks: &[SigTask<'_>]) -> Vec<Result<()
     verify_parallel_work_stealing(tasks, |task, scratch_res| match scratch_res {
         Ok(scratch) => task
             .key
-            .verify_signature(scratch, task.payload, task.signature),
+            .verify_signature_serial(scratch, task.payload, task.signature),
         Err(err) => Err(err.clone()),
     })
 }
@@ -502,7 +586,7 @@ pub(crate) fn verify_entries_parallel(
         match scratch_res {
             Ok(scratch) => task
                 .key
-                .verify_signature(scratch, task.payload, task.signature)
+                .verify_signature_serial(scratch, task.payload, task.signature)
                 .map_err(EntryVerifyError::Signature),
             Err(err) => Err(EntryVerifyError::Signature(err.clone())),
         }

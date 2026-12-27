@@ -6,6 +6,7 @@ mod test_helpers;
 mod atomic_rename;
 mod chunk;
 mod clock;
+mod crypto_half_worker;
 mod crypto_jws;
 mod crypto_verify_pool;
 mod encoding;

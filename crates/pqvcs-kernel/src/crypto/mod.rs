@@ -6,6 +6,7 @@
 //! - [`secret`]: exportable keys and the Secret_Key format (signing on-ramp).
 
 pub mod backend;
+mod half_worker;
 pub mod jws;
 pub mod keys;
 pub mod secret;
