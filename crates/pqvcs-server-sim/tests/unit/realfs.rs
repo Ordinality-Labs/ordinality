@@ -390,7 +390,7 @@ fn realfs_parallel_batch_64_objects_and_sync_dirs_preserve_invariants() {
 #[cfg(target_os = "linux")]
 #[test]
 fn realfs_linux_syncfs_threshold_transitions_and_descriptor_release() {
-    use pqvcs_server_sim::realfs::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
+    use pqvcs_server_sim_helper::realfs::{syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 
     assert_eq!(LINUX_SYNCFS_THRESHOLD, 2);
 
@@ -511,7 +511,7 @@ fn realfs_linux_syncfs_threshold_transitions_and_descriptor_release() {
 #[cfg(target_os = "linux")]
 #[test]
 fn realfs_linux_syncfs_enosys_and_eperm_fall_back_to_parallel_syncs() {
-    use pqvcs_server_sim::realfs::syncfs_hook;
+    use pqvcs_server_sim_helper::realfs::syncfs_hook;
 
     for (label, errno) in [
         ("enosys", rustix::io::Errno::NOSYS.raw_os_error()),
@@ -584,7 +584,7 @@ fn realfs_linux_syncfs_enosys_and_eperm_fall_back_to_parallel_syncs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn realfs_linux_sync_dirs_multi_directory_not_found_fails_closed() {
-    use pqvcs_server_sim::realfs::syncfs_hook;
+    use pqvcs_server_sim_helper::realfs::syncfs_hook;
 
     let root = TempRoot::new("linux-sync-dirs-not-found");
     let mut storage = RealFs::new(root.path.clone());
@@ -616,7 +616,7 @@ fn realfs_linux_sync_dirs_multi_directory_not_found_fails_closed() {
 #[cfg(target_os = "linux")]
 #[test]
 fn realfs_linux_syncfs_256_object_batch_uses_two_barriers() {
-    use pqvcs_server_sim::realfs::syncfs_hook;
+    use pqvcs_server_sim_helper::realfs::syncfs_hook;
 
     let root = TempRoot::new("linux-syncfs-256");
     let mut storage = RealFs::new(root.path.clone());

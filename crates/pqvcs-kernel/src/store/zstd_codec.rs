@@ -49,16 +49,15 @@ pub(super) fn compress_pack(data: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 /// Decompresses a Zstandard frame into an exact-size output buffer bounded by
-/// `MAX_OBJECT_LEN`, mapping any framing, length, or corruption error to
-/// [`KernelError::Integrity`].
-pub(super) fn decompress_exact(
-    id: &ObjectId,
-    compressed: &[u8],
-    expected_len: usize,
-) -> Result<Vec<u8>, KernelError> {
+/// `MAX_OBJECT_LEN`, returning an [`io::Error`] on framing, length, or
+/// corruption failures.
+pub(super) fn decompress_exact_io(compressed: &[u8], expected_len: usize) -> io::Result<Vec<u8>> {
     if compressed.is_empty() || u64::try_from(expected_len).map_or(true, |len| len > MAX_OBJECT_LEN)
     {
-        return Err(KernelError::Integrity(id.clone()));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid zstd frame or uncompressed length exceeds MAX_OBJECT_LEN",
+        ));
     }
 
     let mut out = Vec::new();
@@ -66,21 +65,37 @@ pub(super) fn decompress_exact(
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
     out.resize(expected_len, 0);
 
-    let written = DECOMPRESSOR.with(|slot| -> Result<usize, KernelError> {
+    let written = DECOMPRESSOR.with(|slot| -> io::Result<usize> {
         let mut guard = slot.borrow_mut();
         let decompressor = match guard.as_mut() {
             Some(d) => d,
-            None => guard.insert(
-                zstd::bulk::Decompressor::new().map_err(|_| KernelError::Integrity(id.clone()))?,
-            ),
+            None => guard.insert(zstd::bulk::Decompressor::new()?),
         };
-        decompressor
-            .decompress_to_buffer(compressed, &mut out)
-            .map_err(|_| KernelError::Integrity(id.clone()))
+        decompressor.decompress_to_buffer(compressed, &mut out)
     })?;
 
     if written != expected_len {
-        return Err(KernelError::Integrity(id.clone()));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "zstd decompressed length mismatch",
+        ));
     }
     Ok(out)
+}
+
+/// Decompresses a Zstandard frame into an exact-size output buffer bounded by
+/// `MAX_OBJECT_LEN`, mapping any framing, length, or corruption error to
+/// [`KernelError::Integrity`].
+pub(super) fn decompress_exact(
+    id: &ObjectId,
+    compressed: &[u8],
+    expected_len: usize,
+) -> Result<Vec<u8>, KernelError> {
+    decompress_exact_io(compressed, expected_len).map_err(|err| {
+        if err.kind() == io::ErrorKind::OutOfMemory {
+            KernelError::Io(err)
+        } else {
+            KernelError::Integrity(id.clone())
+        }
+    })
 }

@@ -59,6 +59,7 @@ impl TreeCache<'_> {
         budget: &mut TreeBudget,
     ) -> Result<Option<TreeStats>, CliError> {
         budget.enter(tree, path_buf)?;
+        self.prefetch_dir_entries(tree.entries());
         let mut stats = Some(TreeStats::default());
         let prev_len = path_buf.len();
         for entry in tree.entries() {
@@ -405,12 +406,19 @@ impl TreeCache<'_> {
             })
         };
 
-        let mut stack = vec![make_frame(
-            root_id.clone(),
-            &root_tree,
-            None,
-            initial_depth,
-        )?];
+        let mut stack = Vec::new();
+        let root_frame = make_frame(root_id.clone(), &root_tree, None, initial_depth)?;
+        if budget.check_depth(initial_depth.saturating_add(1)).is_ok() {
+            let candidates: Vec<&ObjectId> = root_frame
+                .pending_dirs
+                .iter()
+                .rev()
+                .map(|(_, id)| id)
+                .filter(|id| !self.stats.entries.contains_key(*id))
+                .collect();
+            self.prefetch_trees(&candidates);
+        }
+        stack.push(root_frame);
         loop {
             let mut next_child = None;
             {
@@ -437,12 +445,18 @@ impl TreeCache<'_> {
                 }
             }
             if let Some((name_len, child_id, sub_tree, child_depth)) = next_child {
-                stack.push(make_frame(
-                    child_id,
-                    &sub_tree,
-                    Some(name_len),
-                    child_depth,
-                )?);
+                let child_frame = make_frame(child_id, &sub_tree, Some(name_len), child_depth)?;
+                if budget.check_depth(child_depth.saturating_add(1)).is_ok() {
+                    let candidates: Vec<&ObjectId> = child_frame
+                        .pending_dirs
+                        .iter()
+                        .rev()
+                        .map(|(_, id)| id)
+                        .filter(|id| !self.stats.entries.contains_key(*id))
+                        .collect();
+                    self.prefetch_trees(&candidates);
+                }
+                stack.push(child_frame);
                 continue;
             }
             let Some(frame) = stack.pop() else {

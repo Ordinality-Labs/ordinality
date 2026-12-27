@@ -24,7 +24,7 @@ pub use fs::{
     PackConsolidationSummary,
 };
 pub use memory::MemoryStore;
-pub use pack::{PackFileInfo, PackSummary};
+pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
 pub use pack_cache::PackIndexSnapshot;
 #[doc(hidden)]
 pub use pool::BatchWorkerPool;
