@@ -2,6 +2,8 @@
 //! uncommitted working-copy edits as named local shelves under
 //! `.ord/shelves/<name>.json`.
 
+mod render;
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -22,7 +24,7 @@ use super::diff::{
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::integrate::{empty_tree_id, load_change};
 use super::restore::{apply_restore_paths, resolve_restore_path};
-use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
@@ -33,7 +35,6 @@ use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
-use crate::term::format_timestamp;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
@@ -42,6 +43,11 @@ pub use super::shelve_store::collect_gc_roots;
 use super::shelve_store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, write_shelf,
     ShelfManifest, SHELF_SCHEMA,
+};
+
+use self::render::{
+    render_shelve_apply_or_pop, render_shelve_drop, render_shelve_dry_run_conflicts,
+    render_shelve_list, render_shelve_push, render_shelve_show_header, ShelveListRow,
 };
 
 /// Subcommands of `ord shelve`.
@@ -329,15 +335,12 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         })
     } else {
-        let output = match &manifest.message {
-            Some(msg) => format!(
-                "shelved {}: {}\n",
-                escape(manifest.name.as_bytes()),
-                escape(msg.as_bytes())
-            ),
-            None => format!("shelved {}\n", escape(manifest.name.as_bytes())),
-        };
-        write_stdout(ctx, &output)
+        let output = render_shelve_push(
+            &manifest.name,
+            manifest.message.as_deref(),
+            ctx.presentation().style(),
+        );
+        ctx.print_human(&output)
     };
 
     print_res
@@ -395,7 +398,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
             &plan.restore_target_tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(ctx, &preview)
+        ctx.print_human(&preview)
     })
 }
 
@@ -416,20 +419,16 @@ fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let now_ms = SystemClock.now();
-    let time_mode = ctx.presentation().time;
-    let mut out = String::new();
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let mut cache = TreeCache::new(repo.store());
+    let mut rows = Vec::with_capacity(shelves.len());
     for shelf in &shelves {
-        let ts = format_timestamp(shelf.created_at, time_mode, now_ms);
-        let _ = write!(out, "{}  {ts}", escape(shelf.name.as_bytes()));
-        if let Some(msg) = &shelf.message
-            && !msg.is_empty()
-        {
-            out.push_str("  ");
-            out.push_str(&escape(msg.as_bytes()));
-        }
-        out.push('\n');
+        let file_count = cache.diff_trees(&shelf.base_tree, &shelf.shelf_tree)?.len();
+        rows.push(ShelveListRow { shelf, file_count });
     }
-    write_stdout(ctx, &out)
+    let out = render_shelve_list(&rows, style, presentation.time, now_ms);
+    ctx.print_paged(&out)
 }
 
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -474,23 +473,10 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let style = presentation.style();
     let mut out = String::new();
-    let _ = writeln!(out, "Shelf:   {}", escape(shelf.name.as_bytes()));
-    let _ = writeln!(
-        out,
-        "Created: {}",
-        format_timestamp(shelf.created_at, presentation.time, now_ms)
-    );
-    if let Some(msg) = &shelf.message {
-        let _ = writeln!(out, "Message: {}", escape(msg.as_bytes()));
-    }
-    if let Some(paths) = &shelf.paths {
-        let joined: Vec<String> = paths.iter().map(|p| escape(p.as_bytes())).collect();
-        let _ = writeln!(out, "Paths:   {}", joined.join(", "));
-    }
-    out.push('\n');
+    render_shelve_show_header(&mut out, &shelf, style, presentation.time, now_ms);
     if args.stat {
         if diffs.is_empty() {
-            let _ = writeln!(out, "no changes");
+            let _ = writeln!(out, "{}", style.dim("no changes"));
         } else {
             render_stat_entries_styled(&mut out, &diffs, "", style);
             render_stat_summary_styled(&mut out, &diffs, style);
@@ -624,35 +610,14 @@ fn apply_or_pop(
             });
         })
     } else {
-        let mut text = String::new();
-        let verb = if dropped { "popped" } else { "applied" };
-        let _ = writeln!(text, "{verb} shelf {}", escape(shelf.name.as_bytes()));
-        if !conflict_strings.is_empty() {
-            let _ = writeln!(
-                text,
-                "conflicts in {} {}:",
-                conflict_strings.len(),
-                if conflict_strings.len() == 1 {
-                    "path"
-                } else {
-                    "paths"
-                }
-            );
-            for path in &conflict_strings {
-                let _ = writeln!(text, "  {path}");
-            }
-            if drop_on_clean {
-                let _ = writeln!(
-                    text,
-                    "kept shelf {} because conflicts occurred; run 'ord resolve' and then 'ord shelve drop {}'",
-                    escape(shelf.name.as_bytes()),
-                    escape(shelf.name.as_bytes()),
-                );
-            } else {
-                let _ = writeln!(text, "run 'ord resolve' to resolve conflicts");
-            }
-        }
-        write_stdout(ctx, &text)
+        let text = render_shelve_apply_or_pop(
+            &shelf.name,
+            dropped,
+            drop_on_clean,
+            &conflict_strings,
+            ctx.presentation().style(),
+        );
+        ctx.print_human(&text)
     };
 
     let finish_res = print_res
@@ -725,20 +690,11 @@ fn apply_or_pop_dry_run(
         } else {
             format!("would apply shelf {}", escape(shelf.name.as_bytes()))
         };
-        let mut out = render_dry_run_preview(
-            state.overlay,
-            &header,
-            &current.tree,
-            &merged.tree,
-            ctx.presentation().style(),
-        )?;
-        if !conflict_strings.is_empty() {
-            let _ = writeln!(out, "conflicts ({}):", conflict_strings.len());
-            for path in &conflict_strings {
-                let _ = writeln!(out, "  {path}");
-            }
-        }
-        write_stdout(ctx, &out)
+        let style = ctx.presentation().style();
+        let mut out =
+            render_dry_run_preview(state.overlay, &header, &current.tree, &merged.tree, style)?;
+        render_shelve_dry_run_conflicts(&mut out, &conflict_strings, style);
+        ctx.print_human(&out)
     })
 }
 
@@ -757,10 +713,11 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         }
-        return write_stdout(
-            ctx,
-            &format!("would drop shelf {}\n", escape(shelf.name.as_bytes())),
-        );
+        return ctx.print_human(&render_shelve_drop(
+            &shelf.name,
+            true,
+            ctx.presentation().style(),
+        ));
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -778,8 +735,9 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         });
     }
-    write_stdout(
-        ctx,
-        &format!("dropped shelf {}\n", escape(args.name.as_bytes())),
-    )
+    ctx.print_human(&render_shelve_drop(
+        &args.name,
+        false,
+        ctx.presentation().style(),
+    ))
 }
