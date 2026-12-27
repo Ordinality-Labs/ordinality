@@ -367,7 +367,7 @@ pub fn checkout_with_state(
 ) -> Result<(CheckoutReport, WcState), CliError> {
     fault::hit(Point::Started)?;
     let marker = read_marker(repo)?;
-    run(
+    run_with_coalesced(
         repo,
         idx,
         signer.resolve()?,
@@ -376,6 +376,7 @@ pub fn checkout_with_state(
         Mode::Normal,
         marker,
         wc_state,
+        None,
     )
 }
 
@@ -417,7 +418,7 @@ pub fn resume_report(
     let from = marker.from.clone();
     let to = marker.to.clone();
     let signer = signer.resolve()?;
-    run(
+    run_with_coalesced(
         repo,
         idx,
         signer,
@@ -425,6 +426,7 @@ pub fn resume_report(
         &to,
         Mode::Resume,
         Some(marker),
+        None,
         None,
     )
     .map(|(report, _)| Some(report))
@@ -3008,7 +3010,7 @@ fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(
+fn run_with_coalesced(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
@@ -3017,6 +3019,7 @@ fn run(
     mode: Mode,
     mut marker: Option<Marker>,
     preloaded_state: Option<WcState>,
+    mut coalesced: Option<transaction::CoalescedRun>,
 ) -> Result<(CheckoutReport, WcState), CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
     let store = repo.store();
@@ -3138,11 +3141,7 @@ fn run(
                 if merged.len() > existing.len() {
                     m.dirty = MarkerDirty::Planned(merged);
                     write_marker(repo, m)?;
-                } else {
-                    // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.ord`. Flush `.ord`
-                    // before mutating or finalizing on replay so a later power
-                    // loss cannot revert the marker to `dirty = pending`.
+                } else if mode == Mode::Resume {
                     flush_dir(repo.workspace_dir())?;
                 }
             }
@@ -3168,7 +3167,11 @@ fn run(
             ctx.note_listing(dir, false);
         }
     }
-    ctx.write_entries(&writes, &actions)?;
+    if let Some(ref mut c) = coalesced {
+        transaction::write_entries_with_prestaged(&mut ctx, &writes, &actions, &mut c.pre_staged)?;
+    } else {
+        ctx.write_entries(&writes, &actions)?;
+    }
 
     // Step 5: WC_State and the marker.
     for (path, (entry, why)) in &plan.unmat {
@@ -3206,23 +3209,18 @@ fn run(
         }
     }
     if mode == Mode::Resume {
-        match ctx.marker.take().map(|m| m.dirty) {
-            Some(MarkerDirty::Planned(dirs)) => {
-                for dir in &dirs {
-                    ctx.note_surviving_dir(dir)?;
-                }
-            }
-            Some(MarkerDirty::Legacy) => {
-                for path in removals
-                    .iter()
-                    .chain(empty_dirs.iter())
-                    .chain(writes.iter().map(|(p, _)| p))
-                {
-                    ctx.note_surviving_ancestors(path)?;
-                }
-            }
-            Some(MarkerDirty::Pending) | None => {}
-        }
+        transaction::note_resume_dirty_dirs(&mut ctx, &removals, &empty_dirs, &writes)?;
+    }
+    if let Some(c) = coalesced {
+        return transaction::finalize_coalesced(
+            ctx,
+            repo,
+            from,
+            to,
+            from_root.entries().is_empty(),
+            (plan.to_saw_submodule, plan.to_saw_empty_dir),
+            c,
+        );
     }
     ctx.flush_dirty_dirs()?;
     let synced = mode == Mode::Normal
@@ -3246,11 +3244,13 @@ pub(crate) mod plan;
 mod prepass;
 mod staging;
 mod sync;
+mod transaction;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
 #[cfg(test)]
 use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
+pub use self::transaction::{execute_transaction, CheckoutTx};
 #[cfg(test)]
 mod dir_cache_tests;
 #[cfg(test)]

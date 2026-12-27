@@ -246,6 +246,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
+    "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -309,6 +310,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".cargo/config.toml": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_ci_scope_workflow_contracts",
+        "test_enterprise_license_manifests",
         "test_repro_paths",
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
@@ -448,7 +450,12 @@ def select_modules_for_paths(
                     break
 
         if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
-            mapped = ("test_ci_scope", "test_manifest_bench_harness", "test_repro_paths")
+            mapped = (
+                "test_ci_scope",
+                "test_enterprise_license_manifests",
+                "test_manifest_bench_harness",
+                "test_repro_paths",
+            )
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]

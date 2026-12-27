@@ -348,6 +348,27 @@ pub fn prepare_before_snapshot(
     .map(|(_, ctx)| ctx)
 }
 
+/// Same as [`prepare_before_snapshot`], using recovery export-resume policy
+/// (`AllowRecoverySupersede`) so `ord undo` is not blocked by an unexportable
+/// pending Git export.
+pub fn prepare_before_snapshot_for_recovery(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &(impl KeyStoreProvider + ?Sized),
+) -> Result<BridgeContext, CliError> {
+    prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::AllowRecoverySupersede,
+        GitUnavailablePolicy::WarnAndContinue,
+        close_dead_runs_via_hook,
+    )
+    .map(|(_, ctx)| ctx)
+}
+
 fn prepare_before_snapshot_with_policy<S, K, F>(
     repo: &Repo,
     idx: &mut OpIndex,

@@ -266,15 +266,14 @@ pub(crate) fn verify_repo_with_progress(
     // Step 2.
     progress("loading signers...", None);
     let keys = v.load_signers(&ops, corrupted)?;
+    super::verify_repair_pack::check_pack_indexes(repo)?;
     // Steps 3–6: overlap signature verification with chain and object checks.
     progress(
         "verifying signatures and objects...",
         Some(to_u64(ops.len())),
     );
     let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
-    // Agent delegation path-scope checks after objects are verified.
     v.check_agent_scopes(&ops, &agent_delegations)?;
-    // The M3 bridge checks, after M2's object checks.
     let seen = to_u64(walk.seen.len());
     progress("verifying git bridge...", Some(seen));
     v.check_bridge(&ops, &walk)?;
@@ -1071,6 +1070,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
+        Err(err @ KernelError::PackIndex { .. }) => return Err(err.into()),
         Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
