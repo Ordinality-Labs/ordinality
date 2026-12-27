@@ -33,15 +33,15 @@ use std::fmt;
 use aws_lc_rs::digest::{digest, SHA384, SHA512};
 
 use crate::enrollment_pins::{EnrollmentPinError, EnrollmentPins};
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{
     check_record_size, put_b, put_id, put_n, put_u64, HashAlg, Reader, RecordError,
     RecordErrorKind, TypedId, MAX_RECORD_BYTES,
 };
 use pqvcs_server_foundation::storage::{
-    read_bounded_object, BoundedReadError, BoundedReadOptions, OutOfRangePolicy, PublishMode,
-    PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+    read_bounded_object, BoundedReadError, BoundedReadOptions, CreateExclusiveOutcome,
+    OutOfRangePolicy, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
 use pqvcs_server_foundation::wire::WireError;
 use pqvcs_server_ops_core::envelope_v2::EnvelopeV2;
@@ -1107,40 +1107,39 @@ pub fn apply_verified_fetch<S: StorageFs + ?Sized>(
         return Err(ClientLandSyncError::ReceiptMismatch { field: "receipt" });
     }
 
-    let mut written = 0usize;
-    let mut existing = 0usize;
+    let mut object_paths = Vec::with_capacity(fetch.objects.len());
     let mut object_parents = BTreeSet::new();
     for object in &fetch.objects {
         let path = paths.object_path(object.id())?;
         object_parents.insert(path.parent());
-        match storage.create_exclusive(&path, object.bytes()) {
-            Ok(()) => {
-                written = written.saturating_add(1);
-            }
-            Err(StorageFailure::AlreadyExists) => {
-                let bytes = read_object(storage, &path, MAX_FETCH_OBJECT_BYTES)?;
-                if bytes != object.bytes() {
-                    return Err(ClientLandSyncError::ObjectIntegrity {
-                        field: "object.existing",
-                    });
-                }
-                existing = existing.saturating_add(1);
-            }
-            Err(error) => return Err(error.into()),
-        }
+        object_paths.push(path);
     }
-    for parent in object_parents {
-        storage.sync_dir(&parent)?;
+    let batch: Vec<_> = object_paths
+        .iter()
+        .zip(&fetch.objects)
+        .map(|(path, object)| (path, object.bytes()))
+        .collect();
+    let outcomes = storage.create_exclusive_batch(&batch)?;
+    if outcomes.len() != fetch.objects.len() {
+        let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+        return Err(ClientLandSyncError::Storage(StorageFailure::Backend(err)));
     }
-    storage.sync_dir(paths.objects())?;
+    let written = outcomes
+        .iter()
+        .filter(|o| **o == CreateExclusiveOutcome::Created)
+        .count();
+    let existing = outcomes.len().saturating_sub(written);
+    object_parents.insert(paths.objects().clone());
+    let sync_paths: Vec<&StoragePath> = object_parents.iter().collect();
+    storage.sync_dirs(&sync_paths)?;
 
-    for object in &fetch.objects {
-        let path = paths.object_path(object.id())?;
-        let bytes = read_object(storage, &path, MAX_FETCH_OBJECT_BYTES)?;
-        if bytes != object.bytes() {
-            return Err(ClientLandSyncError::ObjectIntegrity {
-                field: "object.reread",
-            });
+    for ((path, object), outcome) in object_paths.iter().zip(&fetch.objects).zip(&outcomes) {
+        if read_object(storage, path, MAX_FETCH_OBJECT_BYTES)? != object.bytes() {
+            let field = match outcome {
+                CreateExclusiveOutcome::AlreadyExists => "object.existing",
+                CreateExclusiveOutcome::Created => "object.reread",
+            };
+            return Err(ClientLandSyncError::ObjectIntegrity { field });
         }
     }
 

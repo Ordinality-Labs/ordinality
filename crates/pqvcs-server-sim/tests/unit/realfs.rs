@@ -315,3 +315,74 @@ fn realfs_cas_large_reread_uses_at_most_two_read_at_calls() {
     assert_eq!(scan.unexpected_entries, 0);
     assert_eq!(scan.logical_objects, 2);
 }
+
+#[test]
+fn realfs_parallel_batch_64_objects_and_sync_dirs_preserve_invariants() {
+    let root = TempRoot::new("parallel-64");
+    let mut storage = RealFs::new(root.path.clone());
+
+    let mut paths = Vec::with_capacity(64);
+    let mut payloads = Vec::with_capacity(64);
+    for i in 0..64u8 {
+        let path = StoragePath::parse(format!("objects/s{}/obj-{i:02}", i % 4).as_bytes())
+            .expect("valid path");
+        let payload = vec![i.wrapping_mul(31).wrapping_add(7); 4096];
+        paths.push(path);
+        payloads.push(payload);
+    }
+    let batch: Vec<(&StoragePath, &[u8])> = paths
+        .iter()
+        .zip(&payloads)
+        .map(|(p, b)| (p, b.as_slice()))
+        .collect();
+    let outcomes = storage
+        .create_exclusive_batch(&batch)
+        .expect("64-object parallel batch");
+    assert_eq!(outcomes.len(), 64);
+    assert!(outcomes
+        .iter()
+        .all(|o| *o == CreateExclusiveOutcome::Created));
+
+    let dirs: Vec<StoragePath> = (0..4)
+        .map(|s| StoragePath::parse(format!("objects/s{s}").as_bytes()).expect("dir path"))
+        .collect();
+    let objects_root = StoragePath::parse(b"objects").expect("objects root");
+    let sync_list: Vec<&StoragePath> = vec![
+        &dirs[0],
+        &dirs[1],
+        &dirs[2],
+        &dirs[3],
+        &dirs[0],
+        &objects_root,
+    ];
+    storage.sync_dirs(&sync_list).expect("sync_dirs succeeds");
+
+    // Verify all 64 objects read back identically.
+    let mut buf = vec![0u8; 4096];
+    for (path, expected) in paths.iter().zip(&payloads) {
+        let n = storage.read_at(path, 0, &mut buf).expect("read back");
+        assert_eq!(&buf[..n], expected.as_slice());
+    }
+
+    let scan = RealFs::scan_readonly(&root.path).expect("scan readonly");
+    assert_eq!(
+        scan,
+        RealFsArtifactScan {
+            temporary_files: 0,
+            lock_directories: 0,
+            logical_objects: 64,
+            corrupt_objects: 0,
+            unexpected_entries: 0,
+        }
+    );
+
+    // Missing directory fails closed on Unix.
+    #[cfg(unix)]
+    {
+        let missing = StoragePath::parse(b"objects/does-not-exist").expect("missing path");
+        assert_eq!(
+            storage.sync_dirs(&[&objects_root, &missing]),
+            Err(StorageFailure::NotFound)
+        );
+    }
+}
