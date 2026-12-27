@@ -114,7 +114,7 @@ pub(super) fn collect_lfs_missing(
     entries: &FlatEntries,
     lazy_attrs: &mut LazyStatusAttributes<'_>,
 ) -> Result<Vec<LfsMissingItem>, CliError> {
-    let Some((attrs, config)) = lazy_attrs.get(store)? else {
+    let Some((attrs, config)) = lazy_attrs.get_for_lfs(store)? else {
         return Ok(Vec::new());
     };
     if !attrs.has_lfs_filter() {

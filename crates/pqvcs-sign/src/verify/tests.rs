@@ -982,3 +982,5 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+mod probe_deferral;
