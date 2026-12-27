@@ -3,27 +3,29 @@
 //! Each background worker thread owns one reusable [`VerifyScratch`] (which
 //! retains an `EVP_MD_CTX` under `mldsa-context`), and the calling thread
 //! participates in draining its own batch via a thread-local [`VerifyScratch`].
-//! Batches of zero or one signature, or pools with one worker, execute inline
-//! with zero mutex or condvar overhead.
+//! Batches of zero or one task, pools with one worker, or re-entrant calls
+//! execute inline with zero mutex or condvar overhead.
 //!
 //! # Safety
 //!
-//! This module uses a small, isolated `unsafe` block to erase the caller's
-//! borrow lifetime while tasks are dispatched to persistent worker threads.
-//! Soundness is enforced by [`BatchGuard`]: `verify_batch_into` cannot return
-//! (even if unwinding) until every task in the batch has completed and no
-//! worker holds a pointer into the caller's task or result slices. Each task
-//! index is claimed at most once via an atomic counter, so workers write only
-//! to disjoint result slots.
+//! This module uses a small, isolated `unsafe` boundary to erase caller borrow
+//! lifetimes and task/result types while batches are dispatched to persistent
+//! worker threads. Soundness is enforced by [`BatchGuard`]: neither
+//! `verify_batch_into` nor `run_batch_with_scratch` can return (even if
+//! unwinding) until every task in the batch has completed and no worker holds a
+//! pointer into caller memory. Each task index is claimed at most once via an
+//! atomic counter, so workers write only to disjoint output slots.
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::VecDeque;
 use std::fmt;
 use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
@@ -33,20 +35,60 @@ use crate::error::SigError;
 
 thread_local! {
     static LOCAL_SCRATCH: RefCell<Option<VerifyScratch>> = const { RefCell::new(None) };
+    static POOL_EXEC_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-fn with_local_scratch<R>(f: impl FnOnce(Result<&mut VerifyScratch, SigError>) -> R) -> R {
+/// RAII guard tracking whether the current thread is executing inside
+/// `worker_loop` or borrowing `LOCAL_SCRATCH`.
+struct PoolExecGuard;
+
+impl PoolExecGuard {
+    fn enter() -> Self {
+        POOL_EXEC_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for PoolExecGuard {
+    fn drop(&mut self) {
+        POOL_EXEC_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn is_in_pool_exec() -> bool {
+    POOL_EXEC_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// Borrows the thread-local [`VerifyScratch`] as `&mut Result<VerifyScratch, SigError>`
+/// while marking the thread as active inside pool execution.
+///
+/// If `LOCAL_SCRATCH` is already mutably borrowed on this thread (re-entrant
+/// call), falls back to a fresh stack-local [`VerifyScratch`] so `RefCell`
+/// never double-borrows.
+fn with_local_scratch_res<R>(f: impl FnOnce(&mut Result<VerifyScratch, SigError>) -> R) -> R {
+    let _exec_guard = PoolExecGuard::enter();
     LOCAL_SCRATCH.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            match VerifyScratch::new() {
-                Ok(scratch) => *slot = Some(scratch),
-                Err(err) => return f(Err(err)),
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            let scratch = match slot.take() {
+                Some(existing) => Ok(existing),
+                None => VerifyScratch::new(),
+            };
+            struct RestoreScratch<'a> {
+                slot: RefMut<'a, Option<VerifyScratch>>,
+                scratch: Result<VerifyScratch, SigError>,
             }
-        }
-        match slot.as_mut() {
-            Some(scratch) => f(Ok(scratch)),
-            None => f(Err(SigError::Malformed)),
+            impl Drop for RestoreScratch<'_> {
+                fn drop(&mut self) {
+                    if let Ok(s) = std::mem::replace(&mut self.scratch, Err(SigError::Malformed)) {
+                        *self.slot = Some(s);
+                    }
+                }
+            }
+            let mut restore = RestoreScratch { slot, scratch };
+            f(&mut restore.scratch)
+        } else {
+            let mut fallback = VerifyScratch::new();
+            f(&mut fallback)
         }
     })
 }
@@ -92,30 +134,49 @@ impl<'a> VerifyTask<'a> {
     }
 }
 
-/// Lifetime-erased batch descriptor shared between the caller and workers.
+/// Type-erased per-index execution trampoline invoked by worker threads and the
+/// participating caller thread.
+type ExecFn = unsafe fn(ctx: *const (), idx: usize, scratch: &mut Result<VerifyScratch, SigError>);
+
+/// Lifetime- and type-erased batch descriptor shared between the caller and workers.
 ///
-/// `tasks_ptr` and `results_ptr` remain valid until `remaining` reaches 0,
-/// because [`BatchGuard::drop`] blocks the caller thread until `done` is true.
+/// `ctx` remains valid until `remaining` reaches 0, because [`BatchGuard::drop`]
+/// blocks the caller thread until `done` is true.
 struct RawBatch {
-    tasks_ptr: *const VerifyTask<'static>,
-    results_ptr: *mut Result<(), SigError>,
+    ctx: *const (),
+    exec: ExecFn,
     len: usize,
     next_idx: AtomicUsize,
     remaining: AtomicUsize,
+    panicked: AtomicBool,
+    panic_payload: Mutex<Option<Box<dyn Any + Send>>>,
     done_lock: Mutex<bool>,
     done_cv: Condvar,
 }
 
-// SAFETY: `RawBatch` points to `&[VerifyTask]` (all fields are `Sync`:
-// `&ParsedVerifyKey` and `&[u8]`) and `&mut [Result<(), SigError>]` where each
-// index `0..len` is claimed at most once via `next_idx.fetch_add(1, Relaxed)`,
-// guaranteeing exclusive write access per slot. Lifetime validity is enforced
+// SAFETY: `ctx` points to a caller-stack context whose shared inputs are `Sync`
+// and whose output slots are written exclusively per uniquely claimed index
+// `0..len` via `next_idx.fetch_add(1, Relaxed)`. Lifetime validity is enforced
 // by `BatchGuard::drop` waiting for `remaining == 0`.
 unsafe impl Send for RawBatch {}
 // SAFETY: Same invariants as `Send` above.
 unsafe impl Sync for RawBatch {}
 
 impl RawBatch {
+    fn new(ctx: *const (), exec: ExecFn, len: usize) -> Arc<Self> {
+        Arc::new(Self {
+            ctx,
+            exec,
+            len,
+            next_idx: AtomicUsize::new(0),
+            remaining: AtomicUsize::new(len),
+            panicked: AtomicBool::new(false),
+            panic_payload: Mutex::new(None),
+            done_lock: Mutex::new(false),
+            done_cv: Condvar::new(),
+        })
+    }
+
     fn claim(&self) -> Option<usize> {
         let idx = self.next_idx.fetch_add(1, Ordering::Relaxed);
         if idx < self.len {
@@ -126,30 +187,21 @@ impl RawBatch {
     }
 
     fn execute_index(&self, idx: usize, scratch: &mut Result<VerifyScratch, SigError>) {
-        // SAFETY: `idx < self.len` was uniquely claimed via `claim()`, and
-        // `BatchGuard` keeps the caller's slices alive until `remaining == 0`.
-        let result = match scratch {
-            Ok(s) => {
-                let task = unsafe { *self.tasks_ptr.add(idx) };
-                match panic::catch_unwind(AssertUnwindSafe(|| {
-                    task.key.verify_signature_bytes_serial(
-                        s,
-                        task.payload,
-                        task.alg,
-                        task.signature,
-                    )
-                })) {
-                    Ok(res) => res,
-                    Err(_) => Err(SigError::Malformed),
+        if !self.panicked.load(Ordering::Acquire) {
+            // SAFETY: `idx < self.len` was uniquely claimed via `claim()`, and
+            // `BatchGuard` keeps `self.ctx` alive until `remaining == 0`.
+            if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+                (self.exec)(self.ctx, idx, scratch)
+            })) {
+                self.panicked.store(true, Ordering::Release);
+                let mut guard = match self.panic_payload.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if guard.is_none() {
+                    *guard = Some(payload);
                 }
             }
-            Err(err) => Err(err.clone()),
-        };
-
-        // SAFETY: `idx < self.len` is exclusively owned by this thread, and
-        // `BatchGuard` keeps `results_ptr` alive until `remaining == 0`.
-        unsafe {
-            *self.results_ptr.add(idx) = result;
         }
 
         if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
@@ -162,42 +214,12 @@ impl RawBatch {
         }
     }
 
-    fn execute_index_with_local_scratch(&self, idx: usize) {
-        let result = with_local_scratch(|scratch| match scratch {
-            Ok(s) => {
-                // SAFETY: `idx < self.len` was uniquely claimed via `claim()`,
-                // and `BatchGuard` keeps the caller's slices alive until
-                // `remaining == 0`.
-                let task = unsafe { *self.tasks_ptr.add(idx) };
-                match panic::catch_unwind(AssertUnwindSafe(|| {
-                    task.key.verify_signature_bytes_serial(
-                        s,
-                        task.payload,
-                        task.alg,
-                        task.signature,
-                    )
-                })) {
-                    Ok(res) => res,
-                    Err(_) => Err(SigError::Malformed),
-                }
-            }
-            Err(err) => Err(err),
-        });
-
-        // SAFETY: `idx < self.len` is exclusively owned by this thread, and
-        // `BatchGuard` keeps `results_ptr` alive until `remaining == 0`.
-        unsafe {
-            *self.results_ptr.add(idx) = result;
-        }
-
-        if self.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let mut done = match self.done_lock.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            *done = true;
-            self.done_cv.notify_one();
-        }
+    fn take_panic(&self) -> Option<Box<dyn Any + Send>> {
+        let mut guard = match self.panic_payload.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.take()
     }
 
     fn wait_done(&self) {
@@ -228,6 +250,117 @@ impl Drop for BatchGuard<'_> {
     }
 }
 
+/// Uninitialized output buffer for generic batch results `R` with per-slot
+/// initialization tracking so initialized values are dropped cleanly on panic
+/// without requiring `R: Default`.
+struct SlotBuffer<R> {
+    slots: Vec<MaybeUninit<R>>,
+    init: Vec<AtomicBool>,
+}
+
+impl<R> SlotBuffer<R> {
+    fn new(len: usize) -> Self {
+        let mut slots = Vec::with_capacity(len);
+        slots.resize_with(len, MaybeUninit::uninit);
+        let init = (0..len).map(|_| AtomicBool::new(false)).collect();
+        Self { slots, init }
+    }
+
+    fn into_vec(mut self) -> Vec<R> {
+        let mut out = Vec::with_capacity(self.slots.len());
+        for (slot, flag) in self.slots.iter_mut().zip(self.init.iter_mut()) {
+            if *flag.get_mut() {
+                *flag.get_mut() = false;
+                // SAFETY: `flag` was set to `true` immediately after
+                // `slot.write(value)` and we cleared it before taking ownership.
+                out.push(unsafe { slot.assume_init_read() });
+            }
+        }
+        out
+    }
+}
+
+impl<R> Drop for SlotBuffer<R> {
+    fn drop(&mut self) {
+        for (slot, flag) in self.slots.iter_mut().zip(self.init.iter_mut()) {
+            if *flag.get_mut() {
+                // SAFETY: `flag` is only set to `true` immediately after
+                // `slot.write(value)` succeeded, and `BatchGuard` drops before
+                // `SlotBuffer` so no worker still accesses these slots.
+                unsafe {
+                    slot.assume_init_drop();
+                }
+            }
+        }
+    }
+}
+
+struct GenericBatchCtx<'a, T, R, F> {
+    tasks: &'a [T],
+    f: &'a F,
+    slots_ptr: *mut MaybeUninit<R>,
+    init_ptr: *const AtomicBool,
+}
+
+unsafe fn exec_generic<T, R, F>(
+    ctx: *const (),
+    idx: usize,
+    scratch: &mut Result<VerifyScratch, SigError>,
+) where
+    T: Sync,
+    R: Send,
+    F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R + Sync,
+{
+    // SAFETY: `ctx` points to a live `GenericBatchCtx` kept alive by
+    // `BatchGuard` until `remaining == 0`, and `idx < tasks.len()` is uniquely
+    // claimed by this thread.
+    let ctx = unsafe { &*ctx.cast::<GenericBatchCtx<'_, T, R, F>>() };
+    let Some(task) = ctx.tasks.get(idx) else {
+        return;
+    };
+    let value = (ctx.f)(task, scratch);
+    // SAFETY: `idx` is uniquely owned by this thread and both pointers have
+    // length `ctx.tasks.len()`.
+    unsafe {
+        (*ctx.slots_ptr.add(idx)).write(value);
+        (*ctx.init_ptr.add(idx)).store(true, Ordering::Release);
+    }
+}
+
+struct VerifyBatchIntoCtx<'a> {
+    tasks: &'a [VerifyTask<'a>],
+    results_ptr: *mut Result<(), SigError>,
+}
+
+unsafe fn exec_verify_batch_into(
+    ctx: *const (),
+    idx: usize,
+    scratch: &mut Result<VerifyScratch, SigError>,
+) {
+    // SAFETY: `ctx` points to a live `VerifyBatchIntoCtx` kept alive by
+    // `BatchGuard` until `remaining == 0`, and `idx < tasks.len()` is uniquely
+    // claimed by this thread.
+    let ctx = unsafe { &*ctx.cast::<VerifyBatchIntoCtx<'_>>() };
+    let Some(task) = ctx.tasks.get(idx) else {
+        return;
+    };
+    let result = match scratch {
+        Ok(s) => match panic::catch_unwind(AssertUnwindSafe(|| {
+            task.key
+                .verify_signature_bytes_serial(s, task.payload, task.alg, task.signature)
+        })) {
+            Ok(res) => res,
+            Err(_) => Err(SigError::Malformed),
+        },
+        Err(err) => Err(err.clone()),
+    };
+    // SAFETY: `idx` is uniquely owned by this thread and `results_ptr` has at
+    // least `ctx.tasks.len()` elements.
+    unsafe {
+        *ctx.results_ptr.add(idx) = result;
+    }
+}
+
 struct PoolQueue {
     batches: VecDeque<Arc<RawBatch>>,
     shutdown: bool,
@@ -239,6 +372,7 @@ struct PoolShared {
 }
 
 fn worker_loop(shared: Arc<PoolShared>) {
+    let _worker_guard = PoolExecGuard::enter();
     let mut scratch = VerifyScratch::new();
     loop {
         let work = {
@@ -353,6 +487,85 @@ impl VerifyWorkerPool {
         self.total_workers
     }
 
+    /// Enqueues `batch`, wakes workers, participates from the calling thread,
+    /// and waits via `BatchGuard` until every task in `batch` has completed.
+    fn dispatch_and_drain(&self, batch: &Arc<RawBatch>) {
+        let guard = BatchGuard {
+            batch: Arc::clone(batch),
+            _lifetime: PhantomData,
+        };
+
+        {
+            let mut state = match self.shared.queue.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state.batches.push_back(Arc::clone(batch));
+        }
+        if batch.len == 2 {
+            self.shared.cv.notify_one();
+        } else {
+            self.shared.cv.notify_all();
+        }
+
+        // Calling thread participates in executing its own batch so there is
+        // zero wakeup latency for the first task and deadlock is impossible.
+        if let Some(mut idx) = batch.claim() {
+            with_local_scratch_res(|scratch| loop {
+                batch.execute_index(idx, scratch);
+                match batch.claim() {
+                    Some(next) => idx = next,
+                    None => break,
+                }
+            });
+        }
+
+        drop(guard);
+    }
+
+    /// Runs `f` across `tasks` in parallel using this persistent worker pool,
+    /// providing each worker with its reusable [`VerifyScratch`] and returning
+    /// results in exact input index order.
+    ///
+    /// Executes inline when `tasks.len() <= 1`, `self.worker_count() <= 1`, or
+    /// when called re-entrantly from inside pool execution.
+    #[doc(hidden)]
+    pub fn run_batch_with_scratch<T, R, F>(&self, tasks: &[T], f: F) -> Vec<R>
+    where
+        T: Sync,
+        R: Send,
+        F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R + Sync,
+    {
+        let len = tasks.len();
+        if len == 0 {
+            return Vec::new();
+        }
+
+        if len == 1 || self.total_workers <= 1 || is_in_pool_exec() {
+            return with_local_scratch_res(|scratch| {
+                tasks.iter().map(|task| f(task, scratch)).collect()
+            });
+        }
+
+        let mut output = SlotBuffer::<R>::new(len);
+        let ctx = GenericBatchCtx {
+            tasks,
+            f: &f,
+            slots_ptr: output.slots.as_mut_ptr(),
+            init_ptr: output.init.as_ptr(),
+        };
+        let batch = RawBatch::new((&raw const ctx).cast::<()>(), exec_generic::<T, R, F>, len);
+
+        self.dispatch_and_drain(&batch);
+
+        if let Some(payload) = batch.take_panic() {
+            drop(output);
+            panic::resume_unwind(payload);
+        }
+
+        output.into_vec()
+    }
+
     /// Verifies a single borrowed signature inline using a thread-local
     /// [`VerifyScratch`] with zero pool synchronization overhead.
     pub fn verify_one(
@@ -361,9 +574,9 @@ impl VerifyWorkerPool {
         alg: SigAlgorithm,
         signature: &[u8],
     ) -> Result<(), SigError> {
-        with_local_scratch(|scratch| match scratch {
+        with_local_scratch_res(|scratch| match scratch {
             Ok(s) => key.verify_signature_bytes(s, payload, alg, signature),
-            Err(err) => Err(err),
+            Err(err) => Err(err.clone()),
         })
     }
 
@@ -371,7 +584,8 @@ impl VerifyWorkerPool {
     /// of `results` (for `0..tasks.len().min(results.len())`).
     ///
     /// Executes inline with zero synchronization overhead when the batch has
-    /// at most one task or the pool has only one worker.
+    /// at most one task, the pool has only one worker, or the call is
+    /// re-entrant.
     pub fn verify_batch_into(
         &self,
         tasks: &[VerifyTask<'_>],
@@ -388,9 +602,9 @@ impl VerifyWorkerPool {
             return;
         };
 
-        if len == 1 || self.total_workers <= 1 {
-            let allow_parallel_halves = len == 1 && self.total_workers > 1;
-            with_local_scratch(|scratch| match scratch {
+        if len == 1 || self.total_workers <= 1 || is_in_pool_exec() {
+            let allow_parallel_halves = len == 1 && self.total_workers > 1 && !is_in_pool_exec();
+            with_local_scratch_res(|scratch| match scratch {
                 Ok(s) => {
                     for (task, slot) in task_slice.iter().zip(result_slice.iter_mut()) {
                         *slot = if allow_parallel_halves {
@@ -419,43 +633,13 @@ impl VerifyWorkerPool {
             return;
         }
 
-        let batch = Arc::new(RawBatch {
-            // SAFETY: Lifetime erasure is sound because `BatchGuard` blocks
-            // until `remaining == 0` before `verify_batch_into` can return.
-            tasks_ptr: task_slice.as_ptr().cast::<VerifyTask<'static>>(),
+        let ctx = VerifyBatchIntoCtx {
+            tasks: task_slice,
             results_ptr: result_slice.as_mut_ptr(),
-            len,
-            next_idx: AtomicUsize::new(0),
-            remaining: AtomicUsize::new(len),
-            done_lock: Mutex::new(false),
-            done_cv: Condvar::new(),
-        });
-
-        let guard = BatchGuard {
-            batch: Arc::clone(&batch),
-            _lifetime: PhantomData,
         };
+        let batch = RawBatch::new((&raw const ctx).cast::<()>(), exec_verify_batch_into, len);
 
-        {
-            let mut state = match self.shared.queue.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            state.batches.push_back(Arc::clone(&batch));
-        }
-        if len == 2 {
-            self.shared.cv.notify_one();
-        } else {
-            self.shared.cv.notify_all();
-        }
-
-        // Calling thread participates in executing its own batch so there is
-        // zero wakeup latency for the first task and deadlock is impossible.
-        while let Some(idx) = batch.claim() {
-            batch.execute_index_with_local_scratch(idx);
-        }
-
-        drop(guard);
+        self.dispatch_and_drain(&batch);
     }
 
     /// Verifies `tasks` in parallel using this persistent worker pool and
