@@ -531,7 +531,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 4 | delegation Entry_ID | present exactly when the signer is an agent key: the Entry_ID of the run's Delegation |
 | 5 | agent run ID | present exactly when the signer is an agent key: the run's Run_ID |
 | 6 | previous operation hash | the Op_ID of the same signer's last Operation in this Operation_Log, or the all-zero hash for its first (Requirement 5.5) |
-| 7 | inputs | first: the View before the Operation (none for init); second, for types 4, 8 and 10: an Op_ID (Requirements 5.3, 5.4) |
+| 7 | inputs | first: the View before the Operation (none for init); second, for types 4, 8, 10, 17, 18, 23 and 24: an Op_ID (Requirements 5.3, 5.4) |
 | 8 | outputs | first: the View after the Operation; then the Revisions it created (Requirement 5.3) |
 | 9 | client time | milliseconds since the Unix epoch, UTC |
 
@@ -557,12 +557,26 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 14 | merge | Device or Agent | [previous View] | [View, one or more created Revisions] |
 | 15 | duplicate | Device or Agent | [previous View] | [View, one or more created Revisions] |
 | 16 | tag | Device or Agent | [previous View] | [View] |
+| 17 | op restore | Device or Agent | [previous View, target Op_ID] | [View] |
+| 18 | undo selective | Device or Agent | [previous View, target Op_ID] | [View, new Revision] |
+| 19 | workspace | Device or Agent | [previous View] | [View, new Revision if workspace added] |
+| 20 | branch | Device or Agent | [previous View] | [View] |
+| 21 | switch | Device or Agent | [previous View] | [View, new Revision] |
+| 22 | stash push | Device or Agent | [previous View] | [View, stashed Revision, new Working_Copy_Change Revision] |
+| 23 | stash pop | Device or Agent | [previous View, stash push Op_ID] | [View, new Revision] |
+| 24 | stash drop | Device or Agent | [current View, stash push Op_ID] | [current View (unchanged)] |
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.
 - **run closed** is written by the next device-mode writing command after an `ord agent` wrapper died (for example on Ctrl-C), using its current Device_Key. An agent-mode writer can recover only when its own delegating Device_Key is already available. The dead run's original delegating device is not required. It is Device-signed, and undo by agent run counts it as part of the run it names.
 - **rebase**, **merge**, and **duplicate** take `[previous View]` and output `[View, one or more created Revisions]`. Operation types 11 (`git import`) and 12 (`git export`) are documented in [docs/m3/format.md](../m3/format.md#8-operation-types).
 - **tag** takes `[previous View]` and outputs `[View]` with zero created Revisions.
+- **op restore** restores the repository View recorded by its second input (`target Op_ID`) with zero created Revisions.
+- **undo selective** reverts selected paths from its second input (`target Op_ID`) and outputs `[View, new Revision]`.
+- **workspace** adds or forgets a named secondary workspace: adding outputs `[View, new Revision]`, while forgetting outputs `[View]` with zero created Revisions.
+- **branch** creates, moves, renames, or deletes a branch pointer in the View with zero created Revisions.
+- **switch** switches the active head and working-copy Change, outputting `[View, new Revision]`.
+- **stash push** saves the current working-copy Change as a stashed Revision and resets the working copy to a new Working_Copy_Change Revision (`[View, stashed Revision, new Working_Copy_Change Revision]`). **stash pop** reapplies an earlier `stash push` named by its second input and outputs `[View, new Revision]`. **stash drop** discards an earlier `stash push` named by its second input while keeping the View unchanged.
 
 ### Worked example: a Device-signed snapshot
 

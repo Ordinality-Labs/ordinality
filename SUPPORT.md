@@ -15,10 +15,36 @@ Choose the right channel based on what you need:
 | Reproducible CLI, Git colocation, or verification bugs | [GitHub Issues (Bug report)](https://github.com/Ordinality-Labs/ordinality/issues/new?template=bug_report.yml) |
 | Feature proposals and design feedback | [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose) |
 | Security vulnerabilities | [GitHub Security Advisories](https://github.com/Ordinality-Labs/ordinality/security/advisories/new) (see [SECURITY.md](SECURITY.md)) |
+| Enterprise pilot, offline appliance licenses, and contractual SLA inquiries | Private enterprise contact: `enterprise@ordinality-labs.org` (see [Enterprise pilot and commercial licensing](#enterprise-pilot-and-commercial-licensing)) |
 
 **Security vulnerabilities:** Never open a public issue or discussion for a
 security bug. Always report vulnerabilities privately through GitHub Security
 Advisories as described in [SECURITY.md](SECURITY.md).
+
+## Enterprise pilot and commercial licensing
+
+Community support for `ord`, `pqvcs-sign`, and offline `.ocp` proof verification
+remains free on the public GitHub channels above.
+
+For teams evaluating or operating the **Enterprise Self-Hosted Single-Tenant
+Appliance** (multi-witness orchestration, backup custody daemons, compliance
+audit bundles, and contractual SLA support), contact the private enterprise
+pilot channel:
+
+- **Email:** `enterprise@ordinality-labs.org`
+- **Scope:** Self-hosted single-tenant appliance pilots, offline ML-DSA-87
+  signed license issuance and renewals, seat/repository tiering, and contractual
+  SLA terms. (Multi-tenant hosted SaaS remains out of scope while M8 external
+  rollout gates remain closed.)
+- **What to include:** Organization name, single-tenant deployment environment
+  (including air-gapped requirements), target tenant ID (hex, if already
+  bootstrapped), and estimated seat and repository counts.
+
+After receiving your offline signed license file, mount it into the appliance
+and verify status offline with `pqvcs-appliance license-status` (see
+[deploy/appliance/README.md](deploy/appliance/README.md)). Read-only audit
+inspection, `pqvcs-appliance export`, and offline `ord proof verify` remain
+permanently unlocked even if a commercial license expires.
 
 ## Filing a safe bug report
 

@@ -14,10 +14,9 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_proofs::floor_custody::{
-    deny_entry_digest, deny_entry_digest_into, validate_exact_prefix, verify_signed_floor,
-    verify_signed_floor_read, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
-    FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs,
-    MAX_FLOOR_CHAIN_ENTRIES,
+    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
+    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery,
+    FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
 };
 use pqvcs_server_proofs::intake_fence::{
     DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
@@ -146,6 +145,9 @@ impl FloorStorageFs for FailOneSync {
     }
 }
 
+mod fast_digest;
+
+use fast_digest::{chain_with_digester, FastBoundaryNativeDigest};
 use pqvcs_server_sim_test_support::encoding::{native_digest, AwsLcNativeDigest};
 use pqvcs_server_sim_test_support::operations::floor_operator as operator;
 
@@ -225,20 +227,7 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
 }
 
 fn chain(len: usize) -> Vec<DenyEntry> {
-    let mut entries = Vec::with_capacity(len);
-    let mut encode_buf = Vec::with_capacity(256);
-    for index in 0..len {
-        let fence = index as u64;
-        let prev_hash = entries
-            .last()
-            .map(|entry| {
-                deny_entry_digest_into(&AwsLcNativeDigest, HashAlg::Sha384, entry, &mut encode_buf)
-                    .expect("digest")
-            })
-            .unwrap_or_default();
-        entries.push(base_entry(fence, prev_hash, index as u8));
-    }
-    entries
+    chain_with_digester(len, &AwsLcNativeDigest)
 }
 
 fn header(pin: &FloorOperatorPin, read: bool) -> SignedHeader {
@@ -1487,12 +1476,13 @@ fn at15_mutant_bounded_metadata_rejects_root_and_long_path_before_backend() {
 #[test]
 fn at15_positive_floor_chain_can_advance_beyond_wire_list_limit() {
     let q = quorum();
-    let entries = chain(MAX_FLOOR_CHAIN_ENTRIES + 1);
+    let entries = chain_with_digester(MAX_FLOOR_CHAIN_ENTRIES + 1, &FastBoundaryNativeDigest);
     assert_eq!(
         entries.last().expect("long chain").fence,
         MAX_FLOOR_CHAIN_ENTRIES as u64
     );
-    validate_exact_prefix(&entries, &q, &AwsLcNativeDigest).expect("long-lived chain stays valid");
+    validate_exact_prefix(&entries, &q, &FastBoundaryNativeDigest)
+        .expect("long-lived chain stays valid");
 }
 
 #[test]
