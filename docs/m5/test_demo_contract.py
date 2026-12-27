@@ -614,25 +614,34 @@ class HarnessValidationTests(unittest.TestCase):
         self.assertIn("--offline-runner", raised.exception.next_action)
 
     def test_render_human_fallback_includes_key_summary_fields(self) -> None:
-        summary = {
-            "production_evidence": True,
-            "proof_digest": "sha384:" + "0" * 96,
-            "negative_code": "ERR_ACW_SCOPE",
-            "offline_identical": True,
-            "elapsed_seconds": 1.25,
-            "time_budget_seconds": 300,
-            "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
-        }
-        rendered = demo_contract.render_human(summary)
-        for required in (
-            "proof fingerprint (SHA-384 digest): sha384:",
-            "durable receipt: present",
-            "negative refusal: ERR_ACW_SCOPE",
-            "zero durable acceptance mutations: yes",
-            "zero Git publication mutations: yes",
-            "offline copied-bundle verification identical: true",
+        for production_evidence, expected_mode in (
+            (True, "compiled ord binary (local preview)"),
+            (False, "harness self-test rehearsal (simulated binary)"),
         ):
-            self.assertIn(required, rendered)
+            summary = {
+                "production_evidence": production_evidence,
+                "proof_digest": "sha384:" + "0" * 96,
+                "negative_code": "ERR_ACW_SCOPE",
+                "offline_identical": True,
+                "elapsed_seconds": 1.25,
+                "time_budget_seconds": 300,
+                "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
+            }
+            rendered = demo_contract.render_human(summary)
+            for required in (
+                f"Ordinality five-minute demo passed ({expected_mode})",
+                "proof fingerprint (SHA-384 digest): sha384:",
+                "durable receipt: present",
+                "negative refusal: ERR_ACW_SCOPE",
+                "zero durable acceptance mutations: yes",
+                "zero Git publication mutations: yes",
+                "offline copied-bundle verification identical: true",
+            ):
+                self.assertIn(required, rendered)
+            lowered = rendered.lower()
+            self.assertNotIn("demand-test", lowered)
+            self.assertNotIn("production evidence", lowered)
+            self.assertNotIn("M5-0.1", rendered)
 
 
 class HarnessArtifactTests(unittest.TestCase):
@@ -779,8 +788,8 @@ class HarnessArtifactTests(unittest.TestCase):
             returncode, output, stderr = self._run_main(["--mode", "self-test"])
         self.assertEqual(returncode, 0, stderr)
         for required in (
-            "Ordinality Proof five-minute demand-test transcript",
-            "Evidence mode: harness self-test rehearsal; not production evidence",
+            "Ordinality five-minute demo transcript",
+            "Execution mode: harness self-test rehearsal (simulated binary)",
             "1. Fresh repository and disposable key store: passed",
             "2. Positive in-scope agent change: passed",
             "3. Proof-producing save/sync flow: passed",
@@ -793,12 +802,38 @@ class HarnessArtifactTests(unittest.TestCase):
             "Durable acceptance mutations: none",
             "Git publication mutations: none",
             "Offline result identical to step 4: true",
-            "Production evidence: false",
+            "Compiled ord binary verified: false",
         ):
             self.assertIn(required, output)
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, output.lower())
+        self.assertNotIn("M5-0.1", output)
         self.assertNotIn(str(REPO), output)
         self.assertNotIn(str(Path(tempfile.gettempdir()).resolve()), output)
         self.assertNotIn("\r\n", output)
+
+        assert self.shared_run is not None
+        impl_summary = dict(self.shared_run.summary, mode="implementation", production_evidence=True)
+        impl_transcript = demo_contract.render_demand_transcript(
+            impl_summary,
+            {"warrant_path": ".ord/proofs/warrants/demo.acw", "proof_path": ".ord/proofs/demo.ocp"},
+            {"code": "ERR_ACW_SCOPE", "path": "demo/out-of-scope.txt"},
+        )
+        for required in (
+            "Ordinality five-minute demo transcript",
+            "Execution mode: compiled ord binary (local preview)",
+            "Compiled ord binary verified: true",
+        ):
+            self.assertIn(required, impl_transcript)
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, impl_transcript.lower())
+        self.assertNotIn("M5-0.1", impl_transcript)
+        self.assertNotIn("\r\n", impl_transcript)
+
+        help_text = demo_contract.build_parser().format_help()
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, help_text.lower())
+        self.assertNotIn("M5-0.1", help_text)
 
     def test_archive_mode_writes_summary_transcript_and_digests(self) -> None:
         proc = self.shared_proc
@@ -813,7 +848,7 @@ class HarnessArtifactTests(unittest.TestCase):
         self.assertEqual(summary_bytes.decode("utf-8"), proc.stdout)
         transcript = transcript_bytes.decode("utf-8")
         for required in (
-            "Ordinality Proof five-minute demand-test transcript",
+            "Ordinality five-minute demo transcript",
             "Proof fingerprint (SHA-384 digest): " + stdout_summary["proof_digest"],
             "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
             "Offline result identical to step 4: true",

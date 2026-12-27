@@ -1,0 +1,139 @@
+name: Storefront Sync & Hygiene Remediation
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply planned storefront settings and selected hygiene actions (requires maintainer approval)
+        type: boolean
+        required: false
+        default: false
+      prune_branches:
+        description: Prune approved merged or closed-PR stale-prefix remote branches
+        type: boolean
+        required: false
+        default: false
+      close_stale_bot_prs:
+        description: Close stale or superseded google-labs-stitch[bot] pull requests
+        type: boolean
+        required: false
+        default: false
+      stale_days:
+        description: Days of inactivity before an open bot pull request is considered stale
+        type: string
+        required: false
+        default: '7'
+      max_branch_deletions:
+        description: Optional cap on remote branch deletions per run (0 = no cap)
+        type: string
+        required: false
+        default: '0'
+      max_pr_closures:
+        description: Optional cap on bot pull request closures per run (0 = no cap)
+        type: string
+        required: false
+        default: '0'
+      pages_wait_seconds:
+        description: Seconds to wait for GitHub Pages HTTP 200 before updating homepage
+        type: string
+        required: false
+        default: '180'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: storefront-sync-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Dry-run storefront sync and hygiene plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Generate dry-run storefront sync plan
+        env:
+          STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STALE_DAYS: ${{ inputs.stale_days || '7' }}
+          MAX_BRANCH_DELETIONS: ${{ inputs.max_branch_deletions || '0' }}
+          MAX_PR_CLOSURES: ${{ inputs.max_pr_closures || '0' }}
+        run: |
+          python3 scripts/automation/storefront_sync.py \
+            --dry-run \
+            --repo "${GITHUB_REPOSITORY}" \
+            --stale-days "${STALE_DAYS}" \
+            --max-branch-deletions "${MAX_BRANCH_DELETIONS}" \
+            --max-pr-closures "${MAX_PR_CLOSURES}" \
+            --report-dir storefront-sync-plan \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload dry-run storefront sync report
+        if: always() && hashFiles('storefront-sync-plan/**') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storefront-sync-dry-run-plan
+          path: storefront-sync-plan/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  apply:
+    name: Apply storefront sync (maintainer-gated)
+    needs: plan
+    if: ${{ inputs.apply == true }}
+    environment:
+      name: storefront-remediation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Reconcile storefront settings and approved hygiene actions
+        env:
+          STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+          PRUNE_BRANCHES: ${{ inputs.prune_branches }}
+          CLOSE_STALE_BOT_PRS: ${{ inputs.close_stale_bot_prs }}
+          STALE_DAYS: ${{ inputs.stale_days || '7' }}
+          MAX_BRANCH_DELETIONS: ${{ inputs.max_branch_deletions || '0' }}
+          MAX_PR_CLOSURES: ${{ inputs.max_pr_closures || '0' }}
+          PAGES_WAIT_SECONDS: ${{ inputs.pages_wait_seconds || '180' }}
+        run: |
+          set -euo pipefail
+          args=(
+            --apply
+            --token-env STOREFRONT_SYNC_TOKEN
+            --repo "${GITHUB_REPOSITORY}"
+            --stale-days "${STALE_DAYS}"
+            --max-branch-deletions "${MAX_BRANCH_DELETIONS}"
+            --max-pr-closures "${MAX_PR_CLOSURES}"
+            --pages-wait-seconds "${PAGES_WAIT_SECONDS}"
+            --report-dir storefront-sync-apply-report
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [ "${CLOSE_STALE_BOT_PRS}" = "true" ]; then
+            args+=(--close-stale-bot-prs)
+          fi
+          if [ "${PRUNE_BRANCHES}" = "true" ]; then
+            args+=(--prune-branches --approve-candidates)
+          fi
+          python3 scripts/automation/storefront_sync.py "${args[@]}"
+      - name: Verify zero storefront drift after apply
+        env:
+          STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/automation/storefront_audit.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Upload apply report artifact
+        if: always() && hashFiles('storefront-sync-apply-report/**') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storefront-sync-apply-report
+          path: storefront-sync-apply-report/
+          if-no-files-found: ignore
+          retention-days: 14
