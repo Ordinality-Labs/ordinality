@@ -538,9 +538,6 @@ class CiScopeWorkflowContractsTest(
             "actions/verify-proof/run.sh",
             "deploy/helm/ordinality-appliance/Chart.yaml",
             "editors/vscode/package.json",
-            "sidecars/ord-tui/src/main.rs",
-            "sidecars/ord-tui/Cargo.toml",
-            "sidecars/ord-tui/Cargo.lock",
         )
         static_script_paths = (
             "scripts/naming-guard.py",
@@ -611,6 +608,14 @@ class CiScopeWorkflowContractsTest(
                 out = self.run_classify_stdin(f"{sidecar_manifest}\n", mode="check", include_metadata=True)
                 self.assertEqual({k: out[k] for k in ("sentry_sidecar", "docs_static", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"sentry_sidecar": "true", "docs_static": "true", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", sidecar_manifest]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
+
+        for ord_tui_path in ("sidecars/ord-tui/src/main.rs", "sidecars/ord-tui/Cargo.toml", "sidecars/ord-tui/Cargo.lock"):
+            with self.subTest(ord_tui_path=ord_tui_path):
+                out_check = self.run_classify_stdin(f"{ord_tui_path}\n", mode="check", include_metadata=True)
+                self.assertEqual({k: out_check[k] for k in ("docs_static", "static_scripts", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"docs_static": "true", "static_scripts": "false", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
+                out_codeql = self.run_classify_stdin(f"{ord_tui_path}\n", mode="codeql", include_metadata=True)
+                self.assertEqual({k: out_codeql[k] for k in ("rust", "linux_rust", "windows_rust", "deps")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false"})
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", ord_tui_path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
         # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
         repo, base = self._workspace_template_repo, self._workspace_base_sha
