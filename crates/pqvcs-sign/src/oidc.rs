@@ -119,8 +119,9 @@ pub struct VerifiedOidcAttestation {
     pub verified_timestamp_secs: Option<u64>,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedJwt {
+pub struct ParsedJwt {
     alg: String,
     kid: Option<String>,
     signing_input: Vec<u8>,
@@ -283,7 +284,8 @@ impl OfflineJwks {
     }
 }
 
-fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
+#[doc(hidden)]
+pub fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
     let mut parts = token.trim().split('.');
     let header_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;
     let payload_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;

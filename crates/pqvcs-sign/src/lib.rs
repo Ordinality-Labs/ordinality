@@ -41,7 +41,8 @@ pub mod json;
 pub mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
-pub(crate) mod oidc_jwks;
+#[doc(hidden)]
+pub mod oidc_jwks;
 #[doc(hidden)]
 pub mod regular_file;
 #[doc(hidden)]

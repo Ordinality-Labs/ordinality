@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 
 use pqvcs_kernel::crypto::jws::sha384_digest;
 use pqvcs_keystore::KeyStore;
@@ -12,10 +12,15 @@ use crate::error::ToolError;
 use crate::https::{https_get_utf8, HttpsUrl};
 use crate::json_parse::{parse_json, JsonValue};
 use crate::keys::{create_temp, sync_dir, KEY_DIR_NAME, KEY_DIR_VAR};
+#[cfg(feature = "https-transport")]
+#[doc(hidden)]
+pub use crate::oidc::{parse_jwt_compact, OfflineJwks, ParsedJwt};
 use crate::oidc::{
-    JwtVerifyErr, OfflineJwks, ParsedJwt, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_FILE_READ_CAP,
-    OIDC_JWKS_FILE_VAR, TSA_CERT_FILE_VAR,
+    JwtVerifyErr, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_FILE_READ_CAP, OIDC_JWKS_FILE_VAR,
+    TSA_CERT_FILE_VAR,
 };
+#[cfg(not(feature = "https-transport"))]
+use crate::oidc::{OfflineJwks, ParsedJwt};
 use crate::regular_file::open_regular_file;
 
 /// Computes the deterministic local cache path for a pinned OIDC issuer URL:
@@ -30,17 +35,39 @@ pub(crate) fn issuer_jwks_cache_path(issuer: &str) -> Option<PathBuf> {
 /// Thread-safe OIDC JWKS resolver supporting explicit offline snapshots,
 /// pinned local cache, and online HTTPS OIDC discovery with automatic refresh
 /// on `kid` rotation.
+#[doc(hidden)]
 #[derive(Debug)]
-pub(crate) struct JwksResolver {
+pub struct JwksResolver {
     issuer: String,
     offline: bool,
     explicit_only: bool,
     ca_bundle: Option<PathBuf>,
     cache_path: Option<PathBuf>,
-    loaded: Mutex<Option<OfflineJwks>>,
+    loaded: RwLock<Option<Arc<OfflineJwks>>>,
+    refresh_lock: Mutex<()>,
 }
 
 impl JwksResolver {
+    /// Wraps an already-loaded [`OfflineJwks`] in an online-capable resolver
+    /// for concurrency and refresh-coalescing unit tests.
+    #[cfg(feature = "https-transport")]
+    #[doc(hidden)]
+    pub fn new_for_test_with_loaded(
+        issuer: String,
+        ca_bundle: Option<PathBuf>,
+        initial_jwks: OfflineJwks,
+    ) -> Self {
+        Self {
+            issuer,
+            offline: false,
+            explicit_only: false,
+            ca_bundle,
+            cache_path: None,
+            loaded: RwLock::new(Some(Arc::new(initial_jwks))),
+            refresh_lock: Mutex::new(()),
+        }
+    }
+
     /// Wraps an already-loaded [`OfflineJwks`] in a strictly offline resolver.
     pub(crate) fn from_offline_jwks(issuer: &str, jwks: OfflineJwks) -> Self {
         Self {
@@ -49,7 +76,8 @@ impl JwksResolver {
             explicit_only: true,
             ca_bundle: None,
             cache_path: None,
-            loaded: Mutex::new(Some(jwks)),
+            loaded: RwLock::new(Some(Arc::new(jwks))),
+            refresh_lock: Mutex::new(()),
         }
     }
 
@@ -121,19 +149,20 @@ impl JwksResolver {
             explicit_only: false,
             ca_bundle: ca_bundle.map(Path::to_path_buf),
             cache_path,
-            loaded: Mutex::new(cached_jwks),
+            loaded: RwLock::new(cached_jwks.map(Arc::new)),
+            refresh_lock: Mutex::new(()),
         };
 
         // Ensure we have a usable JWKS up front (or fetch via HTTPS discovery when online).
-        let has_loaded = resolver.loaded.lock().map(|g| g.is_some()).unwrap_or(false);
+        let has_loaded = resolver.loaded.read().map(|g| g.is_some()).unwrap_or(false);
         if !has_loaded {
             if offline {
                 return Err(ToolError::OidcVerification(format!(
                     "offline mode: no OIDC JWKS snapshot or cached JWKS found for issuer '{issuer}'; pass --oidc-jwks <path>, set {OIDC_JWKS_FILE_VAR}, or run without --offline"
                 )));
             }
-            let fresh = resolver.fetch_and_cache_jwks()?;
-            if let Ok(mut guard) = resolver.loaded.lock() {
+            let fresh = Arc::new(resolver.fetch_and_cache_jwks()?);
+            if let Ok(mut guard) = resolver.loaded.write() {
                 *guard = Some(fresh);
             }
         }
@@ -213,12 +242,17 @@ impl JwksResolver {
         Ok(jwks)
     }
 
-    pub(crate) fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), ToolError> {
-        let mut guard = self
+    #[doc(hidden)]
+    pub fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), ToolError> {
+        // Clone the cached JWKS Arc under a short read lock and verify without
+        // holding any lock across signature checks or network I/O.
+        let snapshot = self
             .loaded
-            .lock()
-            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?;
-        if let Some(ref jwks) = *guard {
+            .read()
+            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?
+            .clone();
+
+        if let Some(ref jwks) = snapshot {
             match jwks.verify_jwt_classified(jwt) {
                 Ok(()) => return Ok(()),
                 Err(JwtVerifyErr::BadSignature(msg)) => {
@@ -228,22 +262,48 @@ impl JwksResolver {
                     if self.offline || self.explicit_only {
                         return Err(ToolError::OidcVerification(msg));
                     }
-                    // Automatic JWKS refresh on unknown `kid` rotation when online.
-                    let fresh = self.fetch_and_cache_jwks()?;
-                    fresh.verify_jwt(jwt).map_err(ToolError::OidcVerification)?;
-                    *guard = Some(fresh);
-                    return Ok(());
                 }
             }
-        }
-        if self.offline || self.explicit_only {
+        } else if self.offline || self.explicit_only {
             return Err(ToolError::OidcVerification(
                 "missing offline OIDC JWKS snapshot".to_owned(),
             ));
         }
-        let fresh = self.fetch_and_cache_jwks()?;
+
+        // Serialize online refreshes without blocking readers using cached keys.
+        let _refresh_guard = self
+            .refresh_lock
+            .lock()
+            .map_err(|_| ToolError::OidcVerification("JWKS refresh lock poisoned".to_owned()))?;
+
+        // Double-check whether another worker already refreshed the cached JWKS.
+        let latest = self
+            .loaded
+            .read()
+            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?
+            .clone();
+        let refreshed_by_peer = match (&snapshot, &latest) {
+            (Some(prev), Some(curr)) => !Arc::ptr_eq(prev, curr),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if refreshed_by_peer && let Some(ref jwks) = latest {
+            match jwks.verify_jwt_classified(jwt) {
+                Ok(()) => return Ok(()),
+                Err(JwtVerifyErr::BadSignature(msg)) => {
+                    return Err(ToolError::OidcVerification(msg));
+                }
+                Err(JwtVerifyErr::UnknownKid(_)) => {}
+            }
+        }
+
+        let fresh = Arc::new(self.fetch_and_cache_jwks()?);
         fresh.verify_jwt(jwt).map_err(ToolError::OidcVerification)?;
-        *guard = Some(fresh);
+        let mut write_guard = self
+            .loaded
+            .write()
+            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?;
+        *write_guard = Some(fresh);
         Ok(())
     }
 }

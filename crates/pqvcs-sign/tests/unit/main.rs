@@ -10,6 +10,8 @@ mod json;
 mod json_parse;
 #[cfg(unix)]
 mod keys;
+#[cfg(feature = "https-transport")]
+mod oidc_jwks;
 mod revocation;
 mod rfc3161;
 mod sign_backend;
