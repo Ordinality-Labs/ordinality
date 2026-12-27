@@ -139,11 +139,11 @@ class CiScopeWorkerPlanMixin:
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
             "scripts/__init__.py",
-            "scripts/release_workflow_test_support.py",
+            "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py",
             "scripts/fetch-release-binary.sh",
-            "scripts/test_preview_release.py",
-            "scripts/test_release_distribution.py",
+            "scripts/automation/test_preview_release.py",
+            "scripts/automation/test_release_distribution.py",
             "actions/fetch-preview-binary.sh",
         )
         non_rust_lines = self._run_worker_plan("\n".join(non_rust_paths) + "\n")

@@ -19,11 +19,11 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts import release_workflow_test_support as wf_support
+    from scripts.automation import release_workflow_test_support as wf_support
 except ModuleNotFoundError:
     import release_workflow_test_support as wf_support
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
 INSTALL_PS1 = ROOT / "scripts" / "install-ord.ps1"
 FETCH_SH = ROOT / "scripts" / "fetch-release-binary.sh"
