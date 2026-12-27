@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
@@ -161,7 +161,7 @@ impl Verifier<'_> {
                 m
             }
         };
-        let kind = classify_metadata(&meta);
+        let kind = classify_metadata_at(abs, &meta);
         let basename = path.get(basename_start..).unwrap_or(path);
         if kind == FsEntryKind::RealDir {
             let dir_ignored = ignored

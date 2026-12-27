@@ -743,21 +743,43 @@ fn gc_does_not_delete_or_count_files_through_abandoned_init_junctions() {
 
 #[test]
 fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
-    use pqvcs_cli_test_support::{init_repo, text, write_work, OrdHarness};
+    use pqvcs_cli_test_support::{init_repo, inspect, text, write_work, OrdHarness};
+    use pqvcs_kernel::history::{Change, View};
 
     let ord = OrdHarness::shared("resolve-win-junction");
     init_repo(&ord);
     write_work(&ord, "item", b"base\n");
-    assert_eq!(ord.run(["save", "-m", "base"]).status.code(), Some(0));
+    let save_base = ord.run(["save", "-m", "base"]);
+    assert_eq!(
+        save_base.status.code(),
+        Some(0),
+        "{}",
+        text(&save_base.stderr)
+    );
 
     // Create a file-vs-file conflict on `item` via two branches.
-    assert_eq!(ord.run(["branch", "side"]).status.code(), Some(0));
+    let branch = ord.run(["branch", "create", "side"]);
+    assert_eq!(branch.status.code(), Some(0), "{}", text(&branch.stderr));
     write_work(&ord, "item", b"main-version\n");
-    assert_eq!(ord.run(["save", "-m", "main edit"]).status.code(), Some(0));
-    assert_eq!(ord.run(["switch", "side"]).status.code(), Some(0));
+    let save_main = ord.run(["save", "-m", "main edit"]);
+    assert_eq!(
+        save_main.status.code(),
+        Some(0),
+        "{}",
+        text(&save_main.stderr)
+    );
+    let sw_side = ord.run(["switch", "side"]);
+    assert_eq!(sw_side.status.code(), Some(0), "{}", text(&sw_side.stderr));
     write_work(&ord, "item", b"side-version\n");
-    assert_eq!(ord.run(["save", "-m", "side edit"]).status.code(), Some(0));
-    assert_eq!(ord.run(["switch", "main"]).status.code(), Some(0));
+    let save_side = ord.run(["save", "-m", "side edit"]);
+    assert_eq!(
+        save_side.status.code(),
+        Some(0),
+        "{}",
+        text(&save_side.stderr)
+    );
+    let sw_main = ord.run(["switch", "main"]);
+    assert_eq!(sw_main.status.code(), Some(0), "{}", text(&sw_main.stderr));
     let merge = ord.run(["merge", "side", "-m", "merge conflict"]);
     assert_eq!(merge.status.code(), Some(0), "{}", text(&merge.stderr));
 
@@ -775,7 +797,7 @@ fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
     if !try_create_junction(&item_path, &external) {
         return;
     }
-    let bad_resolve = ord.run(["resolve", "--mark", "item"]);
+    let bad_resolve = ord.run(["resolve", "--mark-resolved", "item"]);
     assert_ne!(
         bad_resolve.status.code(),
         Some(0),
@@ -795,20 +817,27 @@ fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
     if !try_create_junction(&nested_junction, &external) {
         return;
     }
-    let ok_resolve = ord.run(["resolve", "--mark", "item"]);
+    let ok_resolve = ord.run(["resolve", "--mark-resolved", "item"]);
     assert_eq!(
         ok_resolve.status.code(),
         Some(0),
         "{}",
         text(&ok_resolve.stderr)
     );
-    let ls = ord.run(["ls"]);
-    assert_eq!(ls.status.code(), Some(0), "{}", text(&ls.stderr));
-    let listed = text(&ls.stdout);
-    assert!(listed.contains("item/real.txt"), "{listed}");
+    let flat = inspect(&ord, |repo, idx| {
+        let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        flat_tree(repo.store(), &change.tree)
+    });
     assert!(
-        !listed.contains("leak.txt"),
-        "ord resolve ingested file through nested Windows junction: {listed}"
+        flat.contains_key(&b"item/real.txt"[..]),
+        "expected item/real.txt in resolved tree, got: {flat:?}"
+    );
+    assert!(
+        !flat
+            .keys()
+            .any(|k| k.starts_with(b"item/nested_link") || k.ends_with(b"leak.txt")),
+        "ord resolve ingested file or link through nested Windows junction: {flat:?}"
     );
     let _ = fs::remove_dir(&nested_junction);
 }

@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -351,7 +351,7 @@ impl<'a> Scan<'a> {
             },
         };
         self.mark_seen(&path);
-        let kind = classify_metadata(&meta);
+        let kind = classify_metadata_at(abs, &meta);
         if kind == FsEntryKind::RealDir {
             return self.entry_dir(abs, path, basename_start, ignored, true);
         }

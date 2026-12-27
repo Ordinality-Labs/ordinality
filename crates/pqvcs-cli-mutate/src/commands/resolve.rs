@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{ArgGroup, Args};
-use pqvcs_cli_core::helpers::{classify_metadata, is_symlink_or_reparse, FsEntryKind};
+use pqvcs_cli_core::helpers::{
+    classify_metadata, classify_metadata_at, is_symlink_or_reparse, FsEntryKind,
+};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -1642,7 +1644,7 @@ fn apply_disk_state_for_platform(
         }
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
-    match classify_metadata(&meta) {
+    match classify_metadata_at(&abs, &meta) {
         FsEntryKind::Symlink => {
             let link = fs::read_link(&abs).map_err(|source| CliError::Io {
                 path: abs.clone(),
@@ -1748,7 +1750,7 @@ fn scan_dir_into_flat(
             path: child_abs.clone(),
             source,
         })?;
-        match classify_metadata(&meta) {
+        match classify_metadata_at(&child_abs, &meta) {
             FsEntryKind::Symlink => {
                 let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
                     path: child_abs.clone(),

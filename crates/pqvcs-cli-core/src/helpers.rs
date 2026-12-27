@@ -52,6 +52,13 @@ pub fn is_reparse_point(_meta: &fs::Metadata) -> bool {
 
 /// Classifies `meta` (from `fs::symlink_metadata` or Windows `DirEntry::metadata`)
 /// without following symlinks or Windows reparse points.
+///
+/// Note: on Windows, Rust's `FileType::is_symlink()` returns `true` for all
+/// name-surrogate reparse points (including NTFS directory junctions), so
+/// `classify_metadata` alone reports junctions as [`FsEntryKind::Symlink`].
+/// Callers that only distinguish `RealDir`/`RealFile` from links can use this
+/// zero-syscall helper; callers that distinguish true symlinks from junctions
+/// must use [`classify_metadata_at`] or [`classify_path`].
 pub fn classify_metadata(meta: &fs::Metadata) -> FsEntryKind {
     let ft = meta.file_type();
     if ft.is_symlink() {
@@ -67,11 +74,32 @@ pub fn classify_metadata(meta: &fs::Metadata) -> FsEntryKind {
     }
 }
 
+/// Classifies `meta` at `path` without following symlinks or Windows reparse
+/// points, distinguishing true Windows symlinks (`IO_REPARSE_TAG_SYMLINK`) from
+/// NTFS directory junctions and other reparse points.
+///
+/// On Windows, the extra Win32 reparse-tag query is performed only when
+/// `meta` is already classified as [`FsEntryKind::Symlink`], incurring zero
+/// extra syscalls for regular files and real directories.
+pub fn classify_metadata_at(path: &Path, meta: &fs::Metadata) -> FsEntryKind {
+    let kind = classify_metadata(meta);
+    #[cfg(windows)]
+    if kind == FsEntryKind::Symlink {
+        return match crate::windows_file_info::is_true_symlink_reparse_point(path) {
+            Ok(true) => FsEntryKind::Symlink,
+            Ok(false) | Err(_) => FsEntryKind::ReparsePoint,
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    kind
+}
+
 /// Classifies `path` via `fs::symlink_metadata` without following symlinks or
 /// Windows reparse points. Returns `Ok(None)` when `path` does not exist.
 pub fn classify_path(path: &Path) -> Result<Option<FsEntryKind>, CliError> {
     match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(classify_metadata(&meta))),
+        Ok(meta) => Ok(Some(classify_metadata_at(path, &meta))),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(CliError::io(path, source)),
     }
@@ -106,8 +134,10 @@ pub fn is_real_file(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn is_windows_dir_link_or_reparse(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::FileTypeExt;
-    meta.file_type().is_symlink_dir() || (meta.is_dir() && is_reparse_point(meta))
+    use std::os::windows::fs::{FileTypeExt, MetadataExt};
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    meta.file_type().is_symlink_dir()
+        || (is_reparse_point(meta) && (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0))
 }
 
 #[cfg(not(windows))]
@@ -848,7 +878,14 @@ mod tests {
         }
 
         let j_meta = fs::symlink_metadata(&junction).unwrap();
-        assert_eq!(classify_metadata(&j_meta), FsEntryKind::ReparsePoint);
+        assert_eq!(
+            classify_metadata_at(&junction, &j_meta),
+            FsEntryKind::ReparsePoint
+        );
+        assert_eq!(
+            classify_path(&junction).unwrap(),
+            Some(FsEntryKind::ReparsePoint)
+        );
         assert!(is_symlink_or_reparse(&j_meta));
         assert!(!is_real_dir_metadata(&j_meta));
 
