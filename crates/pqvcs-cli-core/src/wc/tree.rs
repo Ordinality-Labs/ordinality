@@ -38,10 +38,9 @@ mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
 mod prefetch;
 mod stats_index;
-pub use stats_index::{
-    tree_stats_from_sorted_leaf_paths, TreeStatsIndex, MAX_PERSISTED_TREE_STATS_ENTRIES,
-    TREE_STATS_CACHE_FILE,
-};
+#[cfg(test)]
+pub(crate) use stats_index::TREE_STATS_CACHE_FILE;
+pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.

@@ -23,10 +23,10 @@ use crate::wc::tree_snapshot::BoundedLruMap;
 use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 
 /// File name of the local `TreeStats` index inside `.ord/`.
-pub const TREE_STATS_CACHE_FILE: &str = "tree-stats.cache";
+pub(crate) const TREE_STATS_CACHE_FILE: &str = "tree-stats.cache";
 
 /// Maximum number of `(ObjectId, TreeStats)` entries persisted on disk.
-pub const MAX_PERSISTED_TREE_STATS_ENTRIES: usize = 65_536;
+pub(crate) const MAX_PERSISTED_TREE_STATS_ENTRIES: usize = 65_536;
 
 /// Magic header and schema version for `.ord/tree-stats.cache`.
 const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x01";

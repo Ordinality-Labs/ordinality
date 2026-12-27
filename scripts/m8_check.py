@@ -1680,7 +1680,7 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
         (case / "device-keys").chmod(0o700)
         (case / "sign-keys").chmod(0o700)
     work = case / "work"
-    env = _isolated_replay_env(case)
+    env = {**_isolated_replay_env(case), **({} if self_contained else {"ORD_LOOSE_COMPRESSION": "0"})}
     _run_replay_process(["git", "init", "--quiet", "--template="], work, "replay git initialization", env=env)
     _run_replay_process(["git", "config", "--local", "core.autocrlf", "true"], work, "replay git configuration", env=env)
     _run_replay_process([binary, "init", "--git"], work, "replay repository initialization", env=env)

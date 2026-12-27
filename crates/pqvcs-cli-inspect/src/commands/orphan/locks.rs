@@ -119,17 +119,30 @@ pub(super) fn scan_stale_locks_and_roots(
         for lock_name in ["index.lock", "HEAD.lock", "packed-refs.lock"] {
             let lock_path = dot_git.join(lock_name);
             if lock_path.exists() {
+                let is_bridge_owned = lock_name == "index.lock"
+                    && crate::git::index::lock::is_owned_index_lock(&lock_path).unwrap_or(false);
+                let (summary, recovery) = if is_bridge_owned {
+                    (
+                        "Bridge-owned Git index lock file (.git/index.lock) is present from an interrupted Ordinality index update".to_owned(),
+                        RecoveryGuidance::command("ord doctor --fix"),
+                    )
+                } else {
+                    (
+                        format!(
+                            "Git lock file (.git/{lock_name}) is present; a Git operation may be active or interrupted"
+                        ),
+                        RecoveryGuidance::manual(format!(
+                            "confirm no Git process is running, then delete '.git/{lock_name}'"
+                        )),
+                    )
+                };
                 items.push(OrphanItem {
                     class: OrphanClass::StaleLockOrRoot,
                     id: format!(".git/{lock_name}"),
-                    summary: format!(
-                        "Git lock file (.git/{lock_name}) is present; a Git operation may be active or interrupted"
-                    ),
+                    summary,
                     reachable_elsewhere: false,
                     reachability_locations: Vec::new(),
-                    recovery: RecoveryGuidance::manual(format!(
-                        "confirm no Git process is running, then delete '.git/{lock_name}'"
-                    )),
+                    recovery,
                     blocks_gc: true,
                 });
             }
