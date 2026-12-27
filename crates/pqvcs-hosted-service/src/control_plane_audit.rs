@@ -504,16 +504,61 @@ pub fn audit_event_to_siem_record(
     }
 }
 
+/// Initial reverse-tail read window size (bytes). A typical `SiemAuditRecord`
+/// JSONL line is ~500-600 bytes, so 4 KiB captures the final line in one read.
+const INITIAL_TAIL_CHUNK_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileIdentity {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                modified: meta.modified().ok(),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedTailState {
+    last_digest: [u8; 48],
+    last_revision: u64,
+    file_len: u64,
+    file_identity: FileIdentity,
+}
+
 /// Append-only JSONL SIEM audit exporter backed by the control-plane audit chain.
 #[derive(Debug, Clone)]
 pub struct JsonlAuditExporter {
     path: std::path::PathBuf,
+    tail_cache: std::sync::Arc<std::sync::Mutex<Option<CachedTailState>>>,
 }
 
 impl JsonlAuditExporter {
     /// Creates an exporter targeting `path` (creating parent directories as needed).
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            tail_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
     }
 
     /// Returns the target JSONL file path.
@@ -523,22 +568,13 @@ impl JsonlAuditExporter {
 
     /// Appends one structured [`SiemAuditRecord`] as a single JSONL line and fsyncs.
     pub fn append_record(&self, record: &SiemAuditRecord) -> Result<(), String> {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("mkdir {}: {err}", parent.display()))?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|err| format!("open audit jsonl {}: {err}", self.path.display()))?;
-        let line = record.to_json_line();
-        file.write_all(line.as_bytes())
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_data())
-            .map_err(|err| format!("write audit jsonl {}: {err}", self.path.display()))?;
+        let mut cache_guard = self
+            .tail_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut file, _) = self.open_locked_file()?;
+        self.write_record_to_file(&mut file, record)?;
+        *cache_guard = None;
         Ok(())
     }
 
@@ -565,7 +601,21 @@ impl JsonlAuditExporter {
         action: &str,
         outcome: &str,
     ) -> Result<SiemAuditRecord, String> {
-        let (prev_digest, next_revision) = self.tail_chain_state()?;
+        let mut cache_guard = self
+            .tail_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut file, pre_meta) = self.open_locked_file()?;
+        let pre_len = pre_meta.len();
+        let pre_identity = FileIdentity::from_metadata(&pre_meta);
+
+        let (prev_digest, next_revision) = match *cache_guard {
+            Some(cached) if cached.file_len == pre_len && cached.file_identity == pre_identity => {
+                (cached.last_digest, cached.last_revision.saturating_add(1))
+            }
+            _ => self.tail_chain_state_from_file(&mut file, pre_len)?,
+        };
+
         let actor_alias = operations_actor_alias(scope_digest, principal_identity);
         let mut preimage = b"pqvcs/siem-audit-event/v1\0".to_vec();
         preimage.extend_from_slice(&prev_digest);
@@ -590,15 +640,183 @@ impl JsonlAuditExporter {
             event_digest_hex: hex::encode(event_digest),
             prev_digest_hex: hex::encode(prev_digest),
         };
-        self.append_record(&record)?;
+        self.write_record_to_file(&mut file, &record)?;
+        let post_meta = file
+            .metadata()
+            .map_err(|err| format!("stat audit jsonl {}: {err}", self.path.display()))?;
+        *cache_guard = Some(CachedTailState {
+            last_digest: event_digest,
+            last_revision: next_revision,
+            file_len: post_meta.len(),
+            file_identity: FileIdentity::from_metadata(&post_meta),
+        });
         Ok(record)
     }
 
-    fn tail_chain_state(&self) -> Result<([u8; 48], u64), String> {
-        if !self.path.exists() {
+    fn open_read_append(&self) -> Result<std::fs::File, String> {
+        use std::fs::OpenOptions;
+        match OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.path)
+        {
+            Ok(file) => Ok(file),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = self.path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|mkdir_err| format!("mkdir {}: {mkdir_err}", parent.display()))?;
+                }
+                OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .append(true)
+                    .open(&self.path)
+                    .map_err(|open_err| {
+                        format!("open audit jsonl {}: {open_err}", self.path.display())
+                    })
+            }
+            Err(err) => Err(format!("open audit jsonl {}: {err}", self.path.display())),
+        }
+    }
+
+    fn open_locked_file(&self) -> Result<(std::fs::File, std::fs::Metadata), String> {
+        const MAX_ROTATION_RETRIES: usize = 8;
+        for _ in 0..MAX_ROTATION_RETRIES {
+            let file = self.open_read_append()?;
+            file.lock()
+                .map_err(|err| format!("lock audit jsonl {}: {err}", self.path.display()))?;
+            let fd_meta = file
+                .metadata()
+                .map_err(|err| format!("stat audit jsonl {}: {err}", self.path.display()))?;
+            #[cfg(unix)]
+            {
+                if let Ok(path_meta) = std::fs::metadata(&self.path)
+                    && FileIdentity::from_metadata(&fd_meta)
+                        == FileIdentity::from_metadata(&path_meta)
+                {
+                    return Ok((file, fd_meta));
+                }
+                // Path was unlinked or rotated while waiting for the lock; drop and re-open.
+                continue;
+            }
+            #[cfg(not(unix))]
+            {
+                return Ok((file, fd_meta));
+            }
+        }
+        Err(format!(
+            "audit jsonl {} was rotated concurrently too many times",
+            self.path.display()
+        ))
+    }
+
+    fn write_record_to_file(
+        &self,
+        file: &mut std::fs::File,
+        record: &SiemAuditRecord,
+    ) -> Result<(), String> {
+        use std::io::Write;
+        let line = record.to_json_line();
+        file.write_all(line.as_bytes())
+            .and_then(|()| file.write_all(b"\n"))
+            .and_then(|()| file.sync_data())
+            .map_err(|err| format!("write audit jsonl {}: {err}", self.path.display()))
+    }
+
+    fn tail_chain_state_from_file(
+        &self,
+        file: &mut std::fs::File,
+        file_len: u64,
+    ) -> Result<([u8; 48], u64), String> {
+        if file_len == 0 {
             return Ok(([0u8; 48], 1));
         }
-        let text = std::fs::read_to_string(&self.path)
+
+        let Some(last_line) = self.read_last_non_empty_line(file, file_len)? else {
+            return Ok(([0u8; 48], 1));
+        };
+
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&last_line)
+            && let Some(revision) = val.get("revision").and_then(serde_json::Value::as_u64)
+            && revision > 0
+            && let Some(hex_digest) = val.get("event_digest").and_then(serde_json::Value::as_str)
+            && let Ok(bytes) = hex::decode(hex_digest)
+            && let Ok(arr) = <[u8; 48]>::try_from(bytes.as_slice())
+        {
+            return Ok((arr, revision.saturating_add(1)));
+        }
+
+        // Fall back to a full scan only if the final non-empty line lacks a valid
+        // `revision` or `event_digest` field.
+        self.full_scan_tail_chain_state(file)
+    }
+
+    fn read_last_non_empty_line(
+        &self,
+        file: &mut std::fs::File,
+        file_len: u64,
+    ) -> Result<Option<String>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut chunk_size = INITIAL_TAIL_CHUNK_BYTES;
+        let mut buf = Vec::new();
+        loop {
+            let window_size = (chunk_size as u64).min(file_len);
+            let offset = file_len - window_size;
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|err| format!("seek audit jsonl {}: {err}", self.path.display()))?;
+            buf.clear();
+            buf.resize(window_size as usize, 0);
+            file.read_exact(&mut buf)
+                .map_err(|err| format!("read audit jsonl {}: {err}", self.path.display()))?;
+
+            let mut end = buf.len();
+            while end > 0 && buf[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            if end == 0 {
+                if offset == 0 {
+                    return Ok(None);
+                }
+                chunk_size = chunk_size.saturating_mul(2);
+                continue;
+            }
+
+            if let Some(nl_pos) = buf[..end].iter().rposition(|&b| b == b'\n') {
+                let line_str = std::str::from_utf8(&buf[nl_pos + 1..end])
+                    .map_err(|err| format!("read audit jsonl {}: {err}", self.path.display()))?;
+                let trimmed = line_str.trim();
+                if !trimmed.is_empty() {
+                    return Ok(Some(trimmed.to_owned()));
+                }
+                if offset == 0 {
+                    return Ok(None);
+                }
+                chunk_size = chunk_size.saturating_mul(2);
+                continue;
+            }
+
+            if offset == 0 {
+                let line_str = std::str::from_utf8(&buf[..end])
+                    .map_err(|err| format!("read audit jsonl {}: {err}", self.path.display()))?;
+                let trimmed = line_str.trim();
+                return Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+            }
+
+            chunk_size = chunk_size.saturating_mul(2);
+        }
+    }
+
+    fn full_scan_tail_chain_state(
+        &self,
+        file: &mut std::fs::File,
+    ) -> Result<([u8; 48], u64), String> {
+        use std::io::{Read, Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0))
+            .map_err(|err| format!("seek audit jsonl {}: {err}", self.path.display()))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)
             .map_err(|err| format!("read audit jsonl {}: {err}", self.path.display()))?;
         let mut count = 0u64;
         let mut last_digest = [0u8; 48];
