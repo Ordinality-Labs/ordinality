@@ -13,6 +13,7 @@ doctest = false
 name = "pqvcs-build-firewall"
 path = "src/main.rs"
 test = false
+bench = false
 
 [features]
 default = []
