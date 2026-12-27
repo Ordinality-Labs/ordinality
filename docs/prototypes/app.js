@@ -1181,29 +1181,29 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
+            var statusLabel = '';
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
+              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
+              statusLabel = 'Added line ';
               num = line.newNum;
             }
+            var srLabelHtml = statusLabel
+              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
-              '<div class="' +
-              rowCls +
-              '">' +
+              '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
               escapeHtml(num !== null && num !== undefined ? num : '') +
               '</span>' +
-              '<span class="udiff-sign" aria-hidden="true">' +
-              escapeHtml(sign) +
-              '</span>' +
-              '<span class="udiff-text">' +
-              escapeHtml(line.text) +
-              '</span>' +
+              srLabelHtml +
+              '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(sign) + '</span>' +
+              '<span class="udiff-text">' + escapeHtml(line.text) + '</span>' +
               '</div>'
             );
           })
