@@ -2,9 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_cli_engine::commands::apply_core::hunk::{
-    diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch, LineEndingMismatch,
-};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ConflictOrigin, EntryKind, View};
