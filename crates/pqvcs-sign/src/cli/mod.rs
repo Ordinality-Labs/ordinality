@@ -11,7 +11,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal as _, Write as _};
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
@@ -20,10 +19,14 @@ use clap::{
     Subcommand, ValueEnum,
 };
 
+mod fast_path;
+
+use fast_path::{match_fast_path, FastPath};
+
 use crate::error::ToolError;
 use crate::git_signer::{self, GitSignerArgs};
 use crate::json;
-use crate::keys::{self, KeyArgs, KeyBaseArgs, KeyCommand, ProfileArg};
+use crate::keys::{self, KeyArgs, KeyBaseArgs, KeyCommand};
 use crate::oidc::AttestOidcArgs;
 use crate::output::{self, OutputMode};
 use crate::revocation::{KeyRevokeArgs, KeyRotateArgs};
@@ -69,8 +72,7 @@ const CLI_ABOUT: &str = "Signs release files and CI artifacts with post-quantum 
 const CLI_LONG_ABOUT: &str = "\
 Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
 
-Early developer preview: supports local software keys, Unix-only OS keychain lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` / `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline OIDC JWKS verification, optional transparency log inclusion proofs (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS or CNSA 2.0 certification claims.";
-
+Early developer preview: supports local software keys, Unix-only OS keychain lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` / `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline OIDC JWKS verification, optional transparency log inclusion proofs (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS or CNSA 2.0 certification claims. Default and prebuilt binaries are offline-only for HTTPS; online HTTPS workflows (`PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, and `--tlog-url`) require rebuilding with `--features https-transport` (for offline OIDC verification, pass `--oidc-jwks` or `--offline`).";
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -80,7 +82,7 @@ Early developer preview: supports local software keys, Unix-only OS keychain loo
     arg_required_else_help = true
 )]
 pub(crate) struct Cli {
-    /// Print the version, the build kind and the composite algorithm ID.
+    /// Print the version, the build kind, the composite algorithm ID, and HTTPS transport status.
     #[arg(short = 'V', long)]
     pub(crate) version: bool,
     /// Global output and color flags.
@@ -136,163 +138,6 @@ impl Command {
             Self::GitSigner(_) => "git-signer",
         }
     }
-}
-
-/// Maximum number of CLI tokens (after `argv[0]`) that a fast-path
-/// invocation can contain: `key`, one of `--json`/`-q`/`--quiet`,
-/// `--key-file <F>`, and `--profile <P>` (6 tokens total).
-const MAX_FAST_PATH_ARGS: usize = 6;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FastPath {
-    Version(OutputMode),
-    Key {
-        mode: OutputMode,
-        key_file: Option<PathBuf>,
-        profile: Option<ProfileArg>,
-    },
-}
-
-fn is_version_flag(arg: &OsStr) -> bool {
-    arg == OsStr::new("--version") || arg == OsStr::new("-V")
-}
-
-fn is_quiet_flag(arg: &OsStr) -> bool {
-    arg == OsStr::new("-q") || arg == OsStr::new("--quiet")
-}
-
-fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
-    match val {
-        "default" => Some(ProfileArg::Default),
-        "strict" => Some(ProfileArg::Strict),
-        _ => None,
-    }
-}
-
-fn match_version_fast_path(args: &[OsString]) -> Option<OutputMode> {
-    match args {
-        [a] if is_version_flag(a.as_os_str()) => Some(OutputMode::Human),
-        [a, b]
-            if (is_version_flag(a.as_os_str()) && b.as_os_str() == OsStr::new("--json"))
-                || (a.as_os_str() == OsStr::new("--json") && is_version_flag(b.as_os_str())) =>
-        {
-            Some(OutputMode::Json)
-        }
-        [a, b]
-            if (is_version_flag(a.as_os_str()) && is_quiet_flag(b.as_os_str()))
-                || (is_quiet_flag(a.as_os_str()) && is_version_flag(b.as_os_str())) =>
-        {
-            Some(OutputMode::Quiet)
-        }
-        _ => None,
-    }
-}
-
-fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
-    let mut iter = args.iter();
-    let mut seen_key = false;
-    let mut seen_json = false;
-    let mut seen_quiet = false;
-    let mut key_file: Option<PathBuf> = None;
-    let mut profile: Option<ProfileArg> = None;
-
-    while let Some(raw) = iter.next() {
-        let arg = raw.to_str()?;
-        if !seen_key {
-            match arg {
-                "key" => seen_key = true,
-                "--json" => {
-                    if seen_json || seen_quiet {
-                        return None;
-                    }
-                    seen_json = true;
-                }
-                "-q" | "--quiet" => {
-                    if seen_quiet || seen_json {
-                        return None;
-                    }
-                    seen_quiet = true;
-                }
-                _ => return None,
-            }
-            continue;
-        }
-
-        match arg {
-            "--json" => {
-                if seen_json || seen_quiet {
-                    return None;
-                }
-                seen_json = true;
-            }
-            "-q" | "--quiet" => {
-                if seen_quiet || seen_json {
-                    return None;
-                }
-                seen_quiet = true;
-            }
-            "--key-file" => {
-                if key_file.is_some() {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                if val.is_empty() || val.starts_with('-') {
-                    return None;
-                }
-                key_file = Some(PathBuf::from(val));
-            }
-            "--profile" => {
-                if profile.is_some() {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                profile = Some(parse_profile_arg(val)?);
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--key-file=") {
-                    if key_file.is_some() || val.is_empty() || val.starts_with('-') {
-                        return None;
-                    }
-                    key_file = Some(PathBuf::from(val));
-                } else {
-                    let val = arg.strip_prefix("--profile=")?;
-                    if profile.is_some() {
-                        return None;
-                    }
-                    profile = Some(parse_profile_arg(val)?);
-                }
-            }
-        }
-    }
-
-    if !seen_key {
-        return None;
-    }
-    let mode = if seen_json {
-        OutputMode::Json
-    } else if seen_quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    };
-    Some(FastPath::Key {
-        mode,
-        key_file,
-        profile,
-    })
-}
-
-/// Fast path for bare `--version` / `-V` and plain `key` invocations
-/// (optionally combined with `--json`, `-q`, `--quiet`, `--key-file`, or
-/// `--profile`), bypassing `clap` completely.
-pub(crate) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
-    if args.len() > MAX_FAST_PATH_ARGS {
-        return None;
-    }
-    if let Some(mode) = match_version_fast_path(args) {
-        return Some(FastPath::Version(mode));
-    }
-    match_key_fast_path(args)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -712,7 +557,7 @@ fn add_version_arg(cmd: ClapCommand) -> ClapCommand {
             .short('V')
             .long("version")
             .action(ArgAction::SetTrue)
-            .help("Print the version, the build kind and the composite algorithm ID"),
+            .help("Print the version, the build kind, the composite algorithm ID, and HTTPS transport status"),
     )
 }
 
@@ -990,5 +835,7 @@ pub(crate) fn run_binary() -> ExitCode {
     finish_exit(result, command_name, mode, is_verify)
 }
 
+#[cfg(test)]
+mod fast_path_tests;
 #[cfg(test)]
 mod tests;

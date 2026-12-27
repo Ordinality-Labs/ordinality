@@ -69,227 +69,6 @@ fn assert_parse_matches_full_cli(args: &[&str]) {
 }
 
 #[test]
-fn fast_path_matches_version_variants_in_any_order() {
-    assert_eq!(
-        match_fast_path(&os_args(&["--version"])),
-        Some(FastPath::Version(OutputMode::Human))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V"])),
-        Some(FastPath::Version(OutputMode::Human))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "--json"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--json", "--version"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "--json"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--json", "-V"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "-q"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-q", "--version"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "--quiet"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--quiet", "--version"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "-q"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-q", "-V"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "--quiet"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--quiet", "-V"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-}
-
-#[test]
-fn fast_path_matches_plain_key_variants_in_valid_positions() {
-    assert_eq!(
-        match_fast_path(&os_args(&["key"])),
-        Some(FastPath::Key {
-            mode: OutputMode::Human,
-            key_file: None,
-            profile: None,
-        })
-    );
-    for args in [&["key", "--json"][..], &["--json", "key"]] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Json,
-                key_file: None,
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "-q"][..],
-        &["-q", "key"],
-        &["key", "--quiet"],
-        &["--quiet", "key"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Quiet,
-                key_file: None,
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "--key-file", "/tmp/ci.key", "--json"][..],
-        &["--json", "key", "--key-file=/tmp/ci.key"],
-        &["key", "--json", "--key-file=/tmp/ci.key"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Json,
-                key_file: Some(PathBuf::from("/tmp/ci.key")),
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "--profile", "strict", "--key-file", "k.txt", "-q"][..],
-        &["--quiet", "key", "--key-file=k.txt", "--profile=strict"],
-        &["key", "-q", "--profile=strict", "--key-file", "k.txt"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Quiet,
-                key_file: Some(PathBuf::from("k.txt")),
-                profile: Some(ProfileArg::Strict),
-            }),
-            "args={args:?}"
-        );
-    }
-    assert_eq!(
-        match_fast_path(&os_args(&["key", "--profile=default"])),
-        Some(FastPath::Key {
-            mode: OutputMode::Human,
-            key_file: None,
-            profile: Some(ProfileArg::Default),
-        })
-    );
-}
-
-#[test]
-fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
-    for args in [
-        &[][..],
-        &["-h"],
-        &["--help"],
-        &["--version", "--help"],
-        &["--version", "--json", "--quiet"],
-        &["--version", "--json", "-q"],
-        &["-V", "--json", "-q"],
-        &["--version", "--version"],
-        &["-V", "--version"],
-        &["-Vq"],
-        &["--json"],
-        &["--quiet"],
-        &["--version", "key"],
-        &["key", "--version"],
-        &["key", "-h"],
-        &["key", "--help"],
-        &["--help", "key"],
-        &["key", "--json", "--quiet"],
-        &["--json", "key", "-q"],
-        &["-q", "key", "--json"],
-        &["--json", "key", "--json"],
-        &["-q", "key", "--quiet"],
-        &["key", "-q", "-q"],
-        &["--key-file", "k.txt", "key"],
-        &["--key-file=k.txt", "key"],
-        &["--profile", "strict", "key"],
-        &["--profile=strict", "key"],
-        &["key", "--key-file"],
-        &["key", "--key-file="],
-        &["key", "--key-file", "-h"],
-        &["key", "--key-file=-h"],
-        &["key", "--key-file", "a", "--key-file", "b"],
-        &["key", "--key-file=a", "--key-file=b"],
-        &["key", "--profile"],
-        &["key", "--profile="],
-        &["key", "--profile", "unknown"],
-        &["key", "--profile=STRICT"],
-        &["key", "--profile", "default", "--profile=strict"],
-        &["key", "--color", "never"],
-        &["--color=always", "key"],
-        &["key", "--signer-backend", "software"],
-        &["key", "--key-uri", "file:///tmp/k"],
-        &["key", "--ca-bundle", "/tmp/ca.pem"],
-        &["key", "--", "--json"],
-        &["key", "rotate"],
-        &["key", "revoke"],
-        &["key", "attest-oidc"],
-        &["--json", "key", "rotate"],
-        &["key", "--unknown"],
-        &["key", "extra"],
-        &[
-            "key",
-            "--json",
-            "--key-file",
-            "a",
-            "--profile",
-            "strict",
-            "--extra",
-        ],
-        &["sign", "file.bin"],
-    ] {
-        assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn fast_path_rejects_non_utf8_arg() {
-    use std::os::unix::ffi::OsStrExt;
-    let bad = OsStr::from_bytes(b"\xff").to_os_string();
-    assert_eq!(
-        match_fast_path(&[OsString::from("--version"), bad.clone()]),
-        None
-    );
-    assert_eq!(match_fast_path(&[OsString::from("key"), bad.clone()]), None);
-    assert_eq!(
-        match_fast_path(&[OsString::from("key"), OsString::from("--key-file"), bad]),
-        None
-    );
-}
-
-#[test]
 fn unified_flags_color_output_alias_and_force_parse() {
     for args in [
         &["pqvcs-sign", "--color", "never", "key"][..],
@@ -866,6 +645,105 @@ fn differential_parity_matches_full_cli_across_commands_flags_help_and_errors() 
     ];
 
     for args in &cases {
+        assert_parse_matches_full_cli(args);
+    }
+}
+
+#[test]
+fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
+    let cases: &[(&[&str], StageOneMatch)] = &[
+        (
+            &["sign", "--help"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["sign", "-h"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["--color=never", "verify", "--help"],
+            StageOneMatch {
+                top: TopCommand::Verify,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["inspect", "--help"],
+            StageOneMatch {
+                top: TopCommand::Inspect,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["setup-ci", "--help"],
+            StageOneMatch {
+                top: TopCommand::SetupCi,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["keygen", "--help"],
+            StageOneMatch {
+                top: TopCommand::Keygen,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["git-signer", "--help"],
+            StageOneMatch {
+                top: TopCommand::GitSigner,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["key", "rotate", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: false,
+            },
+        ),
+        (
+            &["key", "revoke", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Revoke)),
+                via_help: false,
+            },
+        ),
+        (
+            &["key", "attest-oidc", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::AttestOidc)),
+                via_help: false,
+            },
+        ),
+    ];
+
+    for (args, expected_stage_one) in cases {
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(OsString::from("pqvcs-sign"));
+        full_args.extend(args.iter().map(OsString::from));
+
+        assert_eq!(
+            scan_stage_one(&full_args),
+            Some(*expected_stage_one),
+            "expected scoped stage_one match for {args:?}"
+        );
         assert_parse_matches_full_cli(args);
     }
 }
