@@ -303,3 +303,53 @@ fn centralized_bisect_guard_refuses_previously_unguarded_commands_and_dry_runs()
 
     assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
 }
+
+#[test]
+fn status_during_bisect_acquires_read_lock_only_and_leaves_lock_info_untouched() {
+    let ord = OrdHarness::new("bisect-status-read-lock-only");
+    let _ = key_store(&ord);
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    let mut saved_revs = Vec::new();
+    for i in 1..=3 {
+        fs::write(ord.work().join("f.txt"), format!("version-{i}\n")).unwrap();
+        assert_eq!(
+            ord.run(["save", "-m", &format!("c{i}")]).status.code(),
+            Some(0)
+        );
+        saved_revs.push(last_saved_rev(&ord));
+    }
+
+    let start = ord.run(["bisect", "start", "--bad", "@", "--good", &saved_revs[0]]);
+    assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
+
+    let lock_info_path = ord.work().join(".ord/lock.info");
+    if lock_info_path.exists() {
+        fs::remove_file(&lock_info_path).unwrap();
+    }
+
+    // Hold a shared read lock in-process; if `ord status` attempted to acquire
+    // `LockMode::Write`, it would block and fail under a short lock timeout.
+    let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
+
+    let status = ord.run(["--lock-timeout", "50ms", "status"]);
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    assert!(stdout(&status).contains("bisect: in progress"));
+    assert!(
+        !lock_info_path.exists(),
+        "ord status during bisect must never create or write .ord/lock.info"
+    );
+
+    let status_json = ord.run(["--lock-timeout", "50ms", "status", "--json"]);
+    assert_eq!(
+        status_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&status_json)
+    );
+    assert!(stdout(&status_json).contains("\"bisect\":{"));
+    assert!(
+        !lock_info_path.exists(),
+        "ord status --json during bisect must never create or write .ord/lock.info"
+    );
+}
