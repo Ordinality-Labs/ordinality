@@ -28,7 +28,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch, RepoTemplate};
+use pqvcs_cli_test_support::git::{cat_file_batch_all, RepoTemplate};
 use pqvcs_cli_test_support::git::{git_ok, ord_ok, sync_records};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
 
@@ -538,7 +538,6 @@ fn status_porcelain(ord: &OrdHarness) -> Vec<u8> {
     git_ok(
         ord,
         &[
-            "--no-optional-locks",
             "status",
             "--porcelain=v1",
             "-z",
@@ -566,7 +565,6 @@ fn refresh_story_stat(ord: &OrdHarness, mode: u32, blob: &GitId) {
             &format!("{mode:06o},{id},{STORY}"),
         ],
     );
-    git_ok(ord, &["update-index", "-q", "--refresh"]);
 }
 
 fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
@@ -613,7 +611,7 @@ fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
     );
 }
 
-fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
+fn object_catalog(ord: &OrdHarness) -> HashSet<GitId> {
     let catalog = git_ok(
         ord,
         &[
@@ -623,15 +621,12 @@ fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
         ],
     );
     let mut commits = HashSet::new();
-    let mut trees = Vec::new();
     for row in std::str::from_utf8(&catalog).unwrap().lines() {
         if let Some(id) = row.strip_prefix("commit ") {
             commits.insert(oid(id));
-        } else if let Some(id) = row.strip_prefix("tree ") {
-            trees.push(id.to_owned());
         }
     }
-    (commits, trees)
+    commits
 }
 
 #[derive(Clone)]
@@ -748,24 +743,29 @@ impl<'a> Oracle<'a> {
             exportable.is_subset(&recorded),
             "{step}: exportable revision missing"
         );
-        let (commits, tree_ids) = object_catalog(self.ord);
-        assert_eq!(
-            commits, ids,
-            "{step}: Git contains missing or unrecorded commits, including dangling ones",
-        );
-
-        if !unverified.is_empty() {
-            let missing_trees: Vec<String> = tree_ids
-                .into_iter()
-                .filter(|hex| !self.trees.contains_key(&oid(hex)))
-                .collect();
-            for (hex, (kind, body)) in cat_file_batch(self.ord, &missing_trees).unwrap() {
-                assert_eq!(
-                    kind, "tree",
-                    "{step}: unexpected object type for tree {hex}"
-                );
-                self.trees.insert(oid(&hex), body);
+        if unverified.is_empty() {
+            let commits = object_catalog(self.ord);
+            assert_eq!(
+                commits, ids,
+                "{step}: Git contains missing or unrecorded commits, including dangling ones",
+            );
+        } else {
+            let mut commits = HashSet::new();
+            for (hex, (kind, body)) in cat_file_batch_all(self.ord).unwrap() {
+                match kind.as_str() {
+                    "commit" => {
+                        commits.insert(oid(&hex));
+                    }
+                    "tree" => {
+                        self.trees.entry(oid(&hex)).or_insert(body);
+                    }
+                    _ => {}
+                }
             }
+            assert_eq!(
+                commits, ids,
+                "{step}: Git contains missing or unrecorded commits, including dangling ones",
+            );
             for commit in unverified {
                 let verified = verify_commit(
                     &repo,

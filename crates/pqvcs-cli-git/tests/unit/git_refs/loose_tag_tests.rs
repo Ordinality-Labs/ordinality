@@ -264,7 +264,7 @@ fn loose_annotated_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
 #[test]
 fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
-    // 1. Loose annotated tag targeting a blob
+    // 1. Loose annotated and lightweight tags targeting a blob stay on the fast path and are omitted
     {
         let scratch = init_scratch("loose-ann-blob-tag");
         commit_file(&scratch, "a", "first");
@@ -273,14 +273,25 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             &scratch,
             &["tag", "-a", "blob-ann", "-m", "annotated blob", &blob_hex],
         );
+        git_ok(&scratch, &["tag", "blob-light", &blob_hex]);
         let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose annotated blob tag must fall back, got {res:?}"
-        );
+        let FastRead::State(fast) = res else {
+            panic!("loose blob tags must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/blob-ann"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/blob-ann"), None);
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/blob-light"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/blob-light"), None);
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
-    // 2. Loose annotated tag targeting a tree
+    // 2. Loose annotated, nested annotated, and lightweight tags targeting a tree stay on the fast path and are omitted
     {
         let scratch = init_scratch("loose-ann-tree-tag");
         commit_file(&scratch, "a", "first");
@@ -289,11 +300,38 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             &scratch,
             &["tag", "-a", "tree-ann", "-m", "annotated tree", &tree_hex],
         );
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose annotated tree tag must fall back, got {res:?}"
+        git_ok(
+            &scratch,
+            &[
+                "tag",
+                "-a",
+                "tree-ann-nested",
+                "-m",
+                "nested annotated tree",
+                "tree-ann",
+            ],
         );
+        git_ok(&scratch, &["tag", "tree-light", &tree_hex]);
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+        let FastRead::State(fast) = res else {
+            panic!("loose tree tags must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/tree-ann"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/tree-ann"), None);
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/tree-ann-nested"), None);
+        assert_eq!(
+            ref_get(&fast.raw_tag_oids, b"refs/tags/tree-ann-nested"),
+            None
+        );
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/tree-light"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/tree-light"), None);
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
     // 3. Cyclic loose tag objects (A -> B -> A) and malformed tag headers
@@ -356,6 +394,75 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             "cyclic loose tag chain must fall back, got {res:?}"
         );
     }
+}
+
+#[test]
+fn loose_non_commit_tag_shadows_packed_commit_tag_and_case_collisions() {
+    let scratch = init_scratch("loose-non-commit-shadows-packed");
+    let head = commit_file(&scratch, "a", "first");
+    let head_hex = hex::encode(head.bytes());
+    let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
+    let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
+
+    // Create packed lightweight and annotated commit tags, plus a mixed-case tag for ignorecase.
+    git_ok(&scratch, &["tag", "light-shadow", &head_hex]);
+    git_ok(
+        &scratch,
+        &["tag", "-a", "ann-shadow", "-m", "packed ann", &head_hex],
+    );
+    git_ok(
+        &scratch,
+        &["tag", "-a", "CaseShadow", "-m", "packed upper", &head_hex],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+
+    // Shadow the packed commit tags with loose non-commit tags (lightweight blob & annotated tree).
+    git_ok(&scratch, &["tag", "-f", "light-shadow", &blob_hex]);
+    git_ok(
+        &scratch,
+        &[
+            "tag",
+            "-f",
+            "-a",
+            "ann-shadow",
+            "-m",
+            "loose ann tree",
+            &tree_hex,
+        ],
+    );
+
+    let fast = files_state(&scratch);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/light-shadow"), None);
+    assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/light-shadow"), None);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/ann-shadow"), None);
+    assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/ann-shadow"), None);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/CaseShadow"), Some(&head));
+
+    if let Some(git) = find_git(&scratch) {
+        let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+        let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+        assert_eq!(fast.head, fallback.head);
+        assert_eq!(fast.refs, fallback.refs);
+        assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+    }
+
+    // Add a lowercase loose non-commit tag colliding with packed `CaseShadow` under ignorecase=true.
+    git_ok(&scratch, &["tag", "caseshadow", &blob_hex]);
+    let FastRead::State(folded_state) =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+    else {
+        panic!("expected FastRead::State with ignorecase=true");
+    };
+    assert_eq!(ref_get(&folded_state.refs, b"refs/tags/CaseShadow"), None);
+    assert_eq!(
+        ref_get(&folded_state.raw_tag_oids, b"refs/tags/CaseShadow"),
+        None
+    );
+    assert_eq!(ref_get(&folded_state.refs, b"refs/tags/caseshadow"), None);
+    assert_eq!(
+        ref_get(&folded_state.raw_tag_oids, b"refs/tags/caseshadow"),
+        None
+    );
 }
 
 #[test]

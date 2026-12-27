@@ -772,30 +772,46 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         }
     }
 
-    // 2. Loose tag pointing to a blob
+    // 2. Loose tag pointing to a blob stays on the fast path and is omitted
     {
         let scratch = init_scratch("loose-blob-tag");
         commit_file(&scratch, "a", "first");
         let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
         git_ok(&scratch, &["tag", "blob-tag", &blob_hex]);
         let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose blob tag must fall back, got {res:?}"
-        );
+        let FastRead::State(fast) = res else {
+            panic!("loose blob tag must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/blob-tag"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/blob-tag"), None);
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
-    // 3. Loose tag pointing to a tree
+    // 3. Loose tag pointing to a tree stays on the fast path and is omitted
     {
         let scratch = init_scratch("loose-tree-tag");
         commit_file(&scratch, "a", "first");
         let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
         git_ok(&scratch, &["tag", "tree-tag", &tree_hex]);
         let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose tree tag must fall back, got {res:?}"
-        );
+        let FastRead::State(fast) = res else {
+            panic!("loose tree tag must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/tree-tag"), None);
+        assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/tree-tag"), None);
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
     // 4. Symbolic loose tag

@@ -607,6 +607,20 @@ fn scan_loose_tags(
                                 }
                                 (peeled, Some(id))
                             }
+                            Some(LooseTagTarget::NonCommit) => {
+                                if let Some(folded) = folded_keys.as_deref_mut() {
+                                    let key = fold_key(&ref_name);
+                                    if let Some(existing) = folded.remove(&key) {
+                                        for old_name in existing {
+                                            refs.remove(&old_name);
+                                            raw_tag_oids.remove(&old_name);
+                                        }
+                                    }
+                                }
+                                refs.remove(&ref_name);
+                                raw_tag_oids.remove(&ref_name);
+                                continue;
+                            }
                             None => return Ok(true),
                         }
                     };

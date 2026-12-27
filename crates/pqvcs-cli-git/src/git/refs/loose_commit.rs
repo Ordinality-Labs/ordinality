@@ -11,11 +11,13 @@ const MAX_TAG_PEEL_DEPTH: usize = 8;
 enum TagTargetType {
     Commit,
     Tag,
+    NonCommit,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum LooseObjectHeader {
     Commit,
+    NonCommit,
     Tag {
         target: GitId,
         target_type: TagTargetType,
@@ -26,6 +28,7 @@ enum LooseObjectHeader {
 pub(super) enum LooseTagTarget {
     Commit,
     PeeledCommit(GitId),
+    NonCommit,
 }
 
 fn parse_object_header<'a>(header: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
@@ -49,6 +52,11 @@ fn parse_loose_object_header(header: &[u8], format: ObjectFormat) -> Option<Loos
     if is_commit_object_header(header) {
         return Some(LooseObjectHeader::Commit);
     }
+    if parse_object_header(header, b"blob").is_some()
+        || parse_object_header(header, b"tree").is_some()
+    {
+        return Some(LooseObjectHeader::NonCommit);
+    }
     let body = parse_object_header(header, b"tag")?;
     let after_object = body.strip_prefix(b"object ")?;
     let obj_nl = after_object.iter().position(|&b| b == b'\n')?;
@@ -59,6 +67,7 @@ fn parse_loose_object_header(header: &[u8], format: ObjectFormat) -> Option<Loos
     let target_type = match after_type.get(..type_nl)? {
         b"commit" => TagTargetType::Commit,
         b"tag" => TagTargetType::Tag,
+        b"blob" | b"tree" => TagTargetType::NonCommit,
         _ => return None,
     };
     Some(LooseObjectHeader::Tag {
@@ -96,11 +105,20 @@ pub(super) fn inspect_loose_tag_object(
             LooseObjectHeader::Commit => {
                 return (depth == 0).then_some(LooseTagTarget::Commit);
             }
+            LooseObjectHeader::NonCommit => {
+                return (depth == 0).then_some(LooseTagTarget::NonCommit);
+            }
             LooseObjectHeader::Tag {
                 target,
                 target_type: TagTargetType::Commit,
             } => {
                 return Some(LooseTagTarget::PeeledCommit(target));
+            }
+            LooseObjectHeader::Tag {
+                target_type: TagTargetType::NonCommit,
+                ..
+            } => {
+                return Some(LooseTagTarget::NonCommit);
             }
             LooseObjectHeader::Tag {
                 target,
