@@ -97,8 +97,8 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
         status_render::render_status_text(&cold_status, Style::plain()),
     );
     assert_eq!(
-        status_json::render_status_json(&cached_status),
-        status_json::render_status_json(&cold_status),
+        render_status_json(&cached_status),
+        render_status_json(&cold_status),
     );
 
     // Verify stale SnapshotTreeState (mismatched view_id) falls back cleanly.
@@ -178,9 +178,15 @@ fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status
         status_render::render_status_text(&cold_status, Style::plain()),
     );
     assert_eq!(
-        status_json::render_status_json(&cached_status),
-        status_json::render_status_json(&cold_status),
+        render_status_json(&cached_status),
+        render_status_json(&cold_status),
     );
+}
+
+fn render_status_json(status: &StatusReport) -> String {
+    let mut buf = Vec::new();
+    status_json::write_status_json(&mut buf, status).unwrap();
+    String::from_utf8(buf).unwrap()
 }
 
 #[test]
@@ -270,8 +276,8 @@ fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos()
         status_render::render_status_text(&cold_clean, Style::plain()),
     );
     assert_eq!(
-        status_json::render_status_json(&ro_clean),
-        status_json::render_status_json(&cold_clean),
+        render_status_json(&ro_clean),
+        render_status_json(&cold_clean),
     );
 
     // 2. WcState-only fallback (no SnapshotTreeState) also decodes zero Trees on clean repo.
@@ -351,7 +357,7 @@ fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos()
         status_render::render_status_text(&cold_dirty, Style::plain()),
     );
     assert_eq!(
-        status_json::render_status_json(&ro_dirty),
-        status_json::render_status_json(&cold_dirty),
+        render_status_json(&ro_dirty),
+        render_status_json(&cold_dirty),
     );
 }
