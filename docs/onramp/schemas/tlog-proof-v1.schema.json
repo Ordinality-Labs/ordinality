@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/onramp/schemas/tlog-proof-v1.schema.json",
+  "title": "On-ramp transparency log proof (ordinality.tlog-proof.v1)",
+  "description": "Offline-verifiable RFC 9162 Merkle inclusion proof and post-quantum signed checkpoint sidecar (<FILE>.pqsig.tlog.json; 128 KiB cap).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "statement_id",
+    "log_index",
+    "integrated_time_ms",
+    "inclusion_proof",
+    "checkpoint"
+  ],
+  "properties": {
+    "schema": {
+      "const": "ordinality.tlog-proof.v1"
+    },
+    "statement_id": {
+      "type": "string",
+      "pattern": "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$"
+    },
+    "log_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "integrated_time_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "inclusion_proof": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^([0-9a-fA-F]{96}|[0-9a-fA-F]{128})$"
+      }
+    },
+    "checkpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "tree_size",
+        "hash_algorithm",
+        "root_hash",
+        "checkpoint_time_ms",
+        "log_key_id",
+        "log_algorithm",
+        "log_public_key",
+        "checkpoint_signature"
+      ],
+      "properties": {
+        "origin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tree_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hash_algorithm": {
+          "type": "string",
+          "enum": ["sha384", "sha512"]
+        },
+        "root_hash": {
+          "type": "string",
+          "pattern": "^([0-9a-fA-F]{96}|[0-9a-fA-F]{128})$"
+        },
+        "checkpoint_time_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "log_key_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{96}$"
+        },
+        "log_algorithm": {
+          "type": "string",
+          "enum": [
+            "id-MLDSA87-ECDSA-P384-SHA512",
+            "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512",
+            "ML-DSA-87"
+          ]
+        },
+        "log_public_key": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^[0-9a-fA-F]+$"
+        },
+        "checkpoint_signature": {
+          "type": "string",
+          "minLength": 2,
+          "pattern": "^[0-9a-fA-F]+$"
+        }
+      }
+    }
+  }
+}

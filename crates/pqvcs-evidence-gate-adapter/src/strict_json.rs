@@ -47,12 +47,16 @@ pub(crate) fn exact_keys(value: &Value, path: &str, expected: &[&str]) -> Result
 }
 
 #[derive(Clone, Copy)]
-struct StrictValueSeed {
+pub(crate) struct StrictValueSeed {
     depth: usize,
     max_depth: usize,
 }
 
 impl StrictValueSeed {
+    pub(crate) const fn new(depth: usize, max_depth: usize) -> Self {
+        Self { depth, max_depth }
+    }
+
     fn child(self) -> Self {
         Self {
             depth: self.depth.saturating_add(1),
