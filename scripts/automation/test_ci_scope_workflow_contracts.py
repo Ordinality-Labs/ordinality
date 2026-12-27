@@ -679,6 +679,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/generate_firewall_graph.py",
             "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
+            "actions/restore-aws-lc-prefix/*",
             "actions/setup-ci-tools/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
@@ -724,6 +725,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
+            "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
         ):
             with self.subTest(automation_helper_path=helper_path):
@@ -782,6 +784,7 @@ class CiScopeWorkflowContractsTest(
             "actions/cargo-registry-cache/action.yml",
             "actions/export-gha-cache-env/action.yml",
             "actions/export-gha-cache-env/index.js",
+            "actions/restore-aws-lc-prefix/action.yml",
             "actions/setup-ci-tools/action.yml",
             "actions/setup-rust-toolchain/action.yml",
             "rust-toolchain.toml",
