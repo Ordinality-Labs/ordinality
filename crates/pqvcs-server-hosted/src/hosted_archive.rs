@@ -39,6 +39,7 @@ use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
 use pqvcs_wire::sha384;
 
 mod delta;
+mod indexes;
 pub use delta::{
     HostedArchiveDelta, LIFECYCLE_CHECKPOINT_TAG, LIFECYCLE_DELTA_TAG, MAX_AUDIT_OPERATIONS,
 };
@@ -546,6 +547,8 @@ pub struct HostedArchiveService {
     exports: BTreeMap<HostedScope, BTreeMap<Vec<u8>, ExportRecord>>,
     pending_entries: BTreeMap<HostedScope, BTreeSet<[u8; 48]>>,
     pending_intakes: BTreeMap<(HostedScope, [u8; 48]), BTreeSet<Vec<u8>>>,
+    expiry_index: BTreeMap<HostedScope, BTreeSet<(u64, [u8; 48])>>,
+    exports_by_proof: BTreeMap<(HostedScope, [u8; 48]), BTreeSet<Vec<u8>>>,
     cancellations: BTreeMap<HostedScope, CancellationState>,
     #[doc(hidden)]
     pub deletion_markers: BTreeMap<(HostedScope, [u8; 48]), DeletionMarker>,
@@ -794,6 +797,7 @@ impl HostedArchiveService {
                     .entry(scope.clone())
                     .or_default()
                     .insert(proof_id, entry);
+                self.index_entry(scope, proof_id, prepared.expires_at_ms);
                 self.intakes.entry(scope.clone()).or_default().insert(
                     request_id.as_bytes().to_vec(),
                     IntakeRecord::Completed {
@@ -840,6 +844,7 @@ impl HostedArchiveService {
                     .entry(scope.clone())
                     .or_default()
                     .insert(proof_id, entry);
+                self.index_entry(scope, proof_id, prepared.expires_at_ms);
                 self.intakes.entry(scope.clone()).or_default().insert(
                     intake_key.clone(),
                     IntakeRecord::Pending {
@@ -1161,6 +1166,7 @@ impl HostedArchiveService {
                 receipt: receipt.clone(),
             },
         );
+        self.index_export(scope, request_id.as_bytes(), &receipt.proof_ids);
         self.record_mutation(scope, "archive-export");
         self.record_delta(HostedArchiveDelta::CreateExport {
             scope: scope.clone(),
@@ -1269,20 +1275,9 @@ impl HostedArchiveService {
         now_ms: u64,
         store: &mut dyn HostedArchiveStore,
     ) -> Result<DeletionReport, HostedArchiveError> {
-        let expired = self
-            .entries
-            .get(scope)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter(|(_, entry)| Self::entry_expired(entry, now_ms))
-                    .map(|(proof_id, entry)| (*proof_id, entry.expires_at_ms))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut purged = Vec::new();
-        let mut purged_proofs_meta = Vec::new();
-        let mut purged_set = BTreeSet::new();
+        let expired = self.expired_entries_for_scope(scope, now_ms);
+        let mut purged = Vec::with_capacity(expired.len());
+        let mut purged_proofs_meta = Vec::with_capacity(expired.len());
         for (proof_id, expires_at_ms) in expired {
             store.delete_package(scope, &proof_id)?;
             let remove_entry_scope = if let Some(scope_entries) = self.entries.get_mut(scope) {
@@ -1294,6 +1289,7 @@ impl HostedArchiveService {
             if remove_entry_scope {
                 self.entries.remove(scope);
             }
+            self.unindex_entry(scope, proof_id, expires_at_ms);
             self.remove_pending_entry(scope, proof_id);
             self.pending_intakes.remove(&(scope.clone(), proof_id));
             self.deletion_markers.insert(
@@ -1305,38 +1301,23 @@ impl HostedArchiveService {
             );
             purged.push(proof_id);
             purged_proofs_meta.push((proof_id, expires_at_ms));
-            purged_set.insert(proof_id);
         }
         let mut purged_exports = 0_usize;
-        if !purged_set.is_empty() {
-            let invalidated_exports: Vec<(Vec<u8>, [u8; 48])> = self
-                .exports
-                .get(scope)
-                .map(|scope_exports| {
-                    scope_exports
-                        .iter()
-                        .filter(|(_, record)| {
-                            record
-                                .receipt
-                                .proof_ids
-                                .iter()
-                                .any(|proof_id| purged_set.contains(proof_id))
-                        })
-                        .map(|(req_id, record)| (req_id.clone(), record.receipt.export_digest))
-                        .collect()
-                })
-                .unwrap_or_default();
+        if !purged.is_empty() {
+            let invalidated_exports = self.invalidated_exports_for_proofs(scope, &purged);
             for (_, export_digest) in &invalidated_exports {
                 store.delete_export_package(scope, export_digest)?;
                 self.legacy_v1_exports
                     .remove(&(scope.clone(), *export_digest));
             }
             let mut purged_export_requests = Vec::with_capacity(invalidated_exports.len());
+            let mut removed_exports = Vec::with_capacity(invalidated_exports.len());
             let remove_export_scope = if let Some(scope_exports) = self.exports.get_mut(scope) {
                 for (req_id, _) in &invalidated_exports {
-                    if scope_exports.remove(req_id).is_some() {
+                    if let Some(removed) = scope_exports.remove(req_id) {
                         purged_exports = purged_exports.saturating_add(1);
                         purged_export_requests.push(req_id.clone());
+                        removed_exports.push((req_id.clone(), removed.receipt.proof_ids));
                     }
                 }
                 scope_exports.is_empty()
@@ -1345,6 +1326,9 @@ impl HostedArchiveService {
             };
             if remove_export_scope {
                 self.exports.remove(scope);
+            }
+            for (req_id, proof_ids) in &removed_exports {
+                self.unindex_export(scope, req_id, proof_ids);
             }
             self.record_mutation(scope, "archive-expiry-delete");
             self.record_delta(HostedArchiveDelta::DeletionJob {
@@ -1394,6 +1378,7 @@ impl HostedArchiveService {
             .filter(|entry| Self::entry_expired(entry, now_ms))
             .count();
         let deletion_markers_preserved = backup.deletion_markers.len();
+        backup.rebuild_secondary_indexes();
         *self = backup;
         Ok(ArchiveRestoreReport {
             restored_entries,
@@ -2217,10 +2202,11 @@ fn decode_state_snapshot_v2(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
         if is_pending {
             service
                 .pending_entries
-                .entry(scope)
+                .entry(scope.clone())
                 .or_default()
                 .insert(proof_id);
         }
+        service.index_entry(&scope, proof_id, expires_at_ms);
     }
 
     let export_count = snapshot_count(&mut reader, 65_536, "archive exports")?;
@@ -2260,6 +2246,7 @@ fn decode_state_snapshot_v2(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
             object_count,
             export_digest,
         };
+        service.index_export(&scope, &request_id, &receipt.proof_ids);
         if service
             .exports
             .entry(scope)
@@ -2349,10 +2336,11 @@ fn decode_state_snapshot_v1(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
         if is_pending {
             service
                 .pending_entries
-                .entry(scope)
+                .entry(scope.clone())
                 .or_default()
                 .insert(proof_id);
         }
+        service.index_entry(&scope, proof_id, proof.expires_at_ms);
     }
 
     let export_count = snapshot_count(&mut reader, 65_536, "archive exports")?;
@@ -2417,6 +2405,7 @@ fn decode_state_snapshot_v1(bytes: &[u8]) -> Result<HostedArchiveService, Hosted
         service
             .legacy_v1_exports
             .insert((scope.clone(), export_digest), package);
+        service.index_export(&scope, &request_id, &receipt.proof_ids);
         if service
             .exports
             .entry(scope)

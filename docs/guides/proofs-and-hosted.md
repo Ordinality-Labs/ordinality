@@ -43,23 +43,23 @@ Verifies a portable `.ocp` proof bundle completely offline without network acces
 Arguments and flags:
 
 - `<path>`: path to the canonical `.ocp` proof bundle to verify.
-- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as a copied `.ord/signers` directory; repeatable).
-- `--repo <path>`: optional read-only repository path that supplies `.ord/signers` signer trust anchors and resolves referenced objects.
+- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as `.ord/signers`; repeatable). At least one of `--trust-anchors` or `--repo` is required for signer verification; omitting both fails closed with a refusal.
+- `--repo <path>`: optional read-only repository path used to resolve referenced objects and `.ord/signers` trust anchors.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
-- `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
+- `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates. Required for warranted agent proofs; omitting it fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`).
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
   - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
   - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
   - when required dependency objects or capsule sections are missing (exit status `3`), written to standard error with `ok: false` and `error.kind = "proof_incomplete"`;
   - on I/O errors (exit status `1`), written to standard error with `ok: false` and `error.kind = "io"`.
-  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas (exit status `3` still signals incomplete proofs).
 
 Exit codes for `ord proof verify`:
 
 - `0`: proof accepted.
 - `1`: proof refused or malformed, or I/O error in `--json` mode.
-- `2`: usage error from argument parsing.
+- `2` / `64`: usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` flag/argument errors; `2` for global CLI flag conflicts such as `--json` with `--quiet`).
 - `3`: `IncompleteProof` (missing dependency objects or capsule sections).
 - `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
@@ -98,8 +98,9 @@ ord proof create -m "add feature" --output /tmp/change.ocp --json
 # Inspect bundle metadata without verifying acceptance
 ord proof show /tmp/change.ocp --json
 
-# Verify the bundle offline using the repository's .ord/signers trust anchors
-ord proof verify /tmp/change.ocp --repo . --json
+# Verify the bundle offline against the repository's public signer trust anchors
+# (for warranted agent proofs, also pass --evaluation-time <ms>)
+ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json
 ```
 
 ### Verifying proofs in GitHub Actions
