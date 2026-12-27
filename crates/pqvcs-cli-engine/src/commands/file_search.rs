@@ -24,6 +24,24 @@ pub fn is_binary_content(bytes: &[u8]) -> bool {
     prefix.contains(&0)
 }
 
+/// Reusable scratch buffers for [`PatternMatcher`] execution.
+///
+/// Allocates Thompson NFA scratch state only for regex patterns; fixed-string
+/// matchers leave the inner NFA buffer unallocated.
+#[derive(Debug, Default)]
+pub struct PatternScratch {
+    nfa: Option<nfa::NfaScratch>,
+}
+
+#[cfg(test)]
+impl PatternScratch {
+    fn set_nfa_generation_for_test(&mut self, generation: u64) {
+        if let Some(nfa_scratch) = self.nfa.as_mut() {
+            nfa_scratch.set_generation_for_test(generation);
+        }
+    }
+}
+
 /// A compiled search pattern for `ord file search`.
 #[derive(Debug)]
 pub enum PatternMatcher {
@@ -60,6 +78,16 @@ impl PatternMatcher {
         Ok(Self::Regex(nfa))
     }
 
+    /// Allocates reusable scratch buffers sized for this matcher.
+    pub fn new_scratch(&self) -> PatternScratch {
+        match self {
+            Self::Fixed { .. } => PatternScratch { nfa: None },
+            Self::Regex(nfa) => PatternScratch {
+                nfa: Some(nfa.new_scratch()),
+            },
+        }
+    }
+
     /// Returns `true` if `line` (without its trailing newline) matches.
     pub fn is_match(&self, line: &[u8]) -> bool {
         match self {
@@ -81,6 +109,18 @@ impl PatternMatcher {
         }
     }
 
+    /// Returns `true` if `line` (without its trailing newline) matches, reusing
+    /// `scratch` buffers across calls.
+    pub fn is_match_with_scratch(&self, line: &[u8], scratch: &mut PatternScratch) -> bool {
+        match self {
+            Self::Fixed { .. } => self.is_match(line),
+            Self::Regex(nfa) => {
+                let nfa_scratch = scratch.nfa.get_or_insert_with(|| nfa.new_scratch());
+                nfa.is_match_with_scratch(line, nfa_scratch)
+            }
+        }
+    }
+
     /// Returns non-overlapping byte spans in `line` (without its trailing
     /// newline) that match this pattern.
     ///
@@ -94,16 +134,50 @@ impl PatternMatcher {
                 needle,
                 ignore_case,
             } => {
-                if needle.is_empty() {
-                    return Vec::new();
+                let mut spans = Vec::new();
+                if !needle.is_empty() {
+                    if *ignore_case {
+                        find_fixed_ignore_case_into(line, needle, &mut spans);
+                    } else {
+                        find_non_overlapping_into(line, needle, &mut spans);
+                    }
                 }
-                if *ignore_case {
-                    find_fixed_ignore_case(line, needle)
-                } else {
-                    find_non_overlapping(line, needle)
-                }
+                spans
             }
             Self::Regex(nfa) => nfa.find_matches(line),
+        }
+    }
+
+    /// Matches `line` (without its trailing newline) in a single pass, writing
+    /// non-overlapping non-empty byte spans into `spans` and returning `true`
+    /// if any match occurred (including zero-length matches such as `^` or
+    /// `a*`, or an empty fixed-string needle).
+    pub fn match_and_find_spans(
+        &self,
+        line: &[u8],
+        scratch: &mut PatternScratch,
+        spans: &mut Vec<Range<usize>>,
+    ) -> bool {
+        spans.clear();
+        match self {
+            Self::Fixed {
+                needle,
+                ignore_case,
+            } => {
+                if needle.is_empty() {
+                    return true;
+                }
+                if *ignore_case {
+                    find_fixed_ignore_case_into(line, needle, spans);
+                } else {
+                    find_non_overlapping_into(line, needle, spans);
+                }
+                !spans.is_empty()
+            }
+            Self::Regex(nfa) => {
+                let nfa_scratch = scratch.nfa.get_or_insert_with(|| nfa.new_scratch());
+                nfa.find_matches_with_scratch(line, nfa_scratch, spans)
+            }
         }
     }
 
@@ -160,12 +234,11 @@ fn count_non_overlapping(haystack: &[u8], needle: &[u8]) -> usize {
     count
 }
 
-fn find_non_overlapping(haystack: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+fn find_non_overlapping_into(haystack: &[u8], needle: &[u8], spans: &mut Vec<Range<usize>>) {
     let nlen = needle.len();
     if nlen == 0 || nlen > haystack.len() {
-        return Vec::new();
+        return;
     }
-    let mut spans = Vec::new();
     let mut pos = 0usize;
     while let Some(remaining) = haystack.get(pos..) {
         if remaining.len() < nlen {
@@ -179,13 +252,12 @@ fn find_non_overlapping(haystack: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
         spans.push(start..end);
         pos = end;
     }
-    spans
 }
 
-fn find_fixed_ignore_case(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+fn find_fixed_ignore_case_into(line: &[u8], needle: &[u8], spans: &mut Vec<Range<usize>>) {
     let nlen = needle.len();
     if nlen == 0 || line.is_empty() {
-        return Vec::new();
+        return;
     }
     let mut folded = Vec::with_capacity(line.len());
     let mut orig_starts = Vec::with_capacity(line.len());
@@ -221,9 +293,8 @@ fn find_fixed_ignore_case(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
     }
 
     if nlen > folded.len() {
-        return Vec::new();
+        return;
     }
-    let mut spans = Vec::new();
     let mut pos = 0usize;
     let mut last_orig_end = 0usize;
     while let Some(remaining) = folded.get(pos..) {
@@ -247,7 +318,6 @@ fn find_fixed_ignore_case(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
         }
         pos = f_end;
     }
-    spans
 }
 
 #[cfg(test)]
