@@ -19,7 +19,7 @@ use super::{
     foreign_warning, is_supported_git_mode, join, load, object, store, store_blob,
     validate_git_tree_budget, ParsedGitTreeCache, TreeBudgetCache,
 };
-use crate::git::attributes::Attributes;
+use crate::git::attributes::{Attributes, AttributesLoader};
 use crate::git::binary::Git;
 use crate::git::config::GitConfig;
 use crate::git::convert::{self, AttributeScratch, FilterReusePolicy, Smudged};
@@ -84,6 +84,8 @@ pub struct Conversion<'a> {
     pub budget_cache: &'a mut TreeBudgetCache,
     #[doc(hidden)]
     pub tree_cache: &'a mut ParsedGitTreeCache,
+    #[doc(hidden)]
+    pub attrs_loader: Option<&'a mut AttributesLoader>,
     /// The first parent's foreign entries, carried into reused directories.
     #[doc(hidden)]
     pub inherited: &'a [ForeignEntry],
@@ -254,6 +256,9 @@ impl Conversion<'_> {
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(entries)?;
             let target = store(self.store, &tree)?;
+            if let Some(loader) = self.attrs_loader.as_deref_mut() {
+                loader.record_converted_tree(&target, &tree);
+            }
             resolved_trees.push(target);
         }
         resolved_trees
@@ -534,6 +539,9 @@ impl Conversion<'_> {
                 entries.sort_by(|a, b| a.name.cmp(&b.name));
                 let tree = Tree::new(entries)?;
                 let target = store(self.store, &tree)?;
+                if let Some(loader) = self.attrs_loader.as_deref_mut() {
+                    loader.record_converted_tree(&target, &tree);
+                }
                 if let Some(parent) = stack.last_mut() {
                     let name = frame
                         .parent_name

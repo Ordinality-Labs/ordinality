@@ -17,6 +17,7 @@ use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::drift::{ParkedName, ParkedNumbering};
 use super::super::objects::CatFile;
 use super::super::refs::{self, GitState};
+use super::super::tree_summary_cache::TreeSummaryCache;
 use super::{load, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
 
 /// Lazily initializes a [`CatFile`] reader configured with
@@ -131,6 +132,7 @@ pub(super) struct ImportCaches {
     pub(super) attrs_loader: AttributesLoader,
     pub(super) scratch: AttributeScratch,
     pub(super) filter_state: FilterState,
+    pub(super) tree_summary_cache: TreeSummaryCache,
     pub(super) driver_fingerprints: BTreeMap<Vec<u8>, String>,
 }
 
@@ -146,17 +148,38 @@ impl ImportCaches {
             None => {
                 #[cfg(debug_assertions)]
                 record_import_caches_init();
+                let tree_summary_cache = TreeSummaryCache::load(repo);
+                let mut budget_cache = HashMap::new();
+                tree_summary_cache.seed_git_budget_cache(&mut budget_cache);
+                let mut attrs_loader = AttributesLoader::new(repo, cfg);
+                tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
                 Ok(slot.insert(Self {
                     empty_tree: store(object_store, &Tree::empty())?,
                     probe_cache: HashMap::new(),
-                    budget_cache: HashMap::new(),
+                    budget_cache,
                     tree_cache: ParsedGitTreeCache::default(),
-                    attrs_loader: AttributesLoader::new(repo, cfg),
+                    attrs_loader,
                     scratch: AttributeScratch::new(repo, cfg),
                     filter_state: FilterState::load(repo),
+                    tree_summary_cache,
                     driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
                 }))
             }
+        }
+    }
+
+    pub(super) fn save_best_effort(&mut self, repo: &Repo) {
+        self.filter_state.save_best_effort(repo);
+        self.tree_summary_cache
+            .merge_git_budget_cache(&self.budget_cache);
+        self.tree_summary_cache
+            .merge_attrs_loader(&self.attrs_loader);
+        self.tree_summary_cache.save_best_effort(repo);
+    }
+
+    pub(super) fn save_slot_best_effort(slot: &mut Option<Self>, repo: &Repo) {
+        if let Some(caches) = slot.as_mut() {
+            caches.save_best_effort(repo);
         }
     }
 }

@@ -1032,6 +1032,7 @@ pub fn prepare_import(
                     reader: cat_file,
                     budget_cache: &mut caches.budget_cache,
                     tree_cache: &mut caches.tree_cache,
+                    attrs_loader: Some(&mut caches.attrs_loader),
                     inherited: &inherited,
                     scratch: &mut caches.scratch,
                     foreign: Vec::new(),
@@ -1053,7 +1054,6 @@ pub fn prepare_import(
                 for warning in &conversion.warnings {
                     print_warning(warning);
                 }
-
                 let takes_working_id = parsed.ord_change.is_none()
                     && wc_first_git.is_some()
                     && git_parents.first() == wc_first_git
@@ -1097,7 +1097,6 @@ pub fn prepare_import(
                 commits.push(record_id);
                 revisions.push(revision);
             }
-            caches.filter_state.save_best_effort(repo);
         }
     }
 
@@ -1225,6 +1224,7 @@ pub fn prepare_import(
         }
     }
 
+    ImportCaches::save_slot_best_effort(&mut caches, repo);
     let view = View::new_with_workspaces(
         old_view.working_copy.clone(),
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),

@@ -5,6 +5,32 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 use crate::error::CliError;
 
+impl TreeStats {
+    /// Constructs [`TreeStats`] from its aggregated counts.
+    pub const fn from_parts(entries: usize, path_bytes: usize, max_depth: usize) -> Self {
+        Self {
+            entries,
+            path_bytes,
+            max_depth,
+        }
+    }
+
+    /// Total expanded entry count in this subtree.
+    pub const fn entries(self) -> usize {
+        self.entries
+    }
+
+    /// Total expanded path byte length in this subtree.
+    pub const fn path_bytes(self) -> usize {
+        self.path_bytes
+    }
+
+    /// Maximum relative directory depth in this subtree.
+    pub const fn max_depth(self) -> usize {
+        self.max_depth
+    }
+}
+
 /// Entry-count and path-byte budget for bounded Merkle tree traversals.
 #[derive(Debug)]
 pub struct TreeBudget {
@@ -22,6 +48,12 @@ impl Default for TreeBudget {
 }
 
 impl TreeBudget {
+    /// Returns the compiled `(MAX_ENTRIES, MAX_PATH_BYTES, MAX_DEPTH)` limits
+    /// enforced by [`TreeBudget`].
+    pub const fn limits() -> (usize, usize, usize) {
+        (MAX_ENTRIES, MAX_PATH_BYTES, MAX_DEPTH)
+    }
+
     /// Verifies that `depth` stays within the maximum tree nesting limit.
     pub fn check_depth(&self, depth: usize) -> Result<(), CliError> {
         if depth >= MAX_DEPTH {

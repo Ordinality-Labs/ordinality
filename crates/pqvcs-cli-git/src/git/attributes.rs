@@ -9,7 +9,7 @@ use std::rc::Rc;
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, EntryKind};
+use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -21,7 +21,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::ignore::IgnoreRules;
 use pqvcs_cli_core::wc::portable::is_hfs_repository_alias;
 use pqvcs_cli_core::wc::state::Entry as WcEntry;
-use pqvcs_cli_core::wc::tree::{join, TreeBudget, TreeCache};
+use pqvcs_cli_core::wc::tree::{join, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::CliError;
 
 mod ord_tree;
@@ -30,7 +30,8 @@ mod scope;
 #[doc(hidden)]
 pub use self::ord_tree::take_ord_attr_tree_decodes;
 use self::ord_tree::{
-    gitattributes_dir, scan_ord_tree, scan_ord_tree_cached, scan_ord_tree_with, OrdTreeAttrScan,
+    append_child_attrs, gitattributes_dir, scan_ord_tree, scan_ord_tree_cached, scan_ord_tree_with,
+    OrdTreeAttrScan,
 };
 use self::scope::activates_delegated;
 
@@ -199,12 +200,66 @@ impl AttributesLoader {
     pub(crate) fn seed_ord_tree_summary(
         &mut self,
         tree: ObjectId,
-        stats: pqvcs_cli_core::wc::tree::TreeStats,
+        stats: TreeStats,
         attr_files: Vec<(Vec<u8>, ObjectId)>,
     ) {
         self.subtree_cache
             .entry(tree)
             .or_insert(OrdTreeAttrScan { stats, attr_files });
+    }
+
+    /// Iterates all cached Ordinality subtree summaries for persistence.
+    pub(crate) fn ord_tree_summaries(
+        &self,
+    ) -> impl Iterator<Item = (&ObjectId, TreeStats, &[(Vec<u8>, ObjectId)])> {
+        self.subtree_cache
+            .iter()
+            .map(|(id, scan)| (id, scan.stats, scan.attr_files.as_slice()))
+    }
+
+    /// Computes and caches the [`OrdTreeAttrScan`] for a newly constructed
+    /// Ordinality [`Tree`] if all child directory summaries are already cached
+    /// in `subtree_cache`, avoiding future disk decodes of this tree.
+    pub(crate) fn record_converted_tree(&mut self, tree_id: &ObjectId, tree: &Tree) -> bool {
+        if self.subtree_cache.contains_key(tree_id) {
+            return true;
+        }
+        let mut stats = TreeStats::default();
+        let mut attr_files = Vec::new();
+        let mut dirs = Vec::new();
+        for entry in tree.entries() {
+            match entry.kind {
+                EntryKind::Directory => {
+                    dirs.push((entry.name.as_slice(), &entry.target));
+                }
+                EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
+                    if stats.add_entry(entry.name.len(), None).is_err() {
+                        return false;
+                    }
+                    attr_files.push((Vec::new(), entry.target.clone()));
+                }
+                _ => {
+                    if stats.add_entry(entry.name.len(), None).is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
+        for (name, child_id) in dirs {
+            let Some(child_scan) = self.subtree_cache.get(child_id) else {
+                return false;
+            };
+            if stats.add_entry(name.len(), Some(child_scan.stats)).is_err() {
+                return false;
+            }
+            append_child_attrs(&mut attr_files, name, &child_scan.attr_files);
+        }
+        if stats.check_at(0, 0).is_err() {
+            return false;
+        }
+        self.subtree_cache
+            .insert(tree_id.clone(), OrdTreeAttrScan { stats, attr_files });
+        true
     }
 
     fn build_for_tree(

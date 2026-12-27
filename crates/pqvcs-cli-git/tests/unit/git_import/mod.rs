@@ -310,6 +310,7 @@ fn reference_checkout_tree_for_move(
         reader,
         budget_cache: &mut budget_cache,
         tree_cache: &mut tree_cache,
+        attrs_loader: None,
         inherited: &[],
         scratch: &mut scratch,
         foreign: Vec::new(),

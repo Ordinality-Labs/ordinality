@@ -35,7 +35,7 @@ pub fn take_ord_attr_tree_decodes() -> usize {
     ORD_ATTR_TREE_DECODES.with(|count| count.replace(0))
 }
 
-fn append_child_attrs(
+pub(super) fn append_child_attrs(
     out: &mut Vec<(Vec<u8>, ObjectId)>,
     child_name: &[u8],
     child_attrs: &[(Vec<u8>, ObjectId)],

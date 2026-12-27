@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::super::tree_summary_cache::TreeSummaryCache;
 use super::{
     convert, git_hex, git_object_id, load, parse_commit_body, AttributeScratch, AttributesLoader,
     BuildError, Change, CliError, FilterReusePolicy, ForeignEntry, Git, GitCommitRecord, GitConfig,
@@ -33,7 +34,9 @@ pub fn rehydrate_commits(
         reader: None,
         checker: None,
     };
+    let mut tree_summary_cache = TreeSummaryCache::load(repo);
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
     let mut scratch = AttributeScratch::new(repo, cfg);
     let mut known_records: HashMap<GitId, GitCommitRecord> = HashMap::new();
     let mut written_commits: HashSet<GitId> = HashSet::new();
@@ -199,5 +202,7 @@ pub fn rehydrate_commits(
         }
     }
     objects.writer.flush()?;
+    tree_summary_cache.merge_attrs_loader(&attrs_loader);
+    tree_summary_cache.save_best_effort(repo);
     Ok(warnings)
 }

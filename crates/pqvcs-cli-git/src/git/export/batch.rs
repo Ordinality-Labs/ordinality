@@ -16,6 +16,7 @@ use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
+use super::super::tree_summary_cache::TreeSummaryCache;
 use super::{load_from, plan_refs, planned, ExportReport, Exporter, Objects};
 use crate::bridge_context::DesiredHead;
 
@@ -119,7 +120,9 @@ pub(crate) fn stage_export_with_batch(
         Some(cached) => TreeCache::with_cached_trees(batch, cached),
         None => TreeCache::new(batch),
     };
+    let mut tree_summary_cache = TreeSummaryCache::load(repo);
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    tree_summary_cache.seed_attrs_loader(&mut attrs_loader);
     if let Some(snapshot) = snapshot_tree {
         for (tree_id, summary) in &snapshot.attr_summaries {
             attrs_loader.seed_ord_tree_summary(
@@ -180,6 +183,8 @@ pub(crate) fn stage_export_with_batch(
         }
     }
     exporter.filter_state.save_best_effort(repo);
+    tree_summary_cache.merge_attrs_loader(&exporter.attrs_loader);
+    tree_summary_cache.save_best_effort(repo);
     report
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
