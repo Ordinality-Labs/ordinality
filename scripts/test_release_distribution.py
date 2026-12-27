@@ -916,14 +916,15 @@ exit 1
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
         self.assertIn("--locked --profile release-dist", release_text)
-        for target in (
+        targets = (
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
             "x86_64-apple-darwin",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
-        ):
+        )
+        for target in targets:
             self.assertIn(target, release_text)
         for runner in (
             "ubuntu-latest",
@@ -944,6 +945,17 @@ exit 1
             "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "4456448", "5505024",
         ):
             self.assertIn(token, release_text)
+
+        build_block = wf_support.extract_job_block(release_text, "build")
+        self.assertNotIn("steps.meta.outputs", build_block)
+        offline_step = wf_support.extract_step_block(build_block, "Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)")
+        for token in (
+            "TAG: ${{ needs.resolve.outputs.tag }}",
+            'if [[ -z "${TAG:-}" ]]; then',
+            "dist/ord-offline-${TAG}-${TARGET}.tar.gz",
+            "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz",
+        ):
+            self.assertIn(token, offline_step)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
@@ -973,10 +985,7 @@ exit 1
             '[string]$Version = "latest"', "SHA256SUMS", "Get-FileHash",
             "Get-PrebuiltReleaseBinary 'pqvcs-sign'", "Test-ArchiveAttestation",
             "attestation verify", "--repo",
-            "PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin", "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
+            "PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", *targets,
         ):
             self.assertIn(token, ps1_text)
 

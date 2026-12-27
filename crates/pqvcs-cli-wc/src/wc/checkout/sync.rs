@@ -35,7 +35,7 @@ use pqvcs_kernel::history::EntryKind;
 #[cfg(any(unix, test))]
 use super::is_real_dir;
 #[cfg(target_os = "linux")]
-use super::{ancestors, NameFolding, Staged};
+use super::{ancestors, split_last, NameFolding, Staged};
 use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
@@ -75,6 +75,14 @@ pub(super) const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
 /// to whole-filesystem `syncfs(2)` barriers.
 #[cfg(target_os = "linux")]
 pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 4;
+
+/// Maximum distinct parent directories staged in a single Linux `syncfs` wave,
+/// sized to three-quarters of `DirFdCache` capacity (floor 1) so wave parent
+/// FDs stay hot between staging and commit without intra-wave LRU evictions.
+#[cfg(target_os = "linux")]
+fn syncfs_wave_max_dirs(dir_cache_cap: usize) -> usize {
+    (dir_cache_cap.saturating_mul(3) / 4).max(1)
+}
 
 #[cfg(all(test, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {
@@ -752,6 +760,7 @@ impl<'a> Ctx<'a> {
             let mut guard = BatchGuard(VecDeque::new());
             let mut wave_items: Vec<&(Vec<u8>, Entry)> = Vec::new();
             let mut wave_paths = WavePaths::new(self.folding);
+            let mut wave_parents: HashSet<&[u8]> = HashSet::new();
             let mut wave_bytes: usize = 0;
             let mut wave_files: usize = 0;
             let mut syncfs_devs: HashSet<u64> = HashSet::new();
@@ -762,8 +771,18 @@ impl<'a> Ctx<'a> {
                 if !wave_items.is_empty() && wave_paths.conflicts_with(path, self.folding) {
                     break;
                 }
+                let action = actions.get(path);
+                let (parent, _) = split_last(path);
+                if !wave_items.is_empty()
+                    && matches!(action, Some(Action::Proceed))
+                    && !parent.is_empty()
+                    && !wave_parents.contains(parent)
+                    && wave_parents.len() >= syncfs_wave_max_dirs(self.dir_cache.cap())
+                {
+                    break;
+                }
                 remaining = rest;
-                let mut prepared = match actions.get(path) {
+                let mut prepared = match action {
                     Some(Action::Proceed) => self.stage_write_with_mode(path, e, true)?,
                     Some(Action::Left) => PreparedWrite::Leave,
                     _ => PreparedWrite::Skip,
@@ -774,6 +793,9 @@ impl<'a> Ctx<'a> {
                     pending_sync,
                 } = &mut prepared
                 {
+                    if !parent.is_empty() {
+                        wave_parents.insert(parent);
+                    }
                     if matches!(staged, Staged::Temp { .. }) {
                         wave_files = wave_files.saturating_add(1);
                     }
