@@ -1,11 +1,13 @@
 //! Leading global-flag scanning and CLI command alias expansion.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
+use super::startup::{discover_and_attach, StartupState};
 use crate::commands::RunContext;
 use crate::prefs::{self, LayeredPreferences};
-use crate::repo::Repo;
 use crate::CliError;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,8 +98,17 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
     None
 }
 
+#[cfg(test)]
 pub(super) fn expand_cli_aliases_from(
     caller_cwd: Option<&Path>,
+    raw_args: Vec<OsString>,
+) -> Result<Vec<OsString>, CliError> {
+    let mut state = StartupState::new(caller_cwd);
+    expand_cli_aliases_with_state(&mut state, raw_args)
+}
+
+pub(super) fn expand_cli_aliases_with_state(
+    state: &mut StartupState,
     raw_args: Vec<OsString>,
 ) -> Result<Vec<OsString>, CliError> {
     let Some(scan) = scan_leading_for_alias(&raw_args) else {
@@ -111,22 +122,23 @@ pub(super) fn expand_cli_aliases_from(
     if prefs::is_builtin_command(text) {
         return Ok(raw_args);
     }
-    let repo_dir = if !scan.change_dir.is_empty() && scan.repository.is_some() {
+    if !scan.change_dir.is_empty() && scan.repository.is_some() {
         // Let clap report the conflict between -C and -R.
         return Ok(raw_args);
-    } else {
-        let resolved = match caller_cwd {
-            Some(cwd) => {
-                RunContext::resolve_from(cwd, &scan.change_dir, scan.repository.as_deref())
-            }
-            None => RunContext::resolve(&scan.change_dir, scan.repository.as_deref()),
-        };
-        match resolved {
-            Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-            Err(_) => None,
+    }
+    let resolved = state.resolve_caller_cwd().and_then(|cwd| {
+        RunContext::resolve_from(cwd, &scan.change_dir, scan.repository.as_deref())
+    });
+    let layered = match resolved {
+        Ok(ctx) => {
+            let (ctx, repo_dir) = discover_and_attach(ctx);
+            let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+            let ctx = ctx.with_layered_preferences(repo_dir, layered.clone());
+            state.cache_alias_resolution(scan.change_dir, scan.repository, ctx, layered.clone());
+            layered
         }
+        Err(_) => LayeredPreferences::load(None)?,
     };
-    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
     let aliases = layered.command_aliases();
     let Some(expanded) = prefs::expand_command_alias(text, &aliases)? else {
         return Ok(raw_args);
