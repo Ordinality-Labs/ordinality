@@ -385,6 +385,9 @@ impl FsStore {
     ///
     /// Objects already supplied in `prepared` are streamed directly without
     /// re-reading or re-hashing them from disk and freed as they are written.
+    /// Entries are streamed in the caller-provided order of `remaining_ids`
+    /// followed by any additional `prepared` objects not already listed in
+    /// `remaining_ids`, while `.idx` is always sorted by cryptographic digest.
     /// Any IDs in `remaining_ids` not covered by `prepared` are streamed,
     /// verified, compressed, and written incrementally one object at a time.
     /// Loose files are NOT deleted by this method; callers may unlink
@@ -398,6 +401,7 @@ impl FsStore {
     ) -> Result<PackSummary, KernelError> {
         let mut target_ids: Vec<ObjectId> =
             Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
+        target_ids.extend(remaining_ids.iter().cloned());
         let mut prepared_map: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(prepared.len());
         for obj in prepared {
             if obj.id().alg() != self.alg {
@@ -409,7 +413,6 @@ impl FsStore {
             target_ids.push(id.clone());
             prepared_map.entry(id).or_insert(bytes);
         }
-        target_ids.extend(remaining_ids.iter().cloned());
 
         let pack_snapshot = self.pack_cache.read_snapshot()?;
         let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
@@ -496,7 +499,9 @@ impl FsStore {
     /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
     /// only after this method returns `Ok`.
     pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
-        self.pack_prepared_objects(Vec::new(), ids)
+        let mut sorted_ids = ids.to_vec();
+        sorted_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+        self.pack_prepared_objects(Vec::new(), &sorted_ids)
     }
 
     /// Removes the loose object files for `ids` and prunes any shard
