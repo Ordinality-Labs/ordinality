@@ -504,7 +504,7 @@ fn load_change_cached<'a>(
 }
 
 /// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
-fn current_remote_branches(
+pub fn current_remote_branches(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,

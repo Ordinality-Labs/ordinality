@@ -5,7 +5,6 @@ mod error;
 mod git_signer;
 mod https;
 mod json;
-mod json_parse;
 mod keys;
 mod revocation;
 mod rfc3161;

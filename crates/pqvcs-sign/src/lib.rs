@@ -32,9 +32,8 @@ pub mod git_signer;
 #[doc(hidden)]
 pub mod https;
 pub(crate) mod https_kms;
-pub mod json;
 #[doc(hidden)]
-pub mod json_parse;
+pub mod json;
 pub mod keys;
 pub(crate) mod oidc;
 #[doc(hidden)]

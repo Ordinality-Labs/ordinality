@@ -20,13 +20,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-#[doc(hidden)]
-pub mod blame;
-#[doc(hidden)]
-pub mod blob_cache;
-
-use blame::blame_dag;
-use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
+use pqvcs_cli_engine::commands::file_blame::{
+    blame_dag, split_blame_lines as split_lines, BlamePath, BlobCache,
+    BLAME_BLOB_CACHE_BUDGET_BYTES,
+};
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::{open_file, read_file};
@@ -232,7 +229,7 @@ pub fn annotate_with_listing<S: ObjectStore>(
             &mut tree_cache,
             &mut blob_cache,
             &rev_id,
-            blame::BlamePath {
+            BlamePath {
                 names,
                 case_insensitive,
             },
@@ -680,18 +677,6 @@ fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
         out.extend_from_slice(name);
     }
     out
-}
-
-#[doc(hidden)]
-pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let trimmed = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    trimmed
-        .split(|&b| b == b'\n')
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect()
 }
 
 #[doc(hidden)]

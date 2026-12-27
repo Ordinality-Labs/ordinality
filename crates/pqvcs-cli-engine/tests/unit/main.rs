@@ -4,6 +4,7 @@ mod diff_core_render;
 mod diff_search;
 mod difftool;
 mod editor;
+mod file_blame;
 mod file_diff;
 mod file_diff_hunk_select;
 mod file_search;

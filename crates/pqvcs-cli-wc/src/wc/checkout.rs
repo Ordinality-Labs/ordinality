@@ -1186,7 +1186,7 @@ pub struct Ctx<'a> {
     pub folding: NameFolding,
     /// For disks that fold names: per directory, the listed names by their
     /// fold key, read once and kept up to date as this Checkout changes it.
-    listings: HashMap<Vec<u8>, Listing>,
+    listings: HashMap<Vec<u8>, Option<Listing>>,
     /// For disks that fold names: each recorded disk content by the fold key
     /// of its path, lazily populated on the first folded lookup miss in
     /// `is_stored`.
@@ -1411,7 +1411,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Returns the cached directory listing for `parent`, reading it from disk
-    /// at most once and keeping it indexed by `self.folding.key`.
+    /// at most once and keeping it indexed by `self.folding.key` (`Ok(None)`
+    /// when `parent` is unreadable, e.g. a search-only `0o100`/`0o300` dir).
     fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
         if !self.listings.contains_key(parent) {
             let root = self.root();
@@ -1420,7 +1421,7 @@ impl<'a> Ctx<'a> {
             } else {
                 abs_path(root, parent)
             };
-            let mut names = HashMap::new();
+            let (mut names, mut readable) = (Listing::new(), true);
             if let Some(abs) = abs {
                 #[cfg(debug_assertions)]
                 {
@@ -1431,19 +1432,19 @@ impl<'a> Ctx<'a> {
                         for e in rd {
                             let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
-                                let names: &mut Vec<Vec<u8>> =
-                                    names.entry(self.folding.key(&n)).or_default();
-                                names.push(n);
+                                names.entry(self.folding.key(&n)).or_default().push(n);
                             }
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => readable = false,
                     Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
-            self.listings.insert(parent.to_vec(), names);
+            self.listings
+                .insert(parent.to_vec(), readable.then_some(names));
         }
-        Ok(self.listings.get(parent))
+        Ok(self.listings.get(parent).and_then(Option::as_ref))
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -1506,7 +1507,7 @@ impl<'a> Ctx<'a> {
     pub fn note_listing(&mut self, path: &[u8], present: bool) {
         let (parent, name) = split_last(path);
         let key = self.folding.key(name);
-        if let Some(m) = self.listings.get_mut(parent) {
+        if let Some(Some(m)) = self.listings.get_mut(parent) {
             let names = m.entry(key.clone()).or_default();
             let exact = names.iter().position(|n| n.as_slice() == name);
             match (present, exact) {
@@ -1612,10 +1613,9 @@ impl<'a> Ctx<'a> {
             Err(e) => return Err(CliError::io(parent_abs.as_path(), e)),
         }
         let folding = self.folding;
-        let found = self
+        Ok(self
             .ensure_listing(parent)?
-            .is_some_and(|listing| listing_has_folded_name(listing, folding, name));
-        Ok(!found)
+            .is_some_and(|listing| !listing_has_folded_name(listing, folding, name)))
     }
 
     /// Whether the existing entry at `path` answers to an 8.3 short name of

@@ -165,6 +165,23 @@ Arguments and flags:
 
 ---
 
+### `ord absorb [--from <rev>] [--into <revset>] [-n|--dry-run] [--force] [<path>...]`
+
+Conservatively folds unambiguous UTF-8 text hunks from a source revision (default `@`) into their originating mutable ancestor revisions and replays intermediate and descendant revisions in one atomic `op_type::REBASE` operation.
+
+Arguments and flags:
+
+- `--from <rev>`: source revision to absorb changes from (default `@`).
+- `--into <revset>`: override the mutable candidate target revisions (by default, strict ancestors of the source revision that are not reachable from remote-tracking branches).
+- `-n` / `--dry-run`: preview planned hunk-to-revision routing and skip reasons under a shared read lock without modifying the repository or working copy.
+- `--force`: allow absorbing while a colocated Git operation is in progress.
+- `--json`: emit a single `ordinality.cli.v1` envelope with `data.schema` set to `pqvcs/absorb/v1` listing absorbed hunks, rewritten revisions, and skipped hunks.
+- `<path>...`: restrict absorb to changes under these repository paths (default: all modified files in the source revision).
+
+Ambiguous, multi-owner, binary, newly created, deleted, out-of-scope, remote-tracked, or non-matching hunks are left untouched in the source revision with explicit skip diagnostics. One `ord undo` reverses the entire rewrite and restores colocated Git state.
+
+---
+
 ### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
 
 Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.

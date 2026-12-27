@@ -11,8 +11,18 @@ from pathlib import Path
 
 try:
     from scripts.automation.harness_helpers import git, write_text
+    from scripts.automation.naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 except ModuleNotFoundError:
     from harness_helpers import git, write_text
+    from naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
@@ -43,7 +53,7 @@ def load_module():
     return NG
 
 
-class NamingGuardUnitTest(unittest.TestCase):
+class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
     def test_path_checks_detect_brand_wire_and_legacy_segments(self) -> None:
         bad_cases = (
             (f"docs/{LEGACY_BRAND_A}-spec.md", "ordinality / Ordinality"),
@@ -116,6 +126,7 @@ class NamingGuardUnitTest(unittest.TestCase):
                 "crates: pqvcs-kernel pqvcs-cli pqvcs-sign pqvcs-keystore pqvcs-build-firewall",
                 "post-migration: ord Ordinality .ord refs/ord/ ord-change ORD~1",
                 "english words: sort SortOrder SortKey Source cursor Cursor advisory processor sponsor sensor",
+                "camel english: cursorChange sensorChange cursorDir sensorConfig processorRepo sponsorLink sortOrder",
                 "legal notice: Copyright 2026 Ordinality Labs",
             ]
         )
@@ -177,6 +188,23 @@ class NamingGuardUnitTest(unittest.TestCase):
         self.assertEqual(scan.brand_hits, ())
         self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
+
+    def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
+        payload = (
+            b"let x = b\"prefix\x00suffix\";\xff\n"
+            + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
+        )
+        self.assertTrue(NG.is_binary_content(payload))
+        for text_path in ("crates/example/src/lib.rs", "scripts/Example.PY"):
+            with self.subTest(text_path=text_path):
+                self.assertTrue(NG.is_known_text_path(text_path))
+                scan = NG.scan_content(text_path, payload)
+                self.assertEqual((len(scan.brand_hits), len(scan.wire_hits), len(scan.legacy_hits)), (1, 1, 1))
+        for bin_path in ("a/f.bin", "a/f.bundle", "a/f.txt.pqsig", "a/f.ocp"):
+            with self.subTest(bin_path=bin_path):
+                self.assertFalse(NG.is_known_text_path(bin_path))
+                scan = NG.scan_content(bin_path, payload)
+                self.assertEqual((scan.brand_hits, scan.wire_hits, scan.legacy_hits), ((), (), ()))
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
@@ -332,6 +360,8 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             (LEGACY_DOT_TMP, ".ord"),
             (f"{LEGACY_REFS}main", "refs/ord/"),
             (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (LEGACY_CAMEL_CHANGE, "ord-change"),
+            (LEGACY_PASCAL_CHANGE, "ord-change"),
             (f"foo{LEGACY_ALIAS}1", "ORD~"),
         )
         for token, expected_hint in wire_cases:
@@ -914,30 +944,21 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
     def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
         bin_dir = self.tmp_root / "strict_bin"
         bin_dir.mkdir()
-        self._write_executable(bin_dir / "cargo", "#!/bin/sh\nexit 0\n")
-        self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
-        self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
-            bin_dir / "pwsh",
-            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
-        )
+        for tool in ("cargo", "cargo-deny", "rustfmt"):
+            self._write_executable(bin_dir / tool, "#!/bin/sh\nexit 0\n")
+        self._write_executable(bin_dir / "pwsh", "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n")
         check_log = self.tmp_root / "strict-baseline-check.log"
-        env = os.environ.copy()
-        env.pop("OS", None)
+        env = {k: v for k, v in os.environ.items() if k != "OS"}
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
         env["HOOK_TEST_CHECK_LOG"] = str(check_log).replace("\\", "/")
 
         # Install real naming-guard.py and commit a baselined legacy file.
-        shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
-        shutil.copy2(ROOT / "scripts" / "naming_guard.py", self.repo / "scripts" / "naming_guard.py")
-        shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
+        for name in ("naming-guard.py", "naming_guard.py", "guard_git.py"):
+            shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: Root{LEGACY_CAMEL}\n")
         git(self.repo, "add", "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/guard_git.py", "docs/legacy-baselined.md")
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
-        subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo, check=True, capture_output=True, text=True,
-        )
+        subprocess.run([sys.executable, "scripts/naming-guard.py", "--update-baseline"], cwd=self.repo, check=True, capture_output=True, text=True)
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "add matching naming guard baseline")
         baselined_sha = git(self.repo, "rev-parse", "HEAD")
@@ -946,16 +967,12 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         # so incremental local cleanup commits still work, but fails pre-push.
         write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: RootOrd\n")
         git(self.repo, "add", "docs/legacy-baselined.md")
-        staged_res = subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--staged"],
-            cwd=self.repo, env=env, capture_output=True, text=True,
-        )
+        staged_res = subprocess.run([sys.executable, "scripts/naming-guard.py", "--staged"], cwd=self.repo, env=env, capture_output=True, text=True)
         self.assertEqual(staged_res.returncode, 0, staged_res.stdout + staged_res.stderr)
         self.assertIn("stale baseline entry: docs/legacy-baselined.md", staged_res.stdout)
 
         git(self.repo, "commit", "-m", "remove one legacy token without ratcheting")
         stale_sha = git(self.repo, "rev-parse", "HEAD")
-
         stale_push = self._run_pre_push(env, f"refs/heads/main {stale_sha} refs/heads/main {baselined_sha}\n")
         self.assertNotEqual(stale_push.returncode, 0)
         self.assertIn("FAILED [pre-push]: naming hygiene guard", stale_push.stderr)
@@ -964,14 +981,10 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         self.assertFalse(check_log.exists())
 
         # Ratcheting the baseline down makes pre-push pass (full strict scan).
-        subprocess.run(
-            [sys.executable, "scripts/naming-guard.py", "--update-baseline"],
-            cwd=self.repo, check=True, capture_output=True, text=True,
-        )
+        subprocess.run([sys.executable, "scripts/naming-guard.py", "--update-baseline"], cwd=self.repo, check=True, capture_output=True, text=True)
         git(self.repo, "add", "scripts/naming-guard-baseline.json")
         git(self.repo, "commit", "-m", "ratchet naming guard baseline")
         ratcheted_sha = git(self.repo, "rev-parse", "HEAD")
-
         clean_push = self._run_pre_push(env, f"refs/heads/main {ratcheted_sha} refs/heads/main {baselined_sha}\n")
         self.assertEqual(clean_push.returncode, 0, clean_push.stdout + clean_push.stderr)
         self.assertIn("Naming guard passed", clean_push.stdout)

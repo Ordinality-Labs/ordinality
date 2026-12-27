@@ -12,10 +12,11 @@ bench = false
 
 [features]
 default = []
-postgres = ["dep:native-tls", "dep:postgres", "dep:postgres-native-tls"]
+postgres = ["dep:hex", "dep:native-tls", "dep:postgres", "dep:postgres-native-tls"]
 
 [dependencies]
 aws-lc-rs.workspace = true
+hex = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }
 postgres-native-tls = { workspace = true, optional = true }

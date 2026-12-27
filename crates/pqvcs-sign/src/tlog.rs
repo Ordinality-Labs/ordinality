@@ -20,8 +20,7 @@ use crate::base64::encode_standard;
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::https::https_post_json_utf8;
-use crate::json::Json;
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, Json, JsonValue};
 use crate::keys::{create_temp, sync_dir};
 use crate::regular_file::open_regular_file;
 use crate::verify::parse_key_id;
@@ -199,8 +198,14 @@ pub(crate) fn submit_statement_to_tlog(
     Ok((resp_json, verified))
 }
 
-/// Atomically writes a transparency log proof JSON document to `out_path`.
-pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
+/// Atomically writes a transparency log proof JSON document to `out_path`
+/// (temp-file write, `file.sync_all`, and atomic rename) without calling
+/// `sync_dir`. Callers writing a batch of proofs should call `sync_dir` once
+/// per unique output directory afterward.
+pub(crate) fn write_tlog_proof_atomic_nosync(
+    out_path: &Path,
+    json_text: &str,
+) -> Result<(), ToolError> {
     let dir = out_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -238,6 +243,17 @@ pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Resul
             source,
         });
     }
+    Ok(())
+}
+
+/// Atomically writes a transparency log proof JSON document to `out_path`.
+#[allow(dead_code)]
+pub(crate) fn write_tlog_proof_atomic(out_path: &Path, json_text: &str) -> Result<(), ToolError> {
+    write_tlog_proof_atomic_nosync(out_path, json_text)?;
+    let dir = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     if let Err(source) = sync_dir(dir) {
         return Err(ToolError::PublicationUncertain {
             path: out_path.to_path_buf(),

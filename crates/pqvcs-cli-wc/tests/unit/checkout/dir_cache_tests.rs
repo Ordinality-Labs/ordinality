@@ -362,3 +362,124 @@ fn make_parents_caches_exact_spelling_on_folding_volumes_and_reverifies_on_inval
     assert_eq!(ctx.make_parents(b"dir/sub/f9.txt").unwrap(), Ok(()));
     assert_eq!(ctx.other_alias_checks, 4);
 }
+
+#[test]
+fn search_only_ancestor_checkout_succeeds_under_apfs_folding() {
+    use super::{current_flat, tree_of, with, with_folding};
+    use crate::test_support::{file, read, record_restore, snap_changed as snap, write};
+    use pqvcs_cli_wc::wc::checkout::fault::Point;
+    use pqvcs_cli_wc::wc::checkout::{checkout, fault, marker_path, resume_report};
+    use std::fs::File;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = with_folding(setup(), APFS);
+    write(&f, "private/docs/notes.txt", b"old");
+    assert!(snap(&mut f));
+
+    let map = with(
+        current_flat(&f),
+        "private/docs/notes.txt",
+        Some(file(&f, b"new")),
+    );
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    let private = root(&f).join("private");
+    let docs = private.join("docs");
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o100)).unwrap();
+    if File::open(&private).is_ok() {
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    fault::set(|p| *p == Point::PathDone(1));
+    let crashed = checkout(&f.repo, &mut f.idx, &f.device, &from, &to);
+    fault::clear();
+    assert!(crashed.is_err());
+    assert!(marker_path(&f.repo).exists());
+    assert_eq!(
+        read(&f, "private/docs/notes.txt").unwrap(),
+        b"new",
+        "{crashed:?}"
+    );
+
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    let resumed = resume_report(&f.repo, &mut f.idx, &f.device);
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+    let report = resumed.unwrap().unwrap();
+    assert!(report.written.is_empty());
+    assert!(report.removed.is_empty());
+    assert!(!marker_path(&f.repo).exists());
+
+    let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
+    assert!(
+        flushed.contains(&docs),
+        "expected {docs:?} flush: {flushed:?}"
+    );
+    assert!(
+        !flushed.contains(&private),
+        "unchanged search-only ancestor {private:?} should not be flushed: {flushed:?}"
+    );
+}
+
+#[test]
+fn search_only_mutated_parent_fails_closed_under_apfs_folding() {
+    use super::{current_flat, tree_of, with, with_folding};
+    use crate::test_support::{file, read, record_restore, snap_changed as snap, write};
+    use pqvcs_cli_core::error::CliError;
+    use pqvcs_cli_wc::wc::checkout::fault::Point;
+    use pqvcs_cli_wc::wc::checkout::{checkout, fault, marker_path, resume_report};
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = with_folding(setup(), APFS);
+    write(&f, "private/keep.txt", b"keep");
+    assert!(snap(&mut f));
+
+    let map = with(
+        current_flat(&f),
+        "private/sub/new.txt",
+        Some(file(&f, b"new")),
+    );
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    let private = root(&f).join("private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o300)).unwrap();
+    if File::open(&private).is_ok() {
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    fault::set(|p| *p == Point::PathDone(1));
+    let crashed = checkout(&f.repo, &mut f.idx, &f.device, &from, &to);
+    fault::clear();
+    assert!(crashed.is_err());
+    assert!(marker_path(&f.repo).exists());
+    assert_eq!(
+        read(&f, "private/sub/new.txt").as_deref(),
+        Some(b"new".as_slice()),
+        "{crashed:?}"
+    );
+
+    let blocked = resume_report(&f.repo, &mut f.idx, &f.device);
+    let still_marked = marker_path(&f.repo).exists();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(
+            blocked,
+            Err(CliError::Io { ref path, ref source })
+                if path == &private && source.kind() == io::ErrorKind::PermissionDenied
+        ),
+        "expected PermissionDenied flushing changed parent {private:?}, got {blocked:?}"
+    );
+    assert!(still_marked, "marker must remain when barrier fails");
+
+    let report = resume_report(&f.repo, &mut f.idx, &f.device)
+        .unwrap()
+        .unwrap();
+    assert!(report.written.is_empty());
+    assert!(!marker_path(&f.repo).exists());
+}
