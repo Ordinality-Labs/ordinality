@@ -132,7 +132,7 @@ pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result
 
 #[doc(hidden)]
 pub fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
+    repo.workspace_dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
 #[cfg(debug_assertions)]

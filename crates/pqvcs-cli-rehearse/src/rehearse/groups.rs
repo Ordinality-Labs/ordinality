@@ -16,7 +16,8 @@ use super::pairs_types::{CandidateRow, ConflictInfo, PairClass, PairRow};
 use super::plan_types::{GroupBudget, GroupClass, GroupReport, GroupRow, OrderOutcome};
 use super::waves::candidate_label;
 use crate::error::CliError;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree::TreeCache;
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 /// Default maximum group size (`--group-size`).
 pub(crate) const DEFAULT_GROUP_SIZE: usize = 3;
@@ -52,7 +53,10 @@ pub(super) struct GroupSimInput<'a> {
 
 /// Runs bounded aggregate group simulation directly on already-rehearsed trees
 /// in the shared `CappedStore`.
-pub(super) fn simulate(input: &GroupSimInput<'_>) -> Result<GroupSimulationOutcome, CliError> {
+pub(super) fn simulate(
+    cache: &mut TreeCache<'_>,
+    input: &GroupSimInput<'_>,
+) -> Result<GroupSimulationOutcome, CliError> {
     let GroupSimInput {
         store,
         hash,
@@ -121,6 +125,7 @@ pub(super) fn simulate(input: &GroupSimInput<'_>) -> Result<GroupSimulationOutco
         let key = key_of(members);
         match simulate_one_group(
             store,
+            cache,
             hash,
             base_tree,
             candidates,
@@ -158,6 +163,7 @@ enum SingleGroupOutcome {
 #[allow(clippy::too_many_arguments)]
 fn simulate_one_group(
     store: &CappedStore<'_>,
+    cache: &mut TreeCache<'_>,
     hash: HashAlgorithm,
     base_tree: &ObjectId,
     candidates: &[CandidateRow],
@@ -212,8 +218,8 @@ fn simulate_one_group(
                 step_error = Some(format!("candidate index {next_idx} has no rehearsed tree"));
                 break;
             };
-            match merge_trees(
-                store,
+            match merge_trees_with_cache(
+                cache,
                 hash,
                 base_tree,
                 &acc,

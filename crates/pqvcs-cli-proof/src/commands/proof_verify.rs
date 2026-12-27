@@ -18,7 +18,10 @@ use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_
 
 use super::proof_output;
 use super::proof_trust;
-use super::proof_verify_decode::{detect_proof_version, map_bundle_decode_error};
+use super::proof_verify_decode::{
+    detect_proof_version, load_verify_repo_config, load_verify_witness_trust_anchors,
+    map_bundle_decode_error, map_trust_anchor_load_error, VerifyRefusalContext,
+};
 use super::RunContext;
 use crate::error::CliError;
 use crate::repo::Config;
@@ -48,7 +51,7 @@ pub struct ProofVerifyArgs {
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
 const MAX_OBJECT_ROOT_FILES: usize = 4_096;
 const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
-const MAX_REPO_CONFIG_BYTES: u64 = 4096;
+pub(crate) const MAX_REPO_CONFIG_BYTES: u64 = 4096;
 
 /// Reads and decodes a bounded canonical `pqvcs/witness-trust-anchors/v1` file.
 pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnchors, CliError> {
@@ -103,7 +106,7 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
+pub(crate) fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
     let config_path = repo.join(".ord").join("config");
     let bytes = match regular_file::read_bounded(&config_path, MAX_REPO_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
@@ -572,9 +575,15 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             )
         })?;
     let version = bundle.envelope.version;
+    let refusal_ctx = VerifyRefusalContext {
+        evaluation_time: args.evaluation_time,
+        version,
+        json: ctx.is_json(),
+        style,
+    };
     let mut effective_roots = object_roots;
     if let Some(repo) = &resolved_repo {
-        if let Some(config) = read_repo_config(repo)?
+        if let Some(config) = load_verify_repo_config(repo, refusal_ctx)?
             && let Some(bundle_repo_id) = bundle
                 .envelope
                 .record(RecordKind::Repository)
@@ -641,12 +650,13 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
     let loaded_witness_anchors = match &args.witness_trust_anchors {
         Some(path) => {
             let resolved = ctx.resolve_external(path);
-            Some(load_witness_trust_anchors(&resolved)?)
+            Some(load_verify_witness_trust_anchors(&resolved, refusal_ctx)?)
         }
         None => None,
     };
     let mut trust_anchors =
-        proof_trust::load_verify_trust_anchors(&args.trust_anchors, resolved_repo.as_deref(), ctx)?;
+        proof_trust::load_verify_trust_anchors(&args.trust_anchors, resolved_repo.as_deref(), ctx)
+            .map_err(|err| map_trust_anchor_load_error(err, refusal_ctx))?;
     if let Some(witness_anchors) = loaded_witness_anchors {
         trust_anchors = trust_anchors.with_witness_anchors(witness_anchors);
     }
