@@ -459,7 +459,24 @@ fn verify_oidc_witnessed_times(
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static PARALLELISM_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_parallelism_probe_count() {
+    PARALLELISM_PROBES.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+fn parallelism_probe_count() -> usize {
+    PARALLELISM_PROBES.with(std::cell::Cell::get)
+}
+
 fn available_parallelism() -> usize {
+    #[cfg(test)]
+    PARALLELISM_PROBES.with(|c| c.set(c.get().saturating_add(1)));
     std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
@@ -470,7 +487,7 @@ fn verify_artifact_file(
     sig: &[u8],
     effective_pins: &[KeyId],
     args: &VerifyArgs,
-    allow_concurrent: bool,
+    allow_concurrent: Option<bool>,
 ) -> Result<VerifiedArtifact, ToolError> {
     let (file, meta) = open_regular_file_with_metadata(input)?;
     let expected_name = match &args.name {
@@ -488,7 +505,9 @@ fn verify_artifact_file(
         expected_run: args.run.as_deref().map(str::as_bytes),
     };
     let mut reader = BufReader::new(file);
-    let result = if allow_concurrent && meta.len() >= PARALLEL_HASH_SIG_THRESHOLD {
+    let result = if meta.len() >= PARALLEL_HASH_SIG_THRESHOLD
+        && allow_concurrent.unwrap_or_else(|| available_parallelism() >= 2)
+    {
         verify_artifact_concurrent(sig, &mut reader, &opts)
     } else {
         verify_artifact(sig, &mut reader, &opts)
@@ -500,60 +519,75 @@ fn verify_artifact_file(
 }
 
 /// Verifies a single file against `ctx` and `args`, overlapping independent
-/// verification stages when `parallelism >= 2` while preserving strict serial
-/// error precedence.
-fn verify_one_with_parallelism(
+/// verification stages when parallelism >= 2 while preserving strict serial
+/// error precedence and deferring `available_parallelism()` when neither OIDC
+/// nor transparency-log anchoring is active and the artifact is below
+/// [`PARALLEL_HASH_SIG_THRESHOLD`].
+fn verify_one_inner(
     input: &Path,
     ctx: &VerifyContext,
     args: &VerifyArgs,
-    parallelism: usize,
+    parallelism_override: Option<usize>,
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
     let has_tlog_anchor = ctx.tlog_key.is_some() || ctx.tlog_root.is_some();
-    let can_overlap = parallelism >= 2;
 
-    let (attested, tlog, v) = if !ctx.oidc_mode && has_tlog_anchor && can_overlap {
-        let (tlog_res, artifact_res) = std::thread::scope(|scope| {
-            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
-            let artifact_res = verify_artifact_file(input, &sig, &ctx.pins, args, true);
-            let tlog_res = match tlog_handle.join() {
-                Ok(res) => res,
-                Err(payload) => std::panic::resume_unwind(payload),
+    let (attested, tlog, v) = if ctx.oidc_mode || has_tlog_anchor {
+        let can_overlap = parallelism_override.unwrap_or_else(available_parallelism) >= 2;
+        if !ctx.oidc_mode && has_tlog_anchor && can_overlap {
+            let (tlog_res, artifact_res) = std::thread::scope(|scope| {
+                let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+                let artifact_res = verify_artifact_file(input, &sig, &ctx.pins, args, Some(true));
+                let tlog_res = match tlog_handle.join() {
+                    Ok(res) => res,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                };
+                (tlog_res, artifact_res)
+            });
+            let tlog = tlog_res?;
+            let v = artifact_res?;
+            (None, tlog, v)
+        } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
+            let (oidc_res, tlog_res) = std::thread::scope(|scope| {
+                let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+                let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap);
+                let tlog_res = match tlog_handle.join() {
+                    Ok(res) => res,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                };
+                (oidc_res, tlog_res)
+            });
+            let attested = oidc_res?;
+            let tlog = tlog_res?;
+            let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+            let effective_pins: &[KeyId] = match &oidc_pin {
+                Some(p) => p,
+                None => &ctx.pins,
             };
-            (tlog_res, artifact_res)
-        });
-        let tlog = tlog_res?;
-        let v = artifact_res?;
-        (None, tlog, v)
-    } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
-        let (oidc_res, tlog_res) = std::thread::scope(|scope| {
-            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
-            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap);
-            let tlog_res = match tlog_handle.join() {
-                Ok(res) => res,
-                Err(payload) => std::panic::resume_unwind(payload),
+            let v = verify_artifact_file(input, &sig, effective_pins, args, Some(true))?;
+            (attested, tlog, v)
+        } else {
+            let attested = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap)?;
+            let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+            let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+            let effective_pins: &[KeyId] = match &oidc_pin {
+                Some(p) => p,
+                None => &ctx.pins,
             };
-            (oidc_res, tlog_res)
-        });
-        let attested = oidc_res?;
-        let tlog = tlog_res?;
-        let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
-        let effective_pins: &[KeyId] = match &oidc_pin {
-            Some(p) => p,
-            None => &ctx.pins,
-        };
-        let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
-        (attested, tlog, v)
+            let v = verify_artifact_file(input, &sig, effective_pins, args, Some(can_overlap))?;
+            (attested, tlog, v)
+        }
     } else {
-        let attested = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap)?;
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args, false, false)?;
         let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
         let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
         let effective_pins: &[KeyId] = match &oidc_pin {
             Some(p) => p,
             None => &ctx.pins,
         };
-        let v = verify_artifact_file(input, &sig, effective_pins, args, can_overlap)?;
+        let allow_concurrent = parallelism_override.map(|p| p >= 2);
+        let v = verify_artifact_file(input, &sig, effective_pins, args, allow_concurrent)?;
         (attested, tlog, v)
     };
 
@@ -564,9 +598,22 @@ fn verify_one_with_parallelism(
     Ok((sig_path, v, attested, tlog))
 }
 
+/// Verifies a single file against `ctx` and `args`, overlapping independent
+/// verification stages when `parallelism >= 2` while preserving strict serial
+/// error precedence.
+#[cfg(test)]
+fn verify_one_with_parallelism(
+    input: &Path,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+    parallelism: usize,
+) -> FileVerifyOutcome {
+    verify_one_inner(input, ctx, args, Some(parallelism))
+}
+
 /// Verifies a single file against `ctx` and `args`.
 fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
-    verify_one_with_parallelism(input, ctx, args, available_parallelism())
+    verify_one_inner(input, ctx, args, None)
 }
 
 fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
