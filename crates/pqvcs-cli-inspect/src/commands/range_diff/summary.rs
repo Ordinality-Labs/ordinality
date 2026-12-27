@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -65,6 +65,7 @@ fn summarize_ordered_ranges(
     ctx: &RunContext,
     left_ids: &[ObjectId],
     right_ids: &[ObjectId],
+    changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<RangeDiffSummary, CliError> {
     let stored_view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "range-diff needs the init operation first",
@@ -81,7 +82,6 @@ fn summarize_ordered_ranges(
         ctx.presentation(),
     )?;
     let mut tree_cache = TreeCache::new(&overlay);
-    let mut changes = HashMap::new();
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in left_ids {
         left_revs.push(load_revision_data(
@@ -89,7 +89,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
-            &mut changes,
+            changes,
             stored_wc,
             stored_wc,
             false,
@@ -104,7 +104,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
-            &mut changes,
+            changes,
             stored_wc,
             stored_wc,
             false,
@@ -223,7 +223,7 @@ pub fn summarize_compare(
         None,
         &mut changes,
     )?;
-    summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered)
+    summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered, &mut changes)
 }
 
 /// Compares revisions in `revisions` against their first predecessors in
@@ -267,6 +267,11 @@ pub fn summarize_predecessors(
         return Ok(None);
     }
     Ok(Some(summarize_ordered_ranges(
-        repo, idx, ctx, &left_ids, &right_ids,
+        repo,
+        idx,
+        ctx,
+        &left_ids,
+        &right_ids,
+        &mut changes,
     )?))
 }
