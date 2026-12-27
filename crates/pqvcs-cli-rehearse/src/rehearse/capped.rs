@@ -13,7 +13,7 @@ use pqvcs_kernel::KernelError;
 use crate::wc::overlay::ScanOverlayStore;
 
 /// Default cap on new object bytes held in memory (1 GiB).
-pub(crate) const DEFAULT_CAP_BYTES: u64 = 1 << 30;
+pub const DEFAULT_CAP_BYTES: u64 = 1 << 30;
 
 const CAP_MESSAGE: &str = "rehearsal overlay cap reached";
 

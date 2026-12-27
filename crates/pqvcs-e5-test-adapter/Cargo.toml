@@ -13,6 +13,7 @@ doctest = false
 name = "pqvcs-e5-test-adapter"
 path = "src/main.rs"
 test = false
+bench = false
 
 [dependencies]
 pqvcs-nextest-adapter-common.workspace = true
