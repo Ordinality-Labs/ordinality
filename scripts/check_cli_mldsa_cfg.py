@@ -25,6 +25,11 @@ import argparse
 import sys
 from pathlib import Path
 
+try:
+    from scripts.rust_lexer import tokenize_rust as _shared_tokenize_rust
+except ModuleNotFoundError:
+    from rust_lexer import tokenize_rust as _shared_tokenize_rust
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI_CRATES = frozenset(
     {
@@ -57,130 +62,13 @@ def tokenize_rust(source: str) -> list[tuple[str, str, int]]:
     - `STRING`: unquoted contents of a normal or raw string literal
     - `PUNCT`: single punctuation character
     """
-    tokens: list[tuple[str, str, int]] = []
-    n = len(source)
-    i = 0
-    line = 1
-
-    while i < n:
-        ch = source[i]
-
-        # Whitespace
-        if ch in " \t\r\n":
-            if ch == "\n":
-                line += 1
-            i += 1
-            continue
-
-        # Line comment: // ... \n
-        if ch == "/" and i + 1 < n and source[i + 1] == "/":
-            i += 2
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-
-        # Nested block comment: /* ... */
-        if ch == "/" and i + 1 < n and source[i + 1] == "*":
-            depth = 1
-            i += 2
-            while i < n and depth > 0:
-                if source[i] == "\n":
-                    line += 1
-                    i += 1
-                elif source[i] == "/" and i + 1 < n and source[i + 1] == "*":
-                    depth += 1
-                    i += 2
-                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    depth -= 1
-                    i += 2
-                else:
-                    i += 1
-            continue
-
-        # Raw string literal: r"...", r#"..."#, br#"..."#, cr#"..."#
-        raw_prefix = 0
-        if ch == "r":
-            raw_prefix = 1
-        elif ch in ("b", "c") and i + 1 < n and source[i + 1] == "r":
-            raw_prefix = 2
-        if raw_prefix:
-            j = i + raw_prefix
-            hashes = 0
-            while j < n and source[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and source[j] == '"':
-                start_line = line
-                i = j + 1
-                end_seq = '"' + ("#" * hashes)
-                buf: list[str] = []
-                while i < n:
-                    if source.startswith(end_seq, i):
-                        i += len(end_seq)
-                        break
-                    if source[i] == "\n":
-                        line += 1
-                    buf.append(source[i])
-                    i += 1
-                tokens.append(("STRING", "".join(buf), start_line))
-                continue
-
-        # Byte/C string literal or normal string literal
-        if ch == '"' or (ch in ("b", "c") and i + 1 < n and source[i + 1] == '"'):
-            start_line = line
-            i += 1 if ch == '"' else 2
-            buf = []
-            while i < n:
-                c = source[i]
-                if c == "\\":
-                    if i + 1 < n:
-                        nxt = source[i + 1]
-                        if nxt == "\n":
-                            line += 1
-                        buf.append(nxt)
-                        i += 2
-                    else:
-                        i += 1
-                    continue
-                if c == '"':
-                    i += 1
-                    break
-                if c == "\n":
-                    line += 1
-                buf.append(c)
-                i += 1
-            tokens.append(("STRING", "".join(buf), start_line))
-            continue
-
-        # Byte/char literal (distinguish from lifetimes like `'a` or `'static`)
-        if ch == "'" or (ch == "b" and i + 1 < n and source[i + 1] == "'"):
-            start = i + (1 if ch == "'" else 2)
-            if start < n:
-                if source[start] == "\\":
-                    j = start + 2
-                    while j < n and source[j] not in ("'", "\n"):
-                        j += 1
-                    if j < n and source[j] == "'":
-                        i = j + 1
-                        continue
-                elif start + 1 < n and source[start] != "\n" and source[start + 1] == "'":
-                    i = start + 2
-                    continue
-
-        # Identifiers / keywords
-        if ch.isalpha() or ch == "_":
-            start_line = line
-            j = i + 1
-            while j < n and (source[j].isalnum() or source[j] == "_"):
-                j += 1
-            tokens.append(("IDENT", source[i:j], start_line))
-            i = j
-            continue
-
-        tokens.append(("PUNCT", ch, line))
-        i += 1
-
-    return tokens
+    return _shared_tokenize_rust(
+        source,
+        skip_inner_attrs=False,
+        emit_attrs=False,
+        emit_strings=True,
+        coalesce_double_colon=False,
+    )
 
 
 def crate_name_for_path(

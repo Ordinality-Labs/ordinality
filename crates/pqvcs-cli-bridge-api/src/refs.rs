@@ -7,9 +7,6 @@ pub const MAX_EXPORT_MARKER_BYTES: usize = 64 * 1024;
 /// Maximum size in bytes of a Git config file read by the bridge.
 pub const MAX_GIT_CONFIG_BYTES: usize = 256 * 1024;
 
-/// Relative path of the pending Git export marker under `.ord/`.
-pub const EXPORT_PENDING_MARKER: &str = "git/export-pending";
-
 /// Validates a full Git reference name according to `git-check-ref-format(1)`.
 pub fn valid_ref_name(name: &[u8]) -> bool {
     if name.is_empty()

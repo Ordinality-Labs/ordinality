@@ -59,8 +59,7 @@ pub use proof::{
 };
 pub use refs::{
     base_for_parked_branch, branch_for_ref, is_excluded_trunk, parked_ref_for_branch,
-    ref_for_branch, valid_ref_name, EXPORT_PENDING_MARKER, MAX_EXPORT_MARKER_BYTES,
-    MAX_GIT_CONFIG_BYTES,
+    ref_for_branch, valid_ref_name, MAX_EXPORT_MARKER_BYTES, MAX_GIT_CONFIG_BYTES,
 };
 pub use rehearse::{
     RehearseConvertedTree, RehearseGitAccess, RehearseGitCtx, RehearseGitProbe,
