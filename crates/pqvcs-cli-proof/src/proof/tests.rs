@@ -11,12 +11,25 @@ use pqvcs_kernel::record::{
 use std::cell::RefCell;
 use std::fs;
 
-fn input<'a>(signer: &'a Signer) -> CaptureInput<'a> {
+pub(super) fn input<'a>(signer: &'a Signer) -> CaptureInput<'a> {
     CaptureInput {
         authority: scope(),
         signer,
         intent: b"land the proof snapshot",
     }
+}
+
+fn capture_pub(
+    repo: &Repo,
+    idx: &OpIndex,
+    before: &GitObservationSnapshot,
+    head: &ObjectId,
+) -> Result<PublicationSnapshot, ProofSnapshotError> {
+    let input = GitPublicationInput {
+        before,
+        ordinal_head: object48(head).unwrap(),
+    };
+    capture_git_publication(repo, idx, input, None)
 }
 
 fn agent(f: &Fixture, run: [u8; 16]) -> Signer {
@@ -142,15 +155,7 @@ fn first_publication() -> FirstPublication {
     .unwrap();
     crate::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
 
-    let publication = capture_git_publication(
-        &f.repo,
-        &f.idx,
-        GitPublicationInput {
-            before: &before,
-            ordinal_head: object48(&described).unwrap(),
-        },
-    )
-    .unwrap();
+    let publication = capture_pub(&f.repo, &f.idx, &before, &described).unwrap();
     FirstPublication {
         _env: env,
         fixture: f,
@@ -732,13 +737,11 @@ fn m7_git_publication_rejects_a_stale_previous_head() {
     let first = first_publication();
     let mut stale = first.before.clone();
     stale.head = vec![0; 20];
-    let error = capture_git_publication(
+    let error = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &stale,
-            ordinal_head: object48(&first.described).unwrap(),
-        },
+        &stale,
+        &first.described,
     )
     .unwrap_err();
     assert!(matches!(
@@ -835,15 +838,7 @@ fn m7_git_publication_capture_replays_multi_commit_export_batch_from_unborn_head
 
     crate::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
 
-    let publication = capture_git_publication(
-        &f.repo,
-        &f.idx,
-        GitPublicationInput {
-            before: &before,
-            ordinal_head: object48(&second_described).unwrap(),
-        },
-    )
-    .unwrap();
+    let publication = capture_pub(&f.repo, &f.idx, &before, &second_described).unwrap();
     assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
     assert_eq!(publication.sync_record.commits.len(), 2);
     assert!(publication.fields.before_git_head.is_empty());
@@ -875,13 +870,11 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
     )
     .unwrap();
 
-    let publication = capture_git_publication(
+    let publication = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &before,
-            ordinal_head: object48(&head_described).unwrap(),
-        },
+        &before,
+        &head_described,
     )
     .unwrap();
     assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
@@ -891,13 +884,11 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
 
     let mut wrong_base = before.clone();
     wrong_base.head = vec![0xaa; 20];
-    let error = capture_git_publication(
+    let error = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &wrong_base,
-            ordinal_head: object48(&head_described).unwrap(),
-        },
+        &wrong_base,
+        &head_described,
     )
     .unwrap_err();
     assert!(matches!(
@@ -911,13 +902,11 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
 
     let mut unborn_base = before;
     unborn_base.head.clear();
-    let error = capture_git_publication(
+    let error = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &unborn_base,
-            ordinal_head: object48(&head_described).unwrap(),
-        },
+        &unborn_base,
+        &head_described,
     )
     .unwrap_err();
     assert!(matches!(
@@ -949,13 +938,11 @@ fn m7_git_publication_rejects_an_unbound_ordinal_result() {
         .store()
         .put(&wrong_change.encode().unwrap())
         .unwrap();
-    let error = capture_git_publication(
+    let error = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &first.before,
-            ordinal_head: object48(&wrong).unwrap(),
-        },
+        &first.before,
+        &wrong,
     )
     .unwrap_err();
     assert!(matches!(
@@ -998,13 +985,11 @@ fn m7_git_publication_rejects_a_partial_mapping_receipt() {
         None,
     )
     .unwrap();
-    let error = capture_git_publication(
+    let error = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &first.before,
-            ordinal_head: object48(&first.described).unwrap(),
-        },
+        &first.before,
+        &first.described,
     )
     .unwrap_err();
     assert!(matches!(
@@ -1035,13 +1020,11 @@ fn m7_git_publication_reports_a_raced_ref_without_accepting_it() {
         ],
     );
     assert!(out.status.success(), "git race commit: {out:?}");
-    let raced = capture_git_publication(
+    let raced = capture_pub(
         &first.fixture.repo,
         &first.fixture.idx,
-        GitPublicationInput {
-            before: &first.before,
-            ordinal_head: object48(&first.described).unwrap(),
-        },
+        &first.before,
+        &first.described,
     )
     .unwrap();
     assert_eq!(raced.facts.outcome, PccPublicationOutcome::Race);
@@ -1302,8 +1285,8 @@ fn sibling_names_with_dash_and_dot_do_not_mask_subtrees() {
     let (_ov, _or, scan2, _nv, _nr) =
         setup_synthetic_scan(&mut f, old_root, new_root_siblings_only);
     let counting = CountingStore::new(f.repo.store());
-    let snap2 =
-        capture_scan_with_store(&f.repo, &f.idx, &scan2, input(&f.device), &counting).unwrap();
+    let snap2 = capture_scan_with_store(&f.repo, &f.idx, &scan2, input(&f.device), &counting, None)
+        .unwrap();
     assert_eq!(snap2.proposal.paths, vec![b"a-b".to_vec(), b"a.c".to_vec()]);
     assert_eq!(counting.get_count(&dir_a_old), 0);
 }

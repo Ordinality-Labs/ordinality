@@ -23,6 +23,7 @@ fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
         None,
         true,
         retain_snapshot_tree,
+        None,
     )
     .unwrap()
 }
@@ -361,4 +362,244 @@ fn pending_and_conflict_written_records_in_delta_only_scan() {
     );
     assert!(tree(&f).contains_key("pending_wanted.txt"));
     assert!(tree(&f).contains_key("conflict_unwritten.txt"));
+}
+
+#[test]
+fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fallbacks() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        tree_gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.get(id)?;
+            if Tree::decode(&bytes).is_ok() {
+                self.tree_gets.borrow_mut().push(id.clone());
+            }
+            Ok(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let mut f = setup();
+    for d1 in 0..4u8 {
+        for d2 in 0..4u8 {
+            write(&f, &format!("d{d1}/s{d2}/a.txt"), &[d1, d2, 1]);
+            write(&f, &format!("d{d1}/s{d2}/b.txt"), &[d1, d2, 2]);
+        }
+    }
+    snap(&mut f);
+
+    // 1. Clean scan with synchronized base_tree decodes ZERO Tree objects.
+    let loaded = WcState::load(&f.repo).unwrap();
+    let (_, rev) = current_change(&f);
+    assert_eq!(loaded.base_tree, Some(rev.tree.clone()));
+    assert!(!loaded.has_empty_dirs());
+
+    let clean_store = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let clean = scan_revision_with_store_and_rules_inner(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &[],
+        &clean_store,
+        None,
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    assert!(clean.changed.is_none());
+    assert!(
+        clean_store.tree_gets.borrow().is_empty(),
+        "clean scan with matching base_tree must decode zero Tree objects, got {}",
+        clean_store.tree_gets.borrow().len()
+    );
+    assert_eq!(clean.snapshot_tree.as_ref().unwrap().entries.len(), 32);
+
+    // 2. Single-file edit at depth 2 decodes ONLY O(depth) = 3 ancestor trees
+    // (root, d1, d1/s2) out of 21 total trees.
+    write(&f, "d1/s2/a.txt", b"edited-content");
+    let edit_store = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let edited = scan_revision_with_store_and_rules_inner(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &[],
+        &edit_store,
+        None,
+        GitWcRules::default(),
+        None,
+        true,
+        true,
+        None,
+    )
+    .unwrap();
+    assert!(edited.changed.is_some());
+    assert_eq!(
+        edit_store.tree_gets.borrow().len(),
+        3,
+        "depth-2 edit must read only 3 ancestor trees, got {:?}",
+        edit_store.tree_gets.borrow().len()
+    );
+    snap(&mut f);
+    assert_eq!(tree(&f).get("d1/s2/a.txt"), Some(&file("edited-content")));
+
+    // 3. Stale/missing base_tree transparently falls back to flatten and backfills on save.
+    let mut legacy = WcState::load(&f.repo).unwrap();
+    legacy.set_base_tree(None, 0);
+    legacy.save(&f.repo).unwrap();
+    let legacy_store = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let legacy_scan =
+        scan_revision_with_store(&f.repo, &f.idx, &[], &legacy_store, GitWcRules::default())
+            .unwrap();
+    assert!(legacy_scan.changed.is_none());
+    assert!(
+        legacy_scan.save_state(),
+        "missing base_tree must trigger save_state backfill"
+    );
+    assert!(
+        legacy_store.tree_gets.borrow().len() >= 21,
+        "stale/missing base_tree must fall back to full flatten"
+    );
+    record_scan(&f.repo, &mut f.idx, &f.device, legacy_scan).unwrap();
+    let after_backfill = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let fast_again =
+        scan_revision_with_store(&f.repo, &f.idx, &[], &after_backfill, GitWcRules::default())
+            .unwrap();
+    assert!(fast_again.changed.is_none());
+    assert!(
+        after_backfill.tree_gets.borrow().is_empty(),
+        "scan after backfill must decode zero trees"
+    );
+
+    // 4. git_rules.sparse falls back to flatten and preserves sparse entries.
+    fs::remove_file(root(&f).join("d0/s0/a.txt")).unwrap();
+    let sparse_store = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let sparse_rules = GitWcRules {
+        sparse: vec![b"d0/s0/a.txt".to_vec()],
+        ..GitWcRules::default()
+    };
+    let sparse_scan =
+        scan_revision_with_store(&f.repo, &f.idx, &[], &sparse_store, sparse_rules).unwrap();
+    assert!(
+        sparse_scan.changed.is_none(),
+        "sparse skip-worktree path must be preserved even when absent on disk"
+    );
+    assert!(
+        sparse_store.tree_gets.borrow().len() >= 21,
+        "sparse rules must fall back to full flatten"
+    );
+    write(&f, "d0/s0/a.txt", &[0, 0, 1]);
+
+    // 5. Opaque empty-directory marker forces fallback and preserves the marker.
+    let empty_tree_id = f
+        .repo
+        .store()
+        .put(&Tree::new(Vec::new()).unwrap().encode().unwrap())
+        .unwrap();
+    let a_entry = file_entry(&f, b"keep");
+    let empty_dir_entry = Entry {
+        kind: EntryKind::Directory,
+        target: empty_tree_id,
+    };
+    set_tree_entries(
+        &mut f,
+        &[("keep.txt", a_entry), ("empty_dir", empty_dir_entry)],
+    );
+    write(&f, "keep.txt", b"keep");
+    fs::create_dir_all(root(&f).join("empty_dir")).unwrap();
+    snap(&mut f);
+    let empty_state = WcState::load(&f.repo).unwrap();
+    assert!(empty_state.has_empty_dirs());
+    let empty_store = CountingStore {
+        inner: f.repo.store(),
+        tree_gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let empty_scan = scan_revision_with_store_and_rules_inner(
+        &f.repo,
+        &f.idx,
+        &[],
+        &[],
+        &[],
+        &empty_store,
+        None,
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    assert!(empty_scan.changed.is_none());
+    assert!(
+        !empty_store.tree_gets.borrow().is_empty(),
+        "opaque empty directory must fall back to flatten"
+    );
+    assert!(empty_scan
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .contains_key(b"empty_dir".as_slice()));
+}
+
+#[cfg(unix)]
+#[test]
+fn fast_path_falls_back_to_flatten_on_unreadable_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = setup();
+    write(&f, "keep/file.txt", b"safe");
+    write(&f, "other.txt", b"ok");
+    snap(&mut f);
+
+    let keep_dir = root(&f).join("keep");
+    fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&keep_dir).is_ok() {
+        fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let scan = run_scan(&f, true);
+    fs::set_permissions(&keep_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(scan.changed.is_none());
+    assert!(
+        scan.report
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::Unreadable { path, .. } if path == b"keep")),
+        "expected Unreadable warning for keep, got {:?}",
+        scan.report.warnings
+    );
+    let retained = scan.snapshot_tree.as_ref().unwrap();
+    assert!(retained.entries.contains_key(b"keep/file.txt".as_slice()));
+    assert!(retained.entries.contains_key(b"other.txt".as_slice()));
 }

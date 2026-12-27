@@ -4,10 +4,13 @@
 //! trust-crate crypto boundary intact.
 
 use aws_lc_rs::digest::{digest, SHA256, SHA384, SHA512};
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{
-    RsaPublicKeyComponents, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED,
-    ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_FIXED, RSA_PKCS1_2048_8192_SHA256,
-    RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
+    Ed25519KeyPair, KeyPair as AwsKeyPair, RsaKeyPair, RsaPublicKeyComponents, UnparsedPublicKey,
+    ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_ASN1,
+    ECDSA_P384_SHA384_FIXED, ED25519, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384,
+    RSA_PKCS1_2048_8192_SHA512, RSA_PKCS1_SHA256,
 };
 
 use crate::error::SigError;
@@ -173,4 +176,95 @@ pub fn verify_ecdsa_p384_sha384_asn1(
     UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, uncompressed_point)
         .verify(message, der_signature)
         .map_err(|_| SigError::EcdsaFailed)
+}
+
+/// Computes an HMAC-SHA256 tag via `aws-lc-rs` (used for AWS SigV4 request signing).
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let k = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let tag = hmac::sign(&k, data);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
+}
+
+/// Signs `signing_input` using RS256 (RSA PKCS#1 v1.5 with SHA-256) from a
+/// PKCS#8 DER RSA private key (used for GCP service-account OAuth2 JWT assertions).
+pub fn sign_jws_rs256_pkcs8(pkcs8_der: &[u8], signing_input: &[u8]) -> Result<Vec<u8>, SigError> {
+    let key_pair = RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|_| SigError::Malformed)?;
+    let rng = SystemRandom::new();
+    let mut sig = vec![0u8; key_pair.public_modulus_len()];
+    key_pair
+        .sign(&RSA_PKCS1_SHA256, &rng, signing_input, &mut sig)
+        .map_err(|_| SigError::Malformed)?;
+    Ok(sig)
+}
+
+/// Verifies a raw 64-byte Ed25519 signature against a 32-byte Ed25519 public key
+/// (used for OpenSSH `SSHSIG` and Rekor Ed25519 checkpoint verification).
+pub fn verify_ed25519(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), SigError> {
+    if public_key.len() != 32 || signature.len() != 64 {
+        return Err(SigError::Malformed);
+    }
+    UnparsedPublicKey::new(&ED25519, public_key)
+        .verify(message, signature)
+        .map_err(|_| SigError::Malformed)
+}
+
+/// Ed25519 signing key backed by `aws-lc-rs` (used for forge-compatible OpenSSH
+/// `SSHSIG` commit signatures).
+pub struct Ed25519SigningKey {
+    seed: zeroize::Zeroizing<[u8; 32]>,
+    pair: Ed25519KeyPair,
+}
+
+impl std::fmt::Debug for Ed25519SigningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ed25519SigningKey")
+            .field("public_key_len", &32)
+            .finish()
+    }
+}
+
+impl Ed25519SigningKey {
+    /// Generates a fresh Ed25519 signing key using `aws-lc-rs` `SystemRandom`.
+    pub fn generate() -> Result<Self, SigError> {
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        random_bytes(seed.as_mut())?;
+        Self::from_seed(&seed)
+    }
+
+    /// Reconstructs an Ed25519 signing key from its 32-byte private seed.
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self, SigError> {
+        let pair = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| SigError::Malformed)?;
+        Ok(Self {
+            seed: zeroize::Zeroizing::new(*seed),
+            pair,
+        })
+    }
+
+    /// Returns the 32-byte private seed (for OpenSSH key serialization).
+    pub fn seed(&self) -> &[u8; 32] {
+        &self.seed
+    }
+
+    /// Returns the 32-byte Ed25519 public key.
+    pub fn public_key_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(self.pair.public_key().as_ref());
+        out
+    }
+
+    /// Signs `message` and returns the 64-byte Ed25519 signature.
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        let sig = self.pair.sign(message);
+        let mut out = [0u8; 64];
+        out.copy_from_slice(sig.as_ref());
+        out
+    }
+}
+
+/// Fills `out` with cryptographically secure random bytes from `aws-lc-rs`.
+pub fn random_bytes(out: &mut [u8]) -> Result<(), SigError> {
+    let rng = SystemRandom::new();
+    rng.fill(out).map_err(|_| SigError::Malformed)
 }

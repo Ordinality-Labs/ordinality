@@ -1,0 +1,566 @@
+//! Parallel directory subtree traversal coordinator and deterministic merge.
+//!
+//! Coordinates a bounded, lazily initialized worker pool patterned after
+//! `pqvcs_kernel::store::BatchWorkerPool`. Workers perform `list_dir`,
+//! nested-repository checks, `.gitignore` loading, ignore filtering,
+//! `symlink_metadata`, and `old_state.is_fresh` fast-path classification,
+//! while all `ObjectStore` writes (including `!Sync` `ScanOverlayStore`) and
+//! mutable `Scan` accumulator updates remain strictly on the coordinator
+//! thread, replayed in exact lexicographic order.
+
+use std::collections::VecDeque;
+use std::fs::Metadata;
+use std::io;
+#[cfg(test)]
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+
+use pqvcs_cli_core::error::CliError;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::EntryKind;
+use pqvcs_kernel::KernelError;
+
+use crate::wc::ignore::IgnoreRules;
+use crate::wc::state::{Entry, PathState, WcFingerprint};
+
+use super::batch::FileOutcome;
+use super::helpers::{DirListingEntry, Warning};
+use super::parallel_worker::{walk_dir_task, worker_loop};
+use super::{Scan, ScanInput};
+
+/// Upper bound on total worker threads (including the calling thread) for
+/// parallel working-copy walks, matching `pqvcs_kernel::store::MAX_PARALLEL_WORKERS`.
+pub(super) const MAX_PARALLEL_WORKERS: usize = 16;
+
+/// Minimum tracked entry count (or scoped entry count) required before
+/// spawning background worker threads. Keeps small repositories (e.g. 100
+/// files) and narrow `path_scope` walks strictly inline on the calling thread.
+pub(super) const PARALLEL_MIN_ENTRIES: usize = 256;
+
+/// Minimum top-level subdirectories required to dispatch an initially empty
+/// repository (`old.is_empty()`) in parallel when root has fewer than
+/// [`PARALLEL_MIN_ENTRIES`] direct entries.
+const PARALLEL_MIN_ROOT_SUBDIRS_WHEN_EMPTY: usize = 16;
+
+/// Minimum entries in a single directory before chunking its entries across
+/// workers (accelerates large flat directories).
+pub(super) const FILE_CHUNK_MIN_ENTRIES: usize = 128;
+
+/// Number of entries per parallel flat-directory chunk.
+pub(super) const FILE_CHUNK_SIZE: usize = 64;
+
+/// Returns the bounded parallel worker budget for this process.
+pub(super) fn default_worker_budget() -> usize {
+    pqvcs_kernel::store::worker_budget(MAX_PARALLEL_WORKERS)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LAST_SCAN_BG_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn last_scan_bg_threads() -> usize {
+    LAST_SCAN_BG_THREADS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn record_bg_threads(count: usize) {
+    LAST_SCAN_BG_THREADS.with(|c| c.set(count));
+}
+
+/// Ordered traversal result for one directory or flat-directory chunk.
+pub(super) struct DirResult {
+    pub(super) events: Vec<WalkEvent>,
+    #[cfg(test)]
+    pub(super) metadata_log: Vec<PathBuf>,
+}
+
+/// One deterministic event emitted by a worker during subtree traversal.
+pub(super) enum WalkEvent {
+    /// Child directory or flat-directory chunk result to replay in-place.
+    Subtree(Arc<OnceLock<DirResult>>),
+    /// Fast-path fresh file or symlink matching `old[old_idx]` and
+    /// `old_state.records[rec_idx]` exactly.
+    FreshUnchanged { old_idx: usize, rec_idx: usize },
+    /// Fast-path fresh file requiring `apply_file_outcome` on the coordinator.
+    FreshFile {
+        path: Vec<u8>,
+        size: u64,
+        mtime: u64,
+        fingerprint: Option<WcFingerprint>,
+        kind: EntryKind,
+        git_link_target: Option<ObjectId>,
+        id: ObjectId,
+        rec_idx: Option<usize>,
+    },
+    /// Fast-path fresh symlink requiring `record` on the coordinator.
+    FreshSymlink {
+        path: Vec<u8>,
+        entry: Entry,
+        size: u64,
+        mtime: u64,
+    },
+    /// Dirty, untracked, or non-fresh regular file to open/hash on coordinator.
+    DirtyFile {
+        abs: PathBuf,
+        path: Vec<u8>,
+        meta: Metadata,
+    },
+    /// Dirty, untracked, or non-fresh symlink to read_link/store on coordinator.
+    DirtySymlink {
+        abs: PathBuf,
+        path: Vec<u8>,
+        meta: Metadata,
+    },
+    /// Watched path observed on disk.
+    MarkSeen(Vec<u8>),
+    /// Watched path vanished before being read.
+    UnmarkSeen(Vec<u8>),
+    /// Path whose previous entries and records are kept.
+    Kept(Vec<u8>),
+    /// Untracked file over `max_new_file_size`.
+    TooLarge(Vec<u8>, u64),
+    /// Warning emitted during traversal.
+    Warning(Warning),
+}
+
+pub(super) enum WorkItem {
+    Dir {
+        abs: PathBuf,
+        rel: Vec<u8>,
+        ignored: bool,
+        in_scope: bool,
+        rules: Arc<IgnoreRules>,
+        slot: Arc<OnceLock<DirResult>>,
+    },
+    Chunk {
+        abs: Arc<PathBuf>,
+        rel: Arc<Vec<u8>>,
+        ignored: bool,
+        in_scope: bool,
+        rules: Arc<IgnoreRules>,
+        entries: Vec<DirListingEntry>,
+        slot: Arc<OnceLock<DirResult>>,
+    },
+}
+
+struct QueueState {
+    queue: VecDeque<WorkItem>,
+    in_flight: usize,
+    aborted: bool,
+}
+
+pub(super) struct WorkQueue {
+    lock: Mutex<QueueState>,
+    cv: Condvar,
+    panicked: AtomicBool,
+}
+
+impl WorkQueue {
+    fn new() -> Self {
+        Self {
+            lock: Mutex::new(QueueState {
+                queue: VecDeque::new(),
+                in_flight: 0,
+                aborted: false,
+            }),
+            cv: Condvar::new(),
+            panicked: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn push_one(&self, item: WorkItem) {
+        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.aborted {
+            return;
+        }
+        state.in_flight = state.in_flight.saturating_add(1);
+        state.queue.push_back(item);
+        drop(state);
+        self.cv.notify_one();
+    }
+
+    pub(super) fn push_many(&self, items: Vec<WorkItem>) {
+        let count = items.len();
+        if count == 0 {
+            return;
+        }
+        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.aborted {
+            return;
+        }
+        state.in_flight = state.in_flight.saturating_add(count);
+        state.queue.extend(items);
+        drop(state);
+        if count == 1 {
+            self.cv.notify_one();
+        } else {
+            self.cv.notify_all();
+        }
+    }
+
+    fn queued_len(&self) -> usize {
+        self.lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .queue
+            .len()
+    }
+
+    pub(super) fn pop(&self) -> Option<WorkItem> {
+        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.aborted {
+                return None;
+            }
+            if let Some(item) = state.queue.pop_front() {
+                return Some(item);
+            }
+            if state.in_flight == 0 {
+                return None;
+            }
+            state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub(super) fn finish_one(&self) {
+        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight == 0 {
+            self.cv.notify_all();
+        }
+    }
+
+    pub(super) fn abort_on_panic(&self) {
+        self.panicked.store(true, Ordering::Release);
+        let mut state = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.aborted = true;
+        state.queue.clear();
+        state.in_flight = 0;
+        self.cv.notify_all();
+    }
+
+    fn is_panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire)
+    }
+}
+
+/// Estimates how many tracked entries in `input.old` fall within `path_scope`.
+fn estimated_scoped_entries(input: &ScanInput<'_>) -> usize {
+    if !input.has_path_scope() {
+        return input.old.len();
+    }
+    if input.old.is_empty() || input.folding.any() {
+        return 0;
+    }
+    let mut total: usize = 0;
+    for scope in &input.path_scope {
+        if input.old.contains_key(scope) {
+            total = total.saturating_add(1);
+        }
+        let desc = input.old.descendant_indices(scope);
+        total = total.saturating_add(desc.end.saturating_sub(desc.start));
+    }
+    total
+}
+
+/// Decides whether the scan is eligible for parallel dispatch before touching
+/// the filesystem.
+fn should_enter_parallel(input: &ScanInput<'_>, max_workers: usize, min_entries: usize) -> bool {
+    if max_workers <= 1 {
+        return false;
+    }
+    if min_entries == 0 {
+        return true;
+    }
+    if input.has_path_scope() {
+        return estimated_scoped_entries(input) >= min_entries;
+    }
+    input.old.len() >= min_entries || input.old.is_empty()
+}
+
+#[cfg(test)]
+struct MetadataLogRestoreGuard {
+    saved: Option<Vec<PathBuf>>,
+}
+
+#[cfg(test)]
+impl MetadataLogRestoreGuard {
+    fn suspend() -> (Self, bool) {
+        let saved = super::helpers::take_symlink_metadata_log_state();
+        let enabled = saved.is_some();
+        (Self { saved }, enabled)
+    }
+
+    fn restore(mut self) {
+        super::helpers::set_symlink_metadata_log_state(self.saved.take());
+    }
+}
+
+#[cfg(test)]
+impl Drop for MetadataLogRestoreGuard {
+    fn drop(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            super::helpers::set_symlink_metadata_log_state(Some(saved));
+        }
+    }
+}
+
+impl<'a> Scan<'a> {
+    /// Entry point for Steps 1 to 3: dispatches inline for small trees, narrow
+    /// `path_scope` walks, or single-worker budgets; otherwise traverses
+    /// subtrees in parallel and merges results deterministically.
+    pub(super) fn walk_root(
+        &mut self,
+        root: &Path,
+        initial_in_scope: bool,
+        max_workers: usize,
+        min_entries: usize,
+    ) -> Result<(), CliError> {
+        #[cfg(test)]
+        record_bg_threads(0);
+
+        if !should_enter_parallel(&self.input, max_workers, min_entries) {
+            return self.walk(root, b"", false, initial_in_scope);
+        }
+        self.walk_parallel(root, initial_in_scope, max_workers, min_entries)
+    }
+
+    fn walk_parallel(
+        &mut self,
+        root: &Path,
+        initial_in_scope: bool,
+        max_workers: usize,
+        min_entries: usize,
+    ) -> Result<(), CliError> {
+        #[cfg(test)]
+        let (log_guard, log_metadata) = MetadataLogRestoreGuard::suspend();
+
+        let queue = WorkQueue::new();
+        let root_rules = Arc::new(self.rules.clone());
+
+        // Process the root directory on the calling thread first so unreadable
+        // roots, empty/small untracked repos, and zero-subdir repos spawn zero
+        // background threads.
+        let root_result = {
+            #[cfg(test)]
+            if log_metadata {
+                super::helpers::set_symlink_metadata_log_state(Some(Vec::new()));
+            }
+            let res = walk_dir_task(
+                root,
+                b"",
+                false,
+                initial_in_scope,
+                root_rules,
+                &self.input,
+                &queue,
+            );
+            #[cfg(test)]
+            let res = if log_metadata {
+                let mut res = res;
+                res.metadata_log =
+                    super::helpers::take_symlink_metadata_log_state().unwrap_or_default();
+                res
+            } else {
+                res
+            };
+            res
+        };
+
+        let queued = queue.queued_len();
+        let bg_workers = if queued == 0 {
+            0
+        } else if self.input.old.is_empty() && min_entries > 0 {
+            let min_tasks = PARALLEL_MIN_ROOT_SUBDIRS_WHEN_EMPTY.min(
+                min_entries.saturating_add(FILE_CHUNK_SIZE.saturating_sub(1)) / FILE_CHUNK_SIZE,
+            );
+            if queued >= min_tasks.max(2) {
+                queued.saturating_sub(1).min(max_workers.saturating_sub(1))
+            } else {
+                0
+            }
+        } else if self.input.old.len() >= min_entries || min_entries == 0 {
+            max_workers.saturating_sub(1)
+        } else {
+            queued.saturating_sub(1).min(max_workers.saturating_sub(1))
+        };
+
+        #[cfg(test)]
+        record_bg_threads(bg_workers);
+
+        if bg_workers == 0 {
+            worker_loop(
+                &queue,
+                &self.input,
+                #[cfg(test)]
+                log_metadata,
+            );
+        } else {
+            let input = &self.input;
+            let queue_ref = &queue;
+            std::thread::scope(|scope| {
+                for worker_idx in 0..bg_workers {
+                    let _ = std::thread::Builder::new()
+                        .name(format!("ord-wc-scan-{worker_idx}"))
+                        .spawn_scoped(scope, move || {
+                            worker_loop(
+                                queue_ref,
+                                input,
+                                #[cfg(test)]
+                                log_metadata,
+                            );
+                        });
+                }
+                worker_loop(
+                    queue_ref,
+                    input,
+                    #[cfg(test)]
+                    log_metadata,
+                );
+            });
+        }
+
+        #[cfg(test)]
+        log_guard.restore();
+
+        if queue.is_panicked() {
+            return Err(
+                KernelError::Io(io::Error::other("parallel worker thread panicked")).into(),
+            );
+        }
+
+        self.apply_dir_result(root_result)
+    }
+
+    /// Replays a `DirResult` tree iteratively in exact depth-first
+    /// lexicographic order on the coordinator thread.
+    fn apply_dir_result(&mut self, root: DirResult) -> Result<(), CliError> {
+        #[cfg(test)]
+        if !root.metadata_log.is_empty() {
+            super::helpers::append_symlink_metadata_log(root.metadata_log);
+        }
+        let mut stack: Vec<std::vec::IntoIter<WalkEvent>> = vec![root.events.into_iter()];
+        while let Some(iter) = stack.last_mut() {
+            let Some(event) = iter.next() else {
+                stack.pop();
+                continue;
+            };
+            match event {
+                WalkEvent::Subtree(slot) => {
+                    let child = Arc::try_unwrap(slot)
+                        .ok()
+                        .and_then(OnceLock::into_inner)
+                        .ok_or_else(|| {
+                            KernelError::Io(io::Error::other("missing parallel subtree result"))
+                        })?;
+                    #[cfg(test)]
+                    if !child.metadata_log.is_empty() {
+                        super::helpers::append_symlink_metadata_log(child.metadata_log);
+                    }
+                    stack.push(child.events.into_iter());
+                }
+                WalkEvent::FreshUnchanged { old_idx, rec_idx } => {
+                    if let Some(slot) = self.visited_old.get_mut(old_idx) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = self.visited_records.get_mut(rec_idx) {
+                        *slot = true;
+                    }
+                }
+                WalkEvent::FreshFile {
+                    path,
+                    size,
+                    mtime,
+                    fingerprint,
+                    kind,
+                    git_link_target,
+                    id,
+                    rec_idx,
+                } => {
+                    let old_state = rec_idx
+                        .and_then(|i| self.input.old_state.records.get_index(i))
+                        .map(|(_, r)| &r.state);
+                    self.apply_file_outcome(
+                        FileOutcome {
+                            path,
+                            size,
+                            mtime,
+                            fingerprint,
+                            kind,
+                            git_link_target,
+                            old_state,
+                        },
+                        id,
+                    )?;
+                }
+                WalkEvent::FreshSymlink {
+                    path,
+                    entry,
+                    size,
+                    mtime,
+                } => {
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        size,
+                        mtime,
+                        None,
+                    );
+                }
+                WalkEvent::DirtyFile { abs, path, meta } => {
+                    let old_entry = self.input.old.get_ref(&path);
+                    let old_rec = self.input.old_state.records.get(&path);
+                    self.file(&abs, path, &meta, old_entry, old_rec)?;
+                }
+                WalkEvent::DirtySymlink { abs, path, meta } => {
+                    let old_rec = self.input.old_state.records.get(&path);
+                    self.symlink(&abs, path, &meta, old_rec)?;
+                }
+                WalkEvent::MarkSeen(path) => self.mark_seen(&path),
+                WalkEvent::UnmarkSeen(path) => self.unmark_seen(&path),
+                WalkEvent::Kept(path) => self.kept.push(path),
+                WalkEvent::TooLarge(path, size) => self.report.too_large.push((path, size)),
+                WalkEvent::Warning(w) => self.warn(w),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn run_panic_shutdown_probe(bg_workers: usize) -> Result<(), CliError> {
+    let queue = WorkQueue::new();
+    let probe_count = bg_workers.max(2);
+    {
+        let mut state = queue.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.in_flight = probe_count;
+    }
+    std::thread::scope(|scope| {
+        for worker_idx in 0..bg_workers {
+            let queue_ref = &queue;
+            let _ = std::thread::Builder::new()
+                .name(format!("ord-wc-scan-panic-{worker_idx}"))
+                .spawn_scoped(scope, move || {
+                    let outcome = catch_unwind(AssertUnwindSafe(|| {
+                        if worker_idx == 0 {
+                            panic!("intentional worker panic for shutdown test");
+                        }
+                        let _ = queue_ref.pop();
+                    }));
+                    if outcome.is_err() {
+                        queue_ref.abort_on_panic();
+                    }
+                });
+        }
+        let _ = queue.pop();
+    });
+    if queue.is_panicked() {
+        return Err(KernelError::Io(io::Error::other("parallel worker thread panicked")).into());
+    }
+    Ok(())
+}

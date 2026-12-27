@@ -1,15 +1,17 @@
 //! Owned snapshot tree-state handoff types shared between working-copy scan
 //! and downstream command phases (such as `ord status`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::{DecodeError, KernelError};
 
+use crate::error::CliError;
 use crate::wc::state::FlatEntries;
-use crate::wc::tree::TreeCache;
+use crate::wc::tree::{TreeCache, TreeStats};
 
 /// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
 #[derive(Clone)]
@@ -161,6 +163,90 @@ impl PartialEq for CachedTrees {
 
 impl Eq for CachedTrees {}
 
+/// Precomputed root-level tree budget counts and `.gitattributes` entries
+/// derived from a flat working-copy entry map without decoding unchanged
+/// sibling directory `Tree` objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeAttrSummary {
+    /// Expanded tree counts for budget validation.
+    pub stats: TreeStats,
+    /// Relative directory paths (empty for root) and blob IDs of
+    /// `.gitattributes` files in deterministic DFS pre-order.
+    pub attr_files: Vec<(Vec<u8>, ObjectId)>,
+}
+
+impl TreeAttrSummary {
+    /// Computes [`TreeAttrSummary`] directly from `entries` for a tree with no
+    /// empty-directory markers.
+    pub fn from_flat_entries(entries: &FlatEntries) -> Result<Self, CliError> {
+        let exceeded = |field| KernelError::from(DecodeError::InvalidValue { field });
+        let mut seen_dirs: HashSet<&[u8]> = HashSet::new();
+        let mut total_entries: usize = 0;
+        let mut total_path_bytes: usize = 0;
+        let mut max_depth: usize = 0;
+        let mut attr_files: Vec<(Vec<u8>, ObjectId)> = Vec::new();
+
+        for (path, entry) in entries.iter() {
+            if entry.kind == EntryKind::Directory {
+                return Err(exceeded("working-copy tree summary").into());
+            }
+            let mut depth: usize = 0;
+            for (idx, &byte) in path.iter().enumerate() {
+                if byte == b'/' {
+                    depth = depth
+                        .checked_add(1)
+                        .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
+                    if let Some(dir) = path.get(..idx)
+                        && seen_dirs.insert(dir)
+                    {
+                        total_entries = total_entries
+                            .checked_add(1)
+                            .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+                        total_path_bytes = total_path_bytes
+                            .checked_add(dir.len())
+                            .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+                    }
+                }
+            }
+            if depth > max_depth {
+                max_depth = depth;
+            }
+            total_entries = total_entries
+                .checked_add(1)
+                .ok_or_else(|| exceeded("working-copy tree entry limit"))?;
+            total_path_bytes = total_path_bytes
+                .checked_add(path.len())
+                .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
+
+            if matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                if path == b".gitattributes" {
+                    attr_files.push((Vec::new(), entry.target.clone()));
+                } else if let Some(dir) = path.strip_suffix(b"/.gitattributes") {
+                    attr_files.push((dir.to_vec(), entry.target.clone()));
+                }
+            }
+        }
+
+        let stats = TreeStats {
+            entries: total_entries,
+            path_bytes: total_path_bytes,
+            max_depth,
+        };
+        stats.check_at(0, 0)?;
+
+        attr_files.sort_by(|(a, _), (b, _)| {
+            let a_parts = (!a.is_empty()).then(|| a.split(|&c| c == b'/'));
+            let b_parts = (!b.is_empty()).then(|| b.split(|&c| c == b'/'));
+            a_parts
+                .into_iter()
+                .flatten()
+                .cmp(b_parts.into_iter().flatten())
+        });
+
+        Ok(Self { stats, attr_files })
+    }
+}
+
 /// Working-copy tree state retained from a snapshot scan for downstream reuse
 /// within the same command invocation (for example, `prepare` -> `status`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +261,9 @@ pub struct SnapshotTreeState {
     pub entries: FlatEntries,
     /// Bounded decoded [`Tree`] cache populated during the snapshot scan.
     pub cached_trees: CachedTrees,
+    /// Precomputed root tree stats and `.gitattributes` entries derived from
+    /// flat working-copy state without decoding unchanged sibling subtrees.
+    pub attr_summaries: Vec<(ObjectId, TreeAttrSummary)>,
 }
 
 impl<'a> TreeCache<'a> {
@@ -200,5 +289,80 @@ impl<'a> TreeCache<'a> {
             Some(Some(tree)) => Some(Rc::clone(tree)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wc::state::Entry;
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    fn oid(tag: u8) -> ObjectId {
+        ObjectId::from_digest(HashAlgorithm::Sha384, &[tag; 48]).unwrap()
+    }
+
+    fn file(tag: u8) -> Entry {
+        Entry {
+            kind: EntryKind::File,
+            target: oid(tag),
+        }
+    }
+
+    #[test]
+    fn tree_attr_summary_matches_tree_stats_and_dfs_preorder() {
+        let mut flat = FlatEntries::new();
+        flat.insert(b".gitattributes", file(1));
+        flat.insert(b"!foo/.gitattributes", file(2));
+        flat.insert(b"a-b/.gitattributes", file(3));
+        flat.insert(b"a/.gitattributes", file(4));
+        flat.insert(b"a/b/.gitattributes", file(5));
+        flat.insert(
+            b"a/sym/.gitattributes",
+            Entry {
+                kind: EntryKind::Symlink,
+                target: oid(6),
+            },
+        );
+        flat.insert(b"d00/sub/file.txt", file(7));
+
+        let summary = TreeAttrSummary::from_flat_entries(&flat).unwrap();
+
+        // Distinct dirs: "!foo", "a-b", "a", "a/b", "a/sym", "d00", "d00/sub" (7 dirs)
+        // Leaf entries: 7 -> total entries = 14, max_depth = 2.
+        assert_eq!(summary.stats.entries, 14);
+        assert_eq!(summary.stats.max_depth, 2);
+        let expected_dirs: &[&[u8]] =
+            &[b"!foo", b"a-b", b"a", b"a/b", b"a/sym", b"d00", b"d00/sub"];
+        let expected_bytes: usize = flat
+            .iter()
+            .map(|(p, _)| p.len())
+            .sum::<usize>()
+            .saturating_add(expected_dirs.iter().map(|d| d.len()).sum::<usize>());
+        assert_eq!(summary.stats.path_bytes, expected_bytes);
+
+        // DFS pre-order: root "", then "!foo", then "a", "a/b", then "a-b".
+        // Symlink ".gitattributes" under "a/sym" must be ignored.
+        let expected_attrs = vec![
+            (Vec::new(), oid(1)),
+            (b"!foo".to_vec(), oid(2)),
+            (b"a".to_vec(), oid(4)),
+            (b"a/b".to_vec(), oid(5)),
+            (b"a-b".to_vec(), oid(3)),
+        ];
+        assert_eq!(summary.attr_files, expected_attrs);
+    }
+
+    #[test]
+    fn tree_attr_summary_rejects_directory_entries() {
+        let mut flat = FlatEntries::new();
+        flat.insert(
+            b"empty",
+            Entry {
+                kind: EntryKind::Directory,
+                target: oid(9),
+            },
+        );
+        assert!(TreeAttrSummary::from_flat_entries(&flat).is_err());
     }
 }
