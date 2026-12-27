@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
+  <link rel="stylesheet" href="./pr-workbench.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -58,7 +59,6 @@
           </button>
         </div>
       </div>
-
       <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
       <div class="header-row-2">
         <nav aria-label="Primary" class="primary-nav">
@@ -67,6 +67,7 @@
           <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
           <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
           <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
+          <button type="button" class="nav-tab" data-view="pr-workbench">Pull Requests</button>
           <details class="more-views-menu" id="more-views-menu">
             <summary class="more-views-summary">More Views</summary>
             <div class="more-views-popover">
@@ -84,7 +85,6 @@
         </div>
       </div>
     </header>
-
     <!-- Interactive CLI Command Log Drawer -->
     <aside class="cli-drawer" id="cli-drawer" aria-label="ord CLI command log">
       <div class="cli-drawer-head">
@@ -117,7 +117,6 @@
         <button type="submit" class="btn btn-sm btn-primary" id="cli-run-btn">Run</button>
       </form>
     </aside>
-
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
       <h2 class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</h2>
@@ -129,7 +128,6 @@
         <button type="button" class="btn btn-sm btn-primary" id="close-settings-btn">Close</button>
       </div>
     </div>
-
     <!-- Main Workbench Views -->
     <main id="main-content" tabindex="-1">
       <!-- VIEW 0: Working Copy File-Diff Workspace & Action Graph Timeline -->
@@ -143,20 +141,17 @@
                 <h2 class="section-heading">Working Copy</h2>
                 <span class="wc-change-counter" id="wc-change-counter">2 modified</span>
               </div>
-
               <ul
                 class="file-tree-list"
                 data-purpose="file-tree-list"
                 id="file-tree-list"
                 aria-label="Working copy files"
               ></ul>
-
               <div class="file-tree-footer">
                 <span id="wc-head-label">HEAD: #4091</span>
                 <span id="wc-sync-label">.git synced</span>
               </div>
             </aside>
-
             <section class="diff-command-pane wb-main" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
               <!-- Live ord Verb Toolbar -->
               <div class="ord-verb-toolbar" data-purpose="ord-verb-toolbar" role="toolbar" aria-label="ord commands">
@@ -170,10 +165,17 @@
                 </div>
                 <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
               </div>
-
+              <!-- Interactive Hunk Selection Patch Bar (-p) -->
+              <div class="hunk-patch-bar" id="hunk-patch-bar" data-purpose="hunk-patch-bar">
+                <span class="hunk-patch-summary" id="hunk-selection-summary">2/2 hunks selected for -p</span>
+                <div class="hunk-patch-actions" role="group" aria-label="Patch hunk selection commands">
+                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord save -p">ord save -p</button>
+                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord split -p">ord split -p</button>
+                  <button type="button" class="btn-patch-cmd" data-patch-cmd="ord squash -p">ord squash -p</button>
+                </div>
+              </div>
               <!-- Inline Unified Diff View -->
               <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
-
               <!-- Live Command Output Strip -->
               <div class="command-output-panel" data-purpose="command-output-panel">
                 <div class="command-output-head">
@@ -184,7 +186,6 @@
               </div>
             </section>
           </div>
-
           <!-- Bottom Interactive Action Graph & Timeline (1280px) -->
           <section class="action-graph-timeline" data-purpose="action-graph-timeline" aria-label="Action Graph and Timeline">
             <div class="graph-header">
@@ -193,45 +194,38 @@
                 Selected: <strong class="summary-highlight">#4091 Agent Run #8f2a</strong> (2 changed files)
               </span>
             </div>
-
             <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
               <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
                 <!-- Connector Edges -->
                 <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
                 <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
                 <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
-
                 <!-- Selected Revision Cobalt Ring -->
                 <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
-
                 <!-- Node #4089: Init -->
                 <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="#4089 Init" aria-pressed="false">
                   <rect x="75" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
                   <circle class="dag-dot" cx="150" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
                   <text class="dag-label" fill="#0F172A" text-anchor="middle" x="150" y="75">#4089 Init</text>
                 </g>
-
                 <!-- Node #4090: .git Sync -->
                 <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="#4090 .git Sync" aria-pressed="false">
                   <rect x="375" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
                   <circle class="dag-dot" cx="450" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
                   <text class="dag-label" fill="#0F172A" text-anchor="middle" x="450" y="75">#4090 .git Sync</text>
                 </g>
-
                 <!-- Node #4091: Agent Run #8f2a -->
                 <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="#4091 Agent Run #8f2a" aria-pressed="true">
                   <rect x="660" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
                   <circle class="dag-dot" cx="750" cy="45" fill="#2151DA" r="10" stroke="#FFFFFF" stroke-width="2"></circle>
                   <text class="dag-label" fill="#2151DA" font-weight="600" text-anchor="middle" x="750" y="75">#4091 Agent Run #8f2a</text>
                 </g>
-
                 <!-- Node #4092: Human Checkpoint -->
                 <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="#4092 Human Checkpoint" aria-pressed="false">
                   <rect x="960" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
                   <circle class="dag-dot" cx="1050" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
                   <text class="dag-label" fill="#0F172A" text-anchor="middle" x="1050" y="75">#4092 Human Checkpoint</text>
                 </g>
-
                 <!-- Expanded Tooltip -->
                 <g id="dag-tooltip" transform="translate(640, 86)">
                   <rect fill="#FFFFFF" height="32" stroke="#2151DA" stroke-width="1" width="220" x="0" y="0"></rect>
@@ -239,7 +233,6 @@
                 </g>
               </svg>
             </div>
-
             <!-- Draggable Timeline Scrubber Bar -->
             <div class="timeline-scrubber-bar" data-purpose="timeline-scrubber-bar">
               <label class="scrubber-label" for="timeline-scrubber">SCRUBBER</label>
@@ -259,7 +252,6 @@
           </section>
         </div>
       </section>
-
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
       <section class="view-panel" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
         <h1 class="sr-only">3-Way Conflict Resolver</h1>
@@ -284,7 +276,6 @@
               </div>
             </div>
           </aside>
-
           <!-- 2. Center 3-Way Conflict Resolution Pane -->
           <section class="resolver-center wb-main" aria-label="3-Way Diff and Resolution">
             <div class="file-header">
@@ -304,10 +295,8 @@
                 <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
-
             <!-- 3-Way Code Comparison Grid -->
             <div class="diff-grid wb-grid" id="resolver-diff-grid"></div>
-
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
               <h2 class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</h2>
@@ -317,7 +306,6 @@
                 <button type="button" class="btn" data-choice="both" aria-pressed="false">Combine Both</button>
               </div>
             </div>
-
             <!-- Editable Resolved Output Preview -->
             <div class="resolved-pane">
               <div class="resolved-header">
@@ -426,6 +414,10 @@
                   </svg>
                   <span>Run ord git sync</span>
                 </button>
+                <div class="bridge-clone-pull-row" role="group" aria-label="Colocated clone and pull previews">
+                  <button type="button" class="btn btn-sm" id="preview-clone-btn">ord clone</button>
+                  <button type="button" class="btn btn-sm" id="preview-pull-btn">ord pull</button>
+                </div>
                 <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
@@ -1310,6 +1302,11 @@
           </div>
         </div>
       </section>
+      <!-- VIEW 11: Dedicated Pull Requests Workbench (ord pr / ord rehearse pr) -->
+      <section class="view-panel" id="view-pr-workbench" data-view-panel="pr-workbench" aria-label="Pull Requests Workbench">
+        <h1 class="sr-only">Pull Requests Workbench</h1>
+        <div class="workbench-container" id="pr-workbench-root"></div>
+      </section>
     </main>
 
     <!-- Compact Static Prototype Disclosure Footer -->
@@ -1336,8 +1333,11 @@
   <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
+  <script src="./hunk-selection.js"></script>
   <script src="./home-workbench.js"></script>
+  <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
+  <script src="./pr-workbench.js"></script>
 </body>
 </html>
