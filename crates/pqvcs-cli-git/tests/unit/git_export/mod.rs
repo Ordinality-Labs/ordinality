@@ -314,6 +314,7 @@ fn with_tree_builder<R>(
         writer: scratch.writer(),
         reader: None,
         checker: None,
+        verified_types: HashMap::new(),
     };
     let driver_fingerprints = convert::compute_driver_fingerprints(repo.root(), &cfg);
     let current_snapshot = convert::snapshot_for_attrs(&attrs, &driver_fingerprints);
