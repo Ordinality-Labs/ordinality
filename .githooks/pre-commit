@@ -2,10 +2,12 @@
 # Pre-commit hook (T0): runs privacy and hygiene checks on all staged paths,
 # classifies staged paths with scripts/ci-scope.sh, runs workflow action-pin
 # checks when action_pins=true, path-targeted automation unit tests when
-# automation=true, M8 lab unit tests when m8_lab=true, rustfmt --check on
-# staged .rs files, cargo clippy on changed crates only, and build-firewall +
-# cargo-deny only when deps=true. Fails open on any classification error or
-# initial commit. Exits non-zero on the first failure.
+# automation=true, M8 lab unit tests when m8_lab=true, Pulumi TypeScript
+# typecheck/build when pulumi=true, Sentry telemetry sidecar fmt/clippy when
+# sentry_sidecar=true, rustfmt --check on staged .rs files, cargo clippy on
+# changed crates only, and build-firewall + cargo-deny only when deps=true.
+# Fails open on any classification error or initial commit. Exits non-zero on
+# the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -75,6 +77,72 @@ without_hook_git_environment() {
     esac
 }
 
+without_hook_git_environment_command() {
+    _launcher_python="$1"
+    shift
+    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+        Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
+            "$_launcher_python" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[2:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' hook-environment-launcher "$@"
+            ;;
+        *)
+            _exec_without_hook_git_environment "$@"
+            ;;
+    esac
+}
+
+run_npm_in_dir() {
+    _npm_dir="$1"
+    shift
+    (
+        cd "$_npm_dir"
+        without_hook_git_environment_command "$python_bin" npm "$@"
+    )
+}
+
+run_pulumi_package_checks() {
+    _pkg_dir="$1"
+    if [ ! -f "$_pkg_dir/package.json" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'FAILED [pre-commit]: npm is required for Pulumi TypeScript checks in %s but was not found on PATH.\n' "$_pkg_dir" >&2
+        printf 'Install Node.js/npm and install dependencies with:\n' >&2
+        printf '  (cd %s && npm ci)\n' "$_pkg_dir" >&2
+        exit 1
+    fi
+    if [ ! -d "$_pkg_dir/node_modules" ]; then
+        printf 'FAILED [pre-commit]: %s/node_modules is missing for Pulumi TypeScript checks.\n' "$_pkg_dir" >&2
+        printf 'Install dependencies with:\n' >&2
+        printf '  (cd %s && npm ci)\n' "$_pkg_dir" >&2
+        exit 1
+    fi
+    step "Pulumi typecheck ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run typecheck
+    step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
+}
+
+staged_has_pulumi_policy() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                infra/pulumi/policy/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
+staged_has_pulumi_root() {
+    printf '%s\n' "$staged_files" | (
+        while IFS= read -r _path; do
+            case "$_path" in
+                infra/pulumi/policy/*) ;;
+                infra/pulumi/*) exit 0 ;;
+            esac
+        done
+        exit 1
+    )
+}
+
 run_automation_tests_for_staged_paths() {
     printf '%s\n' "$staged_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
@@ -140,6 +208,8 @@ action_pins=true
 automation=true
 m8_lab=true
 binary_replay=true
+sentry_sidecar=true
+pulumi=true
 affected_crates=""
 staged_files=""
 fail_open=true
@@ -153,6 +223,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             automation=false
             m8_lab=false
             binary_replay=false
+            sentry_sidecar=false
+            pulumi=false
             fail_open=false
         elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
@@ -163,6 +235,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             parsed_automation=""
             parsed_m8_lab=""
             parsed_binary_replay=""
+            parsed_sentry_sidecar=""
+            parsed_pulumi=""
             parsed_affected_crates=""
             for line in $scope_out; do
                 case "$line" in
@@ -174,6 +248,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                     automation=true|automation=false) parsed_automation="${line#automation=}" ;;
                     m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
                     binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
+                    sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
+                    pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
                     affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
                 esac
             done
@@ -188,6 +264,8 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 automation="$parsed_automation"
                 m8_lab="$parsed_m8_lab"
                 binary_replay="$parsed_binary_replay"
+                sentry_sidecar="${parsed_sentry_sidecar:-true}"
+                pulumi="${parsed_pulumi:-true}"
                 affected_crates="$parsed_affected_crates"
                 fail_open=false
             fi
@@ -307,8 +385,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, or binary replay files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -410,12 +488,43 @@ if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "t
     fi
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ]; then
+if [ "$pulumi" = "true" ]; then
+    if [ "$fail_open" = "true" ]; then
+        run_pulumi_package_checks "infra/pulumi"
+        run_pulumi_package_checks "infra/pulumi/policy"
+    else
+        check_pulumi_root=false
+        check_pulumi_policy=false
+        if staged_has_pulumi_root; then
+            check_pulumi_root=true
+        fi
+        if staged_has_pulumi_policy; then
+            check_pulumi_policy=true
+        fi
+        if [ "$check_pulumi_root" = "false" ] && [ "$check_pulumi_policy" = "false" ]; then
+            check_pulumi_root=true
+            check_pulumi_policy=true
+        fi
+        if [ "$check_pulumi_root" = "true" ]; then
+            run_pulumi_package_checks "infra/pulumi"
+        fi
+        if [ "$check_pulumi_policy" = "true" ]; then
+            run_pulumi_package_checks "infra/pulumi/policy"
+        fi
+    fi
+fi
+
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ]; then
     exit 0
 fi
 
 # shellcheck source=scripts/cargo-env.sh
 . "$repo_root/scripts/cargo-env.sh"
+
+if [ "$sentry_sidecar" = "true" ] && [ -f "sidecars/sentry-telemetry/Cargo.toml" ]; then
+    step "Sentry sidecar cargo fmt --check" without_hook_git_environment_command "$python_bin" cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check
+    step "Sentry sidecar cargo clippy" without_hook_git_environment_command "$python_bin" cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings
+fi
 
 run_staged_rustfmt() {
     "$1" - <<'PY'
