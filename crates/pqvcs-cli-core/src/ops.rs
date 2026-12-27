@@ -583,7 +583,7 @@ pub fn record(
 /// is verified against `SystemClock.now()` at signing time for every operation
 /// in the batch.
 /// Appends `ops` in a single atomic oplog batch.
-pub fn record_batch(
+pub(crate) fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,

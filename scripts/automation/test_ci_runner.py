@@ -16,8 +16,10 @@ from pathlib import Path
 from unittest import mock
 
 try:
+    from scripts.automation.ci_runner_container_contract_test import ContainerImagePinContractMixin
     from scripts.automation.harness_helpers import write_executable
 except ModuleNotFoundError:
+    from ci_runner_container_contract_test import ContainerImagePinContractMixin
     from harness_helpers import write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -874,37 +876,7 @@ class CiRunnerShellSyntaxTest(unittest.TestCase):
                 )
 
 
-class CiRunnerContractTest(unittest.TestCase):
-    def _assert_base_images_pinned_by_sha256_digest(self, path: Path) -> None:
-        from_lines = [
-            line.strip()
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip().upper().startswith("FROM ")
-        ]
-        self.assertTrue(from_lines, f"{path.name} must declare at least one FROM instruction")
-        stage_aliases: set[str] = set()
-        external_count = 0
-        for line in from_lines:
-            tokens = [tok for tok in shlex.split(line)[1:] if not tok.startswith("--")]
-            self.assertTrue(tokens, f"malformed FROM line: {line}")
-            image_ref = tokens[0]
-            if image_ref.lower() != "scratch" and image_ref.lower() not in stage_aliases:
-                external_count += 1
-                self.assertRegex(
-                    image_ref,
-                    FROM_DIGEST_RE,
-                    f"FROM image must be pinned by @sha256 digest in {path.name}: {line}",
-                )
-            if len(tokens) >= 3 and tokens[1].upper() == "AS":
-                stage_aliases.add(tokens[2].lower())
-        self.assertGreater(external_count, 0, f"{path.name} must declare at least one external FROM image")
-
-    def test_containerfile_base_image_pinned_by_sha256_digest(self) -> None:
-        self._assert_base_images_pinned_by_sha256_digest(CONTAINERFILE)
-
-    def test_dockerfile_base_images_pinned_by_sha256_digest(self) -> None:
-        self._assert_base_images_pinned_by_sha256_digest(DOCKERFILE)
-
+class CiRunnerContractTest(ContainerImagePinContractMixin, unittest.TestCase):
     def test_containerfile_tool_archives_pin_sha256_checksums(self) -> None:
         text = CONTAINERFILE.read_text(encoding="utf-8")
         sha_args: dict[str, str] = {}

@@ -13,9 +13,10 @@ use pqvcs_kernel::store::ObjectStore;
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
     record_scan, record_scan_returning_state, scan_revision_with_rules,
-    scan_revision_with_store_and_rules, snapshot_with_rules, snapshot_with_rules_and_options,
-    verify_wc_matches_state, RevisionScan, SnapshotReport, Warning,
+    scan_revision_with_store_and_rules, snapshot_with_rules_and_options, verify_wc_matches_state,
+    RevisionScan, SnapshotReport, Warning,
 };
+use pqvcs_cli_wc::wc::scan::{scan_revision_with_store_and_rules_options, snapshot_with_rules};
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -208,8 +209,9 @@ pub fn scan_revision_with_store_and_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
-    let rules = git_wc_rules(repo, ctx)?;
-    scan_revision_with_store_and_rules(
+    let rules = git_wc_rules(repo, ctx.as_deref_mut())?;
+    let retain_snapshot_tree = ctx.is_some();
+    let mut scan = scan_revision_with_store_and_rules_options(
         repo,
         idx,
         include,
@@ -218,7 +220,14 @@ pub fn scan_revision_with_store_and_context(
         None,
         rules,
         cached_wc_state,
-    )
+        retain_snapshot_tree,
+    )?;
+    if let Some(ctx) = ctx
+        && let Some(snapshot_tree) = scan.take_snapshot_tree()
+    {
+        ctx.set_snapshot_tree(snapshot_tree);
+    }
+    Ok(scan)
 }
 
 /// Fast stat-only verification that the working copy still matches `state`,

@@ -35,11 +35,65 @@ default-members = [
     "crates/pqvcs-hosted-service",
 ]
 
+# Open-core workspace licensing policy:
+# - Community crates (`ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, `pqvcs-proof-verifier`,
+#   `pqvcs-keystore`, `pqvcs-wire*`, and offline `.ocp` verification) are free and
+#   zero-network under Apache-2.0.
+# - Enterprise self-hosted single-tenant appliance components (`pqvcs-hosted-service`
+#   and `pqvcs-m8-production-service`) gate commercial enterprise governance writes
+#   and enterprise daemons behind offline ML-DSA-87 signed licenses while keeping
+#   read-only audit inspection and `pqvcs-appliance export` permanently unlocked.
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
+
+[workspace.metadata.ordinality.licensing]
+model = "open-core-self-hosted-appliance"
+community_license = "Apache-2.0"
+community_crates = [
+    "pqvcs-path-guard",
+    "pqvcs-kernel",
+    "pqvcs-keystore",
+    "pqvcs-sign",
+    "pqvcs-cli",
+    "pqvcs-cli-core",
+    "pqvcs-cli-bridge-api",
+    "pqvcs-cli-wc",
+    "pqvcs-cli-git",
+    "pqvcs-cli-runtime",
+    "pqvcs-cli-hosted",
+    "pqvcs-cli-engine",
+    "pqvcs-cli-proof",
+    "pqvcs-cli-rehearse",
+    "pqvcs-cli-agent",
+    "pqvcs-cli-inspect",
+    "pqvcs-cli-mutate",
+    "pqvcs-wire",
+    "pqvcs-wire-proofs",
+    "pqvcs-proof-verifier",
+]
+enterprise_license = "Commercial-Offline-ML-DSA-87"
+enterprise_deployment_scope = "self-hosted-single-tenant"
+enterprise_crates = [
+    "pqvcs-hosted-service",
+    "pqvcs-m8-production-service",
+]
+enterprise_entitlements = [
+    "multi-witness-orchestration",
+    "backup-custody-daemons",
+    "compliance-audit-bundles",
+    "policy-publishing",
+    "enterprise-sla-support",
+]
+permanently_unlocked = [
+    "ord",
+    "pqvcs-sign",
+    "ord proof verify",
+    "pqvcs-appliance export",
+    "read-only audit inspection",
+]
 
 [workspace.lints.clippy]
 wildcard_imports = "deny"
