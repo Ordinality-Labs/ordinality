@@ -769,21 +769,6 @@ impl PackCache {
         Ok(added_or_modified || removed_any)
     }
 
-    /// Looks up `id` in `snapshot` and reads its verified payload through this
-    /// cache's bounded handle pool, or returns `Ok(None)` if not present.
-    pub(crate) fn get_with_index_snapshot(
-        &self,
-        id: &ObjectId,
-        snapshot: &PackIndexSnapshot,
-    ) -> Result<Option<Vec<u8>>, KernelError> {
-        let Some((slot, hit)) = snapshot.merged.lookup(id) else {
-            return Ok(None);
-        };
-        let pack = self.get_or_open_pack(slot, id)?;
-        let bytes = pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))?;
-        Ok(Some(bytes))
-    }
-
     fn get_or_open_pack(
         &self,
         slot: &Arc<PackHandleSlot>,
