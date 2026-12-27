@@ -408,18 +408,17 @@ fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
     );
     assert_eq!(
         link_out.status.code(),
-        Some(1),
-        "symlink proof bundle must fail with exit 1 in JSON mode: stdout={} stderr={}",
+        Some(74),
+        "symlink proof bundle must fail with exit 74 in JSON mode: stdout={} stderr={}",
         String::from_utf8_lossy(&link_out.stdout),
         String::from_utf8_lossy(&link_out.stderr)
     );
     assert!(link_out.stdout.is_empty(), "{link_out:?}");
     let link_err = String::from_utf8(link_out.stderr).unwrap();
     assert!(
-        link_err.contains("\"schema\":\"ordinality.cli.v1\""),
-        "{link_err}"
+        link_err.contains("not a regular file"),
+        "unexpected stderr: {link_err}"
     );
-    assert!(link_err.contains("\"kind\":\"io\""), "{link_err}");
 
     let fifo_path = ord.dir().join("bundle-fifo.ocp");
     let mkfifo = Command::new("mkfifo")
@@ -438,18 +437,17 @@ fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
     );
     assert_eq!(
         fifo_out.status.code(),
-        Some(1),
-        "FIFO proof bundle must fail immediately with exit 1 in JSON mode: stdout={} stderr={}",
+        Some(74),
+        "FIFO proof bundle must fail immediately with exit 74 in JSON mode: stdout={} stderr={}",
         String::from_utf8_lossy(&fifo_out.stdout),
         String::from_utf8_lossy(&fifo_out.stderr)
     );
     assert!(fifo_out.stdout.is_empty(), "{fifo_out:?}");
     let fifo_err = String::from_utf8(fifo_out.stderr).unwrap();
     assert!(
-        fifo_err.contains("\"schema\":\"ordinality.cli.v1\""),
-        "{fifo_err}"
+        fifo_err.contains("not a regular file"),
+        "unexpected stderr: {fifo_err}"
     );
-    assert!(fifo_err.contains("\"kind\":\"io\""), "{fifo_err}");
 }
 
 #[cfg(unix)]

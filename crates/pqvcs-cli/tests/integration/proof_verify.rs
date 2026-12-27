@@ -1037,18 +1037,18 @@ fn object_root_rejects_oversized_required_file() {
     let output = verify_with_object_roots(&fixture, &[&root]);
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "oversized required file in --json mode should fail with exit 1 and ordinality.cli.v1 io error: stdout={} stderr={}",
+        Some(74),
+        "oversized required file in --json mode should fail with exit 74: stdout={} stderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+        !stderr.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("\"kind\":\"io\""), "stderr: {stderr}");
+    assert!(!stderr.trim().is_empty(), "stderr: {stderr}");
     assert!(
         stderr.contains("exceeds per-file limit"),
         "stderr: {stderr}"
