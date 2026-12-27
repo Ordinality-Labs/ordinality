@@ -12,7 +12,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(20);
+const PAUSE_POLL: Duration = Duration::from_millis(2);
 
 const KNOWN_VERBS: &[&str] = &[
     "version",
@@ -25,6 +28,8 @@ const KNOWN_VERBS: &[&str] = &[
     "read-tree",
     "update-index",
     "ls-files",
+    "fetch",
+    "push",
 ];
 
 fn env_value(name: &str) -> OsString {
@@ -95,13 +100,12 @@ fn run_pause(args: &[OsString]) -> i32 {
     }
     let release = env_value("TEST_GIT_RELEASE");
     let release_path = Path::new(&release);
-    let mut attempts = 0usize;
+    let deadline = Instant::now() + PAUSE_TIMEOUT;
     while !release_path.is_file() {
-        if attempts >= 400 {
+        if Instant::now() >= deadline {
             return 44;
         }
-        attempts += 1;
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(PAUSE_POLL);
     }
     let code = run_real_git(args);
     let mut done = release;
@@ -141,7 +145,7 @@ fn main() {
             eprintln!("test ref transaction failed");
             std::process::exit(42);
         }
-        "pause" if verb == "update-ref" => {
+        "pause" if matches!(verb, "update-ref" | "fetch" | "push") => {
             std::process::exit(run_pause(&args));
         }
         _ => {}
