@@ -1,7 +1,9 @@
-use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
-use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, SignatureFile};
+use pqvcs_kernel::artifact::{read_signature_file, verify_artifact, VerifyOptions};
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::artifact::{ArtifactDigest, SignatureFile};
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::crypto::Profile;
+#[cfg(target_os = "linux")]
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_sign::output::BatchOut;
 use pqvcs_sign::output::OutputMode;
@@ -9,15 +11,20 @@ use pqvcs_sign::regular_file::open_regular_file;
 use pqvcs_sign::sign_plan::{name_bytes, plan};
 use pqvcs_sign::ToolError;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+use pqvcs_sign::sign::write_and_place;
 #[cfg(unix)]
 use pqvcs_sign::sign::{fail_next_dir_sync_for_test, DirSyncFault};
 use pqvcs_sign::sign::{
-    sign_batch, sign_one, sign_with_env_and_mode, write_and_place, HashArg, Plan, SignArgs,
-    SIGNATURE_SUFFIX,
+    sign_batch, sign_one, sign_with_env_and_mode, HashArg, Plan, SignArgs, SIGNATURE_SUFFIX,
 };
 
 fn args(force: bool) -> SignArgs {

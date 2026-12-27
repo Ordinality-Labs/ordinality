@@ -1078,7 +1078,7 @@ fn remove_entry(abs: &Path, dir_link: bool) -> io::Result<()> {
 
 /// What a path's directory entry looked like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stat {
+pub struct Stat {
     /// 0 nothing, 1 file, 2 link, 3 directory, 4 other.
     kind: u8,
     len: u64,
@@ -1110,7 +1110,7 @@ impl Stat {
 
 /// What the disk holds at a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Disk {
+pub enum Disk {
     /// Nothing, or a path this platform can't name.
     Absent,
     /// This ancestor is not a real directory, so nothing of ours is below it.
@@ -1206,7 +1206,7 @@ pub struct Ctx<'a> {
     temp_seq: u64,
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
-    dirty_dirs: BTreeSet<PathBuf>,
+    pub dirty_dirs: BTreeSet<PathBuf>,
     /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
@@ -1218,7 +1218,7 @@ pub struct Ctx<'a> {
     pub force_link_fallback: bool,
     /// Handle to the lazily initialized process-wide bounded worker pool for
     /// fallback/non-Linux file and directory syncs.
-    sync_pool: SyncPool,
+    pub sync_pool: SyncPool,
     /// On Linux, whether `syncfs(2)` batch barriers are still enabled for this
     /// checkout. Flipped to `false` if the kernel/sandbox returns `ENOSYS` or
     /// `EPERM`.
@@ -2055,7 +2055,7 @@ impl<'a> Ctx<'a> {
                                 let fp = m
                                     .file_type()
                                     .is_file()
-                                    .then(|| fingerprint_of_metadata(&m))
+                                    .then(|| state::fingerprint_of_metadata(&m))
                                     .flatten();
                                 (m.len(), mtime_ns(&m), fp)
                             }),
@@ -2086,7 +2086,7 @@ impl<'a> Ctx<'a> {
                         let fp = m
                             .file_type()
                             .is_file()
-                            .then(|| fingerprint_of_metadata(&m))
+                            .then(|| state::fingerprint_of_metadata(&m))
                             .flatten();
                         (m.len(), mtime_ns(&m), fp)
                     })

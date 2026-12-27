@@ -505,7 +505,7 @@ pub mod security_handle_log {
     }
 
     pub fn record() {
-        OPENS.with(|count| count.set(count.get() + 1));
+        OPENS.with(|count| count.set(count.get().saturating_add(1)));
     }
 
     pub fn reset() {

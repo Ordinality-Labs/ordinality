@@ -1,11 +1,12 @@
 #![allow(unused_imports)]
 use pqvcs_cli_core::helpers::{
-    prefix_eq, read_bounded, strip_repo_prefix, strip_windows_verbatim_wide,
+    prefix_eq, read_bounded, strip_repo_prefix, strip_windows_verbatim_prefix,
+    strip_windows_verbatim_wide,
 };
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, Prefix};
+use std::path::{Path, PathBuf, Prefix};
 
 #[test]
 fn strip_repo_prefix_fast_path_matches_exact_without_disk() {

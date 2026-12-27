@@ -6,7 +6,9 @@ use pqvcs_sign::cli::{
 };
 use pqvcs_sign::keys::{KeyArgs, KeyBaseArgs, ProfileArg};
 use pqvcs_sign::output::OutputMode;
-use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 fn os_args(items: &[&str]) -> Vec<OsString> {

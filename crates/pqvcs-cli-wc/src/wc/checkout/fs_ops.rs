@@ -253,7 +253,7 @@ impl<'a> Ctx<'a> {
 
     /// Looks at the disk at `path`, walking its parents without following
     /// any link. `with_content` also stores what a file or link holds.
-    pub(super) fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+    pub fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
         let store = self.repo.store();
         self.inspect_with_store(store, path, with_content)
     }
