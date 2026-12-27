@@ -10,6 +10,7 @@ try:
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sentry_sidecar_cache_contract,
     )
 except ImportError:
     from workflow_cache_keys_support import (
@@ -18,6 +19,7 @@ except ImportError:
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sentry_sidecar_cache_contract,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -726,8 +728,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
             "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
             "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-proof-verifier", "crates/pqvcs-wire",
-            "crates/pqvcs-wire-proofs", "crates/pqvcs-server-error",
+            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers",
+            "crates/pqvcs-proof-verifier", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
+            "crates/pqvcs-server-error",
         ):
             self.assertIn(crate_dir, text)
         self.assertIn("local-bin-hit=", text)
@@ -802,7 +805,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             for dep in ws_deps.get(cur, ()):
                 if dep in ws_deps:
                     stack.append(dep)
-        self.assertEqual(sorted(closure), ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-sign"])
+        self.assertEqual(
+            sorted(closure),
+            [
+                "pqvcs-kernel",
+                "pqvcs-keystore",
+                "pqvcs-path-guard",
+                "pqvcs-platform-signers",
+                "pqvcs-sign",
+            ],
+        )
         self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
         self.assertNotIn("restore-keys:", text)
         for crate_name in sorted(closure):
@@ -930,68 +942,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_sentry_sidecar_jobs_restore_mtimes_cache_registry_src_and_gate_saves_to_main(
         self,
     ) -> None:
-        check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
-        for job_name in ("linux_sentry_sidecar", "windows_sentry_sidecar"):
-            with self.subTest(job=job_name):
-                match = re.search(
-                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-                    check_text,
-                    flags=re.MULTILINE | re.DOTALL,
-                )
-                self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
-                assert match is not None
-                body = match.group(1)
-                steps = extract_steps(body)
-
-                reg_restore = [s for s in steps if s.name == "Restore sidecar Cargo registry cache"]
-                reg_save = [s for s in steps if s.name == "Save sidecar Cargo registry cache"]
-                self.assertEqual(len(reg_restore), 1)
-                self.assertEqual(len(reg_save), 1)
-                self.assertTrue(reg_restore[0].uses_raw and reg_restore[0].uses_raw.startswith("actions/cache/restore@"))
-                self.assertTrue(reg_save[0].uses_raw and reg_save[0].uses_raw.startswith("actions/cache/save@"))
-                self.assertIn("~/.cargo/registry/src", reg_restore[0].with_inputs.get("path", ""))
-                self.assertIn("~/.cargo/registry/src", reg_save[0].with_inputs.get("path", ""))
-                self.assertIn("-src-${{ hashFiles('rust-toolchain.toml') }}", reg_restore[0].with_inputs.get("key", ""))
-                self.assertEqual(
-                    reg_save[0].with_inputs.get("key"),
-                    "${{ steps.sidecar_registry_cache.outputs.cache-primary-key }}",
-                )
-
-                tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
-                tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
-                self.assertEqual(len(tgt_restore), 1)
-                self.assertEqual(len(tgt_save), 1)
-                self.assertTrue(tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@"))
-                self.assertTrue(tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@"))
-                tgt_key = tgt_restore[0].with_inputs.get("key", "")
-                self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", tgt_key)
-                self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.toml')", tgt_key)
-                self.assertIn("needs.scope.outputs.cache_bucket", tgt_key)
-                self.assertNotIn("src/**/*.rs", tgt_key)
-                self.assertEqual(
-                    tgt_save[0].with_inputs.get("key"),
-                    "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
-                )
-
-                self.assertIn(
-                    "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
-                    body,
-                )
-                self.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_registry_cache.outputs.cache-hit != 'true'",
-                    body,
-                )
-                self.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
-                    body,
-                )
-                self.assertIn("--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body)
-                self.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
-                if job_name == "windows_sentry_sidecar":
-                    self.assertIn("--max-age-days 1", body)
-                    self.assertIn("shell: cmd", body)
-                else:
-                    self.assertNotIn("--max-age-days 1", body)
+        assert_sentry_sidecar_cache_contract(self, extract_steps)
 
 
 if __name__ == "__main__":

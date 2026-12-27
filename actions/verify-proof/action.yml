@@ -190,6 +190,7 @@ runs:
             crates/pqvcs-kernel \
             crates/pqvcs-keystore \
             crates/pqvcs-path-guard \
+            crates/pqvcs-platform-signers \
             crates/pqvcs-proof-verifier \
             crates/pqvcs-wire \
             crates/pqvcs-wire-proofs \

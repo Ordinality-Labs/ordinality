@@ -169,3 +169,87 @@ def assert_macos_job_caches_cargo_nextest_dual_paths_main_only(
     )
     test_case.assertIn(expected_block, body)
     test_case.assertNotIn("- name: Cache cargo-nextest", body)
+
+
+def assert_sentry_sidecar_cache_contract(
+    test_case: unittest.TestCase, extract_steps
+) -> None:
+    """Verify sentry sidecar jobs restore mtimes, cache registry/src, and gate saves to main."""
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    for job_name in ("linux_sentry_sidecar", "windows_sentry_sidecar"):
+        with test_case.subTest(job=job_name):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                check_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            body = match.group(1)
+            steps = extract_steps(body)
+
+            reg_restore = [s for s in steps if s.name == "Restore sidecar Cargo registry cache"]
+            reg_save = [s for s in steps if s.name == "Save sidecar Cargo registry cache"]
+            test_case.assertEqual(len(reg_restore), 1)
+            test_case.assertEqual(len(reg_save), 1)
+            test_case.assertTrue(
+                reg_restore[0].uses_raw and reg_restore[0].uses_raw.startswith("actions/cache/restore@")
+            )
+            test_case.assertTrue(
+                reg_save[0].uses_raw and reg_save[0].uses_raw.startswith("actions/cache/save@")
+            )
+            test_case.assertIn("~/.cargo/registry/src", reg_restore[0].with_inputs.get("path", ""))
+            test_case.assertIn("~/.cargo/registry/src", reg_save[0].with_inputs.get("path", ""))
+            test_case.assertIn(
+                "-src-${{ hashFiles('rust-toolchain.toml') }}",
+                reg_restore[0].with_inputs.get("key", ""),
+            )
+            test_case.assertEqual(
+                reg_save[0].with_inputs.get("key"),
+                "${{ steps.sidecar_registry_cache.outputs.cache-primary-key }}",
+            )
+
+            tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
+            tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
+            test_case.assertEqual(len(tgt_restore), 1)
+            test_case.assertEqual(len(tgt_save), 1)
+            test_case.assertTrue(
+                tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@")
+            )
+            test_case.assertTrue(
+                tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@")
+            )
+            tgt_key = tgt_restore[0].with_inputs.get("key", "")
+            test_case.assertIn(
+                "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+                tgt_key,
+            )
+            test_case.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.toml')", tgt_key)
+            test_case.assertIn("needs.scope.outputs.cache_bucket", tgt_key)
+            test_case.assertNotIn("src/**/*.rs", tgt_key)
+            test_case.assertEqual(
+                tgt_save[0].with_inputs.get("key"),
+                "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
+            )
+
+            test_case.assertIn(
+                "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
+                body,
+            )
+            test_case.assertIn(
+                "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_registry_cache.outputs.cache-hit != 'true'",
+                body,
+            )
+            test_case.assertIn(
+                "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
+                body,
+            )
+            test_case.assertIn(
+                "--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body
+            )
+            test_case.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
+            if job_name == "windows_sentry_sidecar":
+                test_case.assertIn("--max-age-days 1", body)
+                test_case.assertIn("shell: cmd", body)
+            else:
+                test_case.assertNotIn("--max-age-days 1", body)

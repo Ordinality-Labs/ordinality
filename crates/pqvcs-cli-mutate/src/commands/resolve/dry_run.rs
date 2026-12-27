@@ -229,12 +229,13 @@ pub(super) fn apply_resolution_dry_run(
                 }
             ));
         }
-        out.push_str(&format_dry_run_conflicts(&rewrite.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&rewrite.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &rewrite.old_wc_tree,
             &rewrite.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
