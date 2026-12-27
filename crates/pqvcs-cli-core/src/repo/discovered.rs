@@ -37,6 +37,16 @@ pub struct DiscoveredRepo {
     pub repo_dir: PathBuf,
 }
 
+#[cfg(windows)]
+pub(super) fn lazy_windows_owner_checker() -> impl FnMut(&Path, &File) -> Result<(), CliError> {
+    let mut checker: Option<WindowsOwnerChecker> = None;
+    move |path: &Path, file: &File| {
+        checker
+            .get_or_insert_with(WindowsOwnerChecker::current_process)
+            .check_handle(path, file)
+    }
+}
+
 impl Repo {
     /// Discovers the nearest `.ord` repository above `cwd` without opening
     /// `.ord/config` or acquiring a lock, returning both the local workspace
@@ -48,9 +58,7 @@ impl Repo {
         #[cfg(unix)]
         let check_owner = |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
         #[cfg(windows)]
-        let checker = WindowsOwnerChecker::current_process();
-        #[cfg(windows)]
-        let check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+        let check_owner = lazy_windows_owner_checker();
         #[cfg(not(any(unix, windows)))]
         let check_owner = |_: &Path, _: &fs::Metadata| Ok(());
         Self::discover_repo_checked(cwd, check_owner)
