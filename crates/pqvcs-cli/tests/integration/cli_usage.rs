@@ -94,7 +94,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     assert_eq!(v_text.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&v_text.stdout),
-        format!("ord {} (Ordinality)\n", env!("CARGO_PKG_VERSION"))
+        format!("{}\n", pqvcs_cli::commands::version::VERSION_BANNER)
     );
     assert!(v_text.stderr.is_empty());
 
@@ -228,9 +228,9 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "Git colocation",
         "coding-agent attribution",
         "offline proof verification",
-        "no remote server",
         "daemon",
-        "offline enrollment pins/policies by default",
+        "self-hosted",
+        "hosted",
         "--features hosted-client",
     ] {
         assert!(
@@ -238,23 +238,35 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
             "expected {needle:?} in `ord --help`:\n{top_stdout}"
         );
     }
+    #[cfg(not(feature = "hosted-client"))]
+    for needle in ["no remote server", "local-only"] {
+        assert!(
+            top_stdout.contains(needle),
+            "expected {needle:?} in default `ord --help`:\n{top_stdout}"
+        );
+    }
+    #[cfg(feature = "hosted-client")]
+    {
+        assert!(
+            top_stdout.contains("hosted-client") && !top_stdout.contains("no remote server"),
+            "expected opt-in hosted-client wording in `ord --help`:\n{top_stdout}"
+        );
+    }
 
     let hosted = ord.run(["hosted", "--help"]);
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
+    #[cfg(not(feature = "hosted-client"))]
     for needle in [
-        "offline by default",
+        "offline build by default",
+        "never contact a remote host",
         "--features hosted-client",
-        "policy-pull",
-        "proof-push",
-        "sync-status",
-        "--from-bundle",
         "disable-sync",
         "enable-sync",
     ] {
         assert!(
             hosted_stdout.contains(needle),
-            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+            "expected {needle:?} in default `ord hosted --help`:\n{hosted_stdout}"
         );
     }
     assert!(
@@ -263,10 +275,20 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         ),
         "ord hosted --help must not make an unqualified never-contact claim:\n{hosted_stdout}"
     );
-
     #[cfg(feature = "hosted-client")]
     {
-        for sub in ["policy-pull", "proof-push", "sync-status"] {
+        for needle in ["login", "policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                hosted_stdout.contains(needle),
+                "expected {needle:?} in hosted-client `ord hosted --help`:\n{hosted_stdout}"
+            );
+        }
+        assert!(
+            !hosted_stdout.contains("never contact a remote host")
+                && !hosted_stdout.contains("no remote server"),
+            "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_stdout}"
+        );
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
             let sub_help = ord.run(["hosted", sub, "--help"]);
             assert_eq!(
                 sub_help.status.code(),
@@ -276,15 +298,38 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
             );
         }
     }
-
     #[cfg(not(feature = "hosted-client"))]
     {
-        for sub in ["policy-pull", "proof-push", "sync-status"] {
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
             let sub_help = ord.run(["hosted", sub, "--help"]);
             assert_ne!(
                 sub_help.status.code(),
                 Some(0),
                 "expected `ord hosted {sub} --help` to be unavailable in default offline build"
+            );
+        }
+    }
+
+    for sub in ["preview", "enroll"] {
+        let sub_help = ord.run(["hosted", sub, "--help"]);
+        assert_eq!(sub_help.status.code(), Some(0));
+        let sub_stdout = String::from_utf8_lossy(&sub_help.stdout);
+        #[cfg(not(feature = "hosted-client"))]
+        {
+            assert!(
+                !sub_stdout.contains("--bundle-ca"),
+                "default `ord hosted {sub} --help` must omit `--bundle-ca`:\n{sub_stdout}"
+            );
+            assert!(
+                sub_stdout.contains("local signed enrollment bundle file"),
+                "default `ord hosted {sub} --help` must describe local bundle path:\n{sub_stdout}"
+            );
+        }
+        #[cfg(feature = "hosted-client")]
+        {
+            assert!(
+                sub_stdout.contains("--bundle-ca") && sub_stdout.contains("Path or HTTPS URL"),
+                "hosted-client `ord hosted {sub} --help` must expose `--bundle-ca` and HTTPS URLs:\n{sub_stdout}"
             );
         }
     }
@@ -297,10 +342,18 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
+    #[cfg(not(feature = "hosted-client"))]
     assert!(
-        top_text.contains("offline enrollment pins/policies by default")
+        top_text.contains("local-only")
+            && top_text.contains("no remote server")
             && top_text.contains("--features hosted-client"),
-        "ord --help must distinguish default offline hosted scope from opt-in hosted-client:\n{top_text}"
+        "default ord --help must state local-only hosted scope and opt-in hosted-client:\n{top_text}"
+    );
+    #[cfg(feature = "hosted-client")]
+    assert!(
+        top_text.contains("opt-in TLS appliance sync")
+            && top_text.contains("--features hosted-client"),
+        "hosted-client ord --help must state opt-in TLS appliance sync:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
@@ -499,7 +552,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 48 visible local-ready commands, including `rehearse` and omitting `hosted`.
+    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -536,12 +589,12 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        48,
-        "expected 48 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        51,
+        "expected 51 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
-        !listed_commands.contains(&"hosted"),
-        "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"hosted"),
+        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
     );
     assert!(
         listed_commands.contains(&"rehearse"),
@@ -556,9 +609,11 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "branch",
         "switch",
         "stash",
+        "sparse",
         "describe",
         "squash",
         "absorb",
+        "cherry-pick",
         "split",
         "abandon",
         "shelve",
@@ -570,6 +625,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
+        "hosted",
         "completions",
         "bugreport",
     ] {
@@ -579,17 +635,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         );
     }
 
-    // Explicit hidden-command notice points opted-in users to the preview commands.
-    assert!(
-        top_text.contains("Experimental preview commands"),
-        "expected experimental preview notice in `ord --help`:\n{top_text}"
-    );
-    assert!(
-        top_text.contains("ord hosted --help") && !top_text.contains("ord rehearse --help"),
-        "expected hosted opt-in help pointer without rehearse hidden caveat in `ord --help`:\n{top_text}"
-    );
-
-    // Hidden preview commands remain fully invocable.
+    // Both hosted and rehearse are visible and fully invocable.
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 

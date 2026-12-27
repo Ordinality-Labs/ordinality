@@ -1,0 +1,99 @@
+{{- if .Values.bootstrap.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-bootstrap
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bootstrap
+spec:
+  backoffLimit: {{ .Values.bootstrap.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        {{- include "ordinality-appliance.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: bootstrap
+    spec:
+      restartPolicy: OnFailure
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: bootstrap
+          image: {{ include "ordinality-appliance.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              if [ ! -f /var/lib/ordinality/service-config.json ]; then
+                /usr/local/bin/pqvcs-appliance bootstrap \
+                  --output-dir /var/lib/ordinality \
+                  --postgres-url "$PQVCS_POSTGRES_URL" \
+                  --service-bind "0.0.0.0:{{ .Values.service.port }}" \
+                  --service-endpoint "$APPLIANCE_SERVICE_ENDPOINT" \
+                  --service-identity "$APPLIANCE_SERVICE_IDENTITY" \
+                  --witness1-bind "0.0.0.0:{{ .Values.witnessOperator.ports.witness1 }}" \
+                  --witness2-bind "0.0.0.0:{{ .Values.witnessOperator.ports.witness2 }}" \
+                  --backup-bind "0.0.0.0:{{ .Values.backupCustody.port }}" \
+                  --telemetry-bind "0.0.0.0:{{ .Values.telemetryServer.port }}" \
+                  --target "$APPLIANCE_TARGET_REF"
+              fi
+              {{- if .Values.oidc.enabled }}
+              if [ -s /etc/ordinality/oidc/jwks.json ]; then
+                /usr/local/bin/pqvcs-appliance oidc-configure \
+                  --appliance-dir /var/lib/ordinality \
+                  --issuer "$OIDC_ISSUER" \
+                  --audience "$OIDC_AUDIENCE" \
+                  --groups-claim "$OIDC_GROUPS_CLAIM" \
+                  --cert-ttl-secs "$OIDC_CERT_TTL_SECS" \
+                  --jwks-file /etc/ordinality/oidc/jwks.json \
+                  {{- range .Values.oidc.groupBindings }}
+                  --group-binding {{ . | quote }} \
+                  {{- end }}
+                  || true
+              fi
+              {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "ordinality-appliance.fullname" . }}-config
+            - secretRef:
+                name: {{ include "ordinality-appliance.postgresSecretName" . }}
+          volumeMounts:
+            - name: appliance-state
+              mountPath: /var/lib/ordinality
+            {{- if .Values.oidc.enabled }}
+            - name: oidc-jwks
+              mountPath: /etc/ordinality/oidc
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tls.existingSecret }}
+            - name: external-tls
+              mountPath: {{ .Values.tls.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: appliance-state
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "ordinality-appliance.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.oidc.enabled }}
+        - name: oidc-jwks
+          secret:
+            secretName: {{ include "ordinality-appliance.oidcJwksSecretName" . }}
+        {{- end }}
+        {{- if .Values.tls.existingSecret }}
+        - name: external-tls
+          secret:
+            secretName: {{ .Values.tls.existingSecret }}
+        {{- end }}
+{{- end }}

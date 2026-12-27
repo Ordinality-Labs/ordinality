@@ -26,7 +26,9 @@ try:
         FORBIDDEN_AGENT_GUIDE_PHRASES,
         FORBIDDEN_STREAM_GUIDE_PHRASES,
         HOOK_COMMAND_KEYS,
+        HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
+        LOCKFILE_NAMES,
         MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
         MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
         MAX_CLAUDE_SESSION_START_TIMEOUT,
@@ -45,6 +47,7 @@ try:
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         find_missing_spannercg_patterns,
+        find_unignored_lockfiles,
         find_unscoped_tool_hooks,
         find_windows_only_hook_commands,
         find_zero_download_orientation_violations,
@@ -66,7 +69,9 @@ except ModuleNotFoundError:
         FORBIDDEN_AGENT_GUIDE_PHRASES,
         FORBIDDEN_STREAM_GUIDE_PHRASES,
         HOOK_COMMAND_KEYS,
+        HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
+        LOCKFILE_NAMES,
         MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
         MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
         MAX_CLAUDE_SESSION_START_TIMEOUT,
@@ -85,6 +90,7 @@ except ModuleNotFoundError:
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         find_missing_spannercg_patterns,
+        find_unignored_lockfiles,
         find_unscoped_tool_hooks,
         find_windows_only_hook_commands,
         find_zero_download_orientation_violations,
@@ -135,12 +141,13 @@ REQUIRED_IGNORE_ENTRIES = (
     "docs/m9/corpus/**",
     "crates/pqvcs-kernel/vectors/**",
     "Cargo.lock",
-    "sidecars/sentry-telemetry/Cargo.lock",
-    "infra/pulumi/package-lock.json",
-    "infra/pulumi/policy/package-lock.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
     "docs/**/*.json",
     "artifacts/**/*.schema.json",
     "supply-chain/approved-graph.toml",
+    ".config/windows-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
@@ -367,9 +374,12 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "supply-chain/approved-graph.toml",
             "crates/pqvcs-kernel/vectors/sample.bin",
             "Cargo.lock",
+            "sidecars/ord-tui/Cargo.lock",
             "sidecars/sentry-telemetry/Cargo.lock",
+            "editors/vscode/package-lock.json",
             "infra/pulumi/package-lock.json",
             "infra/pulumi/policy/package-lock.json",
+            ".config/windows-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
@@ -393,6 +403,9 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "infra/pulumi/index.ts",
             "infra/pulumi/policy/index.ts",
             "actions/export-gha-cache-env/index.js",
+            ".config/nextest.toml",
+            ".config/linux-shard-weights.json",
+            "editors/vscode/package.json",
         )
         for rel_path in expected_searchable_paths:
             with self.subTest(searchable_path=rel_path):
@@ -518,13 +531,81 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             )
         patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
         offenders = find_large_unignored_data_files(ROOT, patterns)
+        scanned = ", ".join(f"{scan_dir}/" for scan_dir in HYGIENE_SCAN_DIRS)
         self.assertEqual(
             offenders,
             [],
-            "found unignored payloads exceeding hygiene thresholds under "
-            "docs/, artifacts/, or supply-chain/:\n"
+            f"found unignored payloads exceeding hygiene thresholds under {scanned}:\n"
             + "\n".join(f"  {path} ({size} bytes)" for path, size in offenders),
         )
+
+    def test_no_unignored_lockfiles_in_repo(self) -> None:
+        for label, ignore_file in (
+            (".ignore", IGNORE_PATH),
+            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        ):
+            with self.subTest(ignore_file=label):
+                patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
+                offenders = find_unignored_lockfiles(ROOT, patterns)
+                self.assertEqual(
+                    offenders,
+                    [],
+                    f"found lockfiles not excluded by {label}:\n"
+                    + "\n".join(f"  {path}" for path in offenders),
+                )
+
+    def test_find_unignored_lockfiles_flags_and_prunes_build_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            for rel in (
+                "Cargo.lock",
+                "editors/vscode/package-lock.json",
+                "web/yarn.lock",
+                "tools/pnpm-lock.yaml",
+                "editors/vscode/node_modules/pkg/package-lock.json",
+                "sidecars/ord-tui/target/debug/Cargo.lock",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("lock", encoding="utf-8")
+
+            self.assertEqual(
+                find_unignored_lockfiles(tmp_root, []),
+                [
+                    "Cargo.lock",
+                    "editors/vscode/package-lock.json",
+                    "tools/pnpm-lock.yaml",
+                    "web/yarn.lock",
+                ],
+            )
+            self.assertEqual(
+                find_unignored_lockfiles(tmp_root, sorted(LOCKFILE_NAMES)),
+                [],
+            )
+
+    def test_large_unignored_data_files_prunes_node_modules_and_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            oversized = b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)
+            for rel in (
+                ".config/windows-shard-weights.json",
+                "editors/vscode/node_modules/dep/package-lock.json",
+                "sidecars/ord-tui/target/debug/metadata.json",
+                "infra/pulumi/__pycache__/cache.json",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(oversized)
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [(".config/windows-shard-weights.json", len(oversized))],
+            )
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, [".config/windows-shard-weights.json"]),
+                [],
+            )
+            self.assertTrue({"node_modules", "target", ".git", ".worktrees", "__pycache__"} <= HYGIENE_PRUNED_DIRS)
 
     def test_large_unignored_data_files_flags_json_and_toml_across_scanned_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -632,93 +713,6 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                 find_large_unignored_docs_dirs(tmp_root, ["docs/static-site/**"]),
                 [],
             )
-
-    def test_claude_settings_edit_hooks_are_async_and_all_hooks_have_bounded_timeouts(self) -> None:
-        payload = json.loads(CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
-        violations = find_claude_hook_hygiene_violations(payload, ".claude/settings.json")
-        self.assertEqual(violations, [], "\n".join(violations))
-
-    def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
-        base_payload: dict[str, Any] = {
-            "hooks": {
-                "PostToolUse": [
-                    {
-                        "matcher": "Bash",
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": "sh -c 'exit 0'",
-                                "async": True,
-                                "timeout": 10,
-                            }
-                        ],
-                    }
-                ],
-                "PreToolUse": [
-                    {
-                        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": "sh -c 'exit 0'",
-                                "async": True,
-                                "timeout": 5,
-                            }
-                        ],
-                    }
-                ],
-                "SessionStart": [
-                    {
-                        "matcher": "",
-                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 5}],
-                    }
-                ],
-                "SessionEnd": [
-                    {
-                        "matcher": "",
-                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}],
-                    }
-                ],
-                "Stop": [
-                    {
-                        "matcher": "",
-                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 120}],
-                    }
-                ],
-            }
-        }
-        self.assertEqual(find_claude_hook_hygiene_violations(base_payload, "clean.json"), [])
-
-        regressions: list[tuple[str, dict[str, Any]]] = []
-
-        sync_edit = json.loads(json.dumps(base_payload))
-        del sync_edit["hooks"]["PreToolUse"][0]["hooks"][0]["async"]
-        regressions.append(("synchronous edit hook", sync_edit))
-
-        slow_edit = json.loads(json.dumps(base_payload))
-        slow_edit["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
-        regressions.append(("excessive edit timeout", slow_edit))
-
-        unbounded_session_end = json.loads(json.dumps(base_payload))
-        del unbounded_session_end["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"]
-        regressions.append(("unbounded SessionEnd", unbounded_session_end))
-
-        slow_session_start = json.loads(json.dumps(base_payload))
-        slow_session_start["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 30
-        regressions.append(("slow SessionStart", slow_session_start))
-
-        unbounded_bash = json.loads(json.dumps(base_payload))
-        del unbounded_bash["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"]
-        regressions.append(("unbounded PostToolUse Bash", unbounded_bash))
-
-        missing_stop = json.loads(json.dumps(base_payload))
-        del missing_stop["hooks"]["Stop"]
-        regressions.append(("missing Stop lifecycle hook", missing_stop))
-
-        for label, payload in regressions:
-            with self.subTest(regression=label):
-                violations = find_claude_hook_hygiene_violations(payload, f"{label}.json")
-                self.assertTrue(violations, f"expected violation for {label}")
 
     def test_entire_guides_are_capability_gated_and_allow_session_retirement(self) -> None:
         guide_texts = {

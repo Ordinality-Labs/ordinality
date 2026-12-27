@@ -7,7 +7,7 @@ fn create_refusal_formats_human_and_json_modes() {
     refusal.path = Some(b"demo/out-of-scope.txt".to_vec());
     let scope = vec![b"demo/allowed.txt".to_vec()];
 
-    let json = format_create_refusal(&refusal, &scope, true);
+    let json = format_create_refusal_styled(&refusal, &scope, true, Style::plain());
     assert!(json.starts_with('{'));
     assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
     assert!(json.contains("\"command\":\"proof create\""));
@@ -15,7 +15,7 @@ fn create_refusal_formats_human_and_json_modes() {
     assert!(json.contains("\"kind\":\"proof_refused\""));
     assert!(json.contains("\"code\":\"ERR_ACW_SCOPE\""));
 
-    let human = format_create_refusal(&refusal, &scope, false);
+    let human = format_create_refusal_styled(&refusal, &scope, false, Style::plain());
     assert!(!human.trim_start().starts_with('{'), "{human}");
     assert!(human.contains("ERR_ACW_SCOPE"), "{human}");
     assert!(human.contains("warrant.paths"), "{human}");
@@ -27,15 +27,39 @@ fn create_refusal_formats_human_and_json_modes() {
 #[test]
 fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     let refusal = PccRefusal::new(RefusalCode::PccCapsuleMismatch, "envelope.bytes");
-    let json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+    let json = format_verify_refusal_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+    );
     assert!(json.contains("\"schema\":\"ordinality.cli.v1\""));
     assert!(json.contains("\"kind\":\"proof_refused\""));
     assert!(json.contains("pqvcs/change-proof/v1"));
     assert!(json.contains("\"cause\":null"), "{json}");
-    let json_v2 = format_verify_refusal(&refusal, None, None, None, ProofVersion::V2, true);
+    let json_v2 = format_verify_refusal_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V2,
+        true,
+        Style::plain(),
+    );
     assert!(json_v2.contains("pqvcs/change-proof/v2"));
     assert!(json_v2.contains("pqvcs/change-proof/envelope-digest/v2"));
-    let human = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
+    let human = format_verify_refusal_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::plain(),
+    );
     assert!(!human.trim_start().starts_with('{'), "{human}");
     assert!(human.contains("ERR_PCC_CAPSULE_MISMATCH"), "{human}");
     assert!(human.contains("envelope.bytes"), "{human}");
@@ -48,13 +72,14 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     );
     scope_refusal.offset = None;
     let scope = vec![b"demo/z.txt".to_vec(), b"demo/a.txt".to_vec()];
-    let scope_json = format_verify_refusal(
+    let scope_json = format_verify_refusal_styled(
         &scope_refusal,
         Some(&scope),
         None,
         None,
         ProofVersion::V1,
         true,
+        Style::plain(),
     );
     assert!(
         scope_json.contains("\"code\":\"ERR_ACW_SCOPE\""),
@@ -80,7 +105,8 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
         object_id: vec![0xab; 48],
     });
     let incomplete = IncompleteProof { missing };
-    let inc_json = format_verify_incomplete(&incomplete, None, ProofVersion::V1, true);
+    let inc_json =
+        format_verify_incomplete_styled(&incomplete, None, ProofVersion::V1, true, Style::plain());
     assert!(inc_json.contains("\"schema\":\"ordinality.cli.v1\""));
     assert!(inc_json.contains("\"kind\":\"proof_incomplete\""));
     assert!(
@@ -96,7 +122,8 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
         "{inc_json}"
     );
     assert!(inc_json.contains("\"cause\":null"), "{inc_json}");
-    let inc_human = format_verify_incomplete(&incomplete, None, ProofVersion::V1, false);
+    let inc_human =
+        format_verify_incomplete_styled(&incomplete, None, ProofVersion::V1, false, Style::plain());
     assert!(!inc_human.trim_start().starts_with('{'), "{inc_human}");
     assert!(inc_human.contains("proof incomplete"), "{inc_human}");
     assert!(
@@ -108,7 +135,13 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     let witness_incomplete = IncompleteProof {
         missing: BTreeSet::from([MissingDependency::WitnessEvidence]),
     };
-    let witness_json = format_verify_incomplete(&witness_incomplete, None, ProofVersion::V2, true);
+    let witness_json = format_verify_incomplete_styled(
+        &witness_incomplete,
+        None,
+        ProofVersion::V2,
+        true,
+        Style::plain(),
+    );
     assert!(
         witness_json.contains("\"code\":\"ERR_PCC_WITNESS_REQUIRED\""),
         "{witness_json}"
@@ -131,7 +164,13 @@ fn verify_refusal_and_incomplete_format_human_and_json_modes() {
     let capsule_incomplete = IncompleteProof {
         missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
     };
-    let capsule_json = format_verify_incomplete(&capsule_incomplete, None, ProofVersion::V1, true);
+    let capsule_json = format_verify_incomplete_styled(
+        &capsule_incomplete,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+    );
     assert!(
         capsule_json.contains("\"code\":\"ERR_PCC_CAPSULE_INCOMPLETE\""),
         "{capsule_json}"
@@ -165,23 +204,25 @@ fn verify_accepted_reflects_witness_quorum_state() {
         publication: [0x88; 48],
         capsule: [0x99; 48],
     };
-    let not_req = format_verify_accepted(
+    let not_req = format_verify_accepted_styled(
         &digests,
         WitnessQuorumState::NotRequired,
         None,
         ProofVersion::V1,
         true,
+        Style::plain(),
     );
     assert!(
         not_req.contains("\"witness_quorum\":\"not_required\""),
         "{not_req}"
     );
-    let verified = format_verify_accepted(
+    let verified = format_verify_accepted_styled(
         &digests,
         WitnessQuorumState::Verified,
         Some(150),
         ProofVersion::V2,
         true,
+        Style::plain(),
     );
     assert!(
         verified.contains("\"witness_quorum\":\"verified\""),
@@ -201,25 +242,41 @@ fn acw_required_refusal_prints_runnable_warrant_command_in_human_mode() {
 
     let refusal = PccRefusal::new(RefusalCode::AcwRequired, "warrant");
 
-    let create_json = format_create_refusal(&refusal, &[], true);
+    let create_json = format_create_refusal_styled(&refusal, &[], true, Style::plain());
     assert!(
         create_json.contains("\"next_action\":\"issue-warrant\""),
         "{create_json}"
     );
 
-    let create_human = format_create_refusal(&refusal, &[], false);
+    let create_human = format_create_refusal_styled(&refusal, &[], false, Style::plain());
     assert!(
         create_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
         "{create_human}"
     );
 
-    let verify_json = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+    let verify_json = format_verify_refusal_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+    );
     assert!(
         verify_json.contains("\"next_action\":\"issue-warrant\""),
         "{verify_json}"
     );
 
-    let verify_human = format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, false);
+    let verify_human = format_verify_refusal_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::plain(),
+    );
     assert!(
         verify_human.contains("next action: ord proof warrant --run <run_id> --output <path>"),
         "{verify_human}"
@@ -278,7 +335,7 @@ fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
     refusal.path = Some(b"src/\x1b[31mevil.rs".to_vec());
     let scope = vec![b"src/allowed.rs".to_vec()];
     let create_plain = format_create_refusal_styled(&refusal, &scope, false, Style::plain());
-    assert_eq!(create_plain, format_create_refusal(&refusal, &scope, false));
+    assert!(create_plain.contains("proof refused: ERR_ACW_SCOPE at warrant.paths"));
     assert!(!create_plain.contains('\x1b'));
     let create_colored = format_create_refusal_styled(&refusal, &scope, false, Style::colored());
     assert!(create_colored.contains("\x1b[1;31mproof refused:\x1b[0m"));
@@ -298,10 +355,7 @@ fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
         false,
         Style::plain(),
     );
-    assert_eq!(
-        verify_refusal_plain,
-        format_verify_refusal(&refusal, Some(&scope), None, None, ProofVersion::V1, false)
-    );
+    assert!(verify_refusal_plain.contains("proof refused: ERR_ACW_SCOPE at warrant.paths"));
     assert!(!verify_refusal_plain.contains('\x1b'));
     let verify_refusal_colored = format_verify_refusal_styled(
         &refusal,
@@ -332,10 +386,8 @@ fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
     };
     let inc_plain =
         format_verify_incomplete_styled(&incomplete, None, ProofVersion::V1, false, Style::plain());
-    assert_eq!(
-        inc_plain,
-        format_verify_incomplete(&incomplete, None, ProofVersion::V1, false)
-    );
+    assert!(inc_plain.contains("proof incomplete:"));
+    assert!(inc_plain.contains("missing object:"));
     assert!(!inc_plain.contains('\x1b'));
     let inc_colored = format_verify_incomplete_styled(
         &incomplete,

@@ -63,6 +63,7 @@ mod common {
     }
 }
 
+mod backend_batch_cache;
 mod backend_cli_json_quiet;
 mod backend_cli_keys;
 mod backend_cli_output;
@@ -77,6 +78,7 @@ mod backend_https_disabled;
 mod backend_https_helpers;
 #[cfg(feature = "https-transport")]
 mod backend_https_pooling;
+mod backend_native_enterprise;
 mod backend_oidc_tlog_tsa;
 mod backend_prop_keystore;
 mod cold_start_entropy;

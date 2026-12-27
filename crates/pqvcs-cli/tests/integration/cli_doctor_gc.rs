@@ -178,8 +178,13 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         let parked_rev = repo.store().put(&parked_change.encode().unwrap()).unwrap();
         let mut branches = view.branches().to_vec();
         branches.push((b"parked:main:1".to_vec(), parked_rev.clone()));
-        let parked_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let parked_view = View::new_with_workspaces(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
@@ -540,8 +545,13 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
         branches.push((b"parked:main:1".to_vec(), main_rev));
         branches.push((b"parked:main:2".to_vec(), local_rev.clone()));
         branches.push((b"local-only-branch".to_vec(), local_rev.clone()));
-        let new_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let new_view = View::new_with_workspaces(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,

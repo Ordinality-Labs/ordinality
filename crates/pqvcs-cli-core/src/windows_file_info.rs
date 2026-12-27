@@ -16,8 +16,9 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FileAttributeTagInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
@@ -83,7 +84,7 @@ pub const fn is_regular_file_attributes(attrs: u32) -> bool {
 /// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01 UTC) into
 /// nanoseconds since the Unix epoch (1970-01-01 UTC), returning `0` for zero,
 /// pre-epoch, or overflowing timestamps.
-pub const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
+const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
     let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
     let Some(since_unix_100ns) = ticks.checked_sub(WINDOWS_EPOCH_OFFSET_100NS) else {
         return 0;
@@ -97,7 +98,7 @@ pub const fn filetime_to_unix_ns(ft: FILETIME) -> u64 {
 /// Queries [`WindowsFileInfo`] from an already-open `File` handle via
 /// `GetFileType` and `GetFileInformationByHandle`. Returns `Ok(None)` if the
 /// handle is not a non-reparse regular disk file.
-pub fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
+fn query_regular_file_info(file: &File) -> io::Result<Option<WindowsFileInfo>> {
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
     // duration of this call.
@@ -142,6 +143,51 @@ pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileI
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     query_regular_file_info(&file)
+}
+
+/// Queries [`WindowsFileInfo`] for a non-reparse regular disk file or
+/// directory at `path` without following reparse points and without requesting
+/// read or write data access (`access_mode(0)`). Returns `Ok(None)` if `path`
+/// is a reparse point, device, or non-disk handle.
+#[doc(hidden)]
+pub fn entry_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        return Ok(None);
+    }
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0 {
+        return Ok(None);
+    }
+
+    let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    let size = ((info.nFileSizeHigh as u64) << 32) | (info.nFileSizeLow as u64);
+    Ok(Some(WindowsFileInfo {
+        volume_serial: info.dwVolumeSerialNumber,
+        file_index,
+        size,
+        mtime_ns: filetime_to_unix_ns(info.ftLastWriteTime),
+        creation_time_ns: filetime_to_unix_ns(info.ftCreationTime),
+        file_attributes: info.dwFileAttributes,
+    }))
 }
 
 /// Queries `(size, mtime_ns, fingerprint)` from an already-open `File` handle
@@ -216,6 +262,37 @@ pub fn open_regular_file_read_nofollow(path: &Path) -> io::Result<Option<(File, 
         Some(info) => Ok(Some((file, info))),
         None => Ok(None),
     }
+}
+
+/// Returns `Ok(true)` when `path` is a true Windows symbolic link reparse point
+/// (`IO_REPARSE_TAG_SYMLINK`), and `Ok(false)` for non-symlink reparse points
+/// such as NTFS directory junctions (`IO_REPARSE_TAG_MOUNT_POINT`) or
+/// non-reparse entries.
+pub(crate) fn is_true_symlink_reparse_point(path: &Path) -> io::Result<bool> {
+    const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut info = MaybeUninit::<FILE_ATTRIBUTE_TAG_INFO>::uninit();
+    // SAFETY: `file` is a valid open Win32 handle, and `FileAttributeTagInfo`
+    // writes a `FILE_ATTRIBUTE_TAG_INFO` struct of exact size `size_of::<FILE_ATTRIBUTE_TAG_INFO>()`.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandleEx` succeeded and initialized `info`.
+    let info = unsafe { info.assume_init() };
+    Ok((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        && info.ReparseTag == IO_REPARSE_TAG_SYMLINK)
 }
 
 #[cfg(test)]

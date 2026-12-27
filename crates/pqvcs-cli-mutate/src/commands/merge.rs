@@ -1,7 +1,6 @@
 //! `ord merge <REV>... [-m MSG] [--no-ff]` — conflict-preserving multi-parent
 //! merge creation (or fast-forward when applicable).
 
-use std::collections::HashSet;
 use std::io::{self, IsTerminal};
 
 use clap::Args;
@@ -105,7 +104,7 @@ fn merge_with_terminal(
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let message = if args.message.is_none() && is_terminal && !ctx.is_json() {
+    let message = if args.message.is_none() && ctx.is_interactive(is_terminal) && !ctx.is_json() {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
@@ -139,7 +138,6 @@ fn merge_with_terminal(
         args.message.clone()
     };
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =
@@ -242,6 +240,13 @@ fn apply_merge_locked(
         bridge.set_wc_state(wc_state);
     }
 
+    let next_wc =
+        repo.workspace_working_copy(&next_view)
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+
     if as_json {
         let out = json::success_stream("merge", 384, |w| {
             w.object(|obj| {
@@ -249,7 +254,7 @@ fn apply_merge_locked(
                 obj.field_bool("dry_run", false);
                 obj.field_bool("up_to_date", false);
                 obj.field_str("op_id", &op.render());
-                obj.field_str("working_copy", &next_view.working_copy.render());
+                obj.field_str("working_copy", &next_wc.render());
                 obj.field_str("summary", summary.trim_end());
                 obj.field_array("created_revisions", |arr| {
                     for rev in &created {
@@ -260,7 +265,7 @@ fn apply_merge_locked(
                     for (rev, paths) in &conflicted_revs {
                         arr.object(|c| {
                             c.field_str("revision", &rev.render());
-                            c.field_bool("is_working_copy", *rev == next_view.working_copy);
+                            c.field_bool("is_working_copy", rev == next_wc);
                             c.field_array("paths", |p_arr| {
                                 for p in paths {
                                     p_arr.str(&String::from_utf8_lossy(p));
@@ -283,7 +288,8 @@ fn apply_merge_locked(
     if !conflicted_revs.is_empty() {
         out.push_str(&format_conflict_summary(
             &conflicted_revs,
-            &next_view.working_copy,
+            next_wc,
+            ctx.presentation().style(),
         ));
     }
 
@@ -359,12 +365,13 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
 
         let mut out = summary;
-        out.push_str(&format_dry_run_conflicts(&conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &old_wc_tree,
             &new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -383,7 +390,8 @@ fn prepare_merge_prompt(
     view: &View,
     args: &MergeArgs,
 ) -> Result<Option<String>, CliError> {
-    let wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let wc_change = load_change(store, active_wc)?;
     let resolved =
         dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if resolved.is_empty() {
@@ -394,9 +402,8 @@ fn prepare_merge_prompt(
 
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
-    let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
+    let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
     if single_arg_mode && let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
         if ours == theirs {
@@ -423,14 +430,7 @@ fn prepare_merge_prompt(
 
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            parent_id,
-            &change,
-            &view.working_copy,
-            "merge",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
     }
 
     let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
@@ -458,7 +458,7 @@ fn prepare_merge_prompt(
 
 fn resolve_merge_parents(
     store: &dyn ObjectStore,
-    view: &View,
+    active_wc: &ObjectId,
     wc_change: &Change,
     resolved: Vec<ObjectId>,
 ) -> Result<(Vec<ObjectId>, bool), CliError> {
@@ -483,9 +483,9 @@ fn resolve_merge_parents(
                 .parents
                 .first()
                 .cloned()
-                .unwrap_or_else(|| view.working_copy.clone())
+                .unwrap_or_else(|| active_wc.clone())
         } else {
-            view.working_copy.clone()
+            active_wc.clone()
         };
         Ok((vec![ours, theirs], true))
     } else {
@@ -536,7 +536,8 @@ fn compute_merge(
     dry_run: bool,
 ) -> Result<MergeOutcomePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let wc_change = load_change(store, active_wc)?;
     let resolved =
         dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if resolved.is_empty() {
@@ -548,10 +549,9 @@ fn compute_merge(
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     // Determine the parent list to merge.
-    let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
+    let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
     // Fast-forward / up-to-date checks for 2-parent single-arg merges.
     if single_arg_mode && let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
@@ -568,10 +568,9 @@ fn compute_merge(
                 let theirs_change = load_change(store, theirs)?;
                 ensure_no_existing_conflicts(
                     &mut cache,
-                    &mut clean_trees,
                     theirs,
                     &theirs_change,
-                    &view.working_copy,
+                    active_wc,
                     "merge",
                 )?;
                 let next_wc_change = Change {
@@ -588,13 +587,8 @@ fn compute_merge(
                     branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
                     branches.push((branch, theirs.clone()));
                 }
-                let next_view = View::new_with_workspaces(
-                    view.working_copy.clone(),
-                    branches,
-                    view.tags().to_vec(),
-                    view.workspaces().to_vec(),
-                )?
-                .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
+                let next_view = repo
+                    .with_workspace_revision(&view.with_branches(branches)?, next_wc_id.clone())?;
                 let summary = if dry_run {
                     format!("would fast-forward to {}\n", rev_prefix(theirs))
                 } else {
@@ -621,14 +615,7 @@ fn compute_merge(
 
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            parent_id,
-            &change,
-            &view.working_copy,
-            "merge",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;
     }
 
     // Sequentially 3-way merge all parents.
@@ -665,13 +652,8 @@ fn compute_merge(
         branches.retain(|(n, _)| n.as_slice() != branch.as_slice());
         branches.push((branch, merge_id.clone()));
     }
-    let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
-        branches,
-        view.tags().to_vec(),
-        view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
+    let next_view =
+        repo.with_workspace_revision(&view.with_branches(branches)?, next_wc_id.clone())?;
 
     let verb = if dry_run { "would merge" } else { "merged" };
     let mut summary = format!(

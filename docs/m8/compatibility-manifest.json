@@ -228,8 +228,8 @@
       "path": "docs/m7/m6-postfix-audit-ledger.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 17964,
-      "sha384": "sha384:15888de5a2d2558ba81238563b539d99d100a765e6fd07e69e51e51ecd2d251dad37b4df31c888dbb974673fc2070923",
+      "bytes": 18027,
+      "sha384": "sha384:9092cf70fb9125f70b17b7dffc17101f1e61fa0a20e663a4dd56d2886e036943f6cdbeb488a9cf1cd276e17dffb0c08b",
       "notes": "M6 postfix audit ledger reconciled by the dossier"
     },
     {
@@ -246,8 +246,8 @@
       "path": "docs/m7/independent-audit-m7.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 24017,
-      "sha384": "sha384:1df7453992e726f61fb97baf856bab5a45b028228817b869ce0ae0ee7de9639e38d774f5c27c31469c388735c27ef040",
+      "bytes": 24025,
+      "sha384": "sha384:e358545267e0b33daa965a6b5a1e83e4c7078115c027e9cc5fc0feddfd07e4c71364096ef40326287eec6c88d54bc3e7",
       "notes": "independent M7 audit report reconciled by the dossier"
     },
     {
@@ -345,8 +345,8 @@
       "path": "docs/m5/verifier-contract.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 25237,
-      "sha384": "sha384:5b11f3322f91c6831bc5275ff3295a6adcb17e48f474ccba995d106d4b3169581120e5bc842102ac8fe1a5b01362beba",
+      "bytes": 25244,
+      "sha384": "sha384:58a343ad0081d4dc8f0c497c30767756638356d3d1e9f246ac7eb0ab248117086651f546803820d3e6141ddb76bace1c",
       "notes": "M5 read-only verifier oracle contract"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 12700,
-      "sha384": "sha384:2a49314e333cc85055fe43f03e3f6cd61bb06e06264690d42b43f93662f2769928196e83b934f52a53b7940a7e71ea30",
+      "bytes": 14056,
+      "sha384": "sha384:000d83d8b52560d1c716d94411d764592a0d96e02216f1ddaff76a9568000128295ccc8ee041f36240b5fd906ad86c47",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 13823,
-      "sha384": "sha384:71a5698f045d8d7249c5465766f99685243a7efe9c887170b9f8edd7b78b3f3a7ce4c87418b533432483f3710888ced8",
+      "bytes": 14418,
+      "sha384": "sha384:73d64b1ef907e5514c8dbdcf6872d5df4b0ec045e111b1563417a3d86a90f7e37634e86c1d92bfc862ce39fe4674b29c",
       "notes": "object formats and chunker contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 67013,
-      "sha384": "sha384:ca218a521357f692fb7dce7c2b8a78b4da42fec04f0d4e094550d9ba25f5ef6eeb1316bf2018c98d618d2454e030466a",
+      "bytes": 80347,
+      "sha384": "sha384:c41e3099e0ec942a096cba6d297a3bd344685f870b47a14eeec63356dea33eff0fcf07c65fecc4b4e277d43ad335acd3",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 19986,
-      "sha384": "sha384:69cd9135546d402e49624d976722f6aab7da87f010ef36b6650837bb792a96982e3de62f5fd3625eb4d3f85a25c8e128",
+      "bytes": 41424,
+      "sha384": "sha384:57b44ecb8b57f878633eb482977f7bc6df2ec8ab41109791ba8a1ab9eb31d4e89a158e1fc9b02c18b7ab68b24c8c377b",
       "notes": "signing on-ramp formats"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 53869,
-      "sha384": "sha384:93a1ba851bea683fc5d98a3d5831216abec971993c42b8aaa22fd4702e501820ac2d68bce15d41fffb556f8693f0fc52",
+      "bytes": 57404,
+      "sha384": "sha384:2ea71f6eb7c5c26174114ebc786f1b3603d7dbc34aef62e7a136ee7b4c094eaac6399832064c0dc7a142ab758b7588e8",
       "notes": "M3 Git bridge formats"
     },
     {
@@ -507,8 +507,8 @@
       "path": "docs/m4/standalone-format/manifest.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 4519,
-      "sha384": "sha384:cf6a4879e59c7c7c2f99f8f2216dcc73b2e3f72d7c2b0e75ed3c029d4b776cd8768243f6b4f42da740b0e7eb4432da28",
+      "bytes": 4536,
+      "sha384": "sha384:29a29461462873b254a34fdfca82cdb3c5b01726628ed8363010dfce9322e40c1016eccf88f2fbaefc11beebca278386",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -516,8 +516,8 @@
       "path": "docs/m4/standalone-format/proof-sections.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 7584,
-      "sha384": "sha384:6a18cdc57d56d3e4dc59af3d01bb789711e67d415833ae9b5605cba8cb5abd23f44d647f633a0dc7ccf0b84721649dc0",
+      "bytes": 7649,
+      "sha384": "sha384:4f8aeb93bba7ae7eb28f5ece895a28d3d694e64a19208e26f0c9b58664e69023ee9b6e153d4165c602f6fdd6f9fd9ab8",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -914,8 +914,8 @@
       "path": "docs/m4/standalone_format.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 38841,
-      "sha384": "sha384:82e5f206a40077344510584caec2bce4093cd4da2a885b5922902dac0e59d6f1c9b902d039f47ba1aad9aff8d8d36e09",
+      "bytes": 38923,
+      "sha384": "sha384:ec55dde89662df10a9f86c39af86474392ab980936e01cb644e48f4ef2c9271bee90fcc48239a58a690c7aa39fdda75b",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -923,8 +923,8 @@
       "path": "docs/m4/test_standalone_format.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 14013,
-      "sha384": "sha384:861e74522b1131fcb2a9d56f410bb28d273e33ed882d578290c53891798355c7e92aeb7041ef3c9497510b9e1d4776d0",
+      "bytes": 14030,
+      "sha384": "sha384:8d4d1ef329f6543300edbea8ffd301f8b51201dc78b8718115ba3a9034f87367ca790b8ecf8c97d7dcf7ca24ad645009",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -932,8 +932,8 @@
       "path": "docs/m4/python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 42904,
-      "sha384": "sha384:b8d98c3bd6692e9305864814ab9ecfcb8cc2567bcad07881dff6c8cbf4e59718f4c5f87824df03c509b53666a9d931fc",
+      "bytes": 42899,
+      "sha384": "sha384:bcf7ead48bb99db8816745a6746ae484fa5932e7d8f034a68ed0e32fbde60ba7dd70a2bab436060fa46ef75601aad666",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -2091,7 +2091,7 @@
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 13,
+      "enabled-local": 17,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2792,6 +2792,54 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/onramp/format.md",
         "notes": "secret-key container"
+      },
+      {
+        "id": "onramp-tlog-leaf/v1",
+        "wireTag": "pqvcs/tlog-leaf/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "transparency log leaf commitment payload (RFC 9162 Merkle leaf input)"
+      },
+      {
+        "id": "onramp-tlog-checkpoint/v1",
+        "wireTag": "pqvcs/tlog-checkpoint/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed transparency log checkpoint payload (raw tagged bytes signed directly without SignedHeader)"
+      },
+      {
+        "id": "onramp-oidc-attestation/v1",
+        "wireTag": "pqvcs/oidc-attestation/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed OIDC ephemeral-key binding payload (raw tagged bytes signed directly without SignedHeader)"
+      },
+      {
+        "id": "onramp-revocation/v1",
+        "wireTag": "pqvcs/revocation/v1",
+        "nulTerminated": true,
+        "family": "signing-onramp-format",
+        "status": "enabled-local",
+        "activation": "signing on-ramp",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/onramp/format.md",
+        "notes": "signed key revocation/rotation entry payload (raw tagged bytes signed directly without SignedHeader)"
       },
       {
         "id": "m3-gitcommit/v1",
