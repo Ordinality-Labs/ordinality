@@ -326,7 +326,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
@@ -392,6 +392,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
@@ -480,7 +481,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
@@ -546,6 +547,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
