@@ -19,7 +19,8 @@ param(
   [string]$PeSummaryOut,
   [string]$SignPeSummaryOut,
   [ValidateSet('release', 'release-dist')][string]$Profile = 'release-dist',
-  [string]$BinOutDir = ''
+  [string]$BinOutDir = '',
+  [string]$Features = ''
 )
 $ErrorActionPreference = 'Stop'
 $Out = [IO.Path]::GetFullPath($Out)
@@ -281,10 +282,14 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 
 Push-Location $Work
 try {
+  $featureArgs = @()
+  if (-not [string]::IsNullOrWhiteSpace($Features)) {
+    $featureArgs = @('--features', $Features)
+  }
   if ($Profile -eq 'release') {
-    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-sign/https-transport
+    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
   } else {
-    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-sign/https-transport
+    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign @featureArgs
   }
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }
