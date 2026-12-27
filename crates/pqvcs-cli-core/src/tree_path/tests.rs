@@ -940,3 +940,57 @@ fn repo_names_accepts_windows_drive_relative_root_relative_and_unnormalized_abso
         vec![b"src".to_vec(), b"main.rs".to_vec()]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn repo_names_resolves_symlinked_ancestors_without_dereferencing_repo_paths() {
+    use std::os::unix::fs::symlink;
+
+    let f = crate::ops::test_support::fixture();
+    let base = f.repo.root();
+    let real_parent = base.join("private").join("var").join("folders");
+    let repo_root = real_parent.join("repo");
+    let sibling = real_parent.join("sibling");
+    std::fs::create_dir_all(repo_root.join("src").join("nested")).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(repo_root.join("src").join("nested").join("lib.rs"), b"").unwrap();
+
+    // Symlinked ancestor with fewer components than `real_parent`.
+    let link_parent = base.join("var_alias");
+    symlink(&real_parent, &link_parent).unwrap();
+
+    // Tracked symlink inside the repository pointing outside.
+    let inner_link = repo_root.join("tracked_link");
+    symlink(&sibling, &inner_link).unwrap();
+
+    let via_link_existing = link_parent
+        .join("repo")
+        .join("src")
+        .join("nested")
+        .join("lib.rs");
+    let via_link_deleted = link_parent.join("repo").join("removed").join("old.txt");
+    let via_link_inner = link_parent.join("repo").join("tracked_link");
+    let via_link_outside = link_parent.join("sibling").join("escape.txt");
+
+    for folding in [STRICT, CASE_ONLY] {
+        assert_eq!(
+            repo_names(&repo_root, &repo_root, &via_link_existing, folding).unwrap(),
+            vec![b"src".to_vec(), b"nested".to_vec(), b"lib.rs".to_vec()]
+        );
+        assert_eq!(
+            repo_names(&repo_root, &repo_root, &via_link_deleted, folding).unwrap(),
+            vec![b"removed".to_vec(), b"old.txt".to_vec()]
+        );
+        assert_eq!(
+            repo_names(&repo_root, &repo_root, &via_link_inner, folding).unwrap(),
+            vec![b"tracked_link".to_vec()]
+        );
+        assert!(matches!(
+            repo_names(&repo_root, &repo_root, &via_link_outside, folding),
+            Err(CliError::InvalidPath {
+                reason: InvalidPathReason::OutsideRepository,
+                ..
+            })
+        ));
+    }
+}
