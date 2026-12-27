@@ -87,7 +87,7 @@ pub(super) fn apply_resolution_dry_run(
         }
 
         let pre_conflicts = conflict_entries(&pre_target.flat);
-        let case_insensitive = state.repo.config().case_insensitive;
+        let folding = state.repo.config().name_folding();
         let resolved_paths = if all {
             if pre_conflicts.is_empty() {
                 return Err(CliError::Resolve(
@@ -99,7 +99,7 @@ pub(super) fn apply_resolution_dry_run(
             let mut out = Vec::with_capacity(paths.len());
             let mut seen = BTreeSet::new();
             for req in &paths {
-                let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
+                let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
                 if seen.insert(resolved.clone()) {
                     out.push(resolved);
                 }
