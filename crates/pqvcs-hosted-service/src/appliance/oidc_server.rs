@@ -1,0 +1,410 @@
+//! TLS 1.3 HTTPS OIDC token-exchange server backed by a nonblocking accept loop
+//! and a bounded standard-library worker thread pool.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use serde_json::{json, Value};
+
+use super::iam::exchange_oidc_token;
+
+const MAX_HTTP_REQUEST_BYTES: usize = 65_536;
+const CONNECTION_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(5);
+const MIN_OIDC_WORKERS: usize = 4;
+const MAX_OIDC_WORKERS: usize = 8;
+const MIN_OIDC_QUEUE_CAPACITY: usize = 16;
+const MAX_OIDC_QUEUE_CAPACITY: usize = 32;
+
+fn default_oidc_worker_count() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(MIN_OIDC_WORKERS)
+        .clamp(MIN_OIDC_WORKERS, MAX_OIDC_WORKERS)
+}
+
+fn default_oidc_queue_capacity(worker_count: usize) -> usize {
+    worker_count
+        .saturating_mul(4)
+        .clamp(MIN_OIDC_QUEUE_CAPACITY, MAX_OIDC_QUEUE_CAPACITY)
+}
+
+/// TLS 1.3 HTTPS server exposing `/v1/oidc/exchange`, `/healthz`, and `/readyz`
+/// for `ord hosted login`.
+pub struct OidcExchangeServer {
+    appliance_dir: PathBuf,
+    listener: TcpListener,
+    tls_config: Arc<ServerConfig>,
+    worker_count: usize,
+    queue_capacity: usize,
+}
+
+/// Handle to a running background [`OidcExchangeServer`].
+pub struct OidcExchangeServerHandle {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl OidcExchangeServerHandle {
+    /// Bound socket address of the OIDC HTTPS server.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Signals the background server to shut down and joins its thread.
+    pub fn shutdown(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for OidcExchangeServerHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl OidcExchangeServer {
+    /// Binds a TLS 1.3 OIDC token-exchange HTTPS server using the appliance's
+    /// `tls/service.der` and `tls/service.key.der`.
+    pub fn bind(appliance_dir: PathBuf, bind_addr: SocketAddr) -> Result<Self, String> {
+        let cert_der = std::fs::read(appliance_dir.join("tls").join("service.der"))
+            .map_err(|err| format!("read tls/service.der: {err}"))?;
+        let key_der = std::fs::read(appliance_dir.join("tls").join("service.key.der"))
+            .map_err(|err| format!("read tls/service.key.der: {err}"))?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|err| format!("configure TLS 1.3 for OIDC server: {err}"))?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert_der)],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der)),
+            )
+            .map_err(|err| format!("load OIDC server certificate: {err}"))?;
+        let listener = TcpListener::bind(bind_addr)
+            .map_err(|err| format!("bind OIDC server on {bind_addr}: {err}"))?;
+        let worker_count = default_oidc_worker_count();
+        let queue_capacity = default_oidc_queue_capacity(worker_count);
+        Ok(Self {
+            appliance_dir,
+            listener,
+            tls_config: Arc::new(tls_config),
+            worker_count,
+            queue_capacity,
+        })
+    }
+
+    /// Configures a custom worker thread count and bounded pending-connection
+    /// queue capacity.
+    #[must_use]
+    pub fn with_worker_pool(mut self, worker_count: usize, queue_capacity: usize) -> Self {
+        self.worker_count = worker_count.max(1);
+        self.queue_capacity = queue_capacity.max(1);
+        self
+    }
+
+    /// Returns the local bound socket address.
+    pub fn local_addr(&self) -> Result<SocketAddr, String> {
+        self.listener
+            .local_addr()
+            .map_err(|err| format!("local_addr: {err}"))
+    }
+
+    /// Spawns the server loop in a background thread.
+    pub fn spawn(self) -> Result<OidcExchangeServerHandle, String> {
+        let addr = self.local_addr()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            self.serve_loop(&stop_flag);
+        });
+        Ok(OidcExchangeServerHandle {
+            addr,
+            stop,
+            join: Some(join),
+        })
+    }
+
+    /// Runs the nonblocking accept loop backed by a bounded queue and fixed
+    /// worker thread pool until `stop` becomes `true`.
+    pub fn serve_loop(self, stop: &AtomicBool) {
+        let worker_count = self.worker_count.max(1);
+        let queue_capacity = self.queue_capacity.max(1);
+        if self.listener.set_nonblocking(true).is_err() {
+            return;
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_capacity);
+        let rx = Arc::new(Mutex::new(rx));
+        let tls_config = self.tls_config;
+        let appliance_dir = self.appliance_dir;
+
+        thread::scope(|scope| {
+            let mut workers = Vec::with_capacity(worker_count);
+            for index in 0..worker_count {
+                let rx = Arc::clone(&rx);
+                let tls_config = Arc::clone(&tls_config);
+                let appliance_dir = appliance_dir.as_path();
+                match thread::Builder::new()
+                    .name(format!("oidc-exchange-worker-{index}"))
+                    .spawn_scoped(scope, move || loop {
+                        let stream = {
+                            let Ok(guard) = rx.lock() else {
+                                break;
+                            };
+                            match guard.recv() {
+                                Ok(stream) => stream,
+                                Err(_) => break,
+                            }
+                        };
+                        if stop.load(Ordering::SeqCst) {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            drop(stream);
+                            break;
+                        }
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            handle_tls_connection(stream, &tls_config, appliance_dir, stop);
+                        }));
+                    }) {
+                    Ok(handle) => workers.push(handle),
+                    Err(_) => {
+                        if workers.is_empty() {
+                            drop(tx);
+                            return;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            while !stop.load(Ordering::SeqCst) {
+                match self.listener.accept() {
+                    Ok((stream, _)) => match tx.try_send(stream) {
+                        Ok(()) => {}
+                        Err(mpsc::TrySendError::Full(stream)) => {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            drop(stream);
+                        }
+                        Err(mpsc::TrySendError::Disconnected(stream)) => {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            drop(stream);
+                            break;
+                        }
+                    },
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(ACCEPT_POLL_INTERVAL);
+                    }
+                    Err(_) => {
+                        thread::sleep(ACCEPT_ERROR_BACKOFF);
+                    }
+                }
+            }
+
+            drop(tx);
+            for handle in workers {
+                let _ = handle.join();
+            }
+        });
+    }
+}
+
+fn handle_tls_connection(
+    stream: TcpStream,
+    tls_config: &Arc<ServerConfig>,
+    appliance_dir: &Path,
+    stop: &AtomicBool,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(READ_POLL_INTERVAL));
+    let _ = stream.set_write_timeout(Some(CONNECTION_IO_TIMEOUT));
+    let Ok(conn) = ServerConnection::new(Arc::clone(tls_config)) else {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    };
+    let mut tls = StreamOwned::new(conn, stream);
+    let _ = handle_http_connection(&mut tls, appliance_dir, stop);
+}
+
+fn handle_http_connection<S: Read + Write>(
+    stream: &mut S,
+    appliance_dir: &Path,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    let read_deadline = Instant::now() + CONNECTION_IO_TIMEOUT;
+
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err("OIDC server shutting down".to_owned());
+        }
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if stop.load(Ordering::SeqCst) {
+                    return Err("OIDC server shutting down".to_owned());
+                }
+                if Instant::now() >= read_deadline {
+                    return Err("read OIDC request: timed out".to_owned());
+                }
+                continue;
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(format!("read OIDC request: {err}")),
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > MAX_HTTP_REQUEST_BYTES {
+            write_http_json(
+                stream,
+                413,
+                "Payload Too Large",
+                &json!({"error": "request too large"}),
+            )?;
+            return Ok(());
+        }
+        if header_end.is_none()
+            && let Some(pos) = find_header_end(&buf)
+        {
+            header_end = Some(pos);
+            let head_str = std::str::from_utf8(&buf[..pos]).unwrap_or("");
+            for line in head_str.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                    && let Ok(len) = v.trim().parse::<usize>()
+                {
+                    content_length = len;
+                }
+            }
+        }
+        if let Some(pos) = header_end
+            && buf.len() >= pos + 4 + content_length
+        {
+            break;
+        }
+    }
+
+    let Some(pos) = header_end else {
+        write_http_json(
+            stream,
+            400,
+            "Bad Request",
+            &json!({"error": "malformed HTTP request"}),
+        )?;
+        return Ok(());
+    };
+    let head_str = std::str::from_utf8(&buf[..pos]).unwrap_or("");
+    let request_line = head_str.lines().next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    let body = &buf[pos + 4..buf.len().min(pos + 4 + content_length)];
+
+    match (method, path) {
+        ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
+        ("GET", "/readyz") => write_http_json(stream, 200, "OK", &json!({"status": "ready"})),
+        ("POST", "/v1/oidc/exchange") => {
+            let parsed: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(err) => {
+                    return write_http_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &json!({"error": format!("invalid JSON body: {err}")}),
+                    );
+                }
+            };
+            let Some(id_token) = parsed.get("id_token").and_then(Value::as_str) else {
+                return write_http_json(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &json!({"error": "missing id_token"}),
+                );
+            };
+            let repo_id = parsed
+                .get("repository_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            match exchange_oidc_token(appliance_dir, id_token, repo_id, now_ms) {
+                Ok(result) => write_http_json(
+                    stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "schema": "pqvcs/oidc-exchange-response/v1",
+                        "identity": result.peer_identity,
+                        "subject": result.subject,
+                        "expires_at_ms": result.expires_at_ms,
+                        "leaf_digest_hex": result.leaf_digest_hex,
+                        "grants": result.grants,
+                        "repository_ids": result.repository_ids,
+                        "credentials_conf": result.credentials_conf,
+                    }),
+                ),
+                Err(err) => {
+                    let (code, reason) = if err.contains("host-deny-scope") {
+                        (403, "Forbidden")
+                    } else {
+                        (401, "Unauthorized")
+                    };
+                    write_http_json(stream, code, reason, &json!({"error": err}))
+                }
+            }
+        }
+        _ => write_http_json(stream, 404, "Not Found", &json!({"error": "not found"})),
+    }
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn write_http_json<S: Write>(
+    stream: &mut S,
+    status: u16,
+    reason: &str,
+    body: &Value,
+) -> Result<(), String> {
+    let payload = serde_json::to_vec(body).map_err(|err| format!("encode JSON: {err}"))?;
+    let resp = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        payload.len()
+    );
+    stream
+        .write_all(resp.as_bytes())
+        .and_then(|()| stream.write_all(&payload))
+        .and_then(|()| stream.flush())
+        .map_err(|err| format!("write OIDC response: {err}"))
+}
