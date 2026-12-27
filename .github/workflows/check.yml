@@ -3450,6 +3450,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
+      - name: Configure lld-link
+        uses: ./actions/configure-windows-lld-link
       - name: Restore sidecar Cargo registry cache
         id: sidecar_registry_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
