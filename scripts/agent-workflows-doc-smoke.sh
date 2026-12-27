@@ -94,9 +94,33 @@ fi
 echo "==> 4. Proof bundle creation and offline verification"
 printf 'release notes\n' > NOTES.md
 "$ORD" proof create -m "add notes" --output notes.ocp
+set +e
+missing_anchors_out="$("$ORD" proof verify notes.ocp 2>&1)"
+missing_anchors_rc=$?
+set -e
+if [[ "$missing_anchors_rc" -ne 1 ]]; then
+    echo "error: expected ord proof verify without trust anchors to exit 1, got $missing_anchors_rc" >&2
+    echo "$missing_anchors_out" >&2
+    exit 1
+fi
+if [[ "$missing_anchors_out" != *"--trust-anchors <PATH>"* || "$missing_anchors_out" != *"--repo <PATH>"* ]]; then
+    echo "error: expected missing trust-anchor guidance naming --trust-anchors <PATH> and --repo <PATH>" >&2
+    echo "$missing_anchors_out" >&2
+    exit 1
+fi
+if [[ "$missing_anchors_out" == *"resign-action"* ]]; then
+    echo "error: missing trust-anchor refusal must not suggest resign-action" >&2
+    echo "$missing_anchors_out" >&2
+    exit 1
+fi
 verify_out="$("$ORD" proof verify --repo . notes.ocp)"
 if [[ "$verify_out" != *"proof accepted"* ]]; then
-    echo "error: expected proof accepted, got: $verify_out" >&2
+    echo "error: expected proof accepted with --repo ., got: $verify_out" >&2
+    exit 1
+fi
+verify_anchors_out="$("$ORD" proof verify --trust-anchors .ord/signers notes.ocp)"
+if [[ "$verify_anchors_out" != *"proof accepted"* ]]; then
+    echo "error: expected proof accepted with --trust-anchors .ord/signers, got: $verify_anchors_out" >&2
     exit 1
 fi
 rm -f notes.ocp
