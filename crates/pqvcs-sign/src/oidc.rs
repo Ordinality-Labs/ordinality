@@ -77,13 +77,13 @@ pub struct AttestOidcArgs {
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
-    /// Signer backend to use (auto, software, os-keychain, pkcs11, cloud-kms).
+    /// Select a signer backend (`software`, Unix-only `os-keychain`, external-helper `pkcs11`, or external-helper/HTTPS-proxy `cloud-kms`).
     #[arg(long, value_enum, value_name = "BACKEND")]
     pub signer_backend: Option<SignerBackendArg>,
-    /// Signer key URI (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
+    /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
     #[arg(long, value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Optional PEM CA bundle for HTTPS KMS backends (or set PQVCS_CA_BUNDLE).
+    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the ephemeral key must have.
