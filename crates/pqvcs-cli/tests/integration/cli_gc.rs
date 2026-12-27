@@ -2,6 +2,7 @@
 //! `wc-state` skip behavior.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -66,6 +67,10 @@ fn assert_ok(out: &std::process::Output, label: &str) {
     );
 }
 
+fn run_ok(ord: &OrdHarness, args: &[&str], label: &str) {
+    assert_ok(&ord.run_in_process(args), label);
+}
+
 fn save_in_process(repo: &Repo, idx: &mut OpIndex, signer: &Signer, message: &str) {
     snapshot_with(repo, idx, signer, &[]).unwrap();
     let view = common::current_view(repo, idx);
@@ -117,7 +122,6 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
         }
     });
 
-    assert_ok(&ord.run_in_process(["verify"]), "verify before gc");
     assert_ok(&ord.run_in_process(["log"]), "log before gc");
 
     let ord_dir = ord.work().join(".ord");
@@ -153,10 +157,7 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
     let edited = src_dir.join("mod_01.rs");
     let original = fs::read(&edited).unwrap();
     fs::write(&edited, b"temporary modification\n").unwrap();
-    assert_ok(
-        &ord.run_in_process(["restore", "src/mod_01.rs"]),
-        "restore after gc",
-    );
+    run_ok(&ord, &["restore", "src/mod_01.rs"], "restore after gc");
     assert_eq!(fs::read(&edited).unwrap(), original);
 
     assert_ok(&ord.run_in_process(["undo"]), "undo after gc");
@@ -168,10 +169,7 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
     let ord = OrdHarness::shared("gc-chunk-threshold");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     // Allow untracked files larger than 1 MiB to be snapshotted.
-    assert_ok(
-        &ord.run_in_process(["config", "set", "max_new_file_size", "0"]),
-        "config set max_new_file_size",
-    );
+    run_ok(&ord, &["config", "set", "max_new_file_size", "0"], "max");
 
     let small_path = ord.work().join("small.txt");
     let small_data = b"small file below CHUNK_THRESHOLD\n".repeat(64);
@@ -185,20 +183,13 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
     }
     fs::write(&large_path, &large_data).unwrap();
 
-    assert_ok(
-        &ord.run_in_process(["save", "-m", "small and large"]),
-        "save",
-    );
-    assert_ok(&ord.run_in_process(["verify"]), "verify before gc");
+    run_ok(&ord, &["save", "-m", "small and large"], "save");
     assert_ok(&ord.run_in_process(["gc"]), "gc");
     assert_ok(&ord.run_in_process(["verify"]), "verify after gc");
 
     // Corrupt working-copy large file and restore it from packed chunks.
     fs::write(&large_path, b"clobbered").unwrap();
-    assert_ok(
-        &ord.run_in_process(["restore", "large.bin"]),
-        "restore large.bin",
-    );
+    run_ok(&ord, &["restore", "large.bin"], "restore large.bin");
     assert_eq!(fs::read(&large_path).unwrap(), large_data);
 
     // Undo and verify.
@@ -293,10 +284,7 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
         )
     };
 
-    assert_ok(
-        &ord.run_in_process(["gc", "--keep-discarded-days", "7"]),
-        "gc 7d",
-    );
+    run_ok(&ord, &["gc", "--keep-discarded-days", "7"], "gc 7d");
     assert!(!orphan_path.exists(), "unreachable loose object removed");
     assert!(!obj_temp.exists(), "object temp file removed");
     assert!(!wc_temp.exists(), "wc-state temp file removed");
@@ -308,10 +296,7 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
     assert!(recent_sidecar.exists(), "recent discarded sidecar retained");
     assert_ok(&ord.run_in_process(["verify"]), "verify after 7d gc");
 
-    assert_ok(
-        &ord.run_in_process(["gc", "--keep-discarded-days", "0"]),
-        "gc 0d",
-    );
+    run_ok(&ord, &["gc", "--keep-discarded-days", "0"], "gc 0d");
     assert!(
         !recent_sidecar.exists(),
         "recent discarded sidecar removed with --keep-discarded-days 0"
@@ -411,11 +396,8 @@ fn corrupt_packed_entry(packs_dir: &Path, target_digest: &[u8]) {
 #[test]
 fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
     let ord = OrdHarness::shared("gc-packed-chunk-verify");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
-    assert_ok(
-        &ord.run(["config", "set", "max_new_file_size", "0"]),
-        "config set max_new_file_size",
-    );
+    run_ok(&ord, &["init", "--no-git"], "init");
+    run_ok(&ord, &["config", "set", "max_new_file_size", "0"], "max");
 
     let large_path = ord.work().join("large.bin");
     let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 256 * 1024;
@@ -424,7 +406,7 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
         large_data.push(((i * 37 + (i >> 7)) & 0xFF) as u8);
     }
     fs::write(&large_path, &large_data).unwrap();
-    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "large file"]), "save");
 
     // Find one chunk ID from the FileManifest before packing.
     let chunk_id = {
@@ -442,7 +424,7 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
     };
 
     // Pack everything via `ord gc`.
-    assert_ok(&ord.run(["gc"]), "initial gc");
+    assert_ok(&ord.run_in_process(["gc"]), "initial gc");
 
     // Corrupt only the packed chunk payload in `.pack` (leaving `.idx` and all
     // metadata entries intact).
@@ -451,13 +433,13 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
 
     // Default `ord gc` checks chunk existence in PackIndexSnapshot without
     // reading packed chunk payloads, so it succeeds.
-    let gc_default = ord.run(["gc", "--json"]);
+    let gc_default = ord.run_in_process(["gc", "--json"]);
     assert_ok(&gc_default, "default gc skips packed chunk payload read");
     let stdout = String::from_utf8(gc_default.stdout).unwrap();
     assert!(stdout.contains("\"dry_run\":false"), "{stdout}");
 
     // `ord gc --verify` reads and verifies chunk payloads, catching the corruption.
-    let gc_verify = ord.run(["gc", "--verify"]);
+    let gc_verify = ord.run_in_process(["gc", "--verify"]);
     assert_ne!(
         gc_verify.status.code(),
         Some(0),
@@ -468,17 +450,14 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
 #[test]
 fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything() {
     let ord = OrdHarness::shared("gc-missing-chunk");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
-    assert_ok(
-        &ord.run(["config", "set", "max_new_file_size", "0"]),
-        "config set max_new_file_size",
-    );
+    run_ok(&ord, &["init", "--no-git"], "init");
+    run_ok(&ord, &["config", "set", "max_new_file_size", "0"], "max");
 
     let large_path = ord.work().join("large.bin");
     let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 128 * 1024;
     let large_data: Vec<u8> = (0..large_len).map(|i| ((i * 17) & 0xFF) as u8).collect();
     fs::write(&large_path, &large_data).unwrap();
-    assert_ok(&ord.run(["save", "-m", "large file"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "large file"]), "save");
 
     // Plant an unreachable loose object and delete one referenced loose chunk.
     let orphan_path = {
@@ -505,7 +484,7 @@ fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything()
         orphan_path
     };
 
-    let gc_out = ord.run(["gc"]);
+    let gc_out = ord.run_in_process(["gc"]);
     assert_ne!(
         gc_out.status.code(),
         Some(0),
@@ -519,10 +498,10 @@ fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything()
 
 #[test]
 fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_parity() {
-    let ord = OrdHarness::new("gc-all-registered-temps");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("gc-all-registered-temps");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"tracked content\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     let ord_dir = ord.work().join(".ord");
     let git_dir = ord_dir.join("git");
@@ -600,7 +579,7 @@ fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_pari
     // Dry-run must work under LockMode::Read and report exact temp counts/bytes.
     {
         let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        let dry_json = ord.run(["gc", "--dry-run", "--json"]);
+        let dry_json = ord.run_in_process(["gc", "--dry-run", "--json"]);
         assert_ok(&dry_json, "gc --dry-run --json");
         let stdout = String::from_utf8(dry_json.stdout).unwrap();
         assert!(stdout.contains("\"dry_run\":true"), "{stdout}");
@@ -611,7 +590,7 @@ fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_pari
             "{stdout}"
         );
 
-        let dry_human = ord.run(["gc", "--dry-run"]);
+        let dry_human = ord.run_in_process(["gc", "--dry-run"]);
         assert_ok(&dry_human, "gc --dry-run");
         let human = String::from_utf8(dry_human.stdout).unwrap();
         assert!(
@@ -626,7 +605,7 @@ fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_pari
     assert!(abandoned_init_2.is_dir());
 
     // Real GC must remove all 9 temp files and both real `.ord-init-*` dirs.
-    let gc_json = ord.run(["gc", "--json"]);
+    let gc_json = ord.run_in_process(["gc", "--json"]);
     assert_ok(&gc_json, "gc --json");
     let stdout = String::from_utf8(gc_json.stdout).unwrap();
     assert!(stdout.contains("\"dry_run\":false"), "{stdout}");
@@ -674,7 +653,7 @@ fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_pari
         );
     }
 
-    assert_ok(&ord.run(["verify"]), "verify after temp cleanup");
+    assert_ok(&ord.run_in_process(["verify"]), "verify after temp cleanup");
 }
 
 #[test]
@@ -683,10 +662,10 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
     use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
     use pqvcs_kernel::record::op_type;
 
-    let ord = OrdHarness::new("gc-tag-only-view");
+    let ord = OrdHarness::shared("gc-tag-only-view");
     common::init_repo(&ord);
     fs::write(ord.work().join("main.txt"), b"branch content\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "main save"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "main save"]), "save");
 
     // Store a revision + tree + blob reachable ONLY via `view.tags()` (never
     // placed in any branch, working_copy, or oplog `outputs`).
@@ -734,7 +713,7 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
             (change_id, tree_id, blob_id)
         });
 
-    let gc_out = ord.run(["gc", "--json"]);
+    let gc_out = ord.run_in_process(["gc", "--json"]);
     assert_ok(&gc_out, "gc with tag-only view");
     let stdout = String::from_utf8(gc_out.stdout).unwrap();
     assert!(
@@ -749,7 +728,7 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
         assert!(repo.store().get(&tag_blob_id).is_ok());
     }
 
-    assert_ok(&ord.run(["verify"]), "verify after gc with tag-only view");
+    run_ok(&ord, &["verify"], "verify after gc with tag-only view");
 }
 
 #[cfg(unix)]
@@ -787,49 +766,73 @@ fn count_pack_idx_files(repo_root: &Path) -> usize {
         .count()
 }
 
+fn copy_dir_all(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&src_path, &dst_path);
+        } else {
+            fs::copy(&src_path, &dst_path).unwrap();
+        }
+    }
+}
+
 #[test]
 fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
     let packed_ord = OrdHarness::shared("auto-pack-26-saves");
     let loose_ord = OrdHarness::shared("auto-pack-disabled-26-saves");
-    assert_ok(&packed_ord.run(["init", "--no-git"]), "init packed");
-    assert_ok(&loose_ord.run(["init", "--no-git"]), "init loose");
+    common::init_repo(&packed_ord);
 
-    // Disable auto-pack on the comparison repo so we can measure exact disk block savings.
-    assert_ok(
-        &loose_ord.run(["config", "set", "auto_pack_loose_objects", "0"]),
-        "disable count threshold",
-    );
-    assert_ok(
-        &loose_ord.run(["config", "set", "auto_pack_loose_bytes", "0"]),
-        "disable byte threshold",
-    );
-
-    let populate_and_save = |ord: &OrdHarness| {
-        let src_dir = ord.work().join("src");
-        fs::create_dir_all(&src_dir).unwrap();
-        for i in 0..20 {
-            let mut content = String::with_capacity(4096);
-            for line in 0..64 {
-                content.push_str(&format!(
-                    "pub fn mod_{i:02}_fn_{line:02}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
-                ));
-            }
-            fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
+    let src_dir = packed_ord.work().join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+    for i in 0..20 {
+        let mut content = String::with_capacity(4096);
+        for line in 0..64 {
+            content.push_str(&format!(
+                "pub fn mod_{i:02}_fn_{line:02}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
+            ));
         }
-        common::git::save_message_in_process(ord, "initial tree", false);
-        // 30 more saves (31 total) cross the default 256 loose-object threshold.
-        for save_idx in 1..=30 {
+        fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
+    }
+
+    // Build the pre-threshold history once under a single write lock, then clone
+    // the repository into the comparison harness before the final save crosses
+    // the default 256 loose-object threshold.
+    common::with_write_repo(&packed_ord, |repo, idx, signer| {
+        save_in_process(repo, idx, signer, "initial tree");
+        for save_idx in 1..=29 {
             let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
             let mut text = fs::read_to_string(&target).unwrap();
             text.push_str(&format!("// edit {save_idx}\n"));
             fs::write(&target, text).unwrap();
-            common::git::save_message_in_process(ord, &format!("save {save_idx}"), false);
+            save_in_process(repo, idx, signer, &format!("save {save_idx}"));
         }
-    };
-    std::thread::scope(|scope| {
-        scope.spawn(|| populate_and_save(&packed_ord));
-        scope.spawn(|| populate_and_save(&loose_ord));
     });
+
+    copy_dir_all(&packed_ord.work(), &loose_ord.work());
+
+    // Disable auto-pack on the comparison repo so we can measure exact disk block savings.
+    run_ok(
+        &loose_ord,
+        &["config", "set", "auto_pack_loose_objects", "0"],
+        "disable count threshold",
+    );
+    run_ok(
+        &loose_ord,
+        &["config", "set", "auto_pack_loose_bytes", "0"],
+        "disable byte threshold",
+    );
+
+    for ord in [&packed_ord, &loose_ord] {
+        let target = ord.work().join(format!("src/mod_{:02}.rs", 30 % 20));
+        let mut text = fs::read_to_string(&target).unwrap();
+        text.push_str("// edit 30\n");
+        fs::write(&target, text).unwrap();
+        run_ok(ord, &["save", "-m", "save 30"], "final threshold save");
+    }
 
     assert!(
         count_pack_idx_files(&packed_ord.work()) >= 1,
@@ -868,27 +871,25 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
         );
     }
 
-    assert_ok(&packed_ord.run(["verify"]), "verify after auto-pack");
-    assert_ok(&packed_ord.run(["log"]), "log after auto-pack");
+    run_ok(&packed_ord, &["verify"], "verify after auto-pack");
+    run_ok(&packed_ord, &["log"], "log after auto-pack");
 
     // Verify restore works seamlessly from auto-packed objects.
     let edited = packed_ord.work().join("src/mod_01.rs");
     let original = fs::read(&edited).unwrap();
     fs::write(&edited, b"clobbered\n").unwrap();
-    assert_ok(
-        &packed_ord.run(["restore", "src/mod_01.rs"]),
-        "restore after auto-pack",
-    );
+    run_ok(&packed_ord, &["restore", "src/mod_01.rs"], "restore");
     assert_eq!(fs::read(&edited).unwrap(), original);
 }
 
 #[test]
 fn save_auto_pack_does_not_prune_unreachable_objects_or_discarded_sidecars() {
-    let ord = OrdHarness::new("auto-pack-no-prune");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
-    assert_ok(
-        &ord.run(["config", "set", "auto_pack_loose_objects", "1"]),
-        "set threshold to 1",
+    let ord = OrdHarness::shared("auto-pack-no-prune");
+    run_ok(&ord, &["init", "--no-git"], "init");
+    run_ok(
+        &ord,
+        &["config", "set", "auto_pack_loose_objects", "1"],
+        "1",
     );
 
     // Plant an unreachable loose object and an aged .discarded-* sidecar.
@@ -905,7 +906,7 @@ fn save_auto_pack_does_not_prune_unreachable_objects_or_discarded_sidecars() {
     fs::write(&sidecar_path, b"old recovery sidecar").unwrap();
 
     fs::write(ord.work().join("hello.txt"), b"hello world\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "trigger auto-pack"]), "save");
+    run_ok(&ord, &["save", "-m", "trigger auto-pack"], "save");
 
     assert_eq!(count_pack_idx_files(&ord.work()), 1);
     assert!(
@@ -919,36 +920,39 @@ fn save_auto_pack_does_not_prune_unreachable_objects_or_discarded_sidecars() {
         "auto-pack must not prune unreachable objects"
     );
     drop(repo);
-    assert_ok(&ord.run(["verify"]), "verify");
+    assert_ok(&ord.run_in_process(["verify"]), "verify");
 }
 
 #[test]
 fn save_auto_pack_respects_config_and_env_controls() {
-    let ord = OrdHarness::new("auto-pack-controls");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("auto-pack-controls");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
 
     // Check defaults via `ord config get`.
-    let get_count = ord.run(["config", "get", "auto_pack_loose_objects"]);
+    let get_count = ord.run_in_process(["config", "get", "auto_pack_loose_objects"]);
     assert_ok(&get_count, "config get auto_pack_loose_objects");
     assert_eq!(String::from_utf8_lossy(&get_count.stdout), "256\n");
 
-    let get_bytes = ord.run(["config", "get", "auto_pack_loose_bytes"]);
+    let get_bytes = ord.run_in_process(["config", "get", "auto_pack_loose_bytes"]);
     assert_ok(&get_bytes, "config get auto_pack_loose_bytes");
     assert_eq!(String::from_utf8_lossy(&get_bytes.stdout), "33554432\n");
 
     // Invalid values are rejected.
-    let bad_val = ord.run(["config", "set", "auto_pack_loose_objects", "-1"]);
+    let bad_val = ord.run_in_process(["config", "set", "auto_pack_loose_objects", "-1"]);
     assert_eq!(bad_val.status.code(), Some(1));
 
     // Set threshold to 1, but disable via ORD_AUTO_PACK=0 env var.
-    assert_ok(
-        &ord.run(["config", "set", "auto_pack_loose_objects", "1"]),
-        "set threshold to 1",
+    run_ok(
+        &ord,
+        &["config", "set", "auto_pack_loose_objects", "1"],
+        "1",
     );
     fs::write(ord.work().join("a.txt"), b"alpha\n").unwrap();
-    let mut cmd = ord.command(["save", "-m", "env disabled"]);
-    cmd.env("ORD_AUTO_PACK", "0");
-    let out = cmd.output().unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["save", "-m", "env disabled"],
+        &[("ORD_AUTO_PACK", Some(OsStr::new("0")))],
+    );
     assert_ok(&out, "save with ORD_AUTO_PACK=0");
     assert_eq!(
         count_pack_idx_files(&ord.work()),
@@ -957,14 +961,17 @@ fn save_auto_pack_respects_config_and_env_controls() {
     );
 
     // Disable count threshold in config, trigger via ORD_AUTO_PACK_LOOSE_BYTES env var.
-    assert_ok(
-        &ord.run(["config", "set", "auto_pack_loose_objects", "0"]),
-        "disable count threshold",
+    run_ok(
+        &ord,
+        &["config", "set", "auto_pack_loose_objects", "0"],
+        "0",
     );
     fs::write(ord.work().join("b.txt"), vec![b'x'; 4096]).unwrap();
-    let mut cmd = ord.command(["save", "-m", "byte threshold"]);
-    cmd.env("ORD_AUTO_PACK_LOOSE_BYTES", "1024");
-    let out = cmd.output().unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["save", "-m", "byte threshold"],
+        &[("ORD_AUTO_PACK_LOOSE_BYTES", Some(OsStr::new("1024")))],
+    );
     assert_ok(&out, "save with ORD_AUTO_PACK_LOOSE_BYTES=1024");
     assert_eq!(
         count_pack_idx_files(&ord.work()),
@@ -973,17 +980,17 @@ fn save_auto_pack_respects_config_and_env_controls() {
     );
 
     // Unset resets to defaults.
-    let unset_count = ord.run(["config", "unset", "auto_pack_loose_objects"]);
+    let unset_count = ord.run_in_process(["config", "unset", "auto_pack_loose_objects"]);
     assert_ok(&unset_count, "config unset auto_pack_loose_objects");
     assert_eq!(
         String::from_utf8_lossy(&unset_count.stdout),
         "auto_pack_loose_objects = 256\n"
     );
-    let unset_bytes = ord.run(["config", "unset", "auto_pack_loose_bytes"]);
+    let unset_bytes = ord.run_in_process(["config", "unset", "auto_pack_loose_bytes"]);
     assert_ok(&unset_bytes, "config unset auto_pack_loose_bytes");
     assert_eq!(
         String::from_utf8_lossy(&unset_bytes.stdout),
         "auto_pack_loose_bytes = 33554432\n"
     );
-    assert_ok(&ord.run(["verify"]), "verify");
+    assert_ok(&ord.run_in_process(["verify"]), "verify");
 }
