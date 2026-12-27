@@ -15,36 +15,12 @@
   <div class="app-shell wb-shell">
     <!-- Unified Flat 1280px Two-Row Top Navigation Bar -->
     <header class="topbar unified-header wb-topbar" data-purpose="unified-desktop-header">
-      <!-- Row 1: Wordmark, Repository Selector & Inline ord Command Bar -->
+      <!-- Row 1: Wordmark & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
-          <a class="wordmark brand" href="#working-copy">
-            <span class="wordmark-mark" aria-hidden="true">Ø</span>
-            <span>Ordinality</span>
-          </a>
-          <span aria-hidden="true" class="divider-v"></span>
-          <div>
-            <label class="sr-only" for="repo-selector">Repository</label>
-            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
-              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
-              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
-              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-          </div>
+          <a class="wordmark brand" href="#working-copy"><span class="wordmark-mark" aria-hidden="true">Ø</span><span>Ordinality</span></a>
         </div>
         <div class="header-row-1-right wb-topbar-group">
-          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
-            <div class="command-palette-wrap">
-              <input
-                aria-label="Command palette"
-                class="command-input"
-                id="command-palette-input"
-                type="text"
-                value="$ ord status --json"
-              >
-              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
-            </div>
-          </form>
           <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
@@ -57,31 +33,55 @@
               <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
             </svg>
           </button>
+          <button type="button" class="icon-btn mobile-nav-toggle" id="toggle-mobile-nav-btn" aria-label="Toggle navigation drawer" aria-controls="mobile-nav-drawer" aria-expanded="false" title="Toggle navigation menu">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"></path></svg>
+          </button>
         </div>
       </div>
-      <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
-      <div class="header-row-2">
-        <nav aria-label="Primary" class="primary-nav">
-          <button type="button" class="nav-tab" data-view="working-copy" aria-current="page">Working Copy</button>
-          <button type="button" class="nav-tab" data-view="conflict-resolver">Conflict Resolver</button>
-          <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
-          <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
-          <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
-          <button type="button" class="nav-tab" data-view="pr-workbench">Pull Requests</button>
-          <details class="more-views-menu" id="more-views-menu">
-            <summary class="more-views-summary">More Views</summary>
-            <div class="more-views-popover">
-              <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
-              <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
-              <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
-              <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
-              <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+      <!-- Collapsible Mobile Drawer (Inline on Desktop > 960px) -->
+      <div class="mobile-nav-drawer" id="mobile-nav-drawer" data-purpose="collapsible-navigation-drawer">
+        <div class="mobile-nav-drawer-tools">
+          <div class="repo-selector-wrap">
+            <span aria-hidden="true" class="divider-v"></span>
+            <label class="sr-only" for="repo-selector">Repository</label>
+            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+            </select>
+          </div>
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+            <div class="command-palette-wrap">
+              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
             </div>
-          </details>
-        </nav>
-        <div class="header-doc-links">
-          <a href="HowItWorks.html">How It Works</a>
-          <a href="TryIt.html">Try It</a>
+          </form>
+        </div>
+
+        <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
+        <div class="header-row-2">
+          <nav aria-label="Primary" class="primary-nav">
+            <button type="button" class="nav-tab" data-view="working-copy" aria-current="page">Working Copy</button>
+            <button type="button" class="nav-tab" data-view="conflict-resolver">Conflict Resolver</button>
+            <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
+            <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
+            <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
+            <button type="button" class="nav-tab" data-view="pr-workbench">Pull Requests</button>
+            <details class="more-views-menu" id="more-views-menu">
+              <summary class="more-views-summary">More Views</summary>
+              <div class="more-views-popover">
+                <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
+                <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
+                <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
+                <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
+                <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+              </div>
+            </details>
+          </nav>
+          <div class="header-doc-links">
+            <a href="HowItWorks.html">How It Works</a>
+            <a href="TryIt.html">Try It</a>
+          </div>
         </div>
       </div>
     </header>
@@ -1320,7 +1320,7 @@
         <div class="shell-footer-links">
           <a href="index.html">Unified Shell</a>
           <a href="index.html#action-log">Action Log</a>
-          <a href="Home.html">Working Copy</a>
+          <a href="index.html#working-copy">Working Copy</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="TryIt.html">Try It</a>
           <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>

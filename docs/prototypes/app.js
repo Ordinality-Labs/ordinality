@@ -5525,6 +5525,7 @@
     navTabs.forEach(function (tab, idx) {
       tab.addEventListener('click', function () {
         switchView(tab.getAttribute('data-view'));
+        if (mobileNavCtrl) mobileNavCtrl.close();
       });
       tab.addEventListener('keydown', function (e) {
         if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -5540,6 +5541,7 @@
     document.querySelector('.brand').addEventListener('click', function (e) {
       e.preventDefault();
       switchView('working-copy');
+      if (mobileNavCtrl) mobileNavCtrl.close();
     });
 
     document.addEventListener('ord:working-copy-change', function (e) {
@@ -6622,7 +6624,7 @@
       renderHostedPolicy();
     });
 
-    /* CLI Drawer & Settings Popover */
+    /* CLI Drawer, Settings Popover & Mobile Navigation Drawer */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
     var closeCliBtn = document.getElementById('close-cli-btn');
@@ -6652,27 +6654,27 @@
     }
 
     function openCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
-        rootClass: 'cli-drawer-open',
-        initialFocusEl: closeCliBtn
-      });
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
     }
-
     function closeCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
-        rootClass: 'cli-drawer-open'
-      });
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
     }
-
     function openSettingsPopover() {
-      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
-        initialFocusEl: resetFixturesBtn
-      });
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
     }
-
     function closeSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
     }
+
+    var mobileNavCtrl =
+      window.OrdAriaState && typeof window.OrdAriaState.bindMobileNavDrawer === 'function'
+        ? window.OrdAriaState.bindMobileNavDrawer({
+            trigger: '#toggle-mobile-nav-btn',
+            panel: '#mobile-nav-drawer',
+            initialFocusEl: '#repo-selector',
+            setOverlayOpen: setOverlayOpen
+          })
+        : null;
 
     toggleCliBtn.addEventListener('click', function () {
       if (cliDrawer.classList.contains('is-open')) {
@@ -6799,10 +6801,8 @@
         closeSettingsPopover();
         return;
       }
-      if (cliDrawer.classList.contains('is-open')) {
-        e.preventDefault();
-        closeCliDrawer();
-      }
+      if (cliDrawer.classList.contains('is-open')) { e.preventDefault(); closeCliDrawer(); return; }
+      if (mobileNavCtrl && mobileNavCtrl.isOpen()) { e.preventDefault(); mobileNavCtrl.close(); }
     });
 
     window.addEventListener('hashchange', function () {

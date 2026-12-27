@@ -117,15 +117,13 @@ ASSET_FILES = (
     "live-announcer.js",
     "README.md",
 )
-HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+HOME_WORKBENCH_FILES = ("index.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
 )
 WALKTHROUGH_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
@@ -464,12 +462,12 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                             "match": match.group(0),
                         }
                     )
-            if rel_name == "Home.html":
+            if rel_name == "index.html":
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    home_path = prototype_dir / "Home.html"
+    home_path = prototype_dir / "index.html"
     home_text = home_path.read_text(encoding="utf-8") if home_path.exists() else ""
     present_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker in home_text]
     missing_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker not in home_text]
@@ -632,14 +630,14 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     html_errors: list[str] = []
 
     top_level_targets = (
-        "Home.html",
+        "index.html#working-copy",
         "HowItWorks.html",
         "index.html",
         "index.html#action-log",
         "TryIt.html",
     )
     nested_targets = (
-        "../Home.html",
+        "../index.html#working-copy",
         "../HowItWorks.html",
         "../index.html",
         "../index.html#action-log",
