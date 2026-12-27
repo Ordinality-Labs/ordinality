@@ -1,0 +1,44 @@
+Copyright 2026 Ordinality Labs
+
+ORDINALITY LABS COMMERCIAL OFFLINE APPLIANCE LICENSE
+(Commercial-Offline-ML-DSA-87)
+
+1. Scope of Commercial Components
+   This commercial license applies exclusively to the enterprise self-hosted
+   single-tenant governance appliance crates in this repository:
+   - `pqvcs-hosted-service`
+   - `pqvcs-m8-production-service`
+
+   All community crates in this workspace (`ord`, `pqvcs-sign`, `pqvcs-kernel`,
+   `pqvcs-keystore`, `pqvcs-wire`, `pqvcs-wire-proofs`, `pqvcs-proof-verifier`,
+   and related CLI crates) remain licensed under the Apache License, Version 2.0
+   (see `LICENSE`).
+
+2. Commercial License Requirement
+   Production operation of the enterprise self-hosted single-tenant appliance
+   requires a valid offline ML-DSA-87 signed license file issued by Ordinality
+   Labs (`enterprise@ordinality-labs.org`) and verified offline against the
+   compiled-in Ordinality Labs ML-DSA-87 issuer root key set. Seat counts,
+   repository counts, validity windows, and enterprise entitlements are governed
+   by the signed license payload and your executed commercial agreement with
+   Ordinality Labs.
+
+3. Non-Production Local Evaluation
+   You may run `pqvcs-appliance bootstrap --local-evaluation-pilot` solely for
+   non-production local evaluation and testing. Self-minted local evaluation
+   keys are not valid for production `self-hosted-single-tenant` admission.
+
+4. Permanent Offline Portability & Audit Rights
+   Regardless of commercial license status, expiration, or termination:
+   - Read-only audit inspection,
+   - `pqvcs-appliance export`, and
+   - offline `.ocp` proof verification via `ord proof verify`
+   remain permanently unlocked with zero outbound network access or telemetry.
+
+5. No Warranty
+   EXCEPT AS EXPRESSLY SET FORTH IN A SEPARATE WRITTEN COMMERCIAL AGREEMENT
+   SIGNED BY ORDINALITY LABS, THE COMMERCIAL COMPONENTS ARE PROVIDED "AS IS",
+   WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+
+For commercial licensing, offline trial issuance, renewals, and contractual SLA
+terms, see `SUPPORT.md` or contact `enterprise@ordinality-labs.org`.
