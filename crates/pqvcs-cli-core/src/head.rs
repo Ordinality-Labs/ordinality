@@ -67,7 +67,13 @@ impl StagedHead {
     /// Flushes the staged temporary file's contents via `sync_all()` on
     /// non-Linux platforms or the Linux `syncfs` fallback path.
     pub fn sync_file(&self) -> Result<(), CliError> {
-        let file = fs::File::open(&self.temp).map_err(|source| io_err(&self.temp, source))?;
+        // Windows' `FlushFileBuffers` requires write access (`GENERIC_WRITE`),
+        // whereas `File::open` opens read-only and fails with `ERROR_ACCESS_DENIED`.
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.temp)
+            .map_err(|source| io_err(&self.temp, source))?;
         file.sync_all().map_err(|source| io_err(&self.temp, source))
     }
 
@@ -633,3 +639,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod staged_tests;
