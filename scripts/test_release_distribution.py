@@ -18,6 +18,11 @@ import unittest
 import zipfile
 from pathlib import Path
 
+try:
+    from scripts import release_workflow_test_support as wf_support
+except ModuleNotFoundError:
+    import release_workflow_test_support as wf_support
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"
 INSTALL_PS1 = ROOT / "scripts" / "install-ord.ps1"
@@ -906,8 +911,10 @@ exit 1
 
     def test_workflow_and_action_contracts(self) -> None:
         release_text = RELEASE_YML.read_text(encoding="utf-8")
-        self.assertIn("v*.*.*", release_text)
-        self.assertIn("!v*-preview.*", release_text)
+        preview_text = (ROOT / ".github" / "workflows" / "preview-release.yml").read_text(encoding="utf-8")
+        wf_support.assert_release_preview_tag_disjointness(self, release_text, preview_text)
+        wf_support.assert_release_workflow_publish_isolation(self, release_text)
+        wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
         self.assertIn("--locked --profile release-dist", release_text)
         for target in (
             "x86_64-unknown-linux-gnu",
@@ -936,6 +943,10 @@ exit 1
         self.assertIn("readelf -d", release_text)
         self.assertIn("(RELR)", release_text)
         self.assertIn("(RELRSZ)", release_text)
+        self.assertIn("readelf -SW", release_text)
+        self.assertIn(r"\.symtab", release_text)
+        self.assertIn(r"\.strtab", release_text)
+        self.assertIn("3145728", release_text)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("build-from-source:", sign_text)
