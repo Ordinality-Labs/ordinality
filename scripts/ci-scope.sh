@@ -6,11 +6,11 @@
 # scripts (automation), the M8 local lab harness (m8_lab), CI cache-pruning
 # workflows/scripts (cache_pruning), the actions/sign composite smoke test
 # (sign_action), the actions/verify-proof composite smoke test
-# (verify_proof_action), the isolated Sentry telemetry sidecar
-# (sentry_sidecar), Pulumi TypeScript packages (pulumi), or the self-hosted
-# appliance container build (appliance_container). Fails open when
-# the diff cannot be read or classified so a checkout or history problem never
-# becomes a silent skipped check.
+# (verify_proof_action), cold-runner action verification (action_cold), the
+# isolated Sentry telemetry sidecar (sentry_sidecar), Pulumi TypeScript
+# packages (pulumi), or the self-hosted appliance container build
+# (appliance_container). Fails open when the diff cannot be read or classified
+# so a checkout or history problem never becomes a silent skipped check.
 #
 # Modes:
 #   scripts/ci-scope.sh [--mode check|codeql]
@@ -59,8 +59,7 @@ promote_tier() {
     fi
 }
 
-classify_paths() {
-    local changed="$1"
+set_fail_closed_scope_defaults() {
     rust=true
     linux_rust=true
     windows_rust=true
@@ -79,11 +78,17 @@ classify_paths() {
     cache_pruning=true
     sign_action=true
     verify_proof_action=true
+    action_cold=true
     sentry_sidecar=true
     pulumi=true
     appliance_container=true
     tier=high-risk-core
     affected_crates=""
+}
+
+classify_paths() {
+    local changed="$1"
+    set_fail_closed_scope_defaults
 
     if [[ -z "$changed" ]]; then
         return 0
@@ -111,6 +116,7 @@ classify_paths() {
     cache_pruning=false
     sign_action=false
     verify_proof_action=false
+    action_cold=false
     sentry_sidecar=false
     pulumi=false
     appliance_container=false
@@ -269,6 +275,9 @@ classify_paths() {
             actions/verify-proof/*|actions/fetch-preview-binary.sh|scripts/fetch-release-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
         esac
         case "$path" in
+            actions/*|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
+        esac
+        case "$path" in
             sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;;
         esac
         case "$path" in
@@ -328,29 +337,7 @@ classify_paths() {
     fi
 
     if [[ "$saw_path" != true ]]; then
-        rust=true
-        linux_rust=true
-        windows_rust=true
-        macos_rust=true
-        macos_specific=true
-        static_scripts=true
-        conformance_static=true
-        docs_static=true
-        prototype_browser=true
-        binary_replay=true
-        deps=true
-        actions=true
-        action_pins=true
-        automation=true
-        m8_lab=true
-        cache_pruning=true
-        sign_action=true
-        verify_proof_action=true
-        sentry_sidecar=true
-        pulumi=true
-        appliance_container=true
-        tier=high-risk-core
-        affected_crates=""
+        set_fail_closed_scope_defaults
     fi
 }
 
@@ -402,32 +389,10 @@ if [[ "$classify_stdin" == true ]]; then
     if input="$(cat)"; then
         classify_paths "$input"
     else
-        rust=true
-        linux_rust=true
-        windows_rust=true
-        macos_rust=true
-        macos_specific=true
-        static_scripts=true
-        conformance_static=true
-        docs_static=true
-        prototype_browser=true
-        binary_replay=true
-        deps=true
-        actions=true
-        action_pins=true
-        automation=true
-        m8_lab=true
-        cache_pruning=true
-        sign_action=true
-        verify_proof_action=true
-        sentry_sidecar=true
-        pulumi=true
-        appliance_container=true
-        tier=high-risk-core
-        affected_crates=""
+        set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\nsentry_sidecar=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -444,7 +409,7 @@ reset_forced_scope_flags() {
     force_prototype_browser=false; force_actions=false
     force_automation=false; force_m8_lab=false
     force_cache_pruning=false; force_sign_action=false
-    force_verify_proof_action=false
+    force_verify_proof_action=false; force_action_cold=false
     force_sentry_sidecar=false
     force_pulumi=false
     force_appliance_container=false
@@ -557,13 +522,25 @@ map_failed_job_to_flags() {
             saw_linux_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
-        "check (linux sign action)"|linux_sign_action|"check (linux sign action cold runner)"|linux_sign_action_cold)
+        "check (linux sign action)"|linux_sign_action)
             force_sign_action=true
             saw_linux_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
-        "check (linux verify-proof action)"|linux_verify_proof_action|"check (linux verify-proof action cold runner)"|linux_verify_proof_action_cold)
+        "check (linux sign action cold runner)"|linux_sign_action_cold)
+            force_sign_action=true
+            force_action_cold=true
+            saw_linux_leaf_failure=true
+            saw_mapped_leaf_failure=true
+            ;;
+        "check (linux verify-proof action)"|linux_verify_proof_action)
             force_verify_proof_action=true
+            saw_linux_leaf_failure=true
+            saw_mapped_leaf_failure=true
+            ;;
+        "check (linux verify-proof action cold runner)"|linux_verify_proof_action_cold)
+            force_verify_proof_action=true
+            force_action_cold=true
             saw_linux_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
@@ -823,31 +800,6 @@ build_json_raw_array() {
     printf ']'
 }
 
-set_fail_closed_scope_defaults() {
-    rust=true
-    linux_rust=true
-    windows_rust=true
-    macos_rust=true
-    macos_specific=true
-    static_scripts=true
-    conformance_static=true
-    docs_static=true
-    prototype_browser=true
-    binary_replay=true
-    deps=true
-    actions=true
-    automation=true
-    m8_lab=true
-    cache_pruning=true
-    sign_action=true
-    verify_proof_action=true
-    sentry_sidecar=true
-    pulumi=true
-    appliance_container=true
-    tier=high-risk-core
-    affected_crates=""
-}
-
 set_fail_closed_scope_defaults
 changed=""
 can_scope_secondary=false
@@ -941,6 +893,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         [[ "$force_cache_pruning" == true ]] && cache_pruning=true
         [[ "$force_sign_action" == true ]] && sign_action=true
         [[ "$force_verify_proof_action" == true ]] && verify_proof_action=true
+        [[ "$force_action_cold" == true ]] && action_cold=true
         [[ "$force_sentry_sidecar" == true ]] && sentry_sidecar=true
         [[ "$force_pulumi" == true ]] && pulumi=true
         [[ "$force_appliance_container" == true ]] && appliance_container=true
@@ -1005,7 +958,7 @@ if [[ "$mode" == "check" ]]; then
             fi
         fi
         if [[ "$graph_scoped" != true ]]; then
-            sign_action=true; verify_proof_action=true
+            sign_action=true; verify_proof_action=true; action_cold=true
         fi
         [[ "$force_fault" == true ]] && fault=true
         [[ "$force_no_default" == true ]] && no_default=true
@@ -1026,9 +979,9 @@ if [[ "$mode" == "check" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 cat <<EOF >> "$GITHUB_OUTPUT"
 rust=$gha_rust
@@ -1047,6 +1000,7 @@ m8_lab=$m8_lab
 cache_pruning=$cache_pruning
 sign_action=$sign_action
 verify_proof_action=$verify_proof_action
+action_cold=$action_cold
 sentry_sidecar=$sentry_sidecar
 pulumi=$pulumi
 appliance_container=$appliance_container

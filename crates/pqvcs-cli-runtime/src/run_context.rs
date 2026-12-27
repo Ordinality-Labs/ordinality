@@ -11,7 +11,8 @@ use pqvcs_cli_core::keys::{
     device_key_store, signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer,
     VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
-use pqvcs_cli_core::repo::{LockMode, Repo};
+use pqvcs_cli_core::prefs::LayeredPreferences;
+use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
@@ -117,6 +118,43 @@ impl Write for SinkWriter {
     }
 }
 
+#[derive(Debug, Default)]
+struct CachedContextState {
+    /// Cached repository discovery result:
+    /// - `None`: discovery has not been performed yet.
+    /// - `Some(None)`: discovery ran and found no repository.
+    /// - `Some(Some(repo))`: discovery ran and found `repo`.
+    discovered_repo: Option<Option<DiscoveredRepo>>,
+    /// Cached layered preferences paired with the `repo_dir` they were loaded for.
+    layered_preferences: Option<(Option<PathBuf>, LayeredPreferences)>,
+}
+
+/// Interior-mutable, clone-shared memoization cache attached to [`RunContext`].
+///
+/// Equality treats the cache as transparent so two logically identical contexts
+/// compare equal regardless of whether caches have been populated.
+#[derive(Debug, Clone, Default)]
+struct RunContextCache {
+    state: Arc<Mutex<CachedContextState>>,
+}
+
+impl RunContextCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CachedContextState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+impl PartialEq for RunContextCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RunContextCache {}
+
 /// Explicit directory, key-store, agent-credential, and Git-executable context
 /// for running an `ord` command without mutating the process working directory
 /// (`std::env::set_current_dir`) or process-global environment variables.
@@ -152,6 +190,7 @@ pub struct RunContext {
     agent_credentials: Option<AgentCredentials>,
     git_executable: Option<PathBuf>,
     non_interactive: bool,
+    cache: RunContextCache,
 }
 
 impl RunContext {
@@ -182,6 +221,7 @@ impl RunContext {
             agent_credentials: None,
             git_executable: None,
             non_interactive: false,
+            cache: RunContextCache::default(),
         }
     }
 
@@ -243,6 +283,7 @@ impl RunContext {
                 agent_credentials: None,
                 git_executable: None,
                 non_interactive: false,
+                cache: RunContextCache::default(),
             });
         }
         if let Some(repo_path) = repository {
@@ -270,6 +311,7 @@ impl RunContext {
                 agent_credentials: None,
                 git_executable: None,
                 non_interactive: false,
+                cache: RunContextCache::default(),
             });
         }
         Ok(Self {
@@ -286,6 +328,7 @@ impl RunContext {
             agent_credentials: None,
             git_executable: None,
             non_interactive: false,
+            cache: RunContextCache::default(),
         })
     }
 
@@ -516,29 +559,140 @@ impl RunContext {
         self.command_label
     }
 
+    /// Attaches a pre-discovered repository result so subsequent repository
+    /// discovery and [`Self::open_repo`] calls skip repeated ancestor walks.
+    pub fn with_discovered_repo(self, discovered: Option<DiscoveredRepo>) -> Self {
+        self.cache.lock().discovered_repo = Some(discovered);
+        self
+    }
+
+    /// Attaches preloaded [`LayeredPreferences`] for `repo_dir` so downstream
+    /// commands reuse the parsed preferences without reopening preference files.
+    pub fn with_layered_preferences(
+        self,
+        repo_dir: Option<PathBuf>,
+        prefs: LayeredPreferences,
+    ) -> Self {
+        self.cache.lock().layered_preferences = Some((repo_dir, prefs));
+        self
+    }
+
+    /// Discovers the nearest `.ord` shared repository directory above
+    /// [`Self::repo_dir`], returning the cached discovery result when available
+    /// and caching it on first lookup.
+    pub fn discover_repo_dir(&self) -> Result<Option<PathBuf>, CliError> {
+        let cached = self.cache.lock().discovered_repo.clone();
+        if let Some(found) = cached {
+            return Ok(found.map(|d| d.repo_dir));
+        }
+        let found = Repo::discover_repo(self.repo_dir())?;
+        self.cache.lock().discovered_repo = Some(found.clone());
+        Ok(found.map(|d| d.repo_dir))
+    }
+
+    /// Returns [`LayeredPreferences`] for `repo_dir`, reusing the cached
+    /// preferences when already loaded for the same `repo_dir` and lazily
+    /// loading and caching them on first access otherwise.
+    pub fn layered_preferences(
+        &self,
+        repo_dir: Option<&Path>,
+    ) -> Result<LayeredPreferences, CliError> {
+        if let Some((cached_dir, prefs)) = self.cache.lock().layered_preferences.as_ref()
+            && cached_dir.as_deref() == repo_dir
+        {
+            return Ok(prefs.clone());
+        }
+        let loaded = LayeredPreferences::load(repo_dir)?;
+        self.cache.lock().layered_preferences =
+            Some((repo_dir.map(Path::to_path_buf), loaded.clone()));
+        Ok(loaded)
+    }
+
+    /// Clears any cached [`LayeredPreferences`] (for example after mutating
+    /// preferences with `ord config set` or `ord config unset`).
+    pub fn invalidate_preferences(&self) {
+        self.cache.lock().layered_preferences = None;
+    }
+
+    /// Clears both cached repository discovery and cached preferences (for
+    /// example after creating a new repository with `ord init`).
+    pub fn invalidate_repo_cache(&self) {
+        let mut guard = self.cache.lock();
+        guard.discovered_repo = None;
+        guard.layered_preferences = None;
+    }
+
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
     /// timeout override and command label, deferring `.ord/oplog` ownership
     /// verification until `OpIndex` verifies the opened oplog handle or
     /// [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
-        Repo::open_without_oplog_check_with_options(
-            self.repo_dir(),
-            mode,
-            self.lock_timeout,
-            self.command_label,
-        )
+        self.open_repo_without_oplog_check(mode)
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] in a single discovery pass,
+    /// selecting the [`LockMode`] via `select_mode` once the shared `.ord`
+    /// directory is located (before acquiring `.ord/lock`).
+    pub fn open_repo_with_mode_selector(
+        &self,
+        select_mode: impl FnOnce(&Path) -> LockMode,
+    ) -> Result<Repo, CliError> {
+        let cached = self.cache.lock().discovered_repo.clone();
+        match cached {
+            Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_mode_selector(
+                &discovered,
+                select_mode,
+                self.lock_timeout,
+                self.command_label,
+            ),
+            Some(None) => Err(CliError::NoRepository),
+            None => {
+                let repo = Repo::open_without_oplog_check_with_mode_selector(
+                    self.repo_dir(),
+                    select_mode,
+                    self.lock_timeout,
+                    self.command_label,
+                )?;
+                let discovered = DiscoveredRepo {
+                    root: repo.root().to_path_buf(),
+                    workspace_dir: repo.workspace_dir().to_path_buf(),
+                    repo_dir: repo.dir().to_path_buf(),
+                };
+                self.cache.lock().discovered_repo = Some(Some(discovered));
+                Ok(repo)
+            }
+        }
     }
 
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
     /// timeout override and command label while deferring `.ord/oplog`
     /// ownership verification until [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo_without_oplog_check(&self, mode: LockMode) -> Result<Repo, CliError> {
-        Repo::open_without_oplog_check_with_options(
-            self.repo_dir(),
-            mode,
-            self.lock_timeout,
-            self.command_label,
-        )
+        let cached = self.cache.lock().discovered_repo.clone();
+        match cached {
+            Some(Some(discovered)) => Repo::open_discovered_without_oplog_check_with_options(
+                &discovered,
+                mode,
+                self.lock_timeout,
+                self.command_label,
+            ),
+            Some(None) => Err(CliError::NoRepository),
+            None => {
+                let repo = Repo::open_without_oplog_check_with_options(
+                    self.repo_dir(),
+                    mode,
+                    self.lock_timeout,
+                    self.command_label,
+                )?;
+                let discovered = DiscoveredRepo {
+                    root: repo.root().to_path_buf(),
+                    workspace_dir: repo.workspace_dir().to_path_buf(),
+                    repo_dir: repo.dir().to_path_buf(),
+                };
+                self.cache.lock().discovered_repo = Some(Some(discovered));
+                Ok(repo)
+            }
+        }
     }
 
     /// Attaches an explicit device key-store directory, bypassing

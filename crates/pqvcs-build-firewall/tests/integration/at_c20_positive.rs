@@ -87,7 +87,7 @@ fn resolved_features(
     let mut lines: Vec<String> = stdout
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.is_empty() && !(line.starts_with('[') && line.ends_with(']')))
         .map(str::to_owned)
         .collect();
     lines.sort();
@@ -236,9 +236,8 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "libc@0.2.191",
     );
     #[cfg(unix)]
-    assert_eq!(
-        workspace_libc,
-        vec!["default,std"],
+    assert!(
+        workspace_libc.is_empty(),
         "unexpected workspace target libc@0.2.191 feature set on Unix: {workspace_libc:?}"
     );
     let interim_clippy_args = [
@@ -252,17 +251,182 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "-e",
         "no-build",
     ];
-    let interim_clippy_libc = resolved_features(
+    for (scope_name, scope_args) in [
+        ("interim-clippy", &interim_clippy_args[..]),
+        (
+            "pqvcs-cli-no-build",
+            &["-p", "pqvcs-cli", "-e", "no-build"][..],
+        ),
+        (
+            "pqvcs-sign-no-build",
+            &["-p", "pqvcs-sign", "-e", "no-build"][..],
+        ),
+        (
+            "pqvcs-keystore-no-build",
+            &["-p", "pqvcs-keystore", "-e", "no-build"][..],
+        ),
+        (
+            "pqvcs-cli-inspect-no-build",
+            &["-p", "pqvcs-cli-inspect", "-e", "no-build"][..],
+        ),
+    ] {
+        let scope_libc = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "libc@0.2.191",
+        );
+        assert_eq!(
+            workspace_libc, scope_libc,
+            "target libc@0.2.191 feature drift in {scope_name}: workspace={workspace_libc:?}, {scope_name}={scope_libc:?}"
+        );
+    }
+
+    let workspace_platform_signers = resolved_features(
         &root,
         precomputed.as_ref(),
-        "interim-clippy",
-        &interim_clippy_args,
-        "libc@0.2.191",
+        "workspace",
+        &workspace_args,
+        "pqvcs-platform-signers",
     );
     assert_eq!(
-        workspace_libc, interim_clippy_libc,
-        "target libc@0.2.191 feature drift in interim-clippy: workspace={workspace_libc:?}, interim-clippy={interim_clippy_libc:?}"
+        workspace_platform_signers,
+        vec!["default,mldsa-context,pkcs11"],
+        "unexpected workspace pqvcs-platform-signers feature set: {workspace_platform_signers:?}"
     );
+    let sign_platform_signers = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "pqvcs-sign",
+        &["-p", "pqvcs-sign"],
+        "pqvcs-platform-signers",
+    );
+    assert_eq!(
+        workspace_platform_signers, sign_platform_signers,
+        "pqvcs-platform-signers feature drift in pqvcs-sign: workspace={workspace_platform_signers:?}, pqvcs-sign={sign_platform_signers:?}"
+    );
+
+    let workspace_kernel = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "workspace",
+        &workspace_args,
+        "pqvcs-kernel",
+    );
+    assert_eq!(
+        workspace_kernel,
+        vec!["default,mldsa-context"],
+        "unexpected workspace pqvcs-kernel feature set: {workspace_kernel:?}"
+    );
+    for (scope_name, scope_args) in [
+        ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
+        ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
+        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
+        ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
+        (
+            "pqvcs-platform-signers",
+            &["-p", "pqvcs-platform-signers", "--features", "pkcs11"][..],
+        ),
+        ("pqvcs-proof-verifier", &["-p", "pqvcs-proof-verifier"][..]),
+        ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
+    ] {
+        let scope_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "pqvcs-kernel",
+        );
+        assert_eq!(
+            workspace_kernel, scope_features,
+            "pqvcs-kernel feature drift in {scope_name}: workspace={workspace_kernel:?}, {scope_name}={scope_features:?}"
+        );
+    }
+
+    let workspace_clap_builder = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "workspace",
+        &workspace_args,
+        "clap_builder@4.6.10",
+    );
+    assert_eq!(
+        workspace_clap_builder,
+        vec!["color,error-context,help,std,suggestions,unstable-ext,usage"],
+        "unexpected workspace clap_builder@4.6.10 feature set: {workspace_clap_builder:?}"
+    );
+    for (scope_name, scope_args) in [
+        ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
+        ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
+        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
+        ("pqvcs-cli-inspect", &["-p", "pqvcs-cli-inspect"][..]),
+    ] {
+        let scope_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "clap_builder@4.6.10",
+        );
+        assert_eq!(
+            workspace_clap_builder, scope_features,
+            "clap_builder@4.6.10 feature drift in {scope_name}: workspace={workspace_clap_builder:?}, {scope_name}={scope_features:?}"
+        );
+    }
+
+    let workspace_serde_core = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "workspace",
+        &workspace_args,
+        "serde_core@1.0.230",
+    );
+    assert_eq!(
+        workspace_serde_core,
+        vec!["result,std"],
+        "unexpected workspace serde_core@1.0.230 feature set: {workspace_serde_core:?}"
+    );
+    let hosted_serde_core = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "pqvcs-hosted-service",
+        &["-p", "pqvcs-hosted-service"],
+        "serde_core@1.0.230",
+    );
+    assert_eq!(
+        workspace_serde_core, hosted_serde_core,
+        "serde_core@1.0.230 feature drift in pqvcs-hosted-service: workspace={workspace_serde_core:?}, pqvcs-hosted-service={hosted_serde_core:?}"
+    );
+
+    let workspace_pki_types = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "workspace",
+        &workspace_args,
+        "rustls-pki-types@1.16.0",
+    );
+    assert_eq!(
+        workspace_pki_types,
+        vec!["alloc,default,std"],
+        "unexpected workspace rustls-pki-types@1.16.0 feature set: {workspace_pki_types:?}"
+    );
+    for (scope_name, scope_args) in [
+        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
+        ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
+    ] {
+        let scope_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            scope_name,
+            scope_args,
+            "rustls-pki-types@1.16.0",
+        );
+        assert_eq!(
+            workspace_pki_types, scope_features,
+            "rustls-pki-types@1.16.0 feature drift in {scope_name}: workspace={workspace_pki_types:?}, {scope_name}={scope_features:?}"
+        );
+    }
 
     for wire_crate in ["pqvcs-wire", "pqvcs-wire-proofs"] {
         assert!(

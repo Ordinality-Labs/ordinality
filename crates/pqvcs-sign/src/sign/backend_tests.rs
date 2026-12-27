@@ -453,19 +453,17 @@ fn batch_sign_large_files_last_preserves_input_order_and_cleans_up() {
     let mut out = BatchOut::default();
     let mut signed = Vec::new();
     let mut signatures = Vec::new();
-    let mut tlog_items = Vec::new();
     let mut json_files = Vec::new();
     sign_batch(
         &plans,
         &key,
         &sign_args,
-        false,
+        None,
         OutputMode::Json,
         &key_id_hex,
         &mut out,
         &mut signed,
         &mut signatures,
-        &mut tlog_items,
         &mut json_files,
     )
     .unwrap();
@@ -790,3 +788,5 @@ fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+mod tlog_rollback_tests;

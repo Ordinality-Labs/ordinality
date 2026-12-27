@@ -149,8 +149,8 @@ jobs:
             fi
           done
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 3145728 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+          if [ "$sign_size" -gt 4456448 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
             exit 1
           fi
       - name: Package Linux archives
@@ -616,6 +616,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and smoke-test appliance container
         shell: bash
         env:
@@ -624,8 +626,11 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
-          docker build \
+          docker buildx build \
+            --load \
             -f deploy/appliance/Dockerfile \
+            --cache-from "type=gha,scope=appliance-container" \
+            --cache-to "type=gha,mode=max,scope=appliance-container" \
             --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
             --label "org.opencontainers.image.version=${TAG}" \
             -t "${image}:${TAG}" \

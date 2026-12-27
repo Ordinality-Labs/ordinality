@@ -125,11 +125,36 @@ pub fn resolve_with_metadata(
     view: Option<&View>,
     expr: &str,
 ) -> Result<ResolvedRevision, CliError> {
+    let mut aliases = alias_source::AliasSource::lazy_disk(repo.dir());
+    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+}
+
+/// Like [`resolve_with_metadata`], reusing already-loaded [`LayeredPreferences`]
+/// instead of reading preference files from disk when alias expansion is needed.
+pub fn resolve_with_metadata_with_prefs(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    prefs: &LayeredPreferences,
+) -> Result<ResolvedRevision, CliError> {
+    let mut aliases = alias_source::AliasSource::from_prefs(prefs);
+    resolve_with_metadata_using_aliases(repo, store, idx, view, expr, &mut aliases)
+}
+
+fn resolve_with_metadata_using_aliases(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    aliases: &mut alias_source::AliasSource<'_>,
+) -> Result<ResolvedRevision, CliError> {
     let remotes = current_remote_branches(repo, store, idx)?;
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
     let mut cache = HashMap::new();
-    resolve_with_aliases_cached(
+    alias_source::resolve_with_aliases_cached(
         store,
         repo.config().hash,
         repo.workspace_name().as_bytes(),
@@ -137,117 +162,14 @@ pub fn resolve_with_metadata(
         view,
         &remotes,
         expr,
-        &aliases,
+        aliases,
         &mut seen,
         0,
         &mut cache,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_with_aliases_cached(
-    store: &dyn ObjectStore,
-    hash: HashAlgorithm,
-    workspace_name: &[u8],
-    idx: &OpIndex,
-    view: Option<&View>,
-    remotes: &BTreeMap<Vec<u8>, ObjectId>,
-    expr: &str,
-    aliases: &BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    depth: usize,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<ResolvedRevision, CliError> {
-    let unknown = || CliError::UnknownRevision(expr.to_owned());
-    if expr.is_empty() {
-        return Err(unknown());
-    }
-    let mut remaining = expr;
-    let mut steps: Vec<ParentStep> = Vec::new();
-    loop {
-        if let Some(base) = resolve_exact_base(workspace_name, view, remotes, remaining) {
-            let targets_working_copy = remaining == "@" && steps.is_empty();
-            let id = walk_parents(store, base, &steps, expr, cache)?;
-            return Ok(ResolvedRevision {
-                id,
-                targets_working_copy,
-            });
-        }
-        if let Some(target) = aliases.get(remaining) {
-            if !seen.insert(remaining.to_owned()) {
-                return Err(CliError::InvalidRevset(format!(
-                    "recursive revset alias '{}'",
-                    escape(remaining.as_bytes())
-                )));
-            }
-            if depth >= MAX_REVSET_ALIAS_DEPTH {
-                seen.remove(remaining);
-                return Err(CliError::InvalidRevset(format!(
-                    "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
-                )));
-            }
-            let base = resolve_with_aliases_cached(
-                store,
-                hash,
-                workspace_name,
-                idx,
-                view,
-                remotes,
-                target.trim(),
-                aliases,
-                seen,
-                depth.saturating_add(1),
-                cache,
-            );
-            seen.remove(remaining);
-            let base = base?;
-            let id = walk_parents(store, base.id, &steps, expr, cache)?;
-            return Ok(ResolvedRevision {
-                id,
-                targets_working_copy: base.targets_working_copy && steps.is_empty(),
-            });
-        }
-        if let Some(prefix) = remaining.strip_suffix('-') {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::First(1));
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, count)) = strip_tilde_offset(remaining) {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::First(count));
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, parent_idx)) = strip_caret_offset(remaining) {
-            if prefix.is_empty() {
-                return Err(unknown());
-            }
-            steps.push(ParentStep::Nth(parent_idx));
-            remaining = prefix;
-            continue;
-        }
-        let base = match resolve_prefix_base(store, hash, idx, view, remaining, expr, cache) {
-            Ok(id) => id,
-            Err(CliError::UnknownRevision(_)) if !remaining.starts_with("run:") => {
-                return Err(unknown_revision_with_suggestion(
-                    remaining, expr, view, remotes, aliases,
-                ));
-            }
-            Err(other) => return Err(other),
-        };
-        let id = walk_parents(store, base, &steps, expr, cache)?;
-        return Ok(ResolvedRevision {
-            id,
-            targets_working_copy: false,
-        });
-    }
-}
-
+mod alias_source;
 mod suggest;
 use suggest::unknown_revision_with_suggestion;
 
@@ -725,7 +647,16 @@ pub fn resolve_set_with_cached(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let remotes = current_remote_branches(repo, store, idx)?;
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let aliases = if alias_source::can_resolve_set_without_aliases(
+        expr,
+        repo.workspace_name().as_bytes(),
+        view,
+        &remotes,
+    ) {
+        BTreeMap::new()
+    } else {
+        LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
+    };
     let mut seen = BTreeSet::new();
     let ast = parse_revset_with_aliases(expr, view, &remotes, &aliases, &mut seen, 0)?;
     let mut eval = Evaluator {
@@ -757,9 +688,21 @@ pub fn resolve_log_set(
     expr: &str,
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let store = repo.store();
+    let view = current_view_from(store, idx)?;
+    let remotes = current_remote_branches(repo, store, idx)?;
+    let aliases = if alias_source::can_resolve_set_without_aliases(
+        expr,
+        repo.workspace_name().as_bytes(),
+        view.as_ref(),
+        &remotes,
+    ) {
+        BTreeMap::new()
+    } else {
+        LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
+    };
     let mut cache = HashMap::new();
-    resolve_log_set_cached(repo, repo.store(), idx, expr, &aliases, ctx, &mut cache)
+    resolve_log_set_cached(repo, store, idx, expr, &aliases, ctx, &mut cache)
 }
 
 /// Evaluates a revset expression for `ord log -r`, populating `cache` with
@@ -1692,7 +1635,8 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         match expr {
             RevsetExpr::Symbol(sym) => {
                 let mut seen = BTreeSet::new();
-                let resolved = resolve_with_aliases_cached(
+                let mut aliases = alias_source::AliasSource::from_map(self.aliases);
+                let resolved = alias_source::resolve_with_aliases_cached(
                     self.store,
                     self.hash,
                     self.workspace_name,
@@ -1700,7 +1644,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                     self.view,
                     self.remotes,
                     sym,
-                    self.aliases,
+                    &mut aliases,
                     &mut seen,
                     0,
                     self.changes,

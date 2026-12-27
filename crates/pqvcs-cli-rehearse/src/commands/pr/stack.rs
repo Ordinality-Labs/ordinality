@@ -15,7 +15,7 @@ use crate::git::binary::Git;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use pqvcs_cli_engine::commands::integrate::{
-    discover_stack_branches_with_cache, load_change_cached,
+    discover_stack_branches_with_cache, load_change_cached, DiscoveredStack,
 };
 use pqvcs_cli_engine::revset::ancestors_of_bounded_cached;
 use pqvcs_cli_git::git::remotes::{
@@ -121,7 +121,7 @@ pub(super) fn collect_ordered_stack_from_view(
     trunk: &str,
     git: Option<&Git>,
 ) -> Result<Vec<StackEntry>, CliError> {
-    let mut discovered = discover_stack_branches_with_cache(
+    let mut discovered: DiscoveredStack = discover_stack_branches_with_cache(
         store,
         view,
         active_wc,
