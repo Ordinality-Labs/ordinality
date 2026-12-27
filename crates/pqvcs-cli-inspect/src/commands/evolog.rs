@@ -246,19 +246,21 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        let exported = render_export_format(&ExportInput {
-            format: args.format,
-            ordered: &ordered,
-            displayed_set: &displayed_set,
-            effective_parents: &effective_parents,
-            changes: &changes,
-            conflict_by_rev: &conflict_by_rev,
-            branch_map: &branch_map,
-            tag_map: &tag_map,
-            remote_map: &remote_map,
-            working_copy: working_copy.as_ref(),
-            idx: &idx,
-        });
+        let exported = render_export_format(
+            &ExportInput {
+                format: args.format,
+                ordered: &ordered,
+                displayed_set: &displayed_set,
+                effective_parents: &effective_parents,
+                changes: &changes,
+                conflict_by_rev: &conflict_by_rev,
+                branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
+                working_copy: working_copy.as_ref(),
+            },
+            &mut listing,
+        );
         return print_paged(&exported, ctx);
     }
 
