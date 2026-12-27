@@ -861,16 +861,19 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
-Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
+Compacts reachable loose objects into compressed draft v2 (`ORDPACK\x02`) packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy v1 `ORDPACK\x01` packs to v2), and removes superseded or unreachable loose objects and stale crash artifacts.
 
-Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), then:
+
+- **Pack consolidation and v1-to-v2 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy v1 (`ORDPACK\x01`) pack is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v2 (`ORDPACK\x02`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v2 `.pack`/`.idx` pair before unlinking their loose copies.
+- **Cleanup:** removes unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files without a sibling `.idx`, abandoned init staging directories, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
 
-- `--dry-run`: opens the repository with a shared read lock, reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
+- `--dry-run`: opens the repository with a shared read lock, reports what would be packed, consolidated (`packs_consolidated`, `pack_bytes_reclaimed`), and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
 - `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
 - `--force`: proceeds even when blocking orphans exist (human-only; refused inside `ord agent` runs with `agent_gc_force`). When unsaved working-copy files exist, records a `RESCUE` (9) forward operation before pruning.
-- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, cleanup, and guard counts.
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, consolidation (`packs_consolidated`, `pack_bytes_reclaimed`), cleanup, and guard counts.
 
 ### `ord version [--json]`
 
