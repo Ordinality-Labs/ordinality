@@ -27,6 +27,7 @@ pub mod executable;
 pub mod head;
 pub mod helpers;
 pub mod keys;
+pub mod loose_hint;
 pub mod ops;
 mod ops_checkpoint;
 mod ops_rebase;

@@ -309,6 +309,41 @@ impl FsStore {
         Ok(out)
     }
 
+    /// Estimates total loose objects and total loose bytes for `self.alg` by
+    /// sampling a single shard directory (`00`) and scaling by 256, avoiding a
+    /// full 256-shard walk when an advisory hint file is absent or unreadable.
+    pub fn sample_loose_shard(&self) -> Result<(u64, u64), KernelError> {
+        let shard_dir = self.root.join("objects").join(self.alg.name()).join("00");
+        let entries = match fs::read_dir(&shard_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+            Err(e) => return Err(e.into()),
+        };
+        let expected_rest_len = self.alg.len().saturating_mul(2).saturating_sub(2);
+        let mut shard_count: u64 = 0;
+        let mut shard_bytes: u64 = 0;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(rest) = name.to_str() else {
+                continue;
+            };
+            if rest.starts_with(TEMP_PREFIX)
+                || rest.len() != expected_rest_len
+                || !rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            shard_count = shard_count.saturating_add(1);
+            shard_bytes = shard_bytes.saturating_add(entry.metadata()?.len());
+        }
+        Ok((
+            shard_count.saturating_mul(256),
+            shard_bytes.saturating_mul(256),
+        ))
+    }
+
     /// Lists orphaned `.tmp-*` staging files under `<root>/objects/` and
     /// unpublished `.pack` files lacking a sibling `.idx` under `objects/packs/`.
     pub fn list_temp_files(&self) -> Result<Vec<(PathBuf, u64)>, KernelError> {
@@ -398,19 +433,20 @@ impl FsStore {
         target_ids.extend(remaining_ids.iter().cloned());
 
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
-            if let Some(bytes) = prepared_map.remove(id) {
-                return Ok(bytes);
-            }
-            match read_object(&self.object_path(id)) {
-                Ok(bytes) => verified(id, bytes),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                    Some(bytes) => Ok(bytes),
-                    None => self.get(id),
-                },
-                Err(e) => Err(e.into()),
-            }
-        })?;
+        let summary =
+            pack::write_pack_stream_parallel(&self.packs_dir(), self.alg, target_ids, |id| {
+                if let Some(bytes) = prepared_map.get(id) {
+                    return Ok(bytes.clone());
+                }
+                match read_object(&self.object_path(id)) {
+                    Ok(bytes) => verified(id, bytes),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
+                        Some(bytes) => Ok(bytes),
+                        None => self.get(id),
+                    },
+                    Err(e) => Err(e.into()),
+                }
+            })?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
     }

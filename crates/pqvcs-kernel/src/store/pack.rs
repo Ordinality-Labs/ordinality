@@ -30,6 +30,7 @@ mod writer;
 
 pub(super) use base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
 pub use writer::write_pack_stream;
+pub(super) use writer::write_pack_stream_parallel;
 #[cfg(debug_assertions)]
 pub use writer::{write_pack, write_v1_pack};
 

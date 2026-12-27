@@ -71,6 +71,8 @@ pub struct BatchState {
     touched_dirs: HashSet<PathBuf>,
     created_parents: HashSet<PathBuf>,
     pack_snapshot: Option<PackIndexSnapshot>,
+    written_objects: u64,
+    written_bytes: u64,
 }
 
 /// Minimum total encoded byte volume before [`FsStoreBatch::put_batch`]
@@ -127,6 +129,13 @@ impl<'a> FsStoreBatch<'a> {
             pool: BatchWorkerPool::new(MAX_PARALLEL_WORKERS),
             state: Mutex::new(BatchState::default()),
         }
+    }
+
+    /// Returns `(written_objects, written_bytes)` for newly staged loose objects
+    /// in this batch.
+    pub fn written_stats(&self) -> (u64, u64) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.written_objects, state.written_bytes)
     }
 
     /// Test seam returning the number of background worker threads spawned by
@@ -444,6 +453,10 @@ impl<'a> FsStoreBatch<'a> {
                         dir,
                         file: retained_file,
                     });
+                    state.written_objects = state.written_objects.saturating_add(1);
+                    state.written_bytes = state
+                        .written_bytes
+                        .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
                 }
             }
             drop(files_to_drop);
@@ -473,6 +486,10 @@ impl<'a> FsStoreBatch<'a> {
                         dir,
                         file: Some(file),
                     });
+                    state.written_objects = state.written_objects.saturating_add(1);
+                    state.written_bytes = state
+                        .written_bytes
+                        .saturating_add(u64::try_from(encoded.len()).unwrap_or(u64::MAX));
                     state.staged.len() >= BATCH_CHUNK_SIZE
                 }
             };

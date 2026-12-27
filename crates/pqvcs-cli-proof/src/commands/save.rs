@@ -626,6 +626,7 @@ fn save_with_terminal_and_input(
     } else {
         (None, false)
     };
+    let (written_loose_objects, written_loose_bytes) = batch.written_stats();
     if let Some(staged) = &mut staged_export {
         staged.flush_with_batch(&repo, batch)?;
     } else {
@@ -765,15 +766,28 @@ fn save_with_terminal_and_input(
                 source: Box::new(source),
             })?;
     }
-    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
-        ctx.write_warning(&format!("automatic packfile compaction skipped: {err}"));
-    }
-    // Release the repository write lock before running `post-save` hooks so
-    // hooks can invoke read-only `ord` commands without lock contention.
+    let loose_hint = pqvcs_cli_core::loose_hint::record_loose_writes(
+        repo.dir(),
+        repo.store(),
+        written_loose_objects,
+        written_loose_bytes,
+    );
+    let post_save_repo_dir = repo.dir().to_path_buf();
+    // Release the repository write lock before triggering background packing
+    // and `post-save` hooks so neither blocks foreground saves or read-only
+    // hook commands on lock contention.
     drop(bridge);
     drop(signer);
     drop(idx);
     drop(repo);
+    if let Err(err) = super::auto_pack::trigger_post_save_auto_pack(
+        &post_save_repo_dir,
+        &post_save_config,
+        loose_hint,
+        preserve_loose.as_ref(),
+    ) {
+        ctx.write_warning(&format!("automatic packfile compaction skipped: {err}"));
+    }
     if !args.no_verify {
         match crate::hooks::has_post_save_hooks(&post_save_root, &post_save_config) {
             Ok(true) => {

@@ -47,6 +47,12 @@ pub fn bind(buffer: Arc<Mutex<Vec<u8>>>) -> StderrGuard {
     }
 }
 
+/// Returns `true` when the calling thread has an active in-process stderr
+/// capture buffer bound via [`bind`].
+pub fn is_bound() -> bool {
+    STDERR_SINK.with(|cell| cell.borrow().is_some())
+}
+
 /// Writes `line` followed by a newline to the calling thread's bound stderr
 /// buffer, or to process stderr when no buffer is bound.
 pub fn write_line(line: &str) {

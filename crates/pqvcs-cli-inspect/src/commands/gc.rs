@@ -371,6 +371,7 @@ fn gc_repo_with_key_store(
     } else {
         store.remove_loose_objects(&unreachable_loose)?
     };
+    pqvcs_cli_core::loose_hint::reset_loose_hint(repo.dir(), 0, 0);
 
     let temp_paths: Vec<PathBuf> = temp_files.into_iter().map(|(p, _)| p).collect();
     let temp_stats = if temp_paths.is_empty() {

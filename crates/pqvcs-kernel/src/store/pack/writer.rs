@@ -19,6 +19,11 @@ use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::log::combine_prefix_crc;
 use crate::store::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
+use crate::store::try_map_parallel;
+
+/// Number of objects prepared in parallel per streaming batch so peak memory
+/// stays bounded on large repositories.
+const PACK_PREPARE_BATCH_SIZE: usize = 64;
 
 /// Maximum number of candidate base objects retained per `(domain_tag, size_bucket)` window.
 const DELTA_WINDOW_SIZE: usize = 16;
@@ -229,15 +234,82 @@ fn encode_delta_payload(rel_offset: u64, delta: &[u8]) -> Result<(u8, Vec<u8>), 
     }
 }
 
-fn write_pack_stream_with_version<F>(
+struct PreparedPackEntry {
+    uncompressed_len: u32,
+    /// Compressed bytes when `base_comp == COMP_LZ4`, or raw bytes when
+    /// `base_comp == COMP_RAW`.
+    base_payload: Vec<u8>,
+    base_entry_hdr: [u8; ENTRY_HEADER_LEN],
+    base_entry_crc: u32,
+    /// Retained uncompressed bytes when eligible for delta encoding or window
+    /// insertion (`window_key.is_some()`). `None` when not delta-eligible.
+    raw_for_delta: Option<Vec<u8>>,
+    window_key: Option<WindowKey>,
+}
+
+fn build_entry_header(comp: u8, uncompressed_len: u32, stored_len: u32) -> [u8; ENTRY_HEADER_LEN] {
+    let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
+    if let Some(slot) = entry_hdr.get_mut(0) {
+        *slot = comp;
+    }
+    if let Some(slot) = entry_hdr.get_mut(1..5) {
+        slot.copy_from_slice(&uncompressed_len.to_be_bytes());
+    }
+    if let Some(slot) = entry_hdr.get_mut(5..9) {
+        slot.copy_from_slice(&stored_len.to_be_bytes());
+    }
+    entry_hdr
+}
+
+fn prepare_pack_entry(raw: Vec<u8>, use_v2_delta: bool) -> Result<PreparedPackEntry, KernelError> {
+    if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into());
+    }
+    let uncompressed_len =
+        u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
+
+    let window_key = if use_v2_delta && raw.len() <= MAX_DELTA_OBJECT_LEN {
+        Some(WindowKey {
+            tag: extract_domain_tag(&raw).to_vec(),
+            size_bucket: size_bucket(raw.len()),
+        })
+    } else {
+        None
+    };
+
+    let compressed = lz4_flex::block::compress(&raw);
+    let (base_comp, base_payload, raw_for_delta) = if compressed.len() < raw.len() {
+        let keep_raw = window_key.is_some().then_some(raw);
+        (COMP_LZ4, compressed, keep_raw)
+    } else {
+        let keep_raw = window_key.is_some().then(|| raw.clone());
+        (COMP_RAW, raw, keep_raw)
+    };
+
+    let base_stored_len =
+        u32::try_from(base_payload.len()).map_err(|_| invalid_data("stored length exceeds u32"))?;
+    let base_entry_hdr = build_entry_header(base_comp, uncompressed_len, base_stored_len);
+    let base_entry_crc = crc32c::crc32c_append(crc32c::crc32c(&base_entry_hdr), &base_payload);
+
+    Ok(PreparedPackEntry {
+        uncompressed_len,
+        base_payload,
+        base_entry_hdr,
+        base_entry_crc,
+        raw_for_delta,
+        window_key,
+    })
+}
+
+fn write_pack_stream_prepared<B>(
     packs_dir: &Path,
     alg: HashAlgorithm,
     mut ids: Vec<ObjectId>,
-    mut load_object: F,
     use_v2_delta: bool,
+    mut prepare_batch: B,
 ) -> Result<PackSummary, KernelError>
 where
-    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+    B: FnMut(&[ObjectId]) -> Result<Vec<PreparedPackEntry>, KernelError>,
 {
     if ids.is_empty() {
         return Err(KernelError::InvalidParams("cannot write an empty packfile"));
@@ -290,97 +362,77 @@ where
         let mut total_uncompressed: u64 = 0;
         let mut delta_window = DeltaWindow::new();
 
-        for id in &ids {
-            let raw = load_object(id)?;
-            if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-                return Err(
-                    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
-                );
-            }
-            let uncompressed_len =
-                u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
-            let entry_offset = offset;
+        for batch_ids in ids.chunks(PACK_PREPARE_BATCH_SIZE) {
+            let prepared_entries = prepare_batch(batch_ids)?;
+            for (id, prepared) in batch_ids.iter().zip(prepared_entries) {
+                let PreparedPackEntry {
+                    uncompressed_len,
+                    base_payload,
+                    base_entry_hdr,
+                    base_entry_crc,
+                    raw_for_delta,
+                    window_key,
+                } = prepared;
+                let entry_offset = offset;
 
-            let compressed = lz4_flex::block::compress(&raw);
-            let (base_comp, base_payload) = if compressed.len() < raw.len() {
-                (COMP_LZ4, compressed.as_slice())
-            } else {
-                (COMP_RAW, raw.as_slice())
-            };
-
-            let window_key = if use_v2_delta && raw.len() <= MAX_DELTA_OBJECT_LEN {
-                Some(WindowKey {
-                    tag: extract_domain_tag(&raw).to_vec(),
-                    size_bucket: size_bucket(raw.len()),
-                })
-            } else {
-                None
-            };
-
-            let delta_choice = window_key.as_ref().and_then(|key| {
-                delta_window.find_best_delta(key, &raw, entry_offset, base_payload.len())
-            });
-
-            let (comp, owned_delta, entry_depth) =
-                if let Some((rel_offset, depth, delta_bytes)) = delta_choice {
-                    let (d_comp, d_payload) = encode_delta_payload(rel_offset, &delta_bytes)?;
-                    if d_payload.len() < base_payload.len() {
-                        (d_comp, Some(d_payload), depth)
-                    } else {
-                        (base_comp, None, 0)
+                let delta_choice = match (&window_key, raw_for_delta.as_deref()) {
+                    (Some(key), Some(raw)) => {
+                        delta_window.find_best_delta(key, raw, entry_offset, base_payload.len())
                     }
-                } else {
-                    (base_comp, None, 0)
+                    _ => None,
                 };
 
-            let payload: &[u8] = match &owned_delta {
-                Some(buf) => buf.as_slice(),
-                None => base_payload,
-            };
+                let (entry_hdr, owned_delta, entry_crc, entry_depth) =
+                    if let Some((rel_offset, depth, delta_bytes)) = delta_choice {
+                        let (d_comp, d_payload) = encode_delta_payload(rel_offset, &delta_bytes)?;
+                        if d_payload.len() < base_payload.len() {
+                            let d_stored_len = u32::try_from(d_payload.len())
+                                .map_err(|_| invalid_data("stored length exceeds u32"))?;
+                            let d_hdr = build_entry_header(d_comp, uncompressed_len, d_stored_len);
+                            let d_crc = crc32c::crc32c_append(crc32c::crc32c(&d_hdr), &d_payload);
+                            (d_hdr, Some(d_payload), d_crc, depth)
+                        } else {
+                            (base_entry_hdr, None, base_entry_crc, 0)
+                        }
+                    } else {
+                        (base_entry_hdr, None, base_entry_crc, 0)
+                    };
 
-            let stored_len = u32::try_from(payload.len())
-                .map_err(|_| invalid_data("stored length exceeds u32"))?;
+                let payload: &[u8] = match &owned_delta {
+                    Some(buf) => buf.as_slice(),
+                    None => base_payload.as_slice(),
+                };
+                let stored_len = u32::try_from(payload.len())
+                    .map_err(|_| invalid_data("stored length exceeds u32"))?;
+                let entry_crc_bytes = entry_crc.to_be_bytes();
 
-            let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
-            if let Some(slot) = entry_hdr.get_mut(0) {
-                *slot = comp;
-            }
-            if let Some(slot) = entry_hdr.get_mut(1..5) {
-                slot.copy_from_slice(&uncompressed_len.to_be_bytes());
-            }
-            if let Some(slot) = entry_hdr.get_mut(5..9) {
-                slot.copy_from_slice(&stored_len.to_be_bytes());
-            }
-            let mut entry_crc = crc32c::crc32c(&entry_hdr);
-            entry_crc = crc32c::crc32c_append(entry_crc, payload);
-            let entry_crc_bytes = entry_crc.to_be_bytes();
+                total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
 
-            total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
+                write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &entry_hdr)?;
+                write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
+                write_pack_chunk(
+                    &mut pack_writer,
+                    &mut hash_ctx,
+                    &mut offset,
+                    &entry_crc_bytes,
+                )?;
 
-            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, &entry_hdr)?;
-            write_pack_chunk(&mut pack_writer, &mut hash_ctx, &mut offset, payload)?;
-            write_pack_chunk(
-                &mut pack_writer,
-                &mut hash_ctx,
-                &mut offset,
-                &entry_crc_bytes,
-            )?;
+                let entry_body_len = ENTRY_HEADER_LEN
+                    .checked_add(payload.len())
+                    .ok_or_else(|| invalid_data("pack entry length overflow"))?;
+                pack_crc = combine_prefix_crc(pack_crc, entry_crc, entry_body_len);
+                pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
 
-            let entry_body_len = ENTRY_HEADER_LEN
-                .checked_add(payload.len())
-                .ok_or_else(|| invalid_data("pack entry length overflow"))?;
-            pack_crc = combine_prefix_crc(pack_crc, entry_crc, entry_body_len);
-            pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
+                index_entries.push(IndexEntry {
+                    digest: id.digest().to_vec(),
+                    offset: entry_offset,
+                    stored_len,
+                    uncompressed_len,
+                });
 
-            index_entries.push(IndexEntry {
-                digest: id.digest().to_vec(),
-                offset: entry_offset,
-                stored_len,
-                uncompressed_len,
-            });
-
-            if let Some(key) = window_key {
-                delta_window.insert(key, entry_offset, entry_depth, raw);
+                if let (Some(key), Some(raw)) = (window_key, raw_for_delta) {
+                    delta_window.insert(key, entry_offset, entry_depth, raw);
+                }
             }
         }
 
@@ -476,6 +528,47 @@ where
         uncompressed_bytes,
         pack_bytes,
         idx_bytes,
+    })
+}
+
+fn write_pack_stream_with_version<F>(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    ids: Vec<ObjectId>,
+    mut load_object: F,
+    use_v2_delta: bool,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    write_pack_stream_prepared(packs_dir, alg, ids, use_v2_delta, |batch_ids| {
+        let mut loaded = Vec::with_capacity(batch_ids.len());
+        for id in batch_ids {
+            loaded.push(load_object(id)?);
+        }
+        try_map_parallel(&loaded, |raw| prepare_pack_entry(raw.clone(), use_v2_delta))
+    })
+}
+
+/// Parallel variant of [`write_pack_stream`] for `Sync` object loaders.
+///
+/// Loads, verifies, LZ4-compresses, and CRC32C-checksums each bounded batch
+/// across `std::thread::scope` workers via [`try_map_parallel`], then streams
+/// entries into the packfile in deterministic sorted digest order.
+pub(crate) fn write_pack_stream_parallel<F>(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    ids: Vec<ObjectId>,
+    load_object: F,
+) -> Result<PackSummary, KernelError>
+where
+    F: Fn(&ObjectId) -> Result<Vec<u8>, KernelError> + Sync,
+{
+    write_pack_stream_prepared(packs_dir, alg, ids, true, |batch_ids| {
+        try_map_parallel(batch_ids, |id| {
+            let raw = load_object(id)?;
+            prepare_pack_entry(raw, true)
+        })
     })
 }
 

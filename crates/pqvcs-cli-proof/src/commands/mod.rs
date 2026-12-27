@@ -1,6 +1,6 @@
 //! Proof subcommands (`ord proof create|warrant|verify|protect|show`).
 
-pub(crate) mod auto_pack;
+pub mod auto_pack;
 pub mod proof_create;
 pub mod proof_output;
 pub mod proof_protect;

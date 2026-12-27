@@ -225,21 +225,23 @@ impl OrdHarness {
         }
     }
 
-    /// A command for the binary with the isolated environment and `args`,
-    /// run in `cwd`. Callers may add or remove more variables before running it.
+    /// A command for the binary with the isolated environment and `args`, run in `cwd`.
     pub fn command_in<I, S>(&self, cwd: &Path, args: I) -> Command
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         let mut cmd = Command::new(binary());
-        cmd.args(args)
-            .current_dir(cwd)
-            .env("PQVCS_KEY_DIR", self.key_dir())
-            .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
-            .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
-            .env_remove("ORD_AGENT_RUN")
-            .env_remove("ORD_AGENT_KEY");
+        cmd.args(args).current_dir(cwd).envs([
+            ("PQVCS_KEY_DIR", self.key_dir().into_os_string()),
+            ("PQVCS_SIGN_KEY_DIR", self.sign_key_dir().into_os_string()),
+            (
+                "ORD_CONFIG_HOME",
+                self.dir().join("config-home").into_os_string(),
+            ),
+            ("ORD_AUTO_PACK_SYNC", std::ffi::OsString::from("1")),
+        ]);
+        cmd.env_remove("ORD_AGENT_RUN").env_remove("ORD_AGENT_KEY");
         cmd
     }
 

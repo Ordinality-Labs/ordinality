@@ -1,5 +1,6 @@
 //! Core CLI command and configuration integration tests for `pqvcs-cli`.
 
+mod cli_auto_pack_detached;
 mod cli_case_insensitive_read;
 mod cli_config_discovery;
 mod cli_context_and_config;
