@@ -920,19 +920,21 @@ Subcommands:
 - `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock and creates or moves a local branch pointing to a saved revision (defaults to `@-`; `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
 - `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock, removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
 
-### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [-n | --dry-run] [-f | --force] [--json]`
+### `ord switch [<target>] [-c | --create [-r <revision> | --revision <revision>]] [--detach] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
-Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, snapshotting working-copy changes first, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
+Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, guarding unsaved working-copy edits unless `--carry` or `--discard` is passed, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step (reversible with `ord undo`). Also available under the alias `ord checkout`.
 
 Flags and forms:
 
-- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it.
+- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it. Refuses without mutating `.ord/`, `.git/`, or working-copy files if unsaved edits exist unless `--carry` or `--discard` is passed.
 - `-c` / `--create` (mutually exclusive with `--detach`): creates a new local branch `<target>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
 - `-r <revision>` / `--revision <revision>` (requires `-c`/`--create`): starting revision when creating a new branch with `-c`/`--create` (defaults to `@-`).
 - `--detach` (mutually exclusive with `-c`/`--create`): detaches `.ord/head` (and colocated Git `HEAD`) at `<target>` revision (defaults to `@-` when `<target>` is omitted; `@` is refused).
-- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy.
-- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused). Unsaved working-copy edits do not require `--force` because `ord switch` auto-snapshots them first.
-- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`).
+- `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target branch or revision (copying directly when the target tree matches `@-`, or three-way merging and recording conflicts when divergent).
+- `--discard` (mutually exclusive with `--carry`): snapshots unsaved working-copy edits into the old working-copy revision, switches cleanly to the target tree, and prints the orphaned Change ID with `ord undo` and `ord restore --from <change_id>` recovery hints.
+- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy, reflecting the same guard, `--carry`, and `--discard` behavior.
+- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused). Does not override the unsaved working-copy edits guard.
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`) including `carried_edits`, `orphaned_change_id`, `orphaned_revision`, and `conflicts`.
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
@@ -972,19 +974,23 @@ Subcommands:
 
 Single-workspace repositories continue encoding views as `pqvcs/view/v1` (or `v2` when tags are present) until a second workspace is added (`pqvcs/view/v3`).
 
-### `ord key <export | list | label | trust | untrust>`
+### `ord key <export | export-manifest | import | list | label | trust | untrust | rotate | revoke>`
 
-Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+Manages signer public key export, team signer manifests, local device key rotation, revocation, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `ORD_KEY_DIR` / `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
 
 Subcommands:
 
 - `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
-- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust status, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
-- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, and `ord verify`.
+- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID`, or all repository signers (`--all`) without exposing secret key bytes.
+- `ord key import <MANIFEST> [--local] [--dry-run] [--yes]`: validates a plain-text team signer manifest and any inline or relative `pqvcs/publickey/v1` files, previews a deterministic diff, requires explicit confirmation (`--yes` or interactive prompt; never auto-trusts repository-tracked manifests), installs public keys into `.ord/signers/`, and atomically updates the user-global or repo-local (`--local`) trust store.
+- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
 - `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
 - `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+- `ord key rotate [--local] [--label <NAME>]`: atomically archives the existing active device key under a unique non-overwriting backup entry in the private key directory, generates a fresh device keypair for the active profile, installs the new public key into `.ord/signers/` without removing historical signer files, and carries over or assigns the label.
+- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
 
-Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is not locally trusted.
+Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is untrusted or revoked.
 
 ### `ord rehearse inventory`
 
@@ -1182,7 +1188,7 @@ Device keys are separate from the signing on-ramp's keys. `ord` never reads or s
 - After Ctrl-C kills `ord agent`, the next device-mode writing command records a Device-signed `run closed` snapshot. An agent-mode writer can recover only when its own delegating Device_Key is already available. That snapshot is part of the dead run for undo by run; other agent-mode commands fail closed until recovery happens.
 - New untracked files over 1 MiB are not added automatically unless `max_new_file_size` is changed. Use `ord save --include <path>`.
 - Device keys are plaintext files protected by file permissions and disk encryption, not hardware-backed keys. Back them up like SSH keys.
-- Intel macOS (`x86_64-apple-darwin`) and Apple Developer notarization are not supported in this preview (Apple Silicon macOS preview binaries are ad-hoc signed).
+- Apple Developer code signing and notarization are not supported in this preview (macOS prebuilt binaries for Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` are ad-hoc signed / unsigned, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security).
 
 ## Exit statuses and error output
 

@@ -800,11 +800,7 @@ struct ObjectRootFixture {
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
+    hex::encode(bytes)
 }
 
 fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
