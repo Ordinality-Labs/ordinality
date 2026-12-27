@@ -52,6 +52,21 @@ pub const MAX_REVSET_ALIAS_DEPTH: usize = 16;
 /// `log.default_revset` is configured.
 pub const DEFAULT_LOG_REVSET: &str = "@";
 
+/// Built-in default color mode for `ui.color`.
+pub const DEFAULT_UI_COLOR: &str = "auto";
+
+/// Built-in default pager mode for `ui.pager`.
+pub const DEFAULT_UI_PAGER: &str = "auto";
+
+/// Built-in default timestamp format mode for `ui.time`.
+pub const DEFAULT_UI_TIME: &str = "auto";
+
+/// Built-in default unified diff context line count for `diff.context`.
+pub const DEFAULT_DIFF_CONTEXT: usize = 3;
+
+/// Built-in default unified diff context line count as a string.
+pub const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
+
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
@@ -197,6 +212,18 @@ pub enum PrefKey {
     UserName,
     /// Preferred author email address (`user.email`).
     UserEmail,
+    /// Default terminal color mode (`ui.color`: `auto`, `always`, or `never`).
+    UiColor,
+    /// Default pager mode or command (`ui.pager`: `auto`, `never`, or command).
+    UiPager,
+    /// Default timestamp display mode (`ui.time`: `auto`, `relative`, or `utc`).
+    UiTime,
+    /// Default unified diff context line count (`diff.context`).
+    DiffContext,
+    /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
+    DiffTool,
+    /// Custom 2-way diff tool command template (`diff.tool_cmd`).
+    DiffToolCmd,
     /// Default merge tool preset or `custom`/`env` (`merge.tool`).
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
@@ -233,6 +260,12 @@ impl PrefKey {
             "core.editor" => Ok(Self::CoreEditor),
             "user.name" => Ok(Self::UserName),
             "user.email" => Ok(Self::UserEmail),
+            "ui.color" => Ok(Self::UiColor),
+            "ui.pager" => Ok(Self::UiPager),
+            "ui.time" => Ok(Self::UiTime),
+            "diff.context" => Ok(Self::DiffContext),
+            "diff.tool" => Ok(Self::DiffTool),
+            "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -273,6 +306,12 @@ impl PrefKey {
             Self::CoreEditor => "core.editor".to_owned(),
             Self::UserName => "user.name".to_owned(),
             Self::UserEmail => "user.email".to_owned(),
+            Self::UiColor => "ui.color".to_owned(),
+            Self::UiPager => "ui.pager".to_owned(),
+            Self::UiTime => "ui.time".to_owned(),
+            Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffTool => "diff.tool".to_owned(),
+            Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -292,6 +331,10 @@ impl PrefKey {
     /// Built-in default value for this key, if any.
     pub fn builtin_default(&self) -> Option<&'static str> {
         match self {
+            Self::UiColor => Some(DEFAULT_UI_COLOR),
+            Self::UiPager => Some(DEFAULT_UI_PAGER),
+            Self::UiTime => Some(DEFAULT_UI_TIME),
+            Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -377,6 +420,34 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
         return Err(bad(key, "value cannot contain newlines or NUL bytes"));
     }
     Ok(())
+}
+
+/// Parses and validates a `diff.context` preference value (non-negative integer).
+pub fn parse_diff_context(value: &str) -> Result<usize, CliError> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad(
+            "diff.context",
+            "expected a non-negative integer context line count",
+        ));
+    }
+    value
+        .parse::<usize>()
+        .map_err(|_| bad("diff.context", "context line count is too large"))
+}
+
+/// Resolves the effective unified diff context line count with precedence:
+/// explicit `-U`/`--context` > local/global `diff.context` > [`DEFAULT_DIFF_CONTEXT`].
+pub fn resolve_diff_context(
+    explicit: Option<usize>,
+    prefs: &LayeredPreferences,
+) -> Result<usize, CliError> {
+    if let Some(lines) = explicit {
+        return Ok(lines);
+    }
+    if let Some((raw, _)) = prefs.configured_get(&PrefKey::DiffContext) {
+        return parse_diff_context(raw);
+    }
+    Ok(DEFAULT_DIFF_CONTEXT)
 }
 
 /// Parsed contents of a single preferences file.

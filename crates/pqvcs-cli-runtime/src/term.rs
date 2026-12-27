@@ -16,6 +16,8 @@ use clap::ValueEnum;
 
 use crate::console::VtEnableResult;
 use crate::error::CliError;
+use pqvcs_cli_core::prefs::{LayeredPreferences, PrefKey};
+use pqvcs_cli_core::repo::bad;
 
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
@@ -43,6 +45,18 @@ pub enum ColorChoice {
     Never,
 }
 
+impl ColorChoice {
+    /// Parses a `ui.color` preference value (`auto`, `always`, or `never`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "always" => Some(Self::Always),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
 /// Global `--time` flag value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TimeChoice {
@@ -50,6 +64,57 @@ pub enum TimeChoice {
     Relative,
     /// Render exact UTC RFC 3339 timestamps (`YYYY-MM-DDTHH:MM:SSZ`).
     Utc,
+}
+
+/// Preference value for `ui.time`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimePref {
+    /// Follow stdout TTY (relative on interactive terminal, UTC when piped).
+    #[default]
+    Auto,
+    /// Render human-friendly relative ages.
+    Relative,
+    /// Render exact UTC RFC 3339 timestamps.
+    Utc,
+}
+
+impl TimePref {
+    /// Parses a `ui.time` preference value (`auto`, `relative`, or `utc`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "relative" => Some(Self::Relative),
+            "utc" => Some(Self::Utc),
+            _ => None,
+        }
+    }
+}
+
+/// Parsed `ui.*` preferences extracted from [`LayeredPreferences`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiPreferences {
+    /// Configured `ui.color` preference (`None` when unset or invalid).
+    pub color: Option<ColorChoice>,
+    /// Configured `ui.pager` preference (`"auto"`, `"never"`, or custom command).
+    pub pager: Option<String>,
+    /// Configured `ui.time` preference (`"auto"`, `"relative"`, or `"utc"`).
+    pub time: Option<TimePref>,
+}
+
+impl UiPreferences {
+    /// Extracts effective `ui.*` preference overrides (Local > Global) from `prefs`.
+    pub fn from_layered(prefs: &LayeredPreferences) -> Self {
+        let color = prefs
+            .configured_get(&PrefKey::UiColor)
+            .and_then(|(v, _)| ColorChoice::parse(v));
+        let pager = prefs
+            .configured_get(&PrefKey::UiPager)
+            .map(|(v, _)| v.to_owned());
+        let time = prefs
+            .configured_get(&PrefKey::UiTime)
+            .and_then(|(v, _)| TimePref::parse(v));
+        Self { color, pager, time }
+    }
 }
 
 /// Resolved timestamp display format for human-readable output.
@@ -152,12 +217,34 @@ impl Presentation {
         is_json: bool,
         verbosity: Verbosity,
     ) -> Self {
+        Self::resolve_with_prefs(
+            Some(color),
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            &UiPreferences::default(),
+        )
+    }
+
+    /// Resolves presentation settings from optional CLI flags, `ui.*`
+    /// preferences, `--json` state, environment variables, TTY probes, and
+    /// Win32 virtual terminal enablement.
+    pub fn resolve_with_prefs(
+        color: Option<ColorChoice>,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        verbosity: Verbosity,
+        prefs: &UiPreferences,
+    ) -> Self {
         Self::resolve_with_tty_probes_and_vt(
             color,
             no_pager,
             time,
             is_json,
             verbosity,
+            prefs,
             || io::stdout().is_terminal(),
             crate::console::enable_stdout_vt,
             || io::stderr().is_terminal(),
@@ -186,6 +273,31 @@ impl Presentation {
         )
     }
 
+    /// Resolves presentation settings with `ui.*` preferences and an explicit
+    /// `stdout_is_tty` flag for testing.
+    pub fn resolve_with_tty_and_prefs(
+        color: Option<ColorChoice>,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        verbosity: Verbosity,
+        prefs: &UiPreferences,
+        stdout_is_tty: bool,
+    ) -> Self {
+        Self::resolve_with_tty_probes_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            prefs,
+            || stdout_is_tty,
+            || VtEnableResult::Enabled,
+            || stdout_is_tty,
+            || VtEnableResult::Enabled,
+        )
+    }
+
     /// Resolves presentation settings with independent `stdout_is_tty` and
     /// `stderr_is_tty` probes, gating interactive ANSI color on Win32 VT
     /// enablement when either stream reports a terminal.
@@ -198,12 +310,38 @@ impl Presentation {
         probe_stdout_tty: impl FnOnce() -> bool,
         probe_stderr_tty: impl FnOnce() -> bool,
     ) -> Self {
+        Self::resolve_with_tty_probes_and_prefs(
+            Some(color),
+            no_pager,
+            time,
+            is_json,
+            verbosity,
+            &UiPreferences::default(),
+            probe_stdout_tty,
+            probe_stderr_tty,
+        )
+    }
+
+    /// Resolves presentation settings with `ui.*` preferences and independent
+    /// `stdout_is_tty` and `stderr_is_tty` probes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_with_tty_probes_and_prefs(
+        color: Option<ColorChoice>,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        verbosity: Verbosity,
+        prefs: &UiPreferences,
+        probe_stdout_tty: impl FnOnce() -> bool,
+        probe_stderr_tty: impl FnOnce() -> bool,
+    ) -> Self {
         Self::resolve_with_tty_probes_and_vt(
             color,
             no_pager,
             time,
             is_json,
             verbosity,
+            prefs,
             probe_stdout_tty,
             crate::console::enable_stdout_vt,
             probe_stderr_tty,
@@ -224,11 +362,12 @@ impl Presentation {
         stderr_is_tty: bool,
     ) -> Self {
         Self::resolve_with_tty_probes_and_vt(
-            color,
+            Some(color),
             no_pager,
             time,
             is_json,
             verbosity,
+            &UiPreferences::default(),
             || stdout_is_tty,
             || VtEnableResult::Enabled,
             || stderr_is_tty,
@@ -249,11 +388,12 @@ impl Presentation {
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
         Self::resolve_with_tty_probes_and_vt(
-            color,
+            Some(color),
             no_pager,
             time,
             is_json,
             verbosity,
+            &UiPreferences::default(),
             || stdout_is_tty,
             enable_vt,
             || false,
@@ -272,11 +412,12 @@ impl Presentation {
         enable_vt: impl FnOnce() -> VtEnableResult,
     ) -> Self {
         Self::resolve_with_tty_probes_and_vt(
-            color,
+            Some(color),
             no_pager,
             time,
             is_json,
             verbosity,
+            &UiPreferences::default(),
             probe_tty,
             enable_vt,
             || false,
@@ -290,11 +431,12 @@ impl Presentation {
     /// ANSI color on Win32 VT enablement.
     #[allow(clippy::too_many_arguments)]
     fn resolve_with_tty_probes_and_vt(
-        color: ColorChoice,
+        color: Option<ColorChoice>,
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
         verbosity: Verbosity,
+        prefs: &UiPreferences,
         probe_stdout_tty: impl FnOnce() -> bool,
         enable_stdout_vt: impl FnOnce() -> VtEnableResult,
         probe_stderr_tty: impl FnOnce() -> bool,
@@ -328,15 +470,30 @@ impl Presentation {
             tty
         };
 
-        let color_enabled = resolve_color_with_vt(color, &mut stdout_is_tty, enable_stdout_vt);
+        let color_enabled =
+            resolve_color_with_vt(color, prefs.color, &mut stdout_is_tty, enable_stdout_vt);
         let stderr_color_enabled =
-            resolve_color_with_vt(color, &mut stderr_is_tty, enable_stderr_vt);
-        let pager_enabled = !no_pager && !verbosity.is_quiet() && stdout_is_tty();
+            resolve_color_with_vt(color, prefs.color, &mut stderr_is_tty, enable_stderr_vt);
+        let pager_enabled = resolve_pager_enabled(
+            no_pager,
+            verbosity,
+            prefs.pager.as_deref(),
+            &mut stdout_is_tty,
+        );
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
             Some(TimeChoice::Utc) => TimeFormat::Utc,
-            None if stdout_is_tty() => TimeFormat::Relative,
-            None => TimeFormat::Utc,
+            None => match prefs.time {
+                Some(TimePref::Relative) => TimeFormat::Relative,
+                Some(TimePref::Utc) => TimeFormat::Utc,
+                Some(TimePref::Auto) | None => {
+                    if stdout_is_tty() {
+                        TimeFormat::Relative
+                    } else {
+                        TimeFormat::Utc
+                    }
+                }
+            },
         };
         Self {
             color: color_enabled,
@@ -351,6 +508,16 @@ impl Presentation {
     /// Resolves whether ANSI styling is enabled on standard error independently
     /// of standard output.
     pub fn resolve_stderr_color(color: ColorChoice, is_json: bool) -> bool {
+        Self::resolve_stderr_color_with_prefs(Some(color), is_json, &UiPreferences::default())
+    }
+
+    /// Resolves whether ANSI styling is enabled on standard error independently
+    /// of standard output, honoring `ui.color` preferences when `--color` is omitted.
+    pub fn resolve_stderr_color_with_prefs(
+        color: Option<ColorChoice>,
+        is_json: bool,
+        prefs: &UiPreferences,
+    ) -> bool {
         if is_json {
             return false;
         }
@@ -363,7 +530,12 @@ impl Presentation {
             probed = Some(tty);
             tty
         };
-        resolve_color_with_vt(color, &mut stderr_is_tty, crate::console::enable_stderr_vt)
+        resolve_color_with_vt(
+            color,
+            prefs.color,
+            &mut stderr_is_tty,
+            crate::console::enable_stderr_vt,
+        )
     }
 
     /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
@@ -419,21 +591,23 @@ impl Presentation {
 
 /// Resolves color enablement for non-JSON commands using standard precedence:
 /// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
-/// `CLICOLOR_FORCE`, and finally `stdout_is_tty` gated by Win32 VT enablement.
+/// `CLICOLOR_FORCE`, then `ui.color` preference (when `--color` was omitted),
+/// and finally `stdout_is_tty` gated by Win32 VT enablement.
 fn resolve_color_with_vt(
-    choice: ColorChoice,
+    choice: Option<ColorChoice>,
+    pref_choice: Option<ColorChoice>,
     stdout_is_tty: &mut impl FnMut() -> bool,
     enable_vt: impl FnOnce() -> VtEnableResult,
 ) -> bool {
     match choice {
-        ColorChoice::Always => {
+        Some(ColorChoice::Always) => {
             if stdout_is_tty() {
                 let _ = enable_vt();
             }
             return true;
         }
-        ColorChoice::Never => return false,
-        ColorChoice::Auto => {}
+        Some(ColorChoice::Never) => return false,
+        Some(ColorChoice::Auto) | None => {}
     }
     if crate::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
@@ -447,10 +621,43 @@ fn resolve_color_with_vt(
         }
         return true;
     }
+    if choice.is_none() {
+        match pref_choice {
+            Some(ColorChoice::Always) => {
+                if stdout_is_tty() {
+                    let _ = enable_vt();
+                }
+                return true;
+            }
+            Some(ColorChoice::Never) => return false,
+            Some(ColorChoice::Auto) | None => {}
+        }
+    }
     if !stdout_is_tty() {
         return false;
     }
     !matches!(enable_vt(), VtEnableResult::Failed)
+}
+
+fn resolve_pager_enabled(
+    no_pager: bool,
+    verbosity: Verbosity,
+    configured_pager: Option<&str>,
+    stdout_is_tty: &mut impl FnMut() -> bool,
+) -> bool {
+    if no_pager || verbosity.is_quiet() || !stdout_is_tty() {
+        return false;
+    }
+    if configured_pager.map(str::trim) == Some("never") {
+        if let Ok(spec) = crate::env::var("ORD_PAGER") {
+            return split_pager_command(&spec).is_some();
+        }
+        if let Ok(spec) = crate::env::var("PAGER") {
+            return split_pager_command(&spec).is_some();
+        }
+        return false;
+    }
+    true
 }
 
 /// Zero-dependency semantic ANSI SGR styler.
@@ -820,13 +1027,25 @@ pub fn print_direct(text: &str) -> Result<(), CliError> {
 /// command can be resolved and spawned; otherwise falls back cleanly to direct
 /// standard output. Suppressed when `presentation.is_quiet()` is true.
 pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
+    print_paged_with_cmd(text, presentation, None)
+}
+
+/// Writes `text` through a pager when `presentation.pager` is true, consulting
+/// `ORD_PAGER`, `PAGER`, `configured_pager` (`ui.pager`), and finally the
+/// built-in default pager. Falls back cleanly to direct standard output if
+/// paging is disabled or the pager binary cannot be spawned.
+pub fn print_paged_with_cmd(
+    text: &str,
+    presentation: Presentation,
+    configured_pager: Option<&str>,
+) -> Result<(), CliError> {
     if presentation.is_quiet() || text.is_empty() {
         return Ok(());
     }
     if !presentation.pager {
         return print_direct(text);
     }
-    let Some((program, args)) = resolve_pager_command() else {
+    let Some((program, args)) = resolve_pager_command(configured_pager) else {
         return print_direct(text);
     };
     if try_run_pager(&program, &args, text)? {
@@ -836,18 +1055,57 @@ pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliErro
     }
 }
 
-/// Resolves the pager command from `ORD_PAGER`, then `PAGER`, defaulting to
-/// `less -FRX` (and on Windows also probing Git for Windows's bundled
-/// `usr\bin\less.exe` and `bin\less.exe` when `less` is not on `PATH`). An
-/// explicitly empty or whitespace-only value disables paging.
-fn resolve_pager_command() -> Option<(String, Vec<String>)> {
+/// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
+/// non-empty single-line pager command with balanced quotes.
+pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
+    if matches!(value, "auto" | "never") {
+        return Ok(());
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(bad(
+            "ui.pager",
+            "expected 'auto', 'never', or a non-empty pager command",
+        ));
+    }
+    let mut quote: Option<char> = None;
+    for ch in trimmed.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => {}
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None => {}
+        }
+    }
+    if quote.is_some() {
+        return Err(bad("ui.pager", "unterminated quote in pager command"));
+    }
+    if split_pager_command(trimmed).is_none() {
+        return Err(bad(
+            "ui.pager",
+            "expected 'auto', 'never', or a non-empty pager command",
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the pager command from `ORD_PAGER`, then `PAGER`, then `configured_pager`
+/// (`ui.pager`), defaulting to `less -FRX` (and on Windows also probing Git for
+/// Windows's bundled `usr\bin\less.exe` and `bin\less.exe` when `less` is not on
+/// `PATH`). An explicitly empty or whitespace-only env value or `ui.pager = never`
+/// disables paging.
+fn resolve_pager_command(configured_pager: Option<&str>) -> Option<(String, Vec<String>)> {
     if let Ok(spec) = crate::env::var("ORD_PAGER") {
         return split_pager_command(&spec);
     }
     if let Ok(spec) = crate::env::var("PAGER") {
         return split_pager_command(&spec);
     }
-    default_pager_command()
+    match configured_pager.map(str::trim) {
+        Some("never") => None,
+        Some("auto") | None => default_pager_command(),
+        Some(custom) => split_pager_command(custom),
+    }
 }
 
 fn default_pager_args() -> Vec<String> {
