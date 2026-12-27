@@ -1,7 +1,8 @@
 use pqvcs_cli_proof::commands::proof_output::{
     format_create_refusal, format_create_refusal_styled, format_verify_accepted,
     format_verify_accepted_styled, format_verify_incomplete, format_verify_incomplete_styled,
-    format_verify_refusal, format_verify_refusal_styled, WitnessQuorumState,
+    format_verify_refusal, format_verify_refusal_styled,
+    format_verify_refusal_with_next_action_styled, WitnessQuorumState,
 };
 use pqvcs_cli_runtime::term::Style;
 use pqvcs_wire_proofs::change_proof::RefusalCode;
@@ -363,4 +364,51 @@ fn styled_proof_formatters_emit_ansi_in_color_mode_and_none_in_plain_or_json() {
         Style::colored(),
     )
     .contains('\x1b'));
+}
+
+#[test]
+fn verify_refusal_next_action_override_replaces_resign_hint_in_human_and_json_modes() {
+    let refusal = PccRefusal::new(
+        RefusalCode::PccActionSignatureInvalid,
+        "authorization.signerKeyId",
+    );
+    let hint = "trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>";
+
+    let human = format_verify_refusal_with_next_action_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        false,
+        Style::plain(),
+        Some(hint),
+    );
+    assert!(
+        human.contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
+        "{human}"
+    );
+    assert!(human.contains("next action: "), "{human}");
+    assert!(human.contains("--trust-anchors <PATH>"), "{human}");
+    assert!(human.contains("--repo <PATH>"), "{human}");
+    assert!(!human.contains("resign-action"), "{human}");
+
+    let json = format_verify_refusal_with_next_action_styled(
+        &refusal,
+        None,
+        None,
+        None,
+        ProofVersion::V1,
+        true,
+        Style::plain(),
+        Some(hint),
+    );
+    assert!(json.contains("\"schema\":\"ordinality.cli.v1\""), "{json}");
+    assert!(json.contains("\"command\":\"proof verify\""), "{json}");
+    assert!(json.contains("\"ok\":false"), "{json}");
+    assert!(json.contains("\"kind\":\"proof_refused\""), "{json}");
+    assert!(json.contains("\"accepted\":false"), "{json}");
+    assert!(json.contains("--trust-anchors <PATH>"), "{json}");
+    assert!(json.contains("--repo <PATH>"), "{json}");
+    assert!(!json.contains("resign-action"), "{json}");
 }
