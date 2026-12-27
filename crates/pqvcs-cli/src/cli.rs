@@ -10,6 +10,8 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
+#[cfg(test)]
+mod alias_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
