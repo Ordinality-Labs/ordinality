@@ -579,6 +579,10 @@ class PrototypeAuditTest(unittest.TestCase):
         parser.feed(try_it_html)
         self.assertIn("qs-copy-btn", parser.buttons_by_id)
         self.assertNotIn("aria-label", parser.buttons_by_id["qs-copy-btn"])
+        self.assertEqual(len(parser.ord_pre_elements), 1)
+        self.assertEqual(parser.ord_pre_elements[0]["tabindex"], "0")
+        self.assertEqual(parser.ord_pre_elements[0]["role"], "region")
+        self.assertTrue(parser.ord_pre_elements[0]["aria-label"])
 
     def test_walkthrough_structural_a11y_rejects_missing_skip_link_bad_button_and_static_copy_label(
         self,
@@ -593,6 +597,7 @@ class PrototypeAuditTest(unittest.TestCase):
               <p class="ord-body-sm">Description</p>
             </button>
             <button id="qs-copy-btn" type="button" aria-label="Copy commands"><span>Copy</span></button>
+            <pre class="ord-pre">git clone https://github.com/Ordinality-Labs/ordinality.git</pre>
           </main>
         </body></html>
         """
@@ -605,6 +610,10 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn("<h2>", joined)
         self.assertIn("<p>", joined)
         self.assertIn("#qs-copy-btn", joined)
+        self.assertIn("pre.ord-pre", joined)
+        self.assertIn('tabindex="0"', joined)
+        self.assertIn('role="region"', joined)
+        self.assertIn("aria-label", joined)
 
         css_errors = audit_walkthrough_chrome_css(".sr-only { position: absolute; }")
         css_joined = "\n".join(css_errors)
@@ -612,6 +621,7 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn(".skip-link:focus", css_joined)
         self.assertIn(".skip-link:focus-visible", css_joined)
         self.assertIn('main[tabindex="-1"]:focus', css_joined)
+        self.assertIn(".ord-pre:focus-visible", css_joined)
 
     def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
         self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
