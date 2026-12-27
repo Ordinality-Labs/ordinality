@@ -24,6 +24,7 @@ pub(crate) struct Package {
     pub(crate) manifest_path: String,
     pub(crate) source: Option<String>,
     pub(crate) license: Option<String>,
+    pub(crate) license_file: Option<String>,
     pub(crate) dependencies: Vec<PackageDep>,
     pub(crate) features: BTreeMap<String, Vec<String>>,
 }
@@ -280,6 +281,7 @@ fn parse_package(
     let mut manifest_path: Option<String> = None;
     let mut source: Option<Option<String>> = None;
     let mut license: Option<Option<String>> = None;
+    let mut license_file: Option<Option<String>> = None;
     let mut dependencies: Option<Vec<PackageDep>> = None;
     let mut features: Option<BTreeMap<String, Vec<String>>> = None;
 
@@ -317,6 +319,12 @@ fn parse_package(
         "license" if license.is_none() => {
             license = Some(expect_nullable_string(parser, child_depth, || {
                 format!("packages[{index}].license")
+            })?);
+            Ok(())
+        }
+        "license_file" if license_file.is_none() => {
+            license_file = Some(expect_nullable_string(parser, child_depth, || {
+                format!("packages[{index}].license_file")
             })?);
             Ok(())
         }
@@ -363,6 +371,7 @@ fn parse_package(
         .ok_or_else(|| shape(format!("packages[{index}].manifest_path"), "present"))?;
     let source = source.ok_or_else(|| shape(format!("packages[{index}].source"), "present"))?;
     let license = license.ok_or_else(|| shape(format!("packages[{index}].license"), "present"))?;
+    let license_file = license_file.flatten();
 
     Ok(Package {
         id,
@@ -371,6 +380,7 @@ fn parse_package(
         manifest_path,
         source,
         license,
+        license_file,
         dependencies,
         features,
     })

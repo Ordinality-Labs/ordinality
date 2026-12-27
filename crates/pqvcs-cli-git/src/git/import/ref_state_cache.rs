@@ -312,13 +312,33 @@ pub(crate) fn refresh_after_write(
     common_dir: &Path,
     object_format: ObjectFormat,
 ) {
+    refresh_after_write_with_settled(repo, idx, git_dir, common_dir, object_format, true);
+}
+
+/// Captures and atomically writes `.ord/git/ref-state-cache` after a write-side
+/// Git sync, import, or export completes.
+///
+/// When `settled` is `false` (for example, when post-export state was derived
+/// from `observed + updates` without scanning unrelated loose refs on disk),
+/// records `written_ns = 0` so the cache is updated for the new sync point but
+/// fails the racy-timestamp guard until the next full ref scan confirms no
+/// concurrent Git mutation occurred during export.
+pub(crate) fn refresh_after_write_with_settled(
+    repo: &Repo,
+    idx: &OpIndex,
+    git_dir: &Path,
+    common_dir: &Path,
+    object_format: ObjectFormat,
+    settled: bool,
+) {
     if repo.lock_mode() != LockMode::Write {
         return;
     }
     let Some((_, latest_sync_id)) = idx.git_sync_entries().last() else {
         return;
     };
-    let Some(cache) = capture_cache(latest_sync_id, object_format, git_dir, common_dir) else {
+    let Some(cache) = capture_cache(latest_sync_id, object_format, git_dir, common_dir, settled)
+    else {
         let _ = fs::remove_file(cache_path(repo));
         return;
     };
@@ -409,14 +429,22 @@ fn capture_cache(
     object_format: ObjectFormat,
     git_dir: &Path,
     common_dir: &Path,
+    settled: bool,
 ) -> Option<RefStateCache> {
     // Capture `written_ns` BEFORE statting any files or directories so that any
     // concurrent modification during capture produces an mtime >= written_ns and
-    // is rejected by the racy-timestamp guard.
-    let written_ns = now_ns();
-    if written_ns == 0 {
-        return None;
-    }
+    // is rejected by the racy-timestamp guard. When `settled` is `false`, record
+    // `written_ns = 0` so validation fails closed until a full ref scan verifies
+    // the on-disk ref state.
+    let written_ns = if settled {
+        let ts = now_ns();
+        if ts == 0 {
+            return None;
+        }
+        ts
+    } else {
+        0
+    };
 
     // Check `.git/config` is readable and does not configure `reftable`.
     let config_path = common_dir.join("config");

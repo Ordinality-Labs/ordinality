@@ -29,7 +29,6 @@ pub mod boundary;
 pub mod netfault;
 pub mod real_os_scenario;
 pub mod real_process_matrix;
-pub mod realfs;
 pub mod scheduler;
 pub mod seams;
 pub mod signing;
@@ -40,7 +39,7 @@ pub use archive::{SimArchiveCounts, SimArchiveOperation, SimArchiveStore};
 pub use boundary::{
     AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
 };
-pub use realfs::{RealFs, RealFsArtifactScan};
+pub use pqvcs_server_sim_helper::{realfs, RealFs, RealFsArtifactScan};
 pub use scheduler::SimScheduler;
 pub use seams::{
     SimClock, SimCoreSeams, SimEntropy, SimSeams, SimSignerSeams, SimTransport, SimTransportRecord,

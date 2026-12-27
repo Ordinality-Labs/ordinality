@@ -43,45 +43,61 @@ operations CLI.
   `pqvcs-kernel` and `aws-lc-rs` with zero outbound network traffic and zero
   phone-home telemetry.
 
-## Community vs. Enterprise Licensing
+## Community vs. Enterprise Licensing & Commercial Tiers
 
-| Component | Tier | Behavior Without Active License |
+| Tier | Licensing / List Price | Seat Limit (`max_seats`) | Repository Limit (`max_repos`) | Included Entitlements |
+| --- | --- | --- | --- | --- |
+| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | `ord`, `pqvcs-sign`, `pqvcs-kernel`, offline `ord proof verify` (zero-network) |
+| **Pilot** | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | All 5 enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
+| **Team** | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` |
+| **Enterprise** | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements + `enterprise-sla-support` (contractual SLA & air-gapped onboarding) |
+
+| Component | Tier | Behavior Without Active License or When Quota Reached |
 | --- | --- | --- |
-| `ord`, `pqvcs-sign`, `pqvcs-kernel`, `ord proof verify` | Community (Apache-2.0) | Always free and zero-network |
-| Read-only audit inspection & `pqvcs-appliance export` | Permanently unlocked | Always unlocked, including after license expiration |
-| `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (Commercial) | Fail closed on startup if license is missing, tampered, or expired past grace |
-| Enterprise governance writes (`policy-publish`, `witness-submit`, `archive`, retention mutations) | Enterprise (Commercial) | Fail closed at `ScopedServiceAdmission` with actionable `ERR_LICENSE_*` error |
+| `ord`, `pqvcs-sign`, `pqvcs-kernel`, `ord proof verify` | Community (`Apache-2.0`) | Always free and zero-network |
+| Read-only audit inspection & `pqvcs-appliance export` | Permanently unlocked | Always unlocked, including after license expiration or quota exhaustion |
+| `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed on startup if license is missing, tampered, or expired past grace |
+| Enterprise governance writes (`policy-publish`, `witness-submit`, `archive`, retention mutations) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed at `ScopedServiceAdmission` against compiled-in Ordinality Labs ML-DSA-87 vendor root keys (`ERR_LICENSE_*`) |
+| `pqvcs-appliance repo-add` & OIDC seat issuance (`exchange_oidc_token`) | Enterprise (`LICENSE-COMMERCIAL`) | Fail closed with `ERR_LICENSE_QUOTA_EXCEEDED` once active repositories reach `max_repos` or active non-revoked OIDC subjects reach `max_seats`; existing active seats may still refresh short-lived certs and `user-revoke` frees seats immediately |
 
 ### Activating and Inspecting an Offline License
 
-`pqvcs-appliance bootstrap` provisions a 30-day self-hosted evaluation pilot
-license (`license.txt` + `keys/license-issuer.pub`) by default, or you can
-install a commercial license issued through the private enterprise pilot channel
-in [SUPPORT.md](../../SUPPORT.md):
+Production `self-hosted-single-tenant` deployments verify `license.txt` against
+the compiled-in Ordinality Labs ML-DSA-87 issuer root key set with zero network
+calls. `pqvcs-appliance bootstrap` requires `--license-file` by default; for
+non-production local evaluation only, pass `--local-evaluation-pilot` to
+self-mint a 30-day local evaluation license:
 
 ```sh
-# Bootstrap using a pre-issued offline ML-DSA-87 license and pinned issuer key:
+# Production bootstrap with a vendor-signed offline ML-DSA-87 license:
 pqvcs-appliance bootstrap \
   --output-dir /var/lib/ordinality \
   --license-file /path/to/license.txt \
-  --license-issuer-key /path/to/license-issuer.pub \
+  --postgres-url "$PQVCS_POSTGRES_URL"
+
+# Non-production local evaluation only (self-mints a 30-day local pilot license):
+pqvcs-appliance bootstrap \
+  --output-dir /var/lib/ordinality \
+  --local-evaluation-pilot \
   --postgres-url "$PQVCS_POSTGRES_URL"
 ```
 
-Inspect license status, expiry date, grace window, active entitlements, and
-renewal instructions completely offline at any time:
+Inspect license status, active seat and repository usage (`activeSeats` /
+`maxSeats`, `activeRepos` / `maxRepos`), expiry date, grace window, active
+entitlements, and renewal instructions completely offline at any time:
 
 ```sh
 docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
   pqvcs-appliance license-status \
-    --license /var/lib/ordinality/license.txt \
-    --issuer-key /var/lib/ordinality/keys/license-issuer.pub
+    --appliance-dir /var/lib/ordinality
 ```
 
-Add `--json` for machine-readable output. To renew an expiring license, obtain a
-freshly signed `license.txt` via `enterprise@ordinality-labs.org` (see
-[SUPPORT.md](../../SUPPORT.md)), replace `/var/lib/ordinality/license.txt`, and
-restart the appliance services.
+Add `--json` for machine-readable output. To request an offline Pilot trial or
+Team/Enterprise license, email `enterprise@ordinality-labs.org` with the
+structured checklist in [SUPPORT.md](../../SUPPORT.md) (organization name,
+target tier, air-gap environment details, 32-char hex tenant ID from
+`iam-state.json`, and seat/repository counts). To renew or increase quotas,
+replace `/var/lib/ordinality/license.txt` and restart the appliance services.
 
 ### Expiration and Portable Evidence Retention
 

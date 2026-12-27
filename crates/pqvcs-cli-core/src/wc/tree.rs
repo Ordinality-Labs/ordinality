@@ -411,22 +411,6 @@ impl<'a> TreeCache<'a> {
         self.peak_blob_bytes
     }
 
-    pub(super) fn from_cached_trees(store: &'a dyn ObjectStore, cached: CachedTrees) -> Self {
-        let mut cache = Self::new(store);
-        cache.trees = cached.trees;
-        cache.stats = cached.stats;
-        cache.conflict_summaries = cached.conflict_summaries;
-        cache
-    }
-
-    pub(super) fn into_cached_trees_inner(self) -> CachedTrees {
-        CachedTrees {
-            trees: self.trees,
-            stats: self.stats,
-            conflict_summaries: self.conflict_summaries,
-        }
-    }
-
     /// Returns the underlying object store backing this cache.
     pub fn store(&self) -> &'a dyn ObjectStore {
         self.store
@@ -653,6 +637,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dir_entries(tree.entries());
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -747,6 +732,7 @@ impl<'a> TreeCache<'a> {
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
         budget.check_depth(depth)?;
+        self.prefetch_diff_trees(old, new);
         let child_depth = depth.saturating_add(1);
         let mut old_entries = old.entries().iter().peekable();
         let mut new_entries = new.entries().iter().peekable();
@@ -1224,6 +1210,7 @@ impl<'a> TreeCache<'a> {
         budget: &mut TreeBudget,
     ) -> Result<Option<TreeStats>, CliError> {
         budget.enter(tree, prefix)?;
+        self.prefetch_dir_entries(tree.entries());
         let mut stats = Some(TreeStats::default());
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1539,6 +1526,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dirs_not_excluded(tree, prefix, excluded_prefixes);
         let child_depth = depth.saturating_add(1);
         let mut has_leaf = false;
         for entry in tree.entries() {
