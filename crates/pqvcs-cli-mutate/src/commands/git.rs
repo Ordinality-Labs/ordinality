@@ -253,12 +253,18 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
     }
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("initializing Git colocation...");
     crate::git::colocate::colocate(&repo)?;
+    progress.phase("importing Git history and snapshotting working copy...");
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
     let common_dir = bridge.git().map(|g| g.common_dir().to_path_buf());
     let git_config = bridge.config().cloned();
+    progress.phase("exporting repository to Git...");
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+    progress.finish();
     if ctx.is_json() {
         return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
     }
@@ -282,8 +288,11 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         GitUnavailablePolicy::Fail
     };
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("importing from Git...");
     let (report, import_summary, mut bridge) =
         super::prepare_sync(&repo, &mut idx, &signer, &signer, policy)?;
+    progress.clear();
     super::save::print_snapshot_warnings(ctx, &report);
     let export_summary = if args.allow_unavailable && import_summary.unavailable {
         ExportSummary {
@@ -291,8 +300,10 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..ExportSummary::default()
         }
     } else {
+        progress.phase("exporting to Git...");
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
+    progress.finish();
     if ctx.is_json() {
         let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
