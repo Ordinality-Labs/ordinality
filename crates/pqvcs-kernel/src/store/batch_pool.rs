@@ -41,7 +41,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use super::{available_parallel_workers, PARALLEL_INLINE_THRESHOLD, PARALLEL_MIN_BYTES};
+use super::{
+    available_parallel_workers, worker_budget, PARALLEL_INLINE_THRESHOLD, PARALLEL_MIN_BYTES,
+};
 use crate::error::KernelError;
 
 /// Lifetime- and type-erased batch descriptor shared between the caller and
@@ -416,16 +418,15 @@ impl StoreBatchPool {
         GLOBAL.get_or_init(|| Self::new(available_parallel_workers()))
     }
 
-    /// Creates a new lazily initialized pool capped at `max_workers` total
-    /// concurrent executors (clamped to `1..=available_parallel_workers()`).
+    /// Creates a new lazily initialized pool with an explicit bounded worker
+    /// count (at least `1`), bypassing environment-based worker budgeting.
     ///
     /// No background OS threads are spawned until the first parallel batch is
     /// dispatched.
-    pub fn new(max_workers: usize) -> Self {
-        let cap = available_parallel_workers();
-        let bounded = max_workers.clamp(1, cap);
+    #[doc(hidden)]
+    pub fn with_exact_workers(workers: usize) -> Self {
         Self {
-            max_workers: bounded,
+            max_workers: workers.max(1),
             shared: Arc::new(PoolShared {
                 queue: Mutex::new(PoolQueue {
                     batches: VecDeque::new(),
@@ -436,6 +437,16 @@ impl StoreBatchPool {
             spawned_count: AtomicUsize::new(0),
             handles: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Creates a new lazily initialized pool capped at
+    /// `worker_budget(max_workers)` total concurrent executors (including the
+    /// calling thread).
+    ///
+    /// No background OS threads are spawned until the first parallel batch is
+    /// dispatched.
+    pub fn new(max_workers: usize) -> Self {
+        Self::with_exact_workers(worker_budget(max_workers))
     }
 
     /// Returns the bounded maximum total concurrency (background workers plus

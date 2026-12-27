@@ -1,3 +1,6 @@
+use std::ops::ControlFlow;
+
+use super::super::file_search::PatternMatcher;
 use super::*;
 
 #[test]
@@ -94,6 +97,50 @@ fn search_file_streaming_skips_chunked_binary_and_matches_across_chunks() {
     assert_eq!(text_matches.len(), 1);
     assert_eq!(text_matches[0].0, 50_001);
     assert_eq!(text_matches[0].1, b"line-050000-payload");
+
+    // Early exit (`ControlFlow::Break`) stops reading remaining chunks.
+    store.gets.set(0);
+    let first_line_needle = PatternMatcher::compile("line-000000", true, false).unwrap();
+    let mut found = false;
+    stream_text_lines(&store, &text_id, |_line_no, line| {
+        if first_line_needle.is_match(line) {
+            found = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .unwrap();
+    assert!(found);
+    assert_eq!(
+        store.gets.get(),
+        2,
+        "early-exit search (-l) should fetch only manifest + first chunk"
+    );
+}
+
+#[test]
+fn highlight_search_line_escapes_control_bytes_before_ansi_wrapping() {
+    let raw = b"pre \x1b[32mMATCH\x07 post";
+    let matcher = PatternMatcher::compile("MATCH", true, false).unwrap();
+    let colored = highlight_search_line(raw, &matcher, Style::colored());
+    assert_eq!(colored, "pre \\x1b[32m\x1b[1;31mMATCH\x1b[0m\\x07 post");
+    let plain = highlight_search_line(raw, &matcher, Style::plain());
+    assert_eq!(plain, "pre \\x1b[32mMATCH\\x07 post");
+
+    // Control characters inside the matched span itself are escaped before SGR wrapping.
+    let ctrl_matcher = PatternMatcher::compile("\x1b\\[32m", false, false).unwrap();
+    let ctrl_colored = highlight_search_line(raw, &ctrl_matcher, Style::colored());
+    assert_eq!(
+        ctrl_colored,
+        "pre \x1b[1;31m\\x1b[32m\x1b[0mMATCH\\x07 post"
+    );
+
+    // Zero-length regex produces no empty ANSI wrappers.
+    let zero_matcher = PatternMatcher::compile("^", false, false).unwrap();
+    let zero_colored = highlight_search_line(b"hello", &zero_matcher, Style::colored());
+    assert_eq!(zero_colored, "hello");
+    assert!(!zero_colored.as_bytes().contains(&0x1b));
 }
 
 mod dag_tests {
