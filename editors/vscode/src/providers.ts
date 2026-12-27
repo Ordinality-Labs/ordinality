@@ -1,0 +1,442 @@
+import * as path from "node:path";
+import * as vscode from "vscode";
+import { OrdClient, OrdClientError } from "./ordClient";
+import {
+  AgentRunSummary,
+  EvologEntry,
+  LogRevision,
+  ResolveConflict,
+  StatusChange,
+  VerifyData,
+} from "./types";
+
+export const REV_SCHEME = "ordinality-rev";
+export const BLAME_SCHEME = "ordinality-blame";
+
+function shortId(id: string, len = 8): string {
+  const colonIdx = id.indexOf(":");
+  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
+  return body.length > len ? body.slice(0, len) : body;
+}
+
+function errorItem(err: unknown): vscode.TreeItem {
+  const msg =
+    err instanceof OrdClientError
+      ? err.formatForUser()
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  const item = new vscode.TreeItem(msg, vscode.TreeItemCollapsibleState.None);
+  item.iconPath = new vscode.ThemeIcon("warning");
+  item.tooltip = msg;
+  return item;
+}
+
+export class OrdinalityContentProvider
+  implements vscode.TextDocumentContentProvider
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<vscode.Uri>();
+  public readonly onDidChange = this.onDidChangeEmitter.event;
+
+  constructor(private readonly getClient: () => OrdClient | undefined) {}
+
+  public async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    const client = this.getClient();
+    if (!client) {
+      return "";
+    }
+    const relPath = uri.path.replace(/^\/+/, "");
+    if (uri.scheme === REV_SCHEME) {
+      const params = new URLSearchParams(uri.query);
+      const rev = params.get("rev") ?? "@-";
+      return client.fileShow(relPath, rev);
+    }
+    if (uri.scheme === BLAME_SCHEME) {
+      try {
+        const blame = await client.blame(relPath);
+        return blame.lines
+          .map((l) => {
+            const chg = shortId(l.change_id, 8);
+            const signer = l.signer.slice(0, 18).padEnd(18, " ");
+            const num = String(l.line_number).padStart(4, " ");
+            return `${chg}  ${signer}  ${l.timestamp}  ${num} | ${l.content}`;
+          })
+          .join("\n");
+      } catch (err) {
+        return err instanceof OrdClientError
+          ? err.formatForUser()
+          : String(err);
+      }
+    }
+    return "";
+  }
+}
+
+export class StatusTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+
+  constructor(
+    private readonly getClient: () => OrdClient | undefined,
+    private readonly getWorkspaceRoot: () => string | undefined
+  ) {}
+
+  public refresh(): void {
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    const root = this.getWorkspaceRoot();
+    if (!client || !root) {
+      return [new vscode.TreeItem("Open a folder containing an .ord repository")];
+    }
+    try {
+      const status = await client.status();
+      const items: vscode.TreeItem[] = [];
+
+      const header = new vscode.TreeItem(
+        `Change: ${status.working_copy_prefix || shortId(status.working_copy, 8)}`
+      );
+      header.description = status.parent_prefix
+        ? `parent ${status.parent_prefix}`
+        : "(root)";
+      header.tooltip = `Working copy Change ID: ${status.working_copy}`;
+      header.iconPath = new vscode.ThemeIcon("git-commit");
+      items.push(header);
+
+      if (status.git) {
+        const gitItem = new vscode.TreeItem(`Git bridge: ${status.git.status}`);
+        gitItem.description = status.git.head?.branch ?? status.git.reason ?? "";
+        gitItem.iconPath = new vscode.ThemeIcon("git-branch");
+        items.push(gitItem);
+      }
+
+      if (status.changes.length === 0) {
+        const clean = new vscode.TreeItem("Working copy clean");
+        clean.iconPath = new vscode.ThemeIcon("check");
+        items.push(clean);
+      } else {
+        for (const change of status.changes) {
+          items.push(this.changeItem(root, change));
+        }
+      }
+
+      for (const warning of status.warnings) {
+        const w = new vscode.TreeItem(warning);
+        w.iconPath = new vscode.ThemeIcon("warning");
+        items.push(w);
+      }
+
+      return items;
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+
+  private changeItem(root: string, change: StatusChange): vscode.TreeItem {
+    const item = new vscode.TreeItem(change.path);
+    item.description = change.kind;
+    item.contextValue = "statusChange";
+    item.iconPath = new vscode.ThemeIcon(
+      change.kind === "added"
+        ? "diff-added"
+        : change.kind === "deleted"
+          ? "diff-removed"
+          : "diff-modified"
+    );
+    item.command = {
+      command: "ordinality.openDiff",
+      title: "Open Diff",
+      arguments: [path.join(root, change.path), change.path],
+    };
+    return item;
+  }
+}
+
+export class LogTreeItem extends vscode.TreeItem {
+  constructor(public readonly revision: LogRevision) {
+    const marker = revision.working_copy
+      ? "@ "
+      : revision.has_conflict
+        ? "x "
+        : "o ";
+    const firstLine =
+      revision.description.split(/\r?\n/)[0] || "(no description)";
+    super(
+      `${marker}${shortId(revision.change_id, 8)} ${firstLine}`,
+      vscode.TreeItemCollapsibleState.None
+    );
+    const refs = [...revision.branches, ...revision.tags].join(", ");
+    this.description = refs
+      ? `[${refs}] ${revision.signer}`
+      : `${shortId(revision.revision, 8)} ${revision.signer}`;
+    this.tooltip = [
+      `Change ID: ${revision.change_id}`,
+      `Revision:  ${revision.revision}`,
+      `Signer:    ${revision.signer}`,
+      `Time:      ${revision.timestamp}`,
+      revision.agent_run ? `Agent Run: ${revision.agent_run}` : "",
+      "",
+      revision.description || "(no description)",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    this.contextValue = "logRevision";
+    this.iconPath = new vscode.ThemeIcon(
+      revision.has_conflict
+        ? "error"
+        : revision.working_copy
+          ? "target"
+          : "circle-outline"
+    );
+    this.command = {
+      command: "ordinality.inspectRevision",
+      title: "Inspect Evolution Log",
+      arguments: [this],
+    };
+  }
+}
+
+export class LogTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+
+  constructor(private readonly getClient: () => OrdClient | undefined) {}
+
+  public refresh(): void {
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    if (!client) {
+      return [];
+    }
+    try {
+      const log = await client.log(50);
+      return log.revisions.map((r) => new LogTreeItem(r));
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+}
+
+export class EvologTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+  private targetRevision = "@";
+
+  constructor(private readonly getClient: () => OrdClient | undefined) {}
+
+  public setTarget(revision: string): void {
+    this.targetRevision = revision;
+    this.onDidChangeEmitter.fire();
+  }
+
+  public refresh(): void {
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    if (!client) {
+      return [];
+    }
+    try {
+      const evolog = await client.evolog(this.targetRevision);
+      return evolog.entries.map((e: EvologEntry) => {
+        const marker = e.is_working_copy ? "@ " : "o ";
+        const op = e.op_type ?? "op";
+        const item = new vscode.TreeItem(
+          `${marker}${shortId(e.change_id, 8)} [${op}]`
+        );
+        item.description = `${shortId(e.revision, 8)} ${e.signer}`;
+        item.tooltip = `${e.timestamp}\n${e.description || "(no description)"}`;
+        item.iconPath = new vscode.ThemeIcon("history");
+        return item;
+      });
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+}
+
+export class ConflictsTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+
+  constructor(
+    private readonly getClient: () => OrdClient | undefined,
+    private readonly getWorkspaceRoot: () => string | undefined
+  ) {}
+
+  public refresh(): void {
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    const root = this.getWorkspaceRoot();
+    if (!client || !root) {
+      return [];
+    }
+    try {
+      const res = await client.conflicts();
+      if (res.conflicts.length === 0) {
+        const clean = new vscode.TreeItem("No active conflicts");
+        clean.iconPath = new vscode.ThemeIcon("check");
+        return [clean];
+      }
+      return res.conflicts.map((c: ResolveConflict) => {
+        const item = new vscode.TreeItem(c.path);
+        item.description = `${c.kind}${c.modified ? " (modified)" : ""}`;
+        item.iconPath = new vscode.ThemeIcon("error");
+        item.command = {
+          command: "vscode.open",
+          title: "Open Conflicted File",
+          arguments: [vscode.Uri.file(path.join(root, c.path))],
+        };
+        return item;
+      });
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+}
+
+export class AgentRunTreeItem extends vscode.TreeItem {
+  constructor(public readonly run: AgentRunSummary) {
+    const workload = run.workload ?? "agent";
+    super(
+      `${shortId(run.run_id, 10)} (${workload})`,
+      vscode.TreeItemCollapsibleState.None
+    );
+    this.description = `${run.status} · ${run.operations} ops${run.undone ? " · undone" : ""}`;
+    this.tooltip = [
+      `Run ID:     ${run.run_id}`,
+      `Workload:   ${workload}`,
+      `Status:     ${run.status}`,
+      `Started:    ${run.started_at}`,
+      run.ended_at ? `Ended:      ${run.ended_at}` : "",
+      `Operations: ${run.operations}`,
+      `Undone:     ${run.undone}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    this.contextValue = "agentRun";
+    this.iconPath = new vscode.ThemeIcon(run.undone ? "history" : "hubot");
+  }
+}
+
+export class AgentsTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+
+  constructor(private readonly getClient: () => OrdClient | undefined) {}
+
+  public refresh(): void {
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    if (!client) {
+      return [];
+    }
+    try {
+      const list = await client.agentList();
+      if (list.runs.length === 0) {
+        return [new vscode.TreeItem("No agent runs recorded")];
+      }
+      return list.runs.map((r) => new AgentRunTreeItem(r));
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+}
+
+export class ProofTreeProvider
+  implements vscode.TreeDataProvider<vscode.TreeItem>
+{
+  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
+  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
+  private lastVerify?: VerifyData;
+
+  constructor(private readonly getClient: () => OrdClient | undefined) {}
+
+  public refresh(): void {
+    this.lastVerify = undefined;
+    this.onDidChangeEmitter.fire();
+  }
+
+  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
+    return element;
+  }
+
+  public async getChildren(): Promise<vscode.TreeItem[]> {
+    const client = this.getClient();
+    if (!client) {
+      return [];
+    }
+    try {
+      const verify = this.lastVerify ?? (await client.verify());
+      this.lastVerify = verify;
+      const items: vscode.TreeItem[] = [];
+
+      const pass = new vscode.TreeItem("Offline Verification: PASS");
+      pass.description = `${verify.operations} ops · ${verify.objects} objects`;
+      pass.iconPath = new vscode.ThemeIcon("verified");
+      items.push(pass);
+
+      for (const signer of verify.signers) {
+        const s = new vscode.TreeItem(
+          `[${signer.kind}] ${shortId(signer.key_id, 12)}`
+        );
+        s.description = `${signer.trusted ? "trusted" : "untrusted"}${signer.label ? ` · ${signer.label}` : ""}`;
+        s.iconPath = new vscode.ThemeIcon(signer.trusted ? "key" : "question");
+        items.push(s);
+      }
+
+      for (const warning of verify.warnings) {
+        const w = new vscode.TreeItem(warning);
+        w.iconPath = new vscode.ThemeIcon("warning");
+        items.push(w);
+      }
+
+      return items;
+    } catch (err) {
+      return [errorItem(err)];
+    }
+  }
+}

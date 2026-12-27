@@ -27,6 +27,8 @@ use pqvcs_server_ops::hosted_terms::{
 use pqvcs_server_proofs::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
+use crate::license::{LicenseError, LicenseGate};
+
 /// Domain separation tag for G1 approver signatures (`founder`, `operations`, `legal`).
 pub const G1_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/hosted-terms/g1-signature/v1\0";
 /// Domain separation tag for tenant consent signatures.
@@ -66,6 +68,8 @@ pub enum ServiceAdmissionError {
     ScopeInputInvalid,
     /// The underlying external terms decision refused admission.
     External(ExternalAdmissionError),
+    /// Commercial enterprise license entitlement validation failed closed.
+    LicenseDenied(LicenseError),
 }
 
 impl ServiceAdmissionError {
@@ -83,6 +87,7 @@ impl ServiceAdmissionError {
             Self::ScopedGrantDenied => "ERR_EXTERNAL_GRANT_DENIED",
             Self::ScopeInputInvalid => "ERR_EXTERNAL_SCOPE_INPUT",
             Self::External(error) => error.code(),
+            Self::LicenseDenied(error) => error.code(),
         }
     }
 
@@ -106,6 +111,7 @@ impl fmt::Display for ServiceAdmissionError {
                 write!(f, "{}: {role}", self.code())
             }
             Self::External(error) => write!(f, "{}: {error}", self.code()),
+            Self::LicenseDenied(error) => write!(f, "{error}"),
             _ => f.write_str(self.code()),
         }
     }
@@ -425,6 +431,7 @@ enum AdmissionMode {
 pub struct ScopedServiceAdmission {
     inputs: SignedRevisionInputs,
     mode: AdmissionMode,
+    license_gate: Option<LicenseGate>,
 }
 
 impl ScopedServiceAdmission {
@@ -434,6 +441,7 @@ impl ScopedServiceAdmission {
         Self {
             inputs,
             mode: AdmissionMode::ExternalClosed,
+            license_gate: None,
         }
     }
 
@@ -446,7 +454,22 @@ impl ScopedServiceAdmission {
         Self {
             inputs,
             mode: AdmissionMode::IsolatedFixture(domain),
+            license_gate: None,
         }
+    }
+
+    /// Attaches an offline commercial license entitlement gate to this
+    /// admission boundary. Read-only audit inspection and `export` remain
+    /// permanently unlocked even if the license is absent, invalid, or expired,
+    /// while enterprise write operations fail closed.
+    pub fn with_license_gate(mut self, gate: LicenseGate) -> Self {
+        self.license_gate = Some(gate);
+        self
+    }
+
+    /// Returns the configured offline license gate, if any.
+    pub const fn license_gate(&self) -> Option<&LicenseGate> {
+        self.license_gate.as_ref()
     }
 
     /// Signed revision inputs loaded by this service boundary.
@@ -490,6 +513,10 @@ impl ScopedServiceAdmission {
         let trusted_time = request
             .trusted_time
             .ok_or(ServiceAdmissionError::UnknownTime)?;
+        if let Some(gate) = &self.license_gate {
+            gate.authorize_operation(request.operation, request.tenant_id, trusted_time)
+                .map_err(ServiceAdmissionError::LicenseDenied)?;
+        }
         let context = ExternalAdmissionContext {
             tenant_id: request.tenant_id,
             scope: request.scope,
