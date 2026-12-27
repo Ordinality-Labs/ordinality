@@ -7,9 +7,11 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use pqvcs_cli_core::error::CliError;
+#[cfg(unix)]
+use pqvcs_cli_core::repo::lock::write_lock_info;
 use pqvcs_cli_core::repo::lock::{
-    next_backoff_sleep, read_lock_info, resolve_lock_wait, write_lock_info, LockHolderInfo,
-    LOCK_BACKOFF_INITIAL_MS, LOCK_INFO_FILE, LOCK_WAIT,
+    next_backoff_sleep, read_lock_info, resolve_lock_wait, LockHolderInfo, LOCK_BACKOFF_INITIAL_MS,
+    LOCK_INFO_FILE, LOCK_WAIT,
 };
 use pqvcs_cli_core::repo::{LockMode, Repo, LOCK_WAIT_ENV};
 

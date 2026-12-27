@@ -7,7 +7,6 @@ use pqvcs_cli_wc::wc::ignore::{ExcludeSource, IgnoreRules};
 use pqvcs_cli_wc::wc::portable::NameFolding;
 use pqvcs_cli_wc::wc::scan::batch::SMALL_BATCH_MAX_FILES;
 use pqvcs_cli_wc::wc::scan::helpers::SYMLINK_METADATA_LOG;
-#[cfg(unix)]
 use pqvcs_cli_wc::wc::scan::helpers::{file_open_count, reset_file_open_count, Warning};
 use pqvcs_cli_wc::wc::scan::helpers::{
     list_dir, scan_revision_with_store, scan_revision_with_store_and_rules,
