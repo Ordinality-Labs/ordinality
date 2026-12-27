@@ -426,6 +426,108 @@ fn materialize_supports_valid_non_utf8_unix_paths() {
 }
 
 #[test]
+fn materialize_tree_diff_and_full_prefetch_blobs_in_bounded_batches() {
+    use std::cell::RefCell;
+
+    struct BatchCountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        single_gets: RefCell<Vec<ObjectId>>,
+        batch_sizes: RefCell<Vec<usize>>,
+    }
+    impl ObjectStore for BatchCountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
+            self.single_gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, pqvcs_kernel::KernelError> {
+            self.batch_sizes.borrow_mut().push(ids.len());
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty = empty_tree(&store);
+    let mut entries_v1 = Vec::new();
+    for i in 0..80 {
+        let name = format!("f_{i:03}.txt").into_bytes();
+        let content = format!("content-v1-{i:03}");
+        entries_v1.push((name, file_entry(&store, content.as_bytes())));
+    }
+    let refs_v1: Vec<(&[u8], Entry)> = entries_v1
+        .iter()
+        .map(|(p, e)| (p.as_slice(), e.clone()))
+        .collect();
+    let tree_v1 = tree_from_entries(&store, &refs_v1);
+
+    // 1. materialize_tree_full should prefetch blobs in bounded 64-entry windows.
+    let full_dir = make_temp_dir("batch-full");
+    let counting_full = BatchCountingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_sizes: RefCell::new(Vec::new()),
+    };
+    materialize_tree_full(
+        &counting_full,
+        full_dir.path(),
+        &tree_v1,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting_full.batch_sizes.borrow().as_slice(),
+        &[64, 16],
+        "materialize_tree_full should batch blob fetches in windows of 64"
+    );
+    // Only the root tree object itself is fetched via single get(); zero per-blob gets.
+    assert_eq!(
+        counting_full.single_gets.borrow().len(),
+        1,
+        "expected only root tree get(), not per-blob get() calls"
+    );
+    assert_eq!(
+        fs::read(full_dir.path().join("f_079.txt")).unwrap(),
+        b"content-v1-079"
+    );
+
+    // 2. materialize_tree_diff should also prefetch blobs in bounded 64-entry windows.
+    let diff_dir = make_temp_dir("batch-diff");
+    let counting_diff = BatchCountingStore {
+        inner: &store,
+        single_gets: RefCell::new(Vec::new()),
+        batch_sizes: RefCell::new(Vec::new()),
+    };
+    materialize_tree_diff(
+        &counting_diff,
+        diff_dir.path(),
+        &empty,
+        &tree_v1,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        counting_diff.batch_sizes.borrow().as_slice(),
+        &[64, 16],
+        "materialize_tree_diff should batch blob fetches in windows of 64"
+    );
+    // Only empty + tree_v1 root trees are fetched via single get(); zero per-blob gets.
+    assert_eq!(
+        counting_diff.single_gets.borrow().len(),
+        2,
+        "expected only root tree get() calls during diff, not per-blob get() calls"
+    );
+    assert_eq!(
+        fs::read(diff_dir.path().join("f_000.txt")).unwrap(),
+        b"content-v1-000"
+    );
+}
+
+#[test]
 fn materialize_tree_full_rejects_case_colliding_symlink_and_child() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let outside = make_temp_dir("case-outside");

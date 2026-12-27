@@ -172,3 +172,32 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
         assert!(read_cache(&cache_path).is_some());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_standard_usr_bin_git_omits_redundant_usr_etc_gitconfig_candidate() {
+    if !Path::new("/usr/bin/git").exists() || Path::new("/usr/etc/gitconfig").exists() {
+        return;
+    }
+    let dir = TestDir::new("config-candidates-usr-etc");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("GIT_CONFIG_NOSYSTEM");
+    env.set("ORD_GIT", "/usr/bin/git");
+
+    let repo = init_repos(&root);
+    let git = Git::find(&root).unwrap();
+    read(&git, &repo).unwrap();
+
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache = read_cache(&cache_path).expect("config-cache should be written");
+    assert!(
+        !cache
+            .candidates
+            .iter()
+            .any(|c| c.path == Path::new("/usr/etc/gitconfig")),
+        "standard /usr/bin/git must not record redundant /usr/etc/gitconfig candidate: {:?}",
+        cache.candidates
+    );
+}

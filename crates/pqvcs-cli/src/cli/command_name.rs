@@ -98,6 +98,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             HostedCommand::DisableSync => "hosted disable-sync",
             HostedCommand::EnableSync => "hosted enable-sync",
             #[cfg(feature = "hosted-client")]
+            HostedCommand::Login(_) => "hosted login",
+            #[cfg(feature = "hosted-client")]
             HostedCommand::PolicyPull(_) => "hosted policy-pull",
             #[cfg(feature = "hosted-client")]
             HostedCommand::ProofPush(_) => "hosted proof-push",
@@ -128,6 +130,15 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
             PrCommand::Create(_) => "pr create",
+            PrCommand::Sync(_) => "pr sync",
+            PrCommand::Checkout(_) => "pr checkout",
+            PrCommand::Checks(_) => "pr checks",
+            PrCommand::Edit(_) => "pr edit",
+            PrCommand::Close(_) => "pr close",
+            PrCommand::Reopen(_) => "pr reopen",
+            PrCommand::Ready(_) => "pr ready",
+            PrCommand::Diff(_) => "pr diff",
+            PrCommand::Status(_) => "pr status",
             PrCommand::Review(_) => "pr review",
             PrCommand::Merge(_) => "pr merge",
         },

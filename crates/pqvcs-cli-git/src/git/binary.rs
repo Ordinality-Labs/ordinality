@@ -14,6 +14,7 @@ use pqvcs_cli_core::CliError;
 mod batch;
 mod paths;
 pub use batch::Batch;
+use paths::{discovery_path_from_bytes, hooks_path_from_bytes, prefixed_os};
 
 /// The oldest Git version the bridge supports.
 const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
@@ -182,6 +183,26 @@ impl Git {
         exe: PathBuf,
         version: GitVersion,
     ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, None)
+    }
+
+    /// Like [`Self::from_cached_version`], reusing already-validated Git
+    /// directories instead of re-probing `<root>/.git`.
+    pub(crate) fn from_cached_version_with_dirs(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: &super::colocate::ResolvedGitDirs,
+    ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, Some(dirs))
+    }
+
+    fn from_cached_version_inner(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: Option<&super::colocate::ResolvedGitDirs>,
+    ) -> Option<Git> {
         if version < MINIMUM_VERSION {
             return None;
         }
@@ -190,7 +211,10 @@ impl Git {
         }
         cache_process_version(exe.clone(), version);
         let root = strip_windows_verbatim_prefix(&root).into_owned();
-        let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
+        let (git_dir, common_dir) = match dirs {
+            Some(dirs) => (dirs.git_dir.clone(), dirs.common_dir.clone()),
+            None => resolve_git_and_common_dir(&root),
+        };
         Some(Git {
             exe,
             version,
@@ -771,44 +795,6 @@ fn cut_stderr(stderr: &[u8]) -> &[u8] {
     stderr
         .get(..STDERR_LIMIT.min(stderr.len()))
         .unwrap_or(stderr)
-}
-
-/// Converts bytes returned by `git rev-parse --absolute-git-dir` to a host path.
-fn discovery_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
-    }
-}
-
-/// Converts raw Git config path bytes into a [`PathBuf`].
-fn hooks_path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 core.hooksPath"))
-    }
-}
-
-/// Builds one `--option=<path>` argument without requiring the path to be UTF-8.
-fn prefixed_os(prefix: &str, path: &Path) -> OsString {
-    let simplified = strip_windows_verbatim_prefix(path);
-    let mut out = OsString::from(prefix);
-    out.push(simplified.as_os_str());
-    out
 }
 
 /// Removes every environment variable that can redirect Git, and the agent key.
