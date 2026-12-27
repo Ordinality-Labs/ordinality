@@ -43,11 +43,11 @@ M8 freeze did not already allow.
 | Owner | Boundary and responsibility |
 | --- | --- |
 | `pqvcs-kernel` | Unchanged. Canonical Tree, Change, View, Conflict, GitLink and `pqvcs/localop/v1` records keep their bytes, tags and op codes. |
-| `pqvcs-cli` rehearsal module (new, proposed `crates/pqvcs-cli/src/rehearse/`) | Inventory, overlay store setup, pairwise and group rehearsal, graph, waves, packages. Pure graph and wave functions take typed inputs and do no I/O. Read-only: holds `LockMode::Read` at most. |
-| `pqvcs-cli` existing merge code | `merge_trees` and `first_conflict_path` (`crates/pqvcs-cli/src/wc/tree_merge.rs`), DAG, LCA and virtual-base helpers (`crates/pqvcs-cli/src/commands/integrate.rs`). Reused as is; M9 adds callers, not a second merger. |
-| `pqvcs-cli` Git adapter | Read candidate objects through `CatFile` (`crates/pqvcs-cli/src/git/binary.rs`). Tree conversion from `crates/pqvcs-cli/src/git/import.rs` is factored to take a `&dyn ObjectStore` so rehearsal converts into the overlay. |
+| `pqvcs-cli` rehearsal module (new, proposed `crates/pqvcs-cli-rehearse/src/rehearse/`) | Inventory, overlay store setup, pairwise and group rehearsal, graph, waves, packages. Pure graph and wave functions take typed inputs and do no I/O. Read-only: holds `LockMode::Read` at most. |
+| `pqvcs-cli` existing merge code | `merge_trees` and `first_conflict_path` (`crates/pqvcs-cli-wc/src/wc/tree_merge.rs`), DAG, LCA and virtual-base helpers (`crates/pqvcs-cli-engine/src/commands/integrate.rs`). Reused as is; M9 adds callers, not a second merger. |
+| `pqvcs-cli` Git adapter | Read candidate objects through `CatFile` (`crates/pqvcs-cli-git/src/git/binary.rs`). Tree conversion from `crates/pqvcs-cli-git/src/git/import.rs` is factored to take a `&dyn ObjectStore` so rehearsal converts into the overlay. |
 | `pqvcs-cli` workspace module (new) | Workspace identity, link files, per-workspace state and locks, doctor, recovery journal. |
-| `pqvcs-cli` existing recovery paths | `RESCUE` and `RUN_CLOSED` handling, `resume_export` (`crates/pqvcs-cli/src/git/sync.rs`), parked commits (`crates/pqvcs-cli/src/git/drift.rs`), `undo` and `undo_run`. Doctor calls them; it does not reimplement them. |
+| `pqvcs-cli` existing recovery paths | `RESCUE` and `RUN_CLOSED` handling, `resume_export` (`crates/pqvcs-cli-git/src/git/sync.rs`), parked commits (`crates/pqvcs-cli-git/src/git/drift.rs`), `undo` and `undo_run`. Doctor calls them; it does not reimplement them. |
 | GitHub adapter (opt-in) | Reads PR metadata with `gh` and fetches missing heads into a disposable bare Git store. Never writes the user's `.git`. |
 | `pqvcs-bench` | Adds git and jj comparison workloads next to `workload.rs`, `runner.rs` and `stats.rs`. |
 | TUI and editor bridge | Separate binary or feature, outside the default verifier build graph. Reads only documented JSON. |
@@ -78,7 +78,7 @@ first N by sort key and report the remainder as `truncated`.
 
 ### 2.2 Pairwise rehearsal in a disposable store
 
-Open one `ScanOverlayStore` (`crates/pqvcs-cli/src/wc/overlay.rs`) over the
+Open one `ScanOverlayStore` (`crates/pqvcs-cli-wc/src/wc/overlay.rs`) over the
 repository's store. It reads existing objects through and keeps every new
 object in memory. Rehearsal never calls `persist`, so the overlay is the
 disposable store and process exit removes it. Cap overlay memory (default
@@ -122,7 +122,7 @@ which `briefs` in `scripts/automation/pr_brief.py` already uses with file
 overlap: in sort-key order put each candidate in the first wave holding no
 neighbor. Output both counts: waves by real conflict and waves by file
 overlap alone. Each placement carries one line, for example "wave 2:
-conflicts with #517 (wave 1) in `crates/pqvcs-cli/src/commands/agent.rs`".
+conflicts with #517 (wave 1) in `crates/pqvcs-cli-agent/src/commands/agent.rs`".
 Unavailable and `conflicts-with-base` candidates are listed outside the
 waves. The rule is deterministic, not optimal; the output says so.
 
@@ -155,11 +155,11 @@ The primary workspace is the existing repository root. A linked workspace's
 root holds an ord repository directory with one file, `workspace-link`
 (`pqvcs/workspace-link/v1`), naming the shared directory and the workspace
 ID. Opening follows the link once, checks owner and non-symlink as
-`open_checked` (`crates/pqvcs-cli/src/repo.rs`) does, and refuses chains.
+`open_checked` (`crates/pqvcs-cli-core/src/repo.rs`) does, and refuses chains.
 
 Per-workspace local state lives under the shared ord repository directory
 in `workspaces/<id hex>/`: the `pqvcs/workspace-state/v1` file, that
-workspace's `wc-state` (`pqvcs/wcstate/v1`, `crates/pqvcs-cli/src/wc/state.rs`),
+workspace's `wc-state` (`pqvcs/wcstate/v1`, `crates/pqvcs-cli-core/src/wc/state.rs`),
 its checkout marker and its `lock`. The primary keeps its current paths.
 A linked workspace is not colocated with Git; Git sees only the primary.
 
@@ -188,7 +188,7 @@ through a `ScanOverlayStore` and reads locks with non-blocking probes.
 
 | Class | Detection on main's primitives | Recovery offered |
 | --- | --- | --- |
-| Dead agent wrapper | `runs/<run>/active` lock not held and `OpIndex::run_is_open` (`crates/pqvcs-cli/src/ops.rs`) true, as `classify_run_status` in `commands/agent.rs` does. | Close the run with the existing `RUN_CLOSED` (10) path. |
+| Dead agent wrapper | `runs/<run>/active` lock not held and `OpIndex::run_is_open` (`crates/pqvcs-cli-core/src/ops.rs`) true, as `classify_run_status` in `commands/agent.rs` does. | Close the run with the existing `RUN_CLOSED` (10) path. |
 | Unsaved files | Disk scan differs from the workspace's `wc-state`. | Snapshot, or `RESCUE` (9) before any checkout. |
 | Unpublished revisions | Revision not reachable from any exported ref or other workspace. | Name it; refuse cleanup. |
 | Interrupted checkout | Workspace checkout marker present. | The existing restore resume. |
@@ -223,14 +223,14 @@ first and resumes from its last completed step.
 ## 4. M9c: switching surface
 
 **Hooks.** Main already has the native `pre-save` hook, the configured
-hook and the opt-in Git `pre-commit` bridge (`crates/pqvcs-cli/src/hooks.rs`).
+hook and the opt-in Git `pre-commit` bridge (`crates/pqvcs-cli-git/src/git/binary/hooks.rs`).
 They run before the write lock, scrub `ORD_AGENT_KEY` and `ORD_AGENT_RUN`,
 set `ORD_REPO_ROOT` and `ORD_SIGNER_KIND`, refuse FIFO and broken-symlink
 hooks, and refuse `--no-verify` for agents. M9 adds `docs/m9/hooks-gap.md`
 and tests for any unverified row; no new hook type unless D3 asks for one.
 
 **Submodules.** Import maps Git mode `0o160000` to Entry_Kind 6 with a
-`GitLink` target (`crates/pqvcs-cli/src/git/import.rs`). Export writes it
+`GitLink` target (`crates/pqvcs-cli-git/src/git/import.rs`). Export writes it
 back as `0o160000` and refuses an object-format mismatch
 ("submodule object format does not match Git", `git/export.rs`). Checkout
 never touches a submodule path (`checkout_never_touches_a_submodule_path`
@@ -255,7 +255,7 @@ a recovery command. Open PRs #591, #723, #585 and #598 cover parts of this
 and are rebased first.
 
 **Selective undo.** `ord undo --run` previews and reverses one agent run as
-a forward operation (`crates/pqvcs-cli/src/commands/undo_run.rs`), and
+a forward operation (`crates/pqvcs-cli-agent/src/commands/undo_run.rs`), and
 `ord undo` has `--dry-run` (`commands/undo.rs`). M9 adds single-revision
 undo and path-scoped run undo (open PR #626 first), using `UNDO` (4) and
 `UNDO_RUN` (8). Overlaps become `pqvcs/conflict/v1` conflicts.
@@ -283,7 +283,7 @@ Rules for every new format:
    [`01-encoding.md`](../format-spec/01-encoding.md). An unknown version is
    refused, never guessed.
 2. JSON output rides inside the `ordinality.cli.v1` envelope
-   (`crates/pqvcs-cli/src/json.rs`) with a payload `schema` field, as
+   (`crates/pqvcs-cli-runtime/src/json.rs`) with a payload `schema` field, as
    `pqvcs/proof-verify-result/v1` does in `commands/proof_output.rs`.
 3. Local files are canonical (minified, sorted keys, UTF-8, LF), bounded
    (64 KiB unless stated), written with B1 to B3, never synced, exported
@@ -337,8 +337,8 @@ proof commands.
 | Directory durability | `fsync` on a directory. | None (`flush_dir_raw` is a no-op). | Section 3.4 names a weaker Windows promise. |
 | Rename | Atomic replace. | Atomic on NTFS; fails while another process holds the file open; FAT and exFAT cannot replace a directory. | Bounded retry, then a clear error; open PR #603 unifies retries. |
 | Locks | Advisory. | Mandatory; an antivirus or indexer may hold files. | Probe without blocking; report the holder when known. |
-| Path names | Case-sensitive bytes. | Case-insensitive, reserved names, length limits. | Reuse `NameFolding` and `Normalization` (`crates/pqvcs-cli/src/wc/portable.rs`); open PR #598. |
-| Owner check | UID (`require_owner`). | SID (`crates/pqvcs-cli/src/windows_owner.rs`). | Same checks for link files and workspace state. |
+| Path names | Case-sensitive bytes. | Case-insensitive, reserved names, length limits. | Reuse `NameFolding` and `Normalization` (`crates/pqvcs-cli-core/src/wc/portable.rs`); open PR #598. |
+| Owner check | UID (`require_owner`). | SID (`crates/pqvcs-cli-core/src/windows_owner.rs`). | Same checks for link files and workspace state. |
 | Executable bit and symlinks | From disk. | Kept from the previous tree; symlinks fall back to files without privilege. | Rehearsal works on trees, so it is unaffected; doctor reports fallbacks. |
 | Foreign paths | `C:\...` from a Windows tool. | `/mnt/c/...` from WSL. | Doctor names the mismatch and the mapped path; no automatic rewrite. |
 | Hooks | Shebang. | `.cmd`, `.bat`, `.exe`, shebang via `sh`. | Already in `hooks.rs`. |
@@ -392,7 +392,7 @@ write:
 | Area | Reads | Writes |
 | --- | --- | --- |
 | Objects | Tree, Change, View v1 and v2, Conflict v1, GitLink v1, blobs and chunk manifests. | The same kinds, only through existing commands (save, undo, rescue, run close). Rehearsal writes only to its in-memory overlay. |
-| Operations | `pqvcs/localop/v1` with op codes 1 to 16 (`crates/pqvcs-kernel/src/record/localop.rs`). | Existing op codes only. |
+| Operations | `pqvcs/localop/v1` with op codes 1 to 16 (`crates/pqvcs-kernel-primitives/src/record/localop.rs`). | Existing op codes only. |
 | Reserved tags | None. | None; `workspace/v1`, `workattempt/v1`, `workcheckpoint/v1` and `localop/v2` stay refused. |
 | Hosted and protected proofs | Unchanged; M9 touches no `pqvcs-server-*` or `pqvcs-hosted-*` crate. | None. |
 

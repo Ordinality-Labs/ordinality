@@ -69,8 +69,8 @@ store, integrate each available candidate alone onto one pinned base tree,
 then each unordered pair. Classify each pair as `clean-disjoint`,
 `clean-overlap` (shared paths, clean merge), `conflict` (with conflicted
 paths and kinds), `unavailable` or `error`. Use ord's own merge
-(`merge_trees` in `crates/pqvcs-cli/src/wc/tree_merge.rs`, base selection in
-`crates/pqvcs-cli/src/commands/integrate.rs`). `git merge-tree` is a
+(`merge_trees` in `crates/pqvcs-cli-wc/src/wc/tree_merge.rs`, base selection in
+`crates/pqvcs-cli-engine/src/commands/integrate.rs`). `git merge-tree` is a
 comparison oracle in the corpus only; report any disagreement. The same
 inputs give byte-identical JSON. Remove the disposable store on every exit.
 
@@ -107,11 +107,11 @@ and digest. Unrecoverable inputs are recorded as such, never substituted.
 
 **R10. Qualify the CLI, JSON and Git adapter (SCRUM-330).** Every new
 command has human output and `--json` output inside the existing
-`ordinality.cli.v1` envelope (`SCHEMA` in `crates/pqvcs-cli/src/json.rs`),
+`ordinality.cli.v1` envelope (`SCHEMA` in `crates/pqvcs-cli-runtime/src/json.rs`),
 with a payload `schema` string. Error output keeps stable codes. Qualify
 Git object formats SHA-1 and SHA-256, packed refs, shallow and partial
 clones, missing objects and the refused layouts in `UnsupportedLayout`
-(`crates/pqvcs-cli/src/git/colocate.rs`) on native Linux and native
+(`crates/pqvcs-cli-git/src/git/colocate.rs`) on native Linux and native
 Windows. Prove the M8 vectors and manifests are unchanged.
 
 **R11. Dogfood and gate the experience (SCRUM-331).** Run M9a on
@@ -141,7 +141,7 @@ parked Git commits, stale locks and missing roots. It names whether each
 item is reachable elsewhere. Cleanup is refused while any promised work is
 reachable only there. Recovery reuses existing forward operations:
 `RESCUE` (9), `RUN_CLOSED` (10), `UNDO` (4) and `UNDO_RUN` (8) in
-`crates/pqvcs-kernel/src/record/localop.rs`. Every local state write names
+`crates/pqvcs-kernel-primitives/src/record/localop.rs`. Every local state write names
 its durability boundary per operating system.
 
 **R14. Prove zero loss over a failure corpus (SCRUM-334).** Kill the
@@ -155,7 +155,7 @@ R11 grammar.
 
 **R15. Close the hook gap with jj (SCRUM-349).** Keep the native
 `pre-save` hook, the configured hook and the opt-in colocated Git
-`pre-commit` bridge (`crates/pqvcs-cli/src/hooks.rs`, PR #716, tests in
+`pre-commit` bridge (`crates/pqvcs-cli-git/src/git/binary/hooks.rs`, PR #716, tests in
 `crates/pqvcs-cli/tests/integration/cli_hooks.rs`). Write the gap list
 against jj's documented "Hooks: No" and verify each row. Closing the Jira
 task is [decision D3](#9-open-decisions-for-dan).
@@ -166,14 +166,14 @@ the existing `pqvcs/gitlink/v1` record and Entry_Kind 6
 ([M3 format](../m3/format.md#7-git_link-pqvcsgitlinkv1-and-entry_kind-6)).
 Report submodule working-tree state; never touch a submodule's files.
 Files under a Git `filter` attribute, including `filter=lfs`, keep using
-Git's own conversion (`asks_git` in `crates/pqvcs-cli/src/git/convert.rs`).
+Git's own conversion (`asks_git` in `crates/pqvcs-cli-git/src/git/convert.rs`).
 Detect a pointer whose large object is missing and refuse to report it as
 content or to drop it. Change no Tree format ([decision D4](#9-open-decisions-for-dan)).
 
 **R17. Colocate with interleaved Git commands (SCRUM-351).** When an
 IDE, script, hook or CI job runs `git` beside the ord repository directory,
 no state is lost and none diverges silently. Each interleaving in the
-corpus ends imported, parked (`refs/ord/parked/...`, `crates/pqvcs-cli/src/git/drift.rs`)
+corpus ends imported, parked (`refs/ord/parked/...`, `crates/pqvcs-cli-git/src/git/drift.rs`)
 or refused with a recovery command.
 
 **R18. Undo one change or one run (SCRUM-352).** Reverse a single
@@ -252,7 +252,7 @@ means a recorded observation on the candidate, not a planned command.
 - Declarative workspace environments (shared caches, ports, copied local
   configuration). The Trail proposes them; no Jira task holds them.
 - Colocating a Git linked worktree (`.git` as a file stays refused in
-  `colocate`, `crates/pqvcs-cli/src/git/colocate.rs`).
+  `colocate`, `crates/pqvcs-cli-git/src/git/colocate.rs`).
 - New signed or logged records, hosted service changes, an AI merge engine,
   binary locks, cross-repository change sets, macOS support and public
   performance claims.
@@ -271,7 +271,7 @@ means a recorded observation on the candidate, not a planned command.
 - Trail command names (`ord rehearse`, `ord workspace`, `ord workspace
   doctor`) are proposals, not current functionality.
 - The repository directory is `.ord` (`REPO_DIR` in
-  `crates/pqvcs-cli/src/repo.rs`). This spec uses "the ord repository
+  `crates/pqvcs-cli-core/src/repo.rs`). This spec uses "the ord repository
   directory" and adds no legacy-named path or identifier.
 - The task map calls PR #664 the main start for SCRUM-332. #664 is
   conflicting with main and reuses `pqvcs/view/v2` and op code 16, which
