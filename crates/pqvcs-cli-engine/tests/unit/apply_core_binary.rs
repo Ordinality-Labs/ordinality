@@ -1,4 +1,6 @@
-use pqvcs_cli_engine::commands::apply_core::binary::*;
+use pqvcs_cli_engine::commands::apply_core::binary::{
+    apply_git_delta, inflate_zlib, MAX_BINARY_PATCH_BYTES,
+};
 
 #[test]
 fn decodes_git_binary_literal_block() {

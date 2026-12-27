@@ -1,7 +1,10 @@
 use clap::Args as _;
 use clap::Command as ClapCommand;
 use clap::{CommandFactory as _, FromArgMatches as _};
-use pqvcs_sign::cli::*;
+use pqvcs_sign::cli::{
+    build_scoped_command, match_fast_path, parse_cli_from, scan_stage_one, validate_cli, Cli,
+    FastPath, KeyChild, KeyDispatch, StageOneMatch, TopCommand,
+};
 use pqvcs_sign::keys::{KeyArgs, KeyBaseArgs, ProfileArg};
 use pqvcs_sign::output::OutputMode;
 #[cfg(unix)]

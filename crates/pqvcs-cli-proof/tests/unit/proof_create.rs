@@ -1,4 +1,4 @@
-use pqvcs_cli_proof::commands::proof_create::*;
+use pqvcs_cli_proof::commands::proof_create::{validate_output_target, write_atomic};
 use pqvcs_kernel::history::ChangeId;
 use std::fs;
 use std::path::PathBuf;

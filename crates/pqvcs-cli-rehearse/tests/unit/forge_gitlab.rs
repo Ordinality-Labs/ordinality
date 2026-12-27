@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::forge::gitlab::*;
+use pqvcs_cli_rehearse::forge::gitlab::{parse_mr_list_json, parse_mr_view_json, GitLabAdapter};
 use pqvcs_cli_rehearse::forge::{
     CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, PlannedForgeOp,
 };

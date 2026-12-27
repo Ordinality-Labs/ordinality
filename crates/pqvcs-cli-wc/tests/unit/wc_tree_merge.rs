@@ -16,7 +16,10 @@ use pqvcs_kernel::history::Conflict;
 use pqvcs_kernel::store::MemoryStore;
 
 use pqvcs_cli_wc::wc::tree::{build_tree, flatten, EmptyDirs};
-use pqvcs_cli_wc::wc::tree_merge::*;
+use pqvcs_cli_wc::wc::tree_merge::{
+    compose_exprs, conflict_paths, first_conflict_path_with_cache, merge_trees,
+    merge_trees_with_cache, resolve_expr, ConflictExpr, MergedPath, TreeMergeResult,
+};
 
 fn flatten_tree(
     store: &dyn ObjectStore,

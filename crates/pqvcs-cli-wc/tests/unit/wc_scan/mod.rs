@@ -35,7 +35,14 @@ use std::collections::BTreeMap;
 use crate::test_support::blob;
 use crate::test_support::{root, setup, snap_report as snap, write};
 use pqvcs_cli_core::ops::test_support::Fixture;
-use pqvcs_cli_wc::wc::scan::*;
+#[cfg(unix)]
+use pqvcs_cli_wc::wc::scan::verify_wc_matches_state;
+use pqvcs_cli_wc::wc::scan::{
+    file_open_count, iter_under, reset_file_open_count, scan_revision_with_store,
+    scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_inner,
+    scan_revision_with_store_scoped, snapshot_with, snapshot_with_rules, ReusableBufReader,
+    RevisionScan, Scan, SnapshotReport, Warning, SMALL_BATCH_MAX_FILES, SYMLINK_METADATA_LOG,
+};
 #[cfg(unix)]
 use pqvcs_cli_wc::wc::tree::build_tree;
 use pqvcs_cli_wc::wc::tree::flatten;

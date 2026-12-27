@@ -3,7 +3,9 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 
 use pqvcs_cli_core::display::escape;
-use pqvcs_cli_inspect::commands::log_export::*;
+use pqvcs_cli_inspect::commands::log_export::{
+    render_dot, render_html, render_mermaid, ExportNode,
+};
 
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)

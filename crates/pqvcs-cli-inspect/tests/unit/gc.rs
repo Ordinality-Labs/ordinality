@@ -1,4 +1,4 @@
-use pqvcs_cli_inspect::commands::gc::*;
+use pqvcs_cli_inspect::commands::gc::{parse_discarded_sidecar_ms, split_child_refs};
 use pqvcs_kernel::hash::ObjectId;
 
 #[test]

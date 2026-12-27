@@ -3,7 +3,10 @@ use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init, revision, snapshot, view};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_engine::revset::suggest::unknown_revision_with_suggestion;
-use pqvcs_cli_engine::revset::*;
+use pqvcs_cli_engine::revset::{
+    by_revision_prefix, parse_date_spec, resolve, resolve_set, resolve_with_metadata, DateBound,
+    NoAuthorContext, RevsetContext,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};

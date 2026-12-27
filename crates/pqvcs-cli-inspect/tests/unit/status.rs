@@ -21,7 +21,11 @@ use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_cli_core::ops::test_support::fixture;
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, RefStorage};
-use pqvcs_cli_inspect::commands::status::*;
+use pqvcs_cli_inspect::commands::status::{
+    changed_paths, crlf, parked_git_ref, pending_index_update, render_git_section, render_status,
+    revision_full, revision_prefix, status_attributes, status_json, GitObservation,
+    LazyStatusAttributes, LineEndings, PathChange, PathChangeKind, StatusReport,
+};
 
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {

@@ -1,5 +1,5 @@
 use crate::proof::{put_blob, put_tree};
-use pqvcs_cli_proof::proof::*;
+use pqvcs_cli_proof::proof::DiffContext;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};

@@ -9,7 +9,10 @@ use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
 
-use pqvcs_cli_core::tree_path::*;
+use pqvcs_cli_core::tree_path::{
+    lookup_cached, lookup_in_store, path_matches_prefix, path_matches_prefix_components,
+    repo_names, resolve_path_filter,
+};
 
 fn names(root: &str, cwd: &str, path: &str) -> Result<Vec<String>, CliError> {
     repo_names(Path::new(root), Path::new(cwd), Path::new(path), false).map(|v| {

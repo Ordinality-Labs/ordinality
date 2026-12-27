@@ -1,4 +1,7 @@
-use pqvcs_cli_core::wc::merge::*;
+use pqvcs_cli_core::wc::merge::{
+    contains_conflict_markers, is_utf8_text, is_utf8_text_prefix, looks_binary, merge_text,
+    MergeOutcome, BINARY_DETECTION_WINDOW,
+};
 
 #[test]
 fn non_overlapping_edits_merge_cleanly() {

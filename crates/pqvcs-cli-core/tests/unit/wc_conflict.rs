@@ -8,7 +8,11 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::MemoryStore;
 
-use pqvcs_cli_core::wc::conflict::*;
+use pqvcs_cli_core::wc::conflict::{
+    classify_multi, contains_markers, is_mode_only_conflict, render, render_multi, render_preview,
+    render_preview_multi, render_sides, render_sides_for_origin, summarize, summarize_multi,
+    ConflictKind, Side,
+};
 
 fn bytes(s: &[u8]) -> Side {
     Side::Bytes(s.to_vec())

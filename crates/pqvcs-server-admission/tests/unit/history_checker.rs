@@ -1,4 +1,8 @@
-use pqvcs_server_admission::history_checker::*;
+use pqvcs_server_admission::history_checker::{
+    check_real_process_history, HistoryCheckOutcome, HistoryCheckerErrorKind, HistoryCheckerLimits,
+    HistoryContradiction, HistoryContradictionKind, HistoryInconclusive,
+    HistoryInconclusiveDimension, HISTORY_CHECKER_SCHEMA,
+};
 use pqvcs_server_admission::real_process_recorder::{
     InvocationOperation, PostRecoveryReadKind, RealProcessEvent, RealProcessEventKind,
     RealProcessRequestId,

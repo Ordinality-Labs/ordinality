@@ -1,4 +1,8 @@
-use pqvcs_sign::https::*;
+#[cfg(feature = "https-transport")]
+use pqvcs_sign::https::parse_http_response;
+use pqvcs_sign::https::HttpsUrl;
+#[cfg(not(feature = "https-transport"))]
+use pqvcs_sign::https::{https_get_utf8, https_post_json_utf8};
 
 #[test]
 fn https_url_enforces_https_scheme_and_rejects_http() {

@@ -10,7 +10,7 @@ use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::object::{Blob, Chunk};
 use pqvcs_kernel::store::MemoryStore;
 
-use pqvcs_cli_wc::wc::overlay::*;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 
 struct TempStoreDir(PathBuf);
 

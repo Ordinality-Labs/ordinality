@@ -1,4 +1,4 @@
-use pqvcs_sign::sign_plan::*;
+use pqvcs_sign::sign_plan::shell_quote;
 
 #[test]
 fn shell_quoting() {

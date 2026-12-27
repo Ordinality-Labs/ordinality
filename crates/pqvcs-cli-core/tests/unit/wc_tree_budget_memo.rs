@@ -8,7 +8,7 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::wc_tree::{put_tree, CountingStore};
-use pqvcs_cli_core::wc::tree::*;
+use pqvcs_cli_core::wc::tree::{flatten, EmptyDirs, TreeBudget, TreeCache, TreeStats, MAX_DEPTH};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::MemoryStore;
 

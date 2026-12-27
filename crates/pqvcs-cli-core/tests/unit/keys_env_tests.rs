@@ -5,7 +5,9 @@ use std::sync::{Arc, Barrier};
 use pqvcs_keystore::file::DEVICE_KEY_DIR_VAR;
 
 use pqvcs_cli_core::env::EnvGuard;
-use pqvcs_cli_core::keys::*;
+use pqvcs_cli_core::keys::{
+    device_key_store, ensure_key_store_outside_repo, AGENT_KEY_VAR, AGENT_RUN_VAR,
+};
 
 #[test]
 fn device_key_store_and_agent_env_honor_thread_local_overrides_across_threads() {

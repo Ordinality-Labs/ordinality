@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use pqvcs_cli_core::repo::config::*;
+use pqvcs_cli_core::repo::config::resolve_hook_timeout;
 
 #[test]
 fn resolve_hook_timeout_honors_disabled_and_valid_ms_override() {

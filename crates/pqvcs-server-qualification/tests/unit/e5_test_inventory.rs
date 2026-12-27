@@ -1,4 +1,10 @@
-use pqvcs_server_qualification::e5_test_inventory::*;
+use pqvcs_server_qualification::e5_test_inventory::{
+    compile_inventory, e5_feature_graph, m4_e5_test_inventory, m4_e5_test_inventory_ref,
+    valid_test_selector, validate_decoder_corpus_binding, ExecutionError, ExecutionIncomplete,
+    FeatureInventory, InventoryError, InventoryIncomplete, RequiredTestCase, TestExecution,
+    TestStatus, AT16, AT16_17_C19, AT17, C, EXECUTION_SCHEMA_VERSION, INVENTORY_SCHEMA_VERSION, M,
+    P,
+};
 
 // Feature: m4-server-core, Property AT-17/AT-C19: E5 qualified-test inventory and execution comparison
 

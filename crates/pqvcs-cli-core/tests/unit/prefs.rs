@@ -3,7 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_cli_core::env::EnvGuard;
-use pqvcs_cli_core::prefs::*;
+use pqvcs_cli_core::prefs::{
+    expand_command_alias, global_preferences_path, is_builtin_command, read_preferences_if_exists,
+    validate_command_alias_name, write_preferences, AgentProfileField, LayeredPreferences,
+    LogPlaceholder, LogTemplate, PrefKey, PrefScope, Preferences, TemplateSegment, CONFIG_HOME_ENV,
+    MAX_COMMAND_ALIAS_DEPTH, MAX_PREFS_LEN,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

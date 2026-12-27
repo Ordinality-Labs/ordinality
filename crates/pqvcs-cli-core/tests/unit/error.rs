@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pqvcs_cli_core::error::*;
+use pqvcs_cli_core::error::CliError;
 
 #[test]
 fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {

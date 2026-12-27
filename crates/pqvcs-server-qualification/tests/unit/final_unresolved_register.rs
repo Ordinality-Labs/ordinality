@@ -1,5 +1,14 @@
 use crate::test_fixtures::{freeze, COMMIT};
-use pqvcs_server_qualification::final_unresolved_register::*;
+use pqvcs_server_qualification::final_unresolved_register::{
+    canonical_final_unresolved_items_sha256, evaluate_final_unresolved_register, sha256_bytes,
+    ApprovalDisposition, ApprovalScope, CodingAuthorization, EvidenceCoordinate, ExactHashApproval,
+    ExplicitRefusalEvidence, FinalItemStatus, FinalUnresolvedItem, FinalUnresolvedItemsRegister,
+    FinalUnresolvedPacket, FinalUnresolvedRegisterError, PrerequisiteEvidence, ScopeDisposition,
+    CODING_AUTHORIZATION_SCHEMA, ERR_FINAL_UNRESOLVED_REGISTER_INCOMPLETE,
+    EXACT_HASH_APPROVAL_SCHEMA, EXPLICIT_REFUSAL_EVIDENCE_SCHEMA,
+    FINAL_UNRESOLVED_ITEMS_REGISTER_SCHEMA, FINAL_UNRESOLVED_PACKET_SCHEMA,
+    PREREQUISITE_EVIDENCE_SCHEMA, REQUIRED_PREREQUISITE_TASKS,
+};
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

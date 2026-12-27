@@ -1,4 +1,7 @@
-use pqvcs_server_admission::cli_parity::*;
+use pqvcs_server_admission::cli_parity::{
+    CliOutputPayload, CliParityError, CliPayloadShape, CliStream, CliStreamEvent, CliVerbInventory,
+    CliVerbSpec,
+};
 use pqvcs_server_admission::status_mapping::CliNextAction;
 use pqvcs_server_admission::status_mapping::{
     cli_result_for_land_next_action, BoundedRetryAfter, CLI_EXIT_CONFLICT, CLI_EXIT_SUCCESS,

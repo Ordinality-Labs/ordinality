@@ -2,7 +2,7 @@ use pqvcs_cli_core::error::CliError;
 #[cfg(unix)]
 use pqvcs_cli_engine::commands::RunContext;
 #[cfg(unix)]
-use pqvcs_cli_proof::commands::proof_protect::*;
+use pqvcs_cli_proof::commands::proof_protect::{read_bounded, ProofProtectArgs};
 use pqvcs_cli_proof::commands::proof_trust::read_bounded_limit;
 use std::fs;
 use std::io;

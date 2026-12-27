@@ -6,7 +6,7 @@ use pqvcs_kernel::store::MemoryStore;
 use pqvcs_kernel::store::ObjectStore;
 use std::collections::HashSet;
 
-use pqvcs_cli_inspect::commands::bisect::dag::*;
+use pqvcs_cli_inspect::commands::bisect::dag::{compute_plan, PlanOutcome};
 
 fn put_change(store: &MemoryStore, parents: Vec<ObjectId>, desc: &str) -> ObjectId {
     let empty_tree = store.put(&Tree::empty().encode().unwrap()).unwrap();

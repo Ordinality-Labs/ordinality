@@ -1,4 +1,8 @@
-use pqvcs_cli_proof::commands::proof_output::*;
+use pqvcs_cli_proof::commands::proof_output::{
+    format_create_refusal, format_create_refusal_styled, format_verify_accepted,
+    format_verify_accepted_styled, format_verify_incomplete, format_verify_incomplete_styled,
+    format_verify_refusal, format_verify_refusal_styled, WitnessQuorumState,
+};
 use pqvcs_cli_runtime::term::Style;
 use pqvcs_wire_proofs::change_proof::RefusalCode;
 use pqvcs_wire_proofs::change_proof::{

@@ -1,4 +1,4 @@
-use pqvcs_sign::display::*;
+use pqvcs_sign::display::{escape, utc_time};
 
 #[test]
 fn escape_examples() {

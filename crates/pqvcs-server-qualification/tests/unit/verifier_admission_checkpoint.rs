@@ -4,7 +4,13 @@ use std::collections::BTreeSet;
 // verifier/admission checkpoint evidence closure and intended-mutant refusal boundaries
 
 use crate::test_fixtures::{freeze, TREE};
-use pqvcs_server_qualification::verifier_admission_checkpoint::*;
+use pqvcs_server_qualification::verifier_admission_checkpoint::{
+    evaluate_verifier_admission_checkpoint, CheckpointCapability, CheckpointCaseEvidence,
+    CheckpointCaseSpec, CrossPlatformComparison, EvidencePlatform, MutantEvidence,
+    PositiveEvidence, VerifierAdmissionCheckpointError, VerifierAdmissionIncomplete,
+    VerifierAdmissionPacket, VerifierAdmissionVerification, CHECKPOINT_CASES,
+    CHECKPOINT_REQUIREMENTS, EXACT_PASS, INVENTORY_SCHEMA_VERSION, PACKET_SCHEMA_VERSION,
+};
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

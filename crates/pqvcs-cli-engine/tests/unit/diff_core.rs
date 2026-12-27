@@ -10,7 +10,9 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::MemoryStore;
 use pqvcs_kernel::KernelError;
 
-use pqvcs_cli_engine::commands::diff_core::*;
+use pqvcs_cli_engine::commands::diff_core::{
+    compute_tree_diffs, DiffChangeKind, DiffDetail, DiffOptions,
+};
 use pqvcs_cli_engine::wc::tree::build_tree;
 
 struct CountingBlobStore {

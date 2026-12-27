@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::git_probe::*;
+use pqvcs_cli_rehearse::rehearse::git_probe::parse_tag_target;
 use pqvcs_kernel::git::ObjectFormat;
 
 #[test]

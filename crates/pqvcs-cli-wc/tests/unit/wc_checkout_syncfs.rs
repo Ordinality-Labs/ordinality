@@ -4,7 +4,7 @@ use crate::test_support::{
 };
 use crate::wc_checkout::{current_flat, tree_of, with};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_wc::wc::checkout::*;
+use pqvcs_cli_wc::wc::checkout::{checkout, resume_report, Action, Ctx};
 use pqvcs_cli_wc::wc::portable::NameFolding;
 use pqvcs_cli_wc::wc::state::{Entry, WcState};
 use pqvcs_cli_wc::wc::tree::TreeCache;

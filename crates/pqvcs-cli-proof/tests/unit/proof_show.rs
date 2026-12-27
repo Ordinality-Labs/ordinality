@@ -1,4 +1,4 @@
-use pqvcs_cli_proof::commands::proof_show::*;
+use pqvcs_cli_proof::commands::proof_show::{render, render_styled, write_projection_json};
 use pqvcs_cli_runtime::term::Style;
 use pqvcs_wire_proofs::change_proof::{PccField, PccValue};
 use pqvcs_wire_proofs::change_proof::{ProofEnvelope, ProofRecord, RecordKind};

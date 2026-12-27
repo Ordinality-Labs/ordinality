@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::groups::*;
+use pqvcs_cli_rehearse::rehearse::groups::{deterministic_orders, enumerate_groups};
 use pqvcs_cli_rehearse::rehearse::pairs_types::{PairClass, PairRow};
 use std::collections::BTreeSet;
 

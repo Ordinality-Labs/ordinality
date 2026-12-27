@@ -7,7 +7,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::repo::TestDir;
-use pqvcs_cli_core::repo::*;
+use pqvcs_cli_core::repo::{is_clean_absolute_path, set_owner_with, LockMode, Repo};
+#[cfg(windows)]
+use pqvcs_cli_core::repo::{
+    open_file_nofollow, probe_repo_dir_with_precheck, security_handle, security_handle_log,
+    set_owner, FileAccess, WindowsOwnerChecker,
+};
 
 #[cfg(windows)]
 pub(super) fn current_token_is_admin_member() -> io::Result<bool> {

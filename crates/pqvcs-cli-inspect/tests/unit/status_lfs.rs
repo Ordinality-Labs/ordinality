@@ -21,7 +21,9 @@ use pqvcs_kernel::object::Blob;
 
 use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
 use pqvcs_cli_engine::wc::tree::build_tree;
-use pqvcs_cli_inspect::commands::status::*;
+use pqvcs_cli_inspect::commands::status::{
+    collect_status, collect_status_with_store, GitObservation,
+};
 
 struct CountingStore<'a> {
     inner: &'a dyn ObjectStore,

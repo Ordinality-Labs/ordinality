@@ -11,7 +11,19 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use crate::repo_owner_tests::{current_token_is_admin_member, owner_sid_is};
-use pqvcs_cli_core::repo::*;
+#[cfg(unix)]
+use pqvcs_cli_core::repo::require_owner;
+#[cfg(windows)]
+use pqvcs_cli_core::repo::{
+    builtin_administrators_sid, open_dir_handle, probe_repo_dir_with, set_owner,
+    WindowsOwnerChecker,
+};
+use pqvcs_cli_core::repo::{
+    dir_flush_log, lock_would_block_hook, normalize_cwd, owner_is_trusted, read_config,
+    resolve_lock_wait, Config, LockMode, Repo, DEFAULT_AUTO_PACK_LOOSE_BYTES,
+    DEFAULT_AUTO_PACK_LOOSE_OBJECTS, DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS,
+    DEFAULT_MAX_NEW_FILE_SIZE, MAX_CONFIG_LEN,
+};
 use pqvcs_cli_core::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;

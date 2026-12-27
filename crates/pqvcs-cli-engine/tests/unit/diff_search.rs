@@ -1,4 +1,4 @@
-use pqvcs_cli_engine::diff_search::*;
+use pqvcs_cli_engine::diff_search::{path_matches_filter, DiffFilter, MAX_DIFF_SEARCH_BLOB_BYTES};
 use pqvcs_cli_engine::wc::tree::TreeCache;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;

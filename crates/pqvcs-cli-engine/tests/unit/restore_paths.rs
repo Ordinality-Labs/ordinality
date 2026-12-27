@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::MemoryStore;
 
-use pqvcs_cli_engine::commands::restore_paths::*;
+use pqvcs_cli_engine::commands::restore_paths::{
+    apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
+};
 use pqvcs_cli_engine::wc::portable::Normalization;
 use pqvcs_cli_engine::wc::state::Entry;
 use pqvcs_cli_engine::wc::tree::{build_tree, flatten};

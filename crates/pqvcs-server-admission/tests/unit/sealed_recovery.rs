@@ -1,4 +1,6 @@
-use pqvcs_server_admission::sealed_recovery::*;
+use pqvcs_server_admission::sealed_recovery::{
+    same_position_different_root, tuple_at_or_past, tuple_strictly_past, DenyRecoveryFacts,
+};
 use pqvcs_server_ops::group_boundary::Tuple;
 
 fn tuple(count: u64, end: u64, fill: u8) -> Tuple {

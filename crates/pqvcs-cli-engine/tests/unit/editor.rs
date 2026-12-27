@@ -1,6 +1,11 @@
 use pqvcs_cli_core::env::EnvGuard;
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_engine::commands::editor::*;
+#[cfg(unix)]
+use pqvcs_cli_engine::commands::editor::find_fallback_editor;
+use pqvcs_cli_engine::commands::editor::{
+    parse_edited_message, remove_draft_message, resolve_editor_command, resolve_editor_from_layers,
+    write_draft_message, write_private_file, TempEditorDir, LAST_EDITMSG_FILE, SCISSOR_LINE,
+};
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;

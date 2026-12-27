@@ -2,7 +2,7 @@ use pqvcs_cli_engine::commands::log_graph::{GraphStyle, RenderOptions};
 use pqvcs_cli_engine::commands::log_helpers::format_stat_bar;
 use pqvcs_cli_engine::commands::log_helpers::type_name;
 use pqvcs_cli_inspect::commands::log::format::resolve_render_options;
-use pqvcs_cli_inspect::commands::log::*;
+use pqvcs_cli_inspect::commands::log::{format_time, hex_prefix, prefix, GraphStyleArg};
 use pqvcs_cli_runtime::term::Style;
 
 #[test]

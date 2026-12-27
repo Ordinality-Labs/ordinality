@@ -1,4 +1,7 @@
-use pqvcs_cli_engine::commands::file_diff::*;
+use pqvcs_cli_engine::commands::file_diff::{
+    compute_similarity, diff_text_lines, diff_text_words, match_lines, DEFAULT_CONTEXT_LINES,
+    MAX_HUNK_CONTEXT_CHARS,
+};
 
 fn to_slices<'a>(lines: &'a [&'a str]) -> Vec<&'a [u8]> {
     lines.iter().map(|s| s.as_bytes()).collect()

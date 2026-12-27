@@ -1,7 +1,14 @@
 use std::fs::{self};
 
 use pqvcs_cli_core::ops::test_support::TestDir;
-use pqvcs_cli_core::temp_name::*;
+use pqvcs_cli_core::temp_name::{
+    create_prefixed_temp_dir, create_prefixed_temp_file, create_temp_dir_with,
+    create_temp_file_with, next_alpha_suffix, RepoTempScope, CHECKOUT_PENDING_TEMP_PREFIX,
+    CONFIG_TEMP_PREFIX, GIT_EXPORT_PENDING_TEMP_PREFIX, GIT_MAPPING_CACHE_TEMP_PREFIX,
+    HOSTED_ENROLLMENT_TEMP_PREFIX, INIT_DIR_PREFIX, OPINDEX_CACHE_TEMP_PREFIX,
+    PREFERENCES_TEMP_PREFIX, REPO_TEMP_PATTERNS, RUN_METADATA_TEMP_PREFIX,
+    WC_STATE_JOURNAL_TEMP_PREFIX, WC_STATE_TEMP_PREFIX,
+};
 
 #[test]
 fn alpha_suffix_is_lowercase_ascii_and_unique() {

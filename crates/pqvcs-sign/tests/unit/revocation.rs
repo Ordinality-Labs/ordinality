@@ -1,6 +1,8 @@
 use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::crypto::Profile;
-use pqvcs_sign::revocation::*;
+use pqvcs_sign::revocation::{
+    parse_and_verify_manifest, sign_entry, EntryKind, RevocationManifest,
+};
 
 #[test]
 fn signed_manifest_round_trip_and_tamper_detection() {

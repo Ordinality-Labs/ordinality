@@ -5,7 +5,9 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use std::io::Cursor;
 
-use pqvcs_cli_engine::commands::file_diff::hunk_select::*;
+use pqvcs_cli_engine::commands::file_diff::hunk_select::{
+    prompt_select_hunks, split_hunk, FileDiffCandidate, FileDiffKind, SelectedFile,
+};
 
 #[test]
 fn split_hunk_splits_compound_hunk_into_non_overlapping_subhunks() {

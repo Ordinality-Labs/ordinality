@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
-use pqvcs_cli_core::display::*;
+use pqvcs_cli_core::display::{
+    display_width, escape, escape_ascii, escape_cow, escape_preserving_tabs,
+    pad_right_display_width, shell_quote, utf8_or_escape,
+};
 
 #[test]
 fn escape_examples() {

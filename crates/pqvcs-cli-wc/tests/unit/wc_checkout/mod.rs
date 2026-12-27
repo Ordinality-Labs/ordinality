@@ -9,7 +9,15 @@ use pqvcs_cli_core::ops::test_support::Fixture;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state;
 use pqvcs_cli_wc::wc::checkout::dir_cache::{checkout_probe, DirCache};
-use pqvcs_cli_wc::wc::checkout::*;
+use pqvcs_cli_wc::wc::checkout::{
+    abs_path, checkout, clash_losers, drop_probe, drop_records, drop_records_keeping, fault,
+    format_marker, legacy_drop, listing_has_folded_name, load_flat, marker_path,
+    name_problem_for_platform, os_bytes, parse_marker, put_path, reason, rescue_parent,
+    resume_report, retry_pending_report, same_entry, temp_path, Action, CheckoutReport, Ctx,
+    Listing, Marker, MarkerDirty, PreparedWrite, Staged, REPOSITORY_ALIAS, SYNC_WORKERS,
+};
+#[cfg(unix)]
+use pqvcs_cli_wc::wc::checkout::{is_real_dir, os_name_for_unix};
 use pqvcs_cli_wc::wc::portable::Normalization;
 use pqvcs_cli_wc::wc::portable::{NameFolding, Problem};
 use pqvcs_cli_wc::wc::state::WcFingerprint;

@@ -3,7 +3,13 @@ mod tests {
     use pqvcs_server_qualification::conformance_index::{
         m4_registry_keys, RegistryActivation, RegistryKey,
     };
-    use pqvcs_server_qualification::decoder_corpus::*;
+    use pqvcs_server_qualification::decoder_corpus::{
+        allocation_bound, compile_inventory, decoder_targets, expected_max_input,
+        historical_external_coverage, m4_decoder_corpus, supporting_targets, target,
+        valid_fuzz_name, CorpusError, CorpusIncomplete, ExternalCorpus, FuzzTarget, TargetOwner,
+        TargetScope, ALLOCATION_MULTIPLIER, CLI_WCSTATE_CORPUS, CORPUS_SCHEMA_VERSION,
+        KERNEL_LEGACY_CORPUS, RECORD_MAX_INPUT_BYTES,
+    };
 
     // Feature: m4-server-core, Property AT-13/AT-C19: decoder-corpus closure, bounded targets and missing-codec mutants
 

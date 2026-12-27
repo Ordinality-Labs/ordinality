@@ -1,4 +1,4 @@
-use pqvcs_sign::rfc3161::*;
+use pqvcs_sign::rfc3161::{parse_generalized_time, validate_rfc3161_der};
 
 #[test]
 fn generalized_time_parses_epoch_and_known_date() {

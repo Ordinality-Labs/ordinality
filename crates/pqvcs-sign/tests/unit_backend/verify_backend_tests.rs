@@ -3,7 +3,7 @@ use pqvcs_sign::sign::SIGNATURE_SUFFIX;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pqvcs_sign::verify::*;
+use pqvcs_sign::verify::{verify_batch_with_workers, VerifyArgs, VerifyContext};
 
 #[test]
 fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {

@@ -1,6 +1,11 @@
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_proof::commands::proof_output;
-use pqvcs_cli_proof::commands::proof_verify::*;
+use pqvcs_cli_proof::commands::proof_verify::{
+    candidate_object_id, object_ids, read_repo_config, resolve_objects_from_roots_with_budget,
+    ObjectRootBudget, MAX_REPO_CONFIG_BYTES,
+};
+#[cfg(unix)]
+use pqvcs_cli_proof::commands::proof_verify::{load_witness_trust_anchors, read_object_root_file};
 use pqvcs_wire::sha384;
 use pqvcs_wire_proofs::change_proof::{PccRefusal, ProofVersion, RefusalCode};
 use std::collections::BTreeSet;

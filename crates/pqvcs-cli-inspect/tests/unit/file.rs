@@ -2,7 +2,9 @@ use pqvcs_cli_engine::commands::file_search::PatternMatcher;
 use pqvcs_cli_engine::wc::tree::TreeCache;
 use pqvcs_cli_inspect::commands::file::blame::blame_dag;
 use pqvcs_cli_inspect::commands::file::blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
-use pqvcs_cli_inspect::commands::file::*;
+use pqvcs_cli_inspect::commands::file::{
+    blame, matches_any_filter, parse_line_range, search_file_streaming, split_lines,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree};

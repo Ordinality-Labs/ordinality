@@ -1,4 +1,4 @@
-use pqvcs_cli_agent::commands::undo_revision::*;
+use pqvcs_cli_agent::commands::undo_revision::select_before_tree;
 use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;

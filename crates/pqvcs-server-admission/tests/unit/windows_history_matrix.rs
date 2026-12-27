@@ -1,4 +1,7 @@
-use pqvcs_server_admission::windows_history_matrix::*;
+use pqvcs_server_admission::windows_history_matrix::{
+    platform_matches, windows_matrix_fixture_bytes, windows_matrix_fixture_digest,
+    MatrixHostPlatform, WindowsHistoryMatrixCase, WINDOWS_MATRIX_CASE_COUNT,
+};
 use pqvcs_server_foundation::rec_codec::HashAlg;
 
 #[test]

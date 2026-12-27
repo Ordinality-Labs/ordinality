@@ -2,7 +2,10 @@ use pqvcs_kernel::crypto::KeyId;
 use std::fs;
 use std::path::Path;
 
-use pqvcs_sign::verify::*;
+use pqvcs_sign::verify::{
+    batch_worker_count, load_key_file, lpt_order, parse_key_file_bytes, size_hint,
+    validate_sig_dir, MAX_KEY_FILE_LEN,
+};
 
 #[test]
 fn key_file_parses_hex_comments_and_blank_lines() {

@@ -1,4 +1,4 @@
-use pqvcs_cli_inspect::commands::bugreport::*;
+use pqvcs_cli_inspect::commands::bugreport::redact_text;
 use std::path::PathBuf;
 
 #[test]

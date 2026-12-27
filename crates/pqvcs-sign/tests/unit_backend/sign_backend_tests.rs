@@ -20,7 +20,13 @@ use std::fs::OpenOptions;
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 
-use pqvcs_sign::sign::*;
+#[cfg(target_os = "linux")]
+use pqvcs_sign::sign::write_and_place;
+#[cfg(unix)]
+use pqvcs_sign::sign::{fail_next_dir_sync_for_test, DirSyncFault};
+use pqvcs_sign::sign::{
+    sign_batch, sign_one, sign_with_env_and_mode, HashArg, Plan, SignArgs, SIGNATURE_SUFFIX,
+};
 
 fn args(force: bool) -> SignArgs {
     SignArgs {

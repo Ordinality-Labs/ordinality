@@ -21,7 +21,12 @@ use pqvcs_wire_proofs::change_proof::{
     evaluate_at_with_objects_and_witness, projected_envelope_digest, ProofVerdict, ProofVersion,
     RefusalCode,
 };
-use pqvcs_wire_proofs::protected_proof::*;
+use pqvcs_wire_proofs::protected_proof::{
+    component_key_id, decode_policy_release_facts, parse_publication_note, replay_witness_evidence,
+    verify_witness_evidence, AwsLcWitnessVerifiers, EvidenceEntry, EvidenceKind, PinnedNoteKey,
+    PinnedSigningKey, ProtectedEvidenceError, WitnessEvidenceDescriptor, WitnessTrustAnchors,
+    ML_DSA_87_SIGNATURE_LEN, POLICY_RELEASE_TAG, STRICT_WITNESS_TAG, WITNESS_EVIDENCE_TAG,
+};
 
 fn from_hex(hex: &str) -> Vec<u8> {
     let bytes = hex.as_bytes();

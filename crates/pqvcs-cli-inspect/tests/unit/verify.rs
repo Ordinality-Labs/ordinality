@@ -13,7 +13,7 @@ use pqvcs_kernel::record::{
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli_inspect::commands::verify::*;
+use pqvcs_cli_inspect::commands::verify::{shape, verify_repo, Op, Verify};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::{FsStore, ObjectStore};

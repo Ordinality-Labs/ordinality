@@ -6,7 +6,7 @@ use pqvcs_kernel::store::ObjectStore;
 use std::collections::HashMap;
 
 use pqvcs_cli_core::ops::test_support::{fixture, init};
-use pqvcs_cli_inspect::commands::evolog::*;
+use pqvcs_cli_inspect::commands::evolog::topo_sort_predecessors;
 
 #[test]
 fn topo_sort_handles_predecessor_cycle_deterministically() {

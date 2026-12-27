@@ -1,4 +1,4 @@
-use pqvcs_cli_engine::commands::shelve_store::*;
+use pqvcs_cli_engine::commands::shelve_store::{validate_shelf_name, ShelfManifest};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 use std::path::Path;

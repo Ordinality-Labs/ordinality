@@ -1,5 +1,5 @@
+use pqvcs_cli_inspect::commands::bisect::classify_bisect_exit_code;
 use pqvcs_cli_inspect::commands::bisect::state::StepVerdict;
-use pqvcs_cli_inspect::commands::bisect::*;
 
 #[test]
 fn classify_bisect_exit_code_handles_posix_and_negative_windows_crash_codes() {

@@ -6,7 +6,10 @@ use pqvcs_kernel::DecodeError;
 use std::fs::{self};
 
 use pqvcs_cli_core::ops::test_support::TestDir;
-use pqvcs_cli_core::wc::state::*;
+use pqvcs_cli_core::wc::state::{
+    encode_opt_id, reason, Entry, PathState, WcFingerprint, WcRecord, WcRecords, WcState,
+    WcStateDelta, FILE_NAME, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN, JOURNAL_MAX_FRAMES,
+};
 
 fn id(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])

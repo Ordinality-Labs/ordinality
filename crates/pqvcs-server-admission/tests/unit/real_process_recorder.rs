@@ -1,4 +1,11 @@
-use pqvcs_server_admission::real_process_recorder::*;
+use pqvcs_server_admission::real_process_recorder::{
+    decode_record, encode_record, native_id, validate_history, validate_limits, validate_metadata,
+    validate_operation, validate_response, ClientPinCapture, HistoryRecord, InvocationOperation,
+    OperationClass, RealProcessCompletion, RealProcessEvent, RealProcessEventKind,
+    RealProcessIdentity, RealProcessRecorderError, RealProcessRecorderErrorKind,
+    RealProcessRecorderLimits, RealProcessRequestId, RealProcessRole, RealProcessRunMetadata,
+    ResponseObservation, ResponseOutcomeClass, FIXED_BYTES, TAG,
+};
 use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_foundation::rec_codec::{TypedId, MAX_RECORD_BYTES};
 use pqvcs_server_governance::request_index::RequestToken;

@@ -13,7 +13,7 @@ use std::path::Path;
 use pqvcs_cli_core::helpers::strip_repo_prefix;
 use pqvcs_cli_engine::wc::tree::EmptyDirs;
 use pqvcs_cli_proof::commands::save::template::draft_recovery_hint;
-use pqvcs_cli_proof::commands::save::*;
+use pqvcs_cli_proof::commands::save::{branch_to_move, SyncPointBranch, CHANGE_PREFIX_CHARS};
 use pqvcs_cli_runtime::term::Style;
 
 #[test]

@@ -1,4 +1,4 @@
-use pqvcs_sign::tlog::*;
+use pqvcs_sign::tlog::{verify_tlog_proof_file, verify_tlog_proof_json};
 use std::path::Path;
 
 #[test]

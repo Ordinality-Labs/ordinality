@@ -7,7 +7,10 @@ use pqvcs_kernel::KernelError;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use pqvcs_cli_core::head::*;
+use pqvcs_cli_core::head::{
+    lookup_before, read, read_file, reconcile_for_view, write, write_transition, LocalHead,
+    MAX_HISTORY_ENTRIES,
+};
 use pqvcs_cli_core::ops::test_support::TestDir;
 
 fn test_id(byte: u8) -> ObjectId {

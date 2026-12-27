@@ -1,4 +1,4 @@
-use pqvcs_sign::git_signer::*;
+use pqvcs_sign::git_signer::{armor_signature, dearmor_signature, PGP_BEGIN, PGP_END};
 
 #[test]
 fn armor_and_dearmor_round_trip() {

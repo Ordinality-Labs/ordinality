@@ -1,4 +1,7 @@
-use pqvcs_cli_engine::commands::diff_core::render::*;
+use pqvcs_cli_engine::commands::diff_core::render::{
+    render_patches_styled, render_stat_entries_styled, PatchRenderMode, MAX_INTRALINE_LINE_BYTES,
+    MAX_INTRALINE_RUN_LINES,
+};
 use pqvcs_cli_engine::commands::diff_core::{DiffChangeKind, FileDiff};
 use pqvcs_cli_runtime::term::{Presentation, Style};
 use pqvcs_kernel::history::EntryKind;

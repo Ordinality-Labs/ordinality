@@ -1,7 +1,15 @@
 use pqvcs_server_qualification::evidence_gate::HostPlatform;
 
 use crate::test_fixtures::freeze;
-use pqvcs_server_qualification::public_release_gate::*;
+use pqvcs_server_qualification::public_release_gate::{
+    evaluate_public_release_gate, position_platform, ApprovedSignoff, EvidenceGateCompletion,
+    FullVerifierCompletion, NamingHoldEvidence, NamingHoldState, NamingLift, PlatformProvenance,
+    PublicReleaseError, PublicReleaseIncomplete, PublicReleasePacket, PublicReleaseVerification,
+    SignoffDecision, SignoffEvidence, SignoffKind, SourceSanitization, NAMING_HOLD_SCHEMA_VERSION,
+    PLATFORM_PROVENANCE_SCHEMA_VERSION, PUBLICATION_RIGHTS_NONE_IMPLIED,
+    PUBLIC_RELEASE_PACKET_SCHEMA_VERSION, SIGNOFF_SCHEMA_VERSION,
+    SOURCE_SANITIZATION_SCHEMA_VERSION,
+};
 
 // Feature: m4-server-core, Property 17.7/G-23: public-release evidence closure and exact mutants
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

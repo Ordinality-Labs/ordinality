@@ -1,5 +1,7 @@
 use pqvcs_cli_engine::commands::diff_core::FileDiff;
-use pqvcs_cli_inspect::commands::range_diff::*;
+use pqvcs_cli_inspect::commands::range_diff::{
+    normalize_revision_patch, pair_revisions, MatchMethod, RawPair,
+};
 use pqvcs_kernel::history::ChangeId;
 
 fn cid(byte: u8) -> ChangeId {

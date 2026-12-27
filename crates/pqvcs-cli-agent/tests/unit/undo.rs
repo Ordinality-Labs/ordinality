@@ -11,7 +11,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use pqvcs_cli_agent::commands::undo::*;
+use pqvcs_cli_agent::commands::undo::render_undo_done;
 
 #[test]
 fn failure_after_a_snapshot_names_it() {

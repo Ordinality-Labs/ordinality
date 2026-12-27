@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::render::*;
+use pqvcs_cli_rehearse::rehearse::render::text;
 use pqvcs_cli_rehearse::rehearse::types::{Candidate, Inventory, State};
 use pqvcs_cli_rehearse::rehearse::types::{Probe, Source};
 use pqvcs_cli_runtime::term::Style;

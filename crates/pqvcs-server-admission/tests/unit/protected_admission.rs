@@ -112,7 +112,9 @@ fn check_live_reconciliation(
 // Feature: m4-server-core, AT-02/AT-08/AT-C18: protected admission evidence completeness
 
 use aws_lc_rs::digest;
-use pqvcs_server_admission::protected_admission::*;
+use pqvcs_server_admission::protected_admission::{
+    LiveWriteAdmissionEvidence, ObservedStopEvidence, ProtectedAdmissionError,
+};
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::SignedHeader;
 use pqvcs_server_proofs::intake_fence::IntakeLeaf;

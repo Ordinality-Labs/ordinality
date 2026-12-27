@@ -2,7 +2,11 @@ use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 
-use pqvcs_cli_core::test_tmp::*;
+use pqvcs_cli_core::test_tmp::{
+    disk_tmp_disabled, executable_root, resolve_temp_root_in, temp_root,
+};
+#[cfg(target_os = "linux")]
+use pqvcs_cli_core::test_tmp::{disk_tmp_requested, is_writable_dir, DEV_SHM};
 
 #[test]
 fn disk_tmp_disabled_parses_opt_out_values() {

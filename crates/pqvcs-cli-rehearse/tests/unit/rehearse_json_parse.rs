@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::json_parse::*;
+use pqvcs_cli_rehearse::rehearse::json_parse::parse;
 
 #[test]
 fn parses_nested_objects_arrays_and_escapes() {

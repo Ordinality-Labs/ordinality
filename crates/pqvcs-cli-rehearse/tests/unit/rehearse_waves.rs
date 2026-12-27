@@ -5,7 +5,7 @@ use pqvcs_cli_rehearse::rehearse::plan_types::{
     ConflictGraph, ExcludedCandidate, GroupBudget, GroupReport, WavePlan, WaveRow,
 };
 use pqvcs_cli_rehearse::rehearse::types::{Source, State};
-use pqvcs_cli_rehearse::rehearse::waves::*;
+use pqvcs_cli_rehearse::rehearse::waves::{assign, GREEDY_RULE};
 
 fn cand(name: &str, availability: State, state: CandidateState) -> CandidateRow {
     CandidateRow {

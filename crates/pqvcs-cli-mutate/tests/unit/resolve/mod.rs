@@ -8,7 +8,11 @@ use pqvcs_cli_engine::wc::checkout;
 use pqvcs_cli_engine::wc::conflict;
 use pqvcs_cli_engine::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_engine::wc::tree::build_tree;
-use pqvcs_cli_mutate::commands::resolve::*;
+use pqvcs_cli_mutate::commands::resolve::{
+    apply_disk_state_for_platform, disambiguate_tool_arg, disk_path, interactive,
+    load_working_copy, prepare_tool_file, resolve, resolve_configured_tool, resolve_interactive_in,
+    select_side, validate_tool_conflict, ConflictSideArg, ResolveArgs, PREVIEW_CONTEXT_LINES,
+};
 use pqvcs_cli_runtime::RunContext;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};

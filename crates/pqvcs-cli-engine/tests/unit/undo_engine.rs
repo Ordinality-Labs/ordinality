@@ -12,7 +12,10 @@ use std::collections::BTreeMap;
 use std::io;
 
 use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
-use pqvcs_cli_engine::commands::undo_engine::*;
+use pqvcs_cli_engine::commands::undo_engine::{
+    apply_shape, build_plan_diffs, confirm_in, descendant_prefix, next_collision, render_preview,
+    shape_entry, Action, FlatTree, Plan, PlanDiffCache,
+};
 
 #[test]
 fn terminal_decline_does_not_authorize() {

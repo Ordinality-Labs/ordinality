@@ -1,4 +1,4 @@
-use pqvcs_cli_engine::commands::integrate::*;
+use pqvcs_cli_engine::commands::integrate::topo_sort_with;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use std::collections::{HashMap, HashSet};
 

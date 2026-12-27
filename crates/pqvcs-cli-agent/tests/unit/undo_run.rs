@@ -14,7 +14,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use pqvcs_cli_agent::commands::undo_run::*;
+use pqvcs_cli_agent::commands::undo_run::{prepare, render_done, Prepared};
 use pqvcs_cli_engine::wc::state::Entry;
 
 #[test]

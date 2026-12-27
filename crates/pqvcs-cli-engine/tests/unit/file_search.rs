@@ -1,4 +1,4 @@
-use pqvcs_cli_engine::commands::file_search::*;
+use pqvcs_cli_engine::commands::file_search::{is_binary_content, PatternMatcher};
 
 #[test]
 fn fixed_strings_match_case_sensitively_and_insensitively() {

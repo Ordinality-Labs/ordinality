@@ -1,4 +1,4 @@
-use pqvcs_cli_inspect::commands::orphan::locks::*;
+use pqvcs_cli_inspect::commands::orphan::locks::detect_foreign_path;
 use pqvcs_cli_inspect::commands::orphan::RecoveryGuidance;
 
 #[test]

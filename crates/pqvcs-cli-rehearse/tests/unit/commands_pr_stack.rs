@@ -2,7 +2,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 use std::collections::HashSet;
 
-use pqvcs_cli_rehearse::commands::pr::stack::*;
+use pqvcs_cli_rehearse::commands::pr::stack::{order_stack_topologically, split_description};
 
 fn fake_id(byte: u8) -> ObjectId {
     ObjectId::from_digest(HashAlgorithm::Sha384, &[byte; 48]).unwrap()

@@ -10,7 +10,7 @@ use pqvcs_cli_wc::wc::checkout::dir_cache::{
     checkout_probe, configured_dir_fd_cache_cap, dir_fd_cache_cap_for_nofile, DirFdCache,
     DirLookup, DEFAULT_DIR_FD_CACHE_CAP, MAX_DIR_FD_CACHE_CAP, MIN_DIR_FD_CACHE_CAP,
 };
-use pqvcs_cli_wc::wc::checkout::*;
+use pqvcs_cli_wc::wc::checkout::Ctx;
 use pqvcs_cli_wc::wc::portable::Normalization;
 
 const NTFS: NameFolding = NameFolding {

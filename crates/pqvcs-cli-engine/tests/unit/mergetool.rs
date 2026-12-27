@@ -1,7 +1,10 @@
 use pqvcs_cli_engine::commands::ext_tool::{
     safe_extension, safe_stem, temp_file_name, write_private_file,
 };
-use pqvcs_cli_engine::commands::mergetool::*;
+use pqvcs_cli_engine::commands::mergetool::{
+    build_launch_spec, is_valid_tool_selector, resolve_tool_name, MergePaths, TempMergeDir,
+    PRESET_NAMES,
+};
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::fs;

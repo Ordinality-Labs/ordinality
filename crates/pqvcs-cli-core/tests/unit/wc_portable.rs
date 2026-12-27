@@ -1,6 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli_core::wc::portable::*;
+#[cfg(not(windows))]
+use pqvcs_cli_core::wc::portable::exact_utf16_units;
+use pqvcs_cli_core::wc::portable::{
+    is_hfs_repository_alias, is_windows_reserved_device, portability_warnings,
+    windows_name_problem, Problem,
+};
 
 #[cfg(not(windows))]
 #[test]

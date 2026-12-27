@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::github::*;
+use pqvcs_cli_rehearse::rehearse::github::{parse_pr_view_tsv, validate_pr_number, validate_repo};
 
 #[test]
 fn validates_repo_and_pr_number() {

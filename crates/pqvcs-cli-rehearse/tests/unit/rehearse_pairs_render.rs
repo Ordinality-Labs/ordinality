@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::pairs_render::*;
+use pqvcs_cli_rehearse::rehearse::pairs_render::text;
 use pqvcs_cli_rehearse::rehearse::pairs_types::BasePin;
 use pqvcs_cli_rehearse::rehearse::pairs_types::{
     CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,

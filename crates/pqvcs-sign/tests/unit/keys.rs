@@ -2,7 +2,12 @@ use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_keystore::file::{create_private, write_key};
 use pqvcs_keystore::KeyStore;
-use pqvcs_sign::keys::*;
+use pqvcs_sign::keys::{
+    fail_next_confirm_durability, key_with_env_and_mode, laptop_key,
+    select_existing_key_metadata_with_env_and_mode, select_key_metadata_for_args_with_env_and_mode,
+    take_confirm_durability_fault, KeyArgs, KeySource, ProfileArg, KEY_DIR_VAR, KEY_FILE_NAME,
+    SIGNING_KEY_VAR,
+};
 use pqvcs_sign::output::OutputMode;
 use pqvcs_sign::ToolError;
 use std::ffi::OsString;

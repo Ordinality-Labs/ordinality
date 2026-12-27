@@ -1,7 +1,10 @@
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 
-use pqvcs_cli_engine::commands::log_graph::*;
+use pqvcs_cli_engine::commands::log_graph::{
+    render, render_with_options, GraphNode, GraphStyle, NodeKind, RenderOptions, ANSI_AGENT,
+    ANSI_CONFLICTED,
+};
 
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)

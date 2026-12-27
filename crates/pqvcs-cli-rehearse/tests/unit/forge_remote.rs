@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::forge::remote::*;
+use pqvcs_cli_rehearse::forge::remote::{parse_remote_url, parse_repo_spec};
 use pqvcs_cli_rehearse::forge::{ForgeKind, ForgeTarget};
 
 #[test]

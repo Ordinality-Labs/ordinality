@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_core::ops::test_support::{fixture, init};
-use pqvcs_cli_inspect::commands::status::*;
+use pqvcs_cli_inspect::commands::status::{
+    collect_status, collect_status_with_store, status_json, status_render,
+};
 
 #[test]
 fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {

@@ -4,7 +4,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
-use pqvcs_cli_inspect::commands::bisect::state::*;
+use pqvcs_cli_inspect::commands::bisect::state::{BisectState, BisectStep, StepVerdict};
 
 fn oid(seed: u8) -> ObjectId {
     let store = MemoryStore::new(HashAlgorithm::Sha384);

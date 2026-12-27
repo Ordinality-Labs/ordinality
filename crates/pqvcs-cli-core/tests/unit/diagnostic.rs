@@ -14,7 +14,7 @@ use pqvcs_kernel::identity::KeyState;
 use pqvcs_kernel::log::ServerEnvelope;
 use pqvcs_keystore::KeyStoreError;
 
-use pqvcs_cli_core::diagnostic::*;
+use pqvcs_cli_core::diagnostic::CliDiagnostic;
 
 fn assert_plain_user_diagnostic(label: &str, diag: &CliDiagnostic, require_hint: bool) {
     assert!(!diag.summary.is_empty(), "{label}: empty summary");

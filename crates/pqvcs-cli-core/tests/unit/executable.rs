@@ -4,7 +4,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::env::EnvGuard;
-use pqvcs_cli_core::executable::*;
+#[cfg(unix)]
+use pqvcs_cli_core::executable::find_on_path;
+use pqvcs_cli_core::executable::{
+    command_for_script, find_powershell, is_bare_program, parse_pathext, powershell_command,
+    resolve_executable, windows_candidate_paths,
+};
 use pqvcs_cli_core::ops::test_support::TestDir as OpsTestDir;
 
 struct TestDir(OpsTestDir);

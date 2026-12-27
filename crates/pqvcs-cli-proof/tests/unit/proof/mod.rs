@@ -21,7 +21,15 @@ mod part2;
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init, Fixture};
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
-use pqvcs_cli_proof::proof::*;
+use pqvcs_cli_proof::proof::{
+    array48, canonical_changed_paths, capture_authorization, capture_git_publication,
+    capture_human_warrant, capture_policy, capture_scan, capture_scan_with_store, capture_warrant,
+    capture_working_copy, changed_path_shape_error, object48, validate_warrant_binding,
+    AuthorityScope, AuthorizationDecision, AuthorizationEvidenceInput, AuthorizationReason,
+    CaptureInput, ChangedTargets, GitObservationSnapshot, GitPublicationInput, PolicyEvidenceInput,
+    PolicyRuleDecision, PolicySnapshot, ProofSnapshot, ProofSnapshotError, PublicationSnapshot,
+    DIGEST_LEN, GIT_CONVERSION, ZERO_DELEGATION,
+};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::record::{

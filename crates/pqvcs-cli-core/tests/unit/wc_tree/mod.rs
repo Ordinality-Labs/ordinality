@@ -8,7 +8,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_cli_core::wc::tree::*;
+use pqvcs_cli_core::wc::tree::{
+    build_tree, flatten, flatten_at, join, validate, validate_ord_tree_budget_cached, CachedObject,
+    EmptyDirs, TreeBudget, TreeCache, TreeDiffEntry, TreePatch, MAX_DEPTH,
+};
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::MemoryStore;
 

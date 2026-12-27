@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::graph::*;
+use pqvcs_cli_rehearse::rehearse::graph::build;
 use pqvcs_cli_rehearse::rehearse::pairs_types::{CandidateRow, PairClass, PairRow};
 use pqvcs_cli_rehearse::rehearse::pairs_types::{CandidateState, ConflictInfo};
 use pqvcs_cli_rehearse::rehearse::plan_types::{GraphEdgeKind, GroupClass, GroupReport};

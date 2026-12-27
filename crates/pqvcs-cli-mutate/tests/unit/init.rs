@@ -1,4 +1,4 @@
-use pqvcs_cli_mutate::commands::init::*;
+use pqvcs_cli_mutate::commands::init::format_init_summary;
 use pqvcs_cli_runtime::term::Style;
 use std::path::Path;
 

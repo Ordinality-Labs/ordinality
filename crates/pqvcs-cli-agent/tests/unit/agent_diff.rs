@@ -1,4 +1,4 @@
-use pqvcs_cli_agent::commands::agent::diff::*;
+use pqvcs_cli_agent::commands::agent::diff::render_agent_diff;
 use pqvcs_cli_engine::commands::diff_core::DiffChangeKind;
 use pqvcs_cli_engine::commands::diff_core::{FileDiff, PatchRenderMode};
 use pqvcs_cli_runtime::term::Style;

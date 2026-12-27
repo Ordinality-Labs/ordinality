@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use pqvcs_cli_core::env::*;
+use pqvcs_cli_core::env::{var, var_os, EnvGuard};
 
 #[test]
 fn nested_guards_restore_previous_overrides_and_isolate_threads() {

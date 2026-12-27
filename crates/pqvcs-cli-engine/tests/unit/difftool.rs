@@ -1,4 +1,4 @@
-use pqvcs_cli_engine::commands::difftool::*;
+use pqvcs_cli_engine::commands::difftool::{build_launch_spec, DiffPaths};
 use pqvcs_cli_engine::commands::ext_tool::PRESET_NAMES;
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -1,6 +1,11 @@
-use pqvcs_cli_agent::commands::agent::close::*;
-use pqvcs_cli_agent::commands::agent::diff::*;
-use pqvcs_cli_agent::commands::agent::metadata::*;
+use pqvcs_cli_agent::commands::agent::close::{
+    close_dead_runs, end_run, end_unlaunched_run, finalize_after_child_exit,
+    resolve_child_exit_after_end,
+};
+use pqvcs_cli_agent::commands::agent::diff::filter_changed_paths;
+use pqvcs_cli_agent::commands::agent::metadata::{
+    read_run_metadata, write_run_metadata, RunMetadata,
+};
 use pqvcs_cli_agent::commands::agent::policy::check_args;
 use pqvcs_cli_agent::commands::agent::scope::build_delegation_patterns;
 use pqvcs_cli_core::error::CliError;
@@ -31,7 +36,13 @@ mod part2;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 
-use pqvcs_cli_agent::commands::agent::{close::close_dead_runs, scope::normalize_scope_pattern, *};
+use pqvcs_cli_agent::commands::agent::scope::normalize_scope_pattern;
+use pqvcs_cli_agent::commands::agent::{
+    changed_by_run, changed_by_run_with_cache, changed_summary_by_run, classify_run_status,
+    classify_run_status_with_open, current_view, format_duration, run_is_undone, run_timeline,
+    spawn_child, summarize_run, summarize_run_with_precomputed, AgentArgs, DiffStat, FileAction,
+    FileChangeSummary, RunListEntry, RunListIndex, RunStatus, MAX_DIFFSTAT_BYTES,
+};
 use pqvcs_cli_core::keys::device_signer;
 use pqvcs_cli_core::ops::test_support::{fixture, init, revision, view, Fixture, TestDir};
 

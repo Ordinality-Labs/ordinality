@@ -1,5 +1,5 @@
 use pqvcs_server_admission::group_install::{MAX_GROUP_FRAMES, MAX_GROUP_FRAME_BYTES};
-use pqvcs_server_admission::sealed_install::*;
+use pqvcs_server_admission::sealed_install::{scan_frame_payloads, SealedInstallError};
 use pqvcs_server_ops::group_boundary::crc32c;
 
 fn tiny_frame(payload: &[u8]) -> Vec<u8> {

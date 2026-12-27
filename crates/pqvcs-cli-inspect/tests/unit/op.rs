@@ -2,7 +2,7 @@ use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 
-use pqvcs_cli_inspect::commands::op::*;
+use pqvcs_cli_inspect::commands::op::{diff_branches, BranchDelta, BranchDeltaKind};
 
 fn oid(label: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, label)

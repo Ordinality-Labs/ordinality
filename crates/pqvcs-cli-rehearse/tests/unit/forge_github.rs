@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::forge::github::*;
+use pqvcs_cli_rehearse::forge::github::{parse_pr_list, GitHubAdapter};
 use pqvcs_cli_rehearse::forge::{
     CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod, MergeRequestOptions,
     PlannedForgeOp,

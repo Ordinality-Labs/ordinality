@@ -20,7 +20,9 @@ use std::collections::HashMap;
 
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::test_support::{fixture, init, revision, view, Fixture};
-use pqvcs_cli_inspect::commands::log::*;
+use pqvcs_cli_inspect::commands::log::{
+    hex_prefix, log, GraphStyleArg, Listing, LogArgs, LogFormat, OpsQuery, RevisionQuery,
+};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

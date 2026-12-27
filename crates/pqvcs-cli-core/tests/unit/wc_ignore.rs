@@ -5,7 +5,14 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::env::EnvGuard;
 use pqvcs_cli_core::ops::test_support::TestDir as OpsTestDir;
-use pqvcs_cli_core::wc::ignore::*;
+#[cfg(windows)]
+use pqvcs_cli_core::wc::ignore::system_config_file;
+#[cfg(not(windows))]
+use pqvcs_cli_core::wc::ignore::ExcludesSetting;
+use pqvcs_cli_core::wc::ignore::{
+    configured_excludes_file, default_excludes_file, git_excludes, strip_comment, unquote,
+    user_excludes_file, ExcludeSource, IgnoreRules,
+};
 
 struct TestDir(OpsTestDir);
 

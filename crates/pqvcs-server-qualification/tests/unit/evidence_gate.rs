@@ -1,6 +1,12 @@
 use crate::test_fixtures::{freeze, COMMIT};
 use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus_ref;
-use pqvcs_server_qualification::evidence_gate::*;
+use pqvcs_server_qualification::evidence_gate::{
+    canonical_mutation_cases, evaluate_gate, evaluate_platform, EvidenceGateError,
+    EvidenceGateIncomplete, FuzzFact, GateVerification, HostPlatform, LaneFact, LintFact,
+    MutationArchive, MutationOutcome, NegativeCapabilityFact, PlatformEvidence,
+    PlatformVerification, SelectorLane, GATE_SCHEMA_VERSION, MUTATION_ARCHIVE_SCHEMA_VERSION,
+    PLATFORM_SCHEMA_VERSION,
+};
 // Feature: m4-server-core, Property AT-C19/AT-C20: evidence-only exact-freeze closure and refusal mutants
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 fn lanes() -> Vec<LaneFact<'static>> {

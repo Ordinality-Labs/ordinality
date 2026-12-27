@@ -1,5 +1,13 @@
 use pqvcs_server_error::RefusalReason;
-use pqvcs_server_qualification::conformance_index::*;
+use pqvcs_server_qualification::conformance_index::{
+    compile_manifest, m4_conformance_manifest, m4_conformance_manifest_ref, m4_registry_keys,
+    pinned_fixture_rows, pinned_producers, ActivationRefusal, ConformanceError, EvidenceKind,
+    EvidenceScope, FixtureRow, ProducerPin, RegistryActivation, RegistryCarrier, RegistryEdition,
+    RegistryIncomplete, RegistryKey, RegistryRole, CONFORMANCE_EXTENSION_ROWS, FD15_CORPUS_SHA256,
+    FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256, FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256,
+    FD15_PRODUCER_ID, PRE_CODE_ADMISSION_ROWS, PRE_CODE_REGISTRY_SCHEMA_VERSION,
+    PRE_CODE_REGISTRY_SHA256, REGISTRY_SCHEMA_VERSION, TAGS_PREFIX_SHA256,
+};
 
 // Feature: m4-server-core, Property AT-13/AT-C11: conformance-index positive closure and registry mutants
 

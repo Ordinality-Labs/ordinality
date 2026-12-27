@@ -1,4 +1,6 @@
-use pqvcs_sign::base64::*;
+use pqvcs_sign::base64::{
+    decode_standard_whitespace, decode_url, encode_standard, encode_standard_wrapped,
+};
 
 #[test]
 fn standard_round_trip() {

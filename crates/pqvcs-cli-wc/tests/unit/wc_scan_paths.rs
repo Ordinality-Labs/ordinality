@@ -1,4 +1,4 @@
-use pqvcs_cli_wc::wc::scan::paths::*;
+use pqvcs_cli_wc::wc::scan::paths::shown_path;
 
 #[test]
 fn shown_path_strips_repo_root_and_falls_back_outside_root() {

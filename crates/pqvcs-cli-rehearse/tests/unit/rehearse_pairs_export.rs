@@ -1,4 +1,4 @@
-use pqvcs_cli_rehearse::rehearse::pairs_export::*;
+use pqvcs_cli_rehearse::rehearse::pairs_export::{render_dot, render_mermaid};
 use pqvcs_cli_rehearse::rehearse::pairs_types::{BasePin, Completion, ConflictInfo};
 use pqvcs_cli_rehearse::rehearse::pairs_types::{
     CandidateRow, CandidateState, PairClass, PairRow, Rehearsal,
