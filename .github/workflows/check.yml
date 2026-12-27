@@ -47,6 +47,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      action_cold: ${{ steps.scope.outputs.action_cold }}
       sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
       appliance_container: ${{ steps.scope.outputs.appliance_container }}
@@ -356,13 +357,17 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
-        run: |
-          set -euo pipefail
-          docker build \
-            --file deploy/appliance/Dockerfile \
-            --tag ordinality-appliance:ci-smoke \
-            .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/appliance/Dockerfile
+          load: true
+          tags: ordinality-appliance:ci-smoke
+          cache-from: type=gha,scope=appliance-container
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=appliance-container' || '' }}
       - name: Smoke-test compiled appliance binaries
         run: |
           set -euo pipefail
@@ -601,6 +606,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1280,7 +1286,7 @@ jobs:
   linux_sign_action_cold:
     name: check (linux sign action cold runner)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true' && (needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1436,6 +1442,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
+      VERIFY_PROOF_BUILD_PROFILE: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1503,6 +1510,16 @@ jobs:
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted' && (steps.aws_lc_cache.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_1.outputs.cache-hit == 'true' || steps.aws_lc_cache_retry_2.outputs.cache-hit == 'true')
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+      - name: Restore verify-proof target cache
+        id: verify_proof_target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ord-verify-proof-target
+          key: ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
         shell: bash
@@ -1521,6 +1538,7 @@ jobs:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-signers
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Prepare sample valid and refused proof bundles
         id: prepare
         shell: bash
@@ -1528,7 +1546,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -1566,6 +1584,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
           trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
         continue-on-error: true
@@ -1574,6 +1593,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
           trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
           build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}
       - name: Verify accepted and refused action outcomes
         shell: bash
         env:
@@ -1607,7 +1627,7 @@ jobs:
           FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"
           special_dir="${FIXTURE_DIR}/special"
           mkdir -p "$special_dir"
           accepted_name=$'-n_ok%25:a,b|c`d`\n::warning::accepted-injected.ocp'
@@ -1721,6 +1741,13 @@ jobs:
           assert by_file[accepted_path]["status"] == "accepted" and by_file[accepted_path]["exit_code"] == 0
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
+      - name: Save verify-proof target cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ord-verify-proof-target
+          key: ${{ steps.verify_proof_target_cache.outputs.cache-primary-key }}
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -1729,7 +1756,7 @@ jobs:
   linux_verify_proof_action_cold:
     name: check (linux verify-proof action cold runner)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true' && (needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2022,6 +2049,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_ACTION_COLD: ${{ needs.scope.outputs.action_cold }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
           SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
@@ -2051,9 +2079,10 @@ jobs:
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           FULL_CI="${FULL_CI:-false}"
+          SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -2179,13 +2208,18 @@ jobs:
               linux_automation_ok=true
             fi
           fi
+          need_action_cold=false
+          if [[ "$SCOPE_ACTION_COLD" == "true" || "$EVENT_NAME" == "workflow_dispatch" || "$FULL_CI" == "true" ]]; then
+            need_action_cold=true
+          fi
           need_sign_action=false
           if [[ "$SCOPE_SIGN_ACTION" == "true" ]]; then
             need_sign_action=true
           fi
           sign_action_ok=false
           if [[ "$need_sign_action" == "true" ]]; then
-            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" && ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" || ( "$EVENT_NAME" == "pull_request" && "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" &&
+                  ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" || ( "$need_action_cold" != "true" && "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
               sign_action_ok=true
             fi
           else
@@ -2201,7 +2235,7 @@ jobs:
           verify_proof_action_ok=false
           if [[ "$need_verify_proof_action" == "true" ]]; then
             if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" &&
-                  ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" || ( "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
+                  ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" || ( "$need_action_cold" != "true" && "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
               verify_proof_action_ok=true
             fi
           else
@@ -2757,6 +2791,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -3098,7 +3133,7 @@ jobs:
   windows_secondary_fault_build:
     name: check (windows FaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3410,7 +3445,7 @@ jobs:
   windows_secondary_no_default:
     name: check (windows NoDefaultTests)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -4261,7 +4296,7 @@ jobs:
             fi
           fi
           if [[ "$SCOPE_FAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_fault_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
                 failed=1
@@ -4292,7 +4327,7 @@ jobs:
             done
           fi
           if [[ "$SCOPE_NO_DEFAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_RESULT" != "success" ]]; then
                 echo "windows_secondary_no_default failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_RESULT)."
                 failed=1
@@ -4360,7 +4395,7 @@ jobs:
   macos_build:
     name: check (macos build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true' || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -4544,6 +4579,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
@@ -5337,18 +5373,6 @@ jobs:
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
-            if [[ "$SCOPE_CACHE_PRUNING" == "true" ]]; then
-              if [[ "$MACOS_BUILD_RESULT" == "success" &&
-                    "$MACOS_CLIPPY_RESULT" == "success" &&
-                    ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                    ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
-                    ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run and clippy passed; shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
-                exit 0
-              fi
-              echo "macOS cache-pruning dry-run or clippy failed or had unexpected downstream job result."
-              exit 1
-            fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   "$MACOS_CLIPPY_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
@@ -5398,8 +5422,11 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default, macos_build, macos_clippy, macos_secondary]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default, macos_build, macos_clippy, macos_secondary]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: prune-target-caches-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -5414,7 +5441,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD"
 
   prune_target_caches_dry_run:
     name: prune target caches (dry-run)
