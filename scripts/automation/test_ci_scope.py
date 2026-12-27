@@ -959,13 +959,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             with self.subTest(action_smoke_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
-        for doc_path in ("actions/sign/README.md", "actions/verify-proof/README.md"):
-            with self.subTest(action_doc_path=doc_path):
-                out = self.run_classify_stdin(f"{doc_path}\n", mode="check", include_metadata=True)
-                self.assertEqual(
-                    (out["sign_action"], out["verify_proof_action"], out["docs_static"]),
-                    ("false", "false", "true"),
-                )
+                if path in ("actions/sign/README.md", "actions/verify-proof/README.md"):
+                    self.assertEqual(out["docs_static"], "true")
         empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
 
