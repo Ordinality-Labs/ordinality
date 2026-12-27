@@ -340,9 +340,9 @@ pub fn path(repo: &Repo) -> PathBuf {
     repo.workspace_dir().join(FILE_NAME)
 }
 
-/// The path of `.ord/wc-state.journal`.
+/// The path of `.ord/wc-state.journal` for this workspace.
 pub fn journal_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(JOURNAL_FILE_NAME)
+    repo.workspace_dir().join(JOURNAL_FILE_NAME)
 }
 
 /// The journal path corresponding to an explicit base `wc-state` file path.
@@ -514,6 +514,13 @@ impl WcState {
         Ok(Some(state))
     }
 
+    /// Whether this [`WcState`] is backed by an on-disk `.ord/wc-state` base
+    /// snapshot (loaded from disk or previously persisted via
+    /// [`save_with_delta`](Self::save_with_delta)).
+    pub fn has_on_disk_base(&self) -> bool {
+        self.journal_meta.is_some()
+    }
+
     /// Whether the active `.ord/wc-state.journal` had a truncated or damaged
     /// tail frame that was discarded during replay and needs compaction on the
     /// next write.
@@ -577,7 +584,7 @@ impl WcState {
         repo: &Repo,
         delta: Option<&WcStateDelta>,
     ) -> Result<(), CliError> {
-        self.save_with_delta_to(repo.dir(), delta)
+        self.save_with_delta_to(repo.workspace_dir(), delta)
     }
 
     /// [`save_with_delta`](Self::save_with_delta) into the directory `dir`.
@@ -975,3 +982,5 @@ mod tests;
 mod tests_base_tree;
 #[cfg(test)]
 mod tests_fingerprints;
+#[cfg(test)]
+mod tests_workspace_journal;

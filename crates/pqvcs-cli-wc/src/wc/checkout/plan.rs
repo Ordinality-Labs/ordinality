@@ -442,14 +442,15 @@ fn plan_to_entry(
     }
 }
 
-/// Applies `next_delta` onto `old` in place and updates `base_tree` and
-/// `summary_flags`.
+/// Applies `next_delta` onto `old` in place, updates `base_tree` and
+/// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
+/// records or base-tree metadata changed.
 pub(super) fn finalize_wc_state(
     old: &mut crate::wc::state::WcState,
     next_delta: BTreeMap<Vec<u8>, Option<crate::wc::state::WcRecord>>,
     target_tree: Option<&pqvcs_kernel::hash::ObjectId>,
     saw_empty_dir: bool,
-) {
+) -> Option<crate::wc::state::WcStateDelta> {
     let mut upserts = Vec::new();
     let mut deletes = Vec::new();
     for (path, change) in next_delta {
@@ -458,8 +459,22 @@ pub(super) fn finalize_wc_state(
             None => deletes.push(path),
         }
     }
+    let prev_base = old.base_tree.clone();
+    let prev_flags = old.summary_flags;
     let has_empty = old.has_empty_dirs() || saw_empty_dir;
     old.records.apply_delta(&upserts, &deletes);
     let flags = old.summary_flags_from_records(has_empty);
     old.set_base_tree(target_tree.cloned(), flags);
+    let meta_changed = old.base_tree != prev_base || old.summary_flags != prev_flags;
+    if upserts.is_empty() && deletes.is_empty() && !meta_changed {
+        None
+    } else {
+        Some(crate::wc::state::WcStateDelta::Records {
+            written_ms: old.written_ms,
+            upserts,
+            deletes,
+            base_tree: old.base_tree.clone(),
+            summary_flags: old.summary_flags,
+        })
+    }
 }

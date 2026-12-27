@@ -27,7 +27,7 @@
 //! The invariant: no byte that isn't in the Object_Store is replaced or
 //! removed, and nothing is written outside the Working_Copy root.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
@@ -60,7 +60,7 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
@@ -577,8 +577,10 @@ pub fn retry_pending_with_state(
     }
 
     let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
-    let (report, next) = ctx.into_report_and_state(bind, false);
-    next.save(repo)?;
+    let (report, mut next, delta) = ctx.into_report_and_state(bind, false);
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     Ok((report, Some(next)))
 }
 
@@ -927,7 +929,7 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
-fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
+pub(crate) fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -1929,14 +1931,17 @@ impl<'a> Ctx<'a> {
         old_unchanged.chain(delta_present)
     }
 
-    /// Applies `next_delta` onto `old` in place and returns `(report, state)`.
+    /// Applies `next_delta` onto `old` in place and returns the checkout
+    /// report, resulting [`WcState`], and incremental [`WcStateDelta`] when
+    /// any records or base-tree metadata changed.
     fn into_report_and_state(
         mut self,
         target_tree: Option<&ObjectId>,
         saw_empty_dir: bool,
-    ) -> (CheckoutReport, WcState) {
-        plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
-        (self.report, self.old)
+    ) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
+        let delta =
+            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
+        (self.report, self.old, delta)
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -3010,41 +3015,7 @@ impl Drop for StagedGuard {
     }
 }
 
-enum PreparedWrite {
-    Skip,
-    Leave,
-    Unmat(Vec<u8>),
-    Pending(&'static [u8]),
-    Staged {
-        abs: PathBuf,
-        staged: Staged,
-        pending_sync: PendingSync,
-    },
-}
-
-impl PreparedWrite {
-    fn cleanup(&mut self) {
-        if let Self::Staged {
-            staged,
-            pending_sync,
-            ..
-        } = self
-        {
-            drop(std::mem::take(pending_sync));
-            staged.cleanup();
-        }
-    }
-}
-
-struct BatchGuard(VecDeque<PreparedWrite>);
-
-impl Drop for BatchGuard {
-    fn drop(&mut self) {
-        for item in &mut self.0 {
-            item.cleanup();
-        }
-    }
-}
+use self::staging::{BatchGuard, PreparedWrite};
 
 /// Parent for rescue revisions: active workspace's WC revision before the op.
 fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
@@ -3382,8 +3353,11 @@ fn run(
         && !plan.to_saw_submodule
         && (ctx.old.base_tree.as_ref() == Some(from)
             || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
-    let (report, next) = ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
-    next.save(repo)?;
+    let (report, mut next, delta) =
+        ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
     Ok((report, next))
@@ -3394,6 +3368,7 @@ mod fs_ops;
 mod parents;
 pub(crate) mod plan;
 mod prepass;
+mod staging;
 mod sync;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
@@ -3402,6 +3377,8 @@ use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 #[cfg(test)]
 mod dir_cache_tests;
+#[cfg(test)]
+mod journal_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]
