@@ -52,11 +52,9 @@ fn compute_stack_rebase(
     let destinations = vec![destination.clone()];
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     let dest_change = load_change(store, destination)?;
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         destination,
         &dest_change,
         &view.working_copy,
@@ -100,7 +98,6 @@ fn compute_stack_rebase(
                 let change = load_change(store, rev_id)?;
                 ensure_no_existing_conflicts(
                     &mut cache,
-                    &mut clean_trees,
                     rev_id,
                     &change,
                     &view.working_copy,
