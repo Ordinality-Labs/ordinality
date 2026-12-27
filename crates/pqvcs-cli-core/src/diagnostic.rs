@@ -584,7 +584,7 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
         ),
         KernelError::Corrupt { index } => CliDiagnostic::with_hint(
             format!("operation log storage is corrupted at entry {index}"),
-            "run 'ord verify' to assess the damage and restore from a backup",
+            "run 'ord verify --repair --dry-run' or 'ord verify --repair' to assess or repair the damage, or restore from a backup",
         ),
         KernelError::AppendRollbackUncertain { source, rollback } => CliDiagnostic::with_hint(
             format!(

@@ -12,9 +12,10 @@ use std::fs;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{git_index_checksum, git_object_id, GitId, GitObjectType, ObjectFormat};
 
-use crate::git::objects::{tree_body, GitTreeEntry};
+use crate::git::objects::{tree_body, GitTreeEntry, LooseWriter};
 
 use super::{empty_tree, IndexSnapshot};
 
@@ -585,6 +586,45 @@ pub(super) fn compute_staged_tree_for_snapshot(
     compute_staged_tree(&parsed)
 }
 
+/// Writes the staged Git tree hierarchy in process for a snapshot through
+/// `writer`, returning `Ok(Some(root_id))` when every tree object (including
+/// the empty tree for an empty or absent index) was staged in `writer`, or
+/// `Ok(None)` if the caller should fall back to `git write-tree`.
+///
+/// Always walks `parsed.entries` rather than trusting a `TREE` cache-tree
+/// extension so every tree object is guaranteed present in `.git/objects/`
+/// after `writer.flush()`.
+pub(super) fn write_staged_tree_for_snapshot(
+    snapshot: &IndexSnapshot,
+    expected_format: Option<ObjectFormat>,
+    writer: &LooseWriter,
+) -> Result<Option<GitId>, CliError> {
+    let Some(bytes) = snapshot.bytes.as_deref() else {
+        if expected_format.is_none() {
+            return Ok(None);
+        }
+        let id = writer.write(GitObjectType::Tree, &[])?;
+        return Ok(Some(id));
+    };
+    let parsed = match snapshot.parsed.as_deref() {
+        Some(validated) if expected_format.is_none_or(|fmt| validated.format == fmt) => {
+            let Some(parsed) = validated.as_parsed(bytes) else {
+                return Ok(None);
+            };
+            parsed
+        }
+        _ => return Ok(None),
+    };
+    if parsed.has_non_zero_stage || parsed.has_intent_to_add {
+        return Ok(None);
+    }
+    if parsed.entries.is_empty() {
+        let id = writer.write(GitObjectType::Tree, &[])?;
+        return Ok(Some(id));
+    }
+    hash_entries_as_tree(parsed.format, &parsed.entries, Some(writer))
+}
+
 /// Computes the staged root tree ID from a validated DIRC v2/v3 index.
 ///
 /// Uses the root `TREE` cache-tree extension when it covers all entries, or
@@ -603,7 +643,9 @@ pub fn compute_staged_tree(parsed: &ParsedDirc<'_>) -> Option<GitId> {
     {
         return Some(root_id);
     }
-    hash_entries_as_tree(parsed.format, &parsed.entries)
+    hash_entries_as_tree(parsed.format, &parsed.entries, None)
+        .ok()
+        .flatten()
 }
 
 fn parse_ascii_usize(bytes: &[u8]) -> Option<usize> {
@@ -652,34 +694,42 @@ fn is_valid_index_leaf_mode(mode: u32) -> bool {
     matches!(mode, 0o100644 | 0o100755 | 0o120000 | 0o160000)
 }
 
-fn hash_entries_as_tree(format: ObjectFormat, entries: &[DircEntryRef<'_>]) -> Option<GitId> {
+fn hash_entries_as_tree(
+    format: ObjectFormat,
+    entries: &[DircEntryRef<'_>],
+    writer: Option<&LooseWriter>,
+) -> Result<Option<GitId>, CliError> {
     let mut root = TreeNode::default();
     for entry in entries {
         if !is_valid_index_leaf_mode(entry.mode) {
-            return None;
+            return Ok(None);
         }
-        let id = GitId::new(format, entry.oid).ok()?;
+        let Ok(id) = GitId::new(format, entry.oid) else {
+            return Ok(None);
+        };
         let mut parts = entry.path.split(|&b| b == b'/');
         let mut components: Vec<&[u8]> = Vec::new();
         for part in &mut parts {
             if part.is_empty() || part == b"." || part == b".." {
-                return None;
+                return Ok(None);
             }
             components.push(part);
         }
-        let (leaf, dir_parts) = components.split_last()?;
+        let Some((leaf, dir_parts)) = components.split_last() else {
+            return Ok(None);
+        };
         if dir_parts.len() > MAX_TREE_DEPTH {
-            return None;
+            return Ok(None);
         }
         let mut node = &mut root;
         for dir in dir_parts {
             if node.files.contains_key(*dir) {
-                return None;
+                return Ok(None);
             }
             node = node.dirs.entry((*dir).to_vec()).or_default();
         }
         if node.dirs.contains_key(*leaf) || node.files.contains_key(*leaf) {
-            return None;
+            return Ok(None);
         }
         node.files.insert(
             (*leaf).to_vec(),
@@ -690,26 +740,41 @@ fn hash_entries_as_tree(format: ObjectFormat, entries: &[DircEntryRef<'_>]) -> O
             },
         );
     }
-    hash_tree_node(format, &root, 0)
+    hash_tree_node(format, &root, 0, writer)
 }
 
-fn hash_tree_node(format: ObjectFormat, node: &TreeNode, depth: usize) -> Option<GitId> {
+fn hash_tree_node(
+    format: ObjectFormat,
+    node: &TreeNode,
+    depth: usize,
+    writer: Option<&LooseWriter>,
+) -> Result<Option<GitId>, CliError> {
     if depth > MAX_TREE_DEPTH {
-        return None;
+        return Ok(None);
     }
     let mut entries = Vec::with_capacity(node.files.len().saturating_add(node.dirs.len()));
     for file in node.files.values() {
         entries.push(file.clone());
     }
-    let next_depth = depth.checked_add(1)?;
+    let Some(next_depth) = depth.checked_add(1) else {
+        return Ok(None);
+    };
     for (name, child) in &node.dirs {
-        let child_id = hash_tree_node(format, child, next_depth)?;
+        let Some(child_id) = hash_tree_node(format, child, next_depth, writer)? else {
+            return Ok(None);
+        };
         entries.push(GitTreeEntry {
             mode: 0o040000,
             name: name.clone(),
             id: child_id,
         });
     }
-    let body = tree_body(&entries).ok()?;
-    Some(git_object_id(format, GitObjectType::Tree, &body))
+    let Ok(body) = tree_body(&entries) else {
+        return Ok(None);
+    };
+    let id = match writer {
+        Some(writer) => writer.write(GitObjectType::Tree, &body)?,
+        None => git_object_id(format, GitObjectType::Tree, &body),
+    };
+    Ok(Some(id))
 }
