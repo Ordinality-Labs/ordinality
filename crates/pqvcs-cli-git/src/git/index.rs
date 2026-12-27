@@ -17,7 +17,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
@@ -36,6 +37,86 @@ pub const INDEX_LOCK_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 /// Counter for unique temporary index files inside `.git/`.
 static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static LOCK_INDEX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+fn record_lock_index_read() {
+    LOCK_INDEX_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// Resets and returns the number of full `.git/index` disk reads performed
+/// under `.git/index.lock` for compare-and-swap verification on the current
+/// thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_lock_index_read_count() -> usize {
+    LOCK_INDEX_READS.with(|count| count.replace(0))
+}
+
+/// Filesystem metadata recorded when capturing `.git/index`, used to skip
+/// redundant full-file reads under `.git/index.lock` when the file is
+/// provably unchanged and not in a racy timestamp window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IndexFileMetadata {
+    len: u64,
+    mtime: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime_sec: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+    #[cfg(unix)]
+    mtime_sec: i64,
+    #[cfg(unix)]
+    mtime_nsec: i64,
+}
+
+impl IndexFileMetadata {
+    fn from_fs(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                len: meta.len(),
+                mtime: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime_sec: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+                mtime_sec: meta.mtime(),
+                mtime_nsec: meta.mtime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {
+                len: meta.len(),
+                mtime: meta.modified().ok(),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn is_strictly_older_than(&self, capture_time: SystemTime) -> bool {
+        let Ok(capture_dur) = capture_time.duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        let Ok(capture_sec) = i64::try_from(capture_dur.as_secs()) else {
+            return false;
+        };
+        self.mtime_sec >= 0
+            && self.ctime_sec >= 0
+            && self.mtime_sec < capture_sec
+            && self.ctime_sec < capture_sec
+    }
+}
+
 /// Raw bytes and modification timestamp of `.git/index` at capture time, or
 /// `None` when `.git/index` did not exist. Equality compares only the raw
 /// index bytes so compare-and-swap validation under `.git/index.lock` remains
@@ -46,6 +127,9 @@ pub struct IndexSnapshot {
     bytes: Option<Vec<u8>>,
     #[doc(hidden)]
     pub mtime: Option<SystemTime>,
+    metadata: Option<IndexFileMetadata>,
+    capture_time: SystemTime,
+    parsed: Option<Arc<dirc::ValidatedDirc>>,
 }
 
 impl PartialEq for IndexSnapshot {
@@ -75,9 +159,10 @@ fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliErro
     Ok((bytes, mtime))
 }
 
-/// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
+/// Reads the current `.git/index` bytes and metadata, or `None` if `.git/index` is absent.
 #[doc(hidden)]
 pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+    let capture_time = SystemTime::now();
     let path = git_dir.join("index");
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,
@@ -85,18 +170,66 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
             return Ok(IndexSnapshot {
                 bytes: None,
                 mtime: None,
+                metadata: None,
+                capture_time,
+                parsed: None,
             });
         }
         Err(e) => return Err(CliError::io(path.as_path(), e)),
     };
-    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
+    let fs_meta = file.metadata().ok();
+    let mtime = fs_meta.as_ref().and_then(|meta| meta.modified().ok());
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| CliError::io(path.as_path(), e))?;
+    let metadata = fs_meta
+        .as_ref()
+        .filter(|meta| meta.len() == bytes.len() as u64)
+        .map(IndexFileMetadata::from_fs);
     Ok(IndexSnapshot {
         bytes: Some(bytes),
         mtime,
+        metadata,
+        capture_time,
+        parsed: None,
     })
+}
+
+/// Checks whether `.git/index` still matches `expected` while holding
+/// `.git/index.lock`.
+///
+/// Compares `fs::metadata` first to short-circuit existence or size mismatches
+/// without reading the file. On Unix, when `(dev, ino, len, ctime, mtime)`
+/// match the snapshot and both `mtime` and `ctime` are strictly older than
+/// `expected.capture_time` (whole-second precision), skips the full disk read.
+/// On non-Unix platforms or whenever timestamps are racy or metadata differs
+/// with the same size, falls back to reading `.git/index` and comparing bytes.
+fn index_matches_under_lock(git_dir: &Path, expected: &IndexSnapshot) -> Result<bool, CliError> {
+    let index_path = git_dir.join("index");
+    let meta = match fs::metadata(&index_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(expected.bytes.is_none());
+        }
+        Err(e) => return Err(CliError::io(index_path.as_path(), e)),
+    };
+    let Some(expected_bytes) = expected.bytes.as_deref() else {
+        return Ok(false);
+    };
+    if meta.len() != expected_bytes.len() as u64 {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    if let Some(exp_meta) = expected.metadata {
+        let cur_meta = IndexFileMetadata::from_fs(&meta);
+        if cur_meta == exp_meta && exp_meta.is_strictly_older_than(expected.capture_time) {
+            return Ok(true);
+        }
+    }
+    #[cfg(debug_assertions)]
+    record_lock_index_read();
+    let current = snapshot_index(git_dir)?;
+    Ok(current == *expected)
 }
 
 #[doc(hidden)]
@@ -565,7 +698,10 @@ fn capture_staged_with_session(
     }
     let expected_format = old_head_tree.or(working_copy_tree).map(GitId::format);
     let outcome = retry_loop(git.git_dir(), schedule, || {
-        let snapshot = snapshot_index(git.git_dir())?;
+        let mut snapshot = snapshot_index(git.git_dir())?;
+        if let Some(bytes) = snapshot.bytes.as_deref() {
+            snapshot.parsed = dirc::parse_dirc_validated_auto(bytes, expected_format).map(Arc::new);
+        }
         if let Some(tree) = cached_index_tree(git, &snapshot, old_head_tree) {
             return Ok((CaptureRead::Cached(tree), snapshot));
         }
@@ -672,7 +808,7 @@ fn reset_with_session(
     let replacements_may_apply = session.replacements_may_apply(git, cfg);
     let temp = TempIndex::new(git.git_dir());
     let in_process = if sparse.is_empty() && !replacements_may_apply {
-        dirc::build_replacement_index(
+        dirc::build_replacement_entries(
             git,
             cfg.object_format,
             target,
@@ -681,13 +817,13 @@ fn reset_with_session(
             target_tree,
             cat_file,
         )
-        .and_then(|mut buf| {
+        .and_then(|mut entries| {
             let write_time = SystemTime::now()
                 .checked_sub(Duration::from_millis(50))
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            match refresh::refresh_zeroed_entries(git, cfg, &mut buf, write_time) {
+            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
-                    Some(buf)
+                    dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
                 }
                 refresh::TargetedRefresh::FallbackToGit => None,
             }
@@ -696,7 +832,13 @@ fn reset_with_session(
         None
     };
 
-    let replacement = if let Some(buf) = in_process {
+    enum ReplacementState {
+        Verified { len: usize, checksum: Vec<u8> },
+        Raw(Vec<u8>),
+    }
+
+    let replacement = if let Some((buf, checksum)) = in_process {
+        let len = buf.len();
         fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -710,7 +852,7 @@ fn reset_with_session(
                 Ok(())
             })
             .map_err(|e| CliError::io(&temp.path, e))?;
-        buf
+        ReplacementState::Verified { len, checksum }
     } else {
         let tree_ish = match target {
             ResetTarget::Commit(id) => hex::encode(id.bytes()),
@@ -823,7 +965,7 @@ fn reset_with_session(
                 }
             }
         }
-        replacement
+        ReplacementState::Raw(replacement)
     };
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
@@ -838,8 +980,7 @@ fn reset_with_session(
     if let Some(operation) = in_progress(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
     }
-    let current = snapshot_index(git.git_dir())?;
-    if current != *expected {
+    if !index_matches_under_lock(git.git_dir(), expected)? {
         return Ok(ResetOutcome::Changed(PendingReset {
             target: target.clone(),
             sparse,
@@ -863,7 +1004,26 @@ fn reset_with_session(
         // body, so skip the cache whenever a replacement could have changed
         // the installed tree.
         if !replacements_may_apply {
-            let _ = write_last_index_state(&last_index_state_path(git), &replacement, tree);
+            match replacement {
+                ReplacementState::Verified { len, checksum } => {
+                    let _ = write_last_index_state_with_checksum(
+                        &last_index_state_path(git),
+                        len,
+                        &checksum,
+                        tree,
+                    );
+                }
+                ReplacementState::Raw(bytes) => {
+                    if let Some(checksum) = dirc::verify_dirc_checksum(tree.format(), &bytes) {
+                        let _ = write_last_index_state_with_checksum(
+                            &last_index_state_path(git),
+                            bytes.len(),
+                            checksum,
+                            tree,
+                        );
+                    }
+                }
+            }
         }
     }
     Ok(ResetOutcome::Updated)
@@ -982,9 +1142,9 @@ pub mod dirc;
 #[doc(hidden)]
 pub mod refresh;
 mod state;
-use state::last_index_state_path;
 #[doc(hidden)]
 pub use state::{cached_index_tree, read_marked, state_path, write_last_index_state, write_marked};
+use state::{last_index_state_path, write_last_index_state_with_checksum};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use state::{
