@@ -178,12 +178,12 @@ classify_paths() {
         esac
         case "$path" in
             docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_check.py|scripts/m8_replay.py) ;;
-            docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
+            docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
                 conformance_static=true
                 ;;
         esac
         case "$path" in
-            *.md|docs/*|deploy/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli-hosted/src/hosted.rs|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|docs/prototypes/prototype_audit.py)
+            *.md|docs/*|deploy/*|sidecars/*|.github/ISSUE_TEMPLATE/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli-hosted/src/hosted.rs|actions/sign/action.yml|actions/verify-proof/action.yml|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|docs/prototypes/prototype_audit.py)
                 docs_static=true
                 ;;
         esac
@@ -241,7 +241,7 @@ classify_paths() {
                     macos_specific=true
                     path_rust=true
                     ;;
-                docs/onramp/format.md|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
+                docs/onramp/format.md|docs/format-spec/*|docs/m2/format.md|docs/m3/format.md|docs/m4/approved-wire-table.json|docs/m4/operations-guide.md|docs/m4/standalone-format/*.json|docs/m6/local_baseline.py|docs/m7/wire-tables.json|docs/m7/wire-vectors/*|docs/m7/roster-transition-vectors/*|docs/m9/schemas/*|scripts/check.sh|scripts/cargo-env.sh|.config/linux-shard-weights.json|scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py)
                     linux_rust=true
                     path_rust=true
                     ;;
@@ -324,7 +324,7 @@ classify_paths() {
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/ ]]; then
             promote_tier "crate-local"
-        elif [[ "$path" == scripts/m[4-8]* || "$path" == scripts/qualify_common.py || ( "$path" == docs/m[4-9]/* && "$path" == *.py ) || "$path" == docs/prototypes/* ]]; then
+        elif [[ "$path" == scripts/m[4-8]* || "$path" == scripts/qualify_common.py || "$path" == docs/wire_cursor_common.py || "$path" == docs/harness_common.py || ( "$path" == docs/m[4-9]/* && "$path" == *.py ) || "$path" == docs/prototypes/* ]]; then
             promote_tier "milestone-python"
         elif [[ "$path_automation" == true || "$path_static_script" == true ]]; then
             promote_tier "automation"

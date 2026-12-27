@@ -9,6 +9,8 @@ deleting remote branches (strictly GET/HEAD requests only):
 - Agent-first, preview-honest repository description aligned with README.md
 - Homepage URL reachability (empty/unset or HTTP 2xx)
 - GitHub Discussions enabled (has_discussions=true)
+- GitHub Pages enabled (has_pages=true) and README.md hosted walkthrough URL
+  returns HTTP 200
 - Automatic head branch deletion on merge (delete_branch_on_merge=true)
 - Community profile health_percentage == 100 with CODE_OF_CONDUCT.md detected
 - Latest completed main-branch workflow conclusions for check.yml, codeql.yml,
@@ -36,6 +38,8 @@ DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_MAX_BRANCHES = 50
 MAX_PAGINATION_PAGES = 50
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_README_PATH = REPO_ROOT / "README.md"
 
 EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
     "rust",
@@ -95,6 +99,10 @@ GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
     r"\b(?:git|version\s+control|proof|rollback)\b", re.IGNORECASE
 )
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+README_WALKTHROUGH_URL_RE = re.compile(
+    r"Launch hosted walkthrough:\*\*\s*\[[^\]]+\]\((https?://[^)\s]+)\)",
+    re.IGNORECASE,
+)
 
 
 class StorefrontAuditError(RuntimeError):
@@ -214,11 +222,17 @@ def github_api_get_paginated(
     return items
 
 
-def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
-    """Verify a non-empty homepage URL returns HTTP 2xx via HEAD (GET fallback)."""
+def _probe_http_url(
+    url: str,
+    *,
+    timeout: int = 15,
+    require_exact_200: bool = False,
+    invalid_label: str = "homepage URL",
+) -> tuple[bool, str]:
+    """Verify a URL returns HTTP 2xx (or exact HTTP 200) via HEAD (GET fallback)."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return False, f"invalid homepage URL scheme or host: {url!r}"
+        return False, f"invalid {invalid_label} scheme or host: {url!r}"
 
     headers = {"User-Agent": "ordinality-storefront-audit"}
     for method in ("HEAD", "GET"):
@@ -226,6 +240,10 @@ def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 status = getattr(response, "status", 200)
+                if require_exact_200:
+                    if status == 200:
+                        return True, f"HTTP {status}"
+                    return False, f"HTTP {status}"
                 if 200 <= status < 300:
                     return True, f"HTTP {status}"
                 return False, f"HTTP {status}"
@@ -236,6 +254,35 @@ def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
         except urllib.error.URLError as exc:
             return False, f"network error: {exc.reason}"
     return False, "request failed"
+
+
+def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """Verify a non-empty homepage URL returns HTTP 2xx via HEAD (GET fallback)."""
+    return _probe_http_url(
+        url,
+        timeout=timeout,
+        require_exact_200=False,
+        invalid_label="homepage URL",
+    )
+
+
+def check_walkthrough_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """Verify the hosted walkthrough URL returns HTTP 200 via HEAD (GET fallback)."""
+    return _probe_http_url(
+        url,
+        timeout=timeout,
+        require_exact_200=True,
+        invalid_label="walkthrough URL",
+    )
+
+
+def extract_readme_walkthrough_url(readme_path: Path = DEFAULT_README_PATH) -> str | None:
+    """Extract the hosted walkthrough URL from README.md."""
+    if not readme_path.is_file():
+        return None
+    text = readme_path.read_text(encoding="utf-8")
+    match = README_WALKTHROUGH_URL_RE.search(text)
+    return match.group(1).strip() if match else None
 
 
 def find_topic_drift(topics: Any) -> list[str]:
@@ -295,9 +342,15 @@ def find_description_drift(description: Any) -> list[str]:
 def find_repo_settings_drift(
     repo_data: dict[str, Any],
     *,
-    homepage_checker: Callable[[str], tuple[bool, str]] = check_homepage_url,
+    homepage_checker: Callable[[str], tuple[bool, str]] | None = None,
+    walkthrough_url: str | None = None,
+    walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
+    readme_path: Path = DEFAULT_README_PATH,
 ) -> list[str]:
-    """Audit repository metadata: topics, description, homepage, Discussions, auto-delete."""
+    """Audit repository metadata: topics, description, homepage, Pages, walkthrough, Discussions, auto-delete."""
+    resolved_homepage_checker = homepage_checker or check_homepage_url
+    resolved_walkthrough_checker = walkthrough_checker or check_walkthrough_url
+
     drift: list[str] = []
     drift.extend(find_topic_drift(repo_data.get("topics")))
     drift.extend(find_description_drift(repo_data.get("description")))
@@ -305,9 +358,29 @@ def find_repo_settings_drift(
     raw_homepage = repo_data.get("homepage")
     homepage = raw_homepage.strip() if isinstance(raw_homepage, str) else ""
     if homepage:
-        ok, detail = homepage_checker(homepage)
+        ok, detail = resolved_homepage_checker(homepage)
         if not ok:
             drift.append(f"homepage: {homepage!r} is unreachable ({detail})")
+
+    has_pages = repo_data.get("has_pages")
+    if has_pages is not True:
+        drift.append(f"has_pages: expected True, got {has_pages!r}")
+
+    if walkthrough_url is None:
+        resolved_walkthrough_url = extract_readme_walkthrough_url(readme_path)
+    else:
+        resolved_walkthrough_url = walkthrough_url.strip()
+
+    if not resolved_walkthrough_url:
+        drift.append(
+            f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}"
+        )
+    else:
+        ok, detail = resolved_walkthrough_checker(resolved_walkthrough_url)
+        if not ok:
+            drift.append(
+                f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})"
+            )
 
     has_discussions = repo_data.get("has_discussions")
     if has_discussions is not True:
