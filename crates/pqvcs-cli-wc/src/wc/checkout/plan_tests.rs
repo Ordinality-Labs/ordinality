@@ -387,11 +387,13 @@ fn settled_prepass_reuses_one_pack_index_snapshot_for_packed_files() {
     f.repo.store().pack_objects(&target_ids).unwrap();
     f.repo.store().remove_loose_objects(&target_ids).unwrap();
 
-    // Warm the pack cache once, then measure packs-dir stats across the entire checkout.
+    // Warm the pack cache once, then measure packs-dir stats across checkout itself
+    // (excluding record_restore's loose metadata reads, which probe pack_cache first).
+    let from = record_restore(&mut f, &to);
     let _ = f.repo.store().pack_index_snapshot().unwrap();
     let dir_stats_before = f.repo.store().pack_cache().dir_stat_count();
     checkout_probe::reset();
-    let report = go(&mut f, &to);
+    let report = super::checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
     let counts = checkout_probe::counts();
     let dir_stats_delta = f
         .repo

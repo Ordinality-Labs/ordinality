@@ -106,26 +106,38 @@ except ModuleNotFoundError:
         validate_ord_command,
     )
 
+# One app, split across files: structural checks read these as a single source.
+APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted.js", "cli-drawer.js")
+APP_STYLE_FILES = ("styles.css", "workbench-views.css")
+
+
+def read_prototype_sources(names: tuple[str, ...]) -> str:
+    paths = [PROTOTYPE_DIR / name for name in names]
+    return "\n".join(path.read_text(encoding="utf-8") for path in paths if path.exists())
+
+
 ASSET_FILES = (
     "index.html",
     "styles.css",
+    "workbench-views.css",
     "tokens.css",
     "workbench-layout.css",
     "walkthrough-chrome.css",
     "fixtures.js",
     "app.js",
+    "view-agent-ops.js",
+    "view-trust-hosted.js",
+    "cli-drawer.js",
     "live-announcer.js",
     "README.md",
 )
-HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+HOME_WORKBENCH_FILES = ("index.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
 )
 WALKTHROUGH_PAGES = (
-    "Home.html",
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
@@ -464,12 +476,12 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                             "match": match.group(0),
                         }
                     )
-            if rel_name == "Home.html":
+            if rel_name == "index.html":
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
-    home_path = prototype_dir / "Home.html"
+    home_path = prototype_dir / "index.html"
     home_text = home_path.read_text(encoding="utf-8") if home_path.exists() else ""
     present_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker in home_text]
     missing_controls = [name for name, marker in HOME_DIRECT_CONTROLS if marker not in home_text]
@@ -632,14 +644,14 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     html_errors: list[str] = []
 
     top_level_targets = (
-        "Home.html",
+        "index.html#working-copy",
         "HowItWorks.html",
         "index.html",
         "index.html#action-log",
         "TryIt.html",
     )
     nested_targets = (
-        "../Home.html",
+        "../index.html#working-copy",
         "../HowItWorks.html",
         "../index.html",
         "../index.html#action-log",
@@ -760,8 +772,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
-    app_js_path = PROTOTYPE_DIR / "app.js"
-    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
     layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
     layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
@@ -785,8 +796,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
     tokens_css_path = PROTOTYPE_DIR / "tokens.css"
     tokens_css_text = tokens_css_path.read_text(encoding="utf-8") if tokens_css_path.exists() else ""
-    styles_css_path = PROTOTYPE_DIR / "styles.css"
-    styles_css_text = styles_css_path.read_text(encoding="utf-8") if styles_css_path.exists() else ""
+    styles_css_text = read_prototype_sources(APP_STYLE_FILES)
     a11y_errors.extend(audit_target_size_rules(tokens_css_text, styles_css_text, app_js_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
