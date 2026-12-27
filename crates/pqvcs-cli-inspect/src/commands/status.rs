@@ -501,7 +501,7 @@ fn observe_git(
     if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    let dot_git = bridge.validated_dot_git(repo)?;
+    let git_dirs = bridge.resolved_git_dirs(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -555,7 +555,7 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state).map(Box::new);
     let operation = index::in_progress(git.git_dir())?;
-    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse_file = bridge.sparse_checkout_exists(&git_dirs);
     let sparse = if !config.sparse_checkout && !sparse_file {
         Vec::new()
     } else {

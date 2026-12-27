@@ -90,7 +90,7 @@ pub fn parse_upstream_track(track: &str) -> (u64, u64, bool) {
 ///
 /// Returns a map keyed by local branch name (`refs/heads/` stripped).
 pub fn observe_all_upstreams(git: &Git) -> HashMap<Vec<u8>, BranchUpstream> {
-    if !has_configured_branch_upstream(git.git_dir()) {
+    if !has_configured_branch_upstream(git.common_dir()) {
         return HashMap::new();
     }
     let Ok(out) = git.run(
