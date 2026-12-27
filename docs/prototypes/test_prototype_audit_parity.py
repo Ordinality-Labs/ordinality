@@ -14,7 +14,6 @@ try:
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
-        audit_live_prototype_execution,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
@@ -25,7 +24,6 @@ except ModuleNotFoundError:
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
-        audit_live_prototype_execution,
         extract_ord_commands_from_text,
     )
 
