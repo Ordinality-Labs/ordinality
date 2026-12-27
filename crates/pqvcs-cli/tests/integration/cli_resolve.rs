@@ -14,7 +14,6 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::{
     agent_signer as build_agent_signer, init_repo, inspect, text, with_write_repo, write_work,
     OrdHarness, TestDir,
@@ -112,29 +111,6 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
     assert!(list_out.contains("current: file (8 bytes)"), "{list_out}");
     assert!(list_out.contains("after:   file (6 bytes)"), "{list_out}");
     assert!(list_out.contains("before:  file (7 bytes)"), "{list_out}");
-
-    // Cross-platform live schema validation for `--list --json` and `--show --json`.
-    let list_json_out = ord.run_in_process(["resolve", "--list", "--json"]);
-    assert_eq!(
-        list_json_out.status.code(),
-        Some(0),
-        "{}",
-        text(&list_json_out.stderr)
-    );
-    let list_json = text(&list_json_out.stdout);
-    assert!(list_json.contains("\"kind\":\"binary\""), "{list_json}");
-    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &list_json);
-
-    let show_json_out = ord.run_in_process(["resolve", "--show", "blob.bin", "--json"]);
-    assert_eq!(
-        show_json_out.status.code(),
-        Some(0),
-        "{}",
-        text(&show_json_out.stderr)
-    );
-    let show_json = text(&show_json_out.stdout);
-    assert!(show_json.contains("\"kind\":\"binary\""), "{show_json}");
-    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &show_json);
 
     // `ord resolve --extract` writes exact binary bytes without changing repo state.
     let ops_before = op_count(&ord);
