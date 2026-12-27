@@ -2,7 +2,7 @@ use pqvcs_hosted_net::{HostedRequest, TransportError};
 use pqvcs_hosted_service::daemon_config::{write_immutable, write_private_atomic};
 use pqvcs_hosted_service::ingress::canonical_scope_digest;
 use pqvcs_server_foundation::rec_codec::{put_b, Reader};
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     verify_audit_checkpoint, AlertSeverity, AuditAction, AuditChain, AuditEventFact, AuditOutcome,
     Deployment, MetricObservation, MetricPhase, MetricValue, OperationOutcome,
     OperationsObservation, ServiceOperation,
@@ -219,7 +219,7 @@ fn multi_event_append_and_checkpoint_pass_full_replay_verification() {
     assert_eq!(reader.pos(), cp_response.len());
 
     let checkpoint =
-        pqvcs_server_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+        pqvcs_server_hosted_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
     assert_eq!(checkpoint.digest(), &cp_digest);
     assert_eq!(checkpoint.event_count(), 5);
 
@@ -348,7 +348,7 @@ fn head_and_tip_tampering_are_rejected_on_append_and_checkpoint() {
 
     // 7. Restore tip and verify retention capacity bound is enforced before writing.
     fs::write(&tip_path, &original_tip_bytes).unwrap();
-    let max_count = pqvcs_server_ops::hosted_operations::MAX_AUDIT_EVENTS_PER_SCOPE;
+    let max_count = pqvcs_server_hosted_ops::hosted_operations::MAX_AUDIT_EVENTS_PER_SCOPE;
     let max_tip_path = daemon.audit_event_path(&scope, max_count);
     fs::write(&max_tip_path, &original_tip_bytes).unwrap();
     let at_capacity_head = AuditHead {
@@ -438,7 +438,7 @@ fn append_and_checkpoint_do_not_replay_earlier_event_files() {
     let _cp_digest = cp_reader.k().unwrap();
     let cp_payload = cp_reader.b().unwrap().bytes.to_vec();
     let checkpoint =
-        pqvcs_server_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
+        pqvcs_server_hosted_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
     assert_eq!(checkpoint.event_count(), prior_count + 1);
     assert_eq!(checkpoint.head_digest(), &appended_digest);
 

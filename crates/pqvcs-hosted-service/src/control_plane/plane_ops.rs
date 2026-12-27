@@ -8,12 +8,12 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{HostedStateStore, PendingResolution};
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_review::SharedExceptionQueue;
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedScopeService};
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     commit_scoped_mutation, AuditChain, AuditEventFact, HostedOperationsError, ScopedMutationFact,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_review::SharedExceptionQueue;
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedScopeService};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;

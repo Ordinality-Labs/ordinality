@@ -173,6 +173,8 @@ Set-Location (Join-Path $PSScriptRoot "..")
 $originalPath = $env:PATH
 $originalCases = $env:PROPTEST_CASES
 $originalLinker = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+$hadMsvcRustflags = Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+$originalMsvcRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 $hadWrapper = Test-Path Env:RUSTC_WRAPPER
 $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
@@ -380,12 +382,8 @@ try {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
         $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
     } else {
-        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) {
-            $env:CARGO_PROFILE_DEV_DEBUG = "0"
-        }
-        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) {
-            $env:CARGO_PROFILE_TEST_DEBUG = "0"
-        }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = "0" }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) { $env:CARGO_PROFILE_TEST_DEBUG = "0" }
     }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
@@ -404,10 +402,7 @@ try {
         } elseif (Get-Command rustc -CommandType Application -ErrorAction SilentlyContinue) {
             $sysroot = $null
             try {
-                $sysrootOutput = & {
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    & rustc --print sysroot 2>$null
-                }
+                $sysrootOutput = & { $PSNativeCommandUseErrorActionPreference = $false; & rustc --print sysroot 2>$null }
                 if ($LASTEXITCODE -eq 0 -and $sysrootOutput) {
                     $sysroot = ($sysrootOutput -join "`n").Trim()
                 }
@@ -416,10 +411,7 @@ try {
             }
             if ($sysroot) {
                 $sysrootBin = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin"
-                foreach ($candidate in @(
-                    (Join-Path $sysrootBin "gcc-ld\lld-link.exe"),
-                    (Join-Path $sysrootBin "rust-lld.exe")
-                )) {
+                foreach ($candidate in @((Join-Path $sysrootBin "gcc-ld\lld-link.exe"), (Join-Path $sysrootBin "rust-lld.exe"))) {
                     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                         $linkerPath = $candidate
                         break
@@ -430,6 +422,13 @@ try {
         if ($linkerPath) {
             $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linkerPath
             Write-Host "==> using $linkerPath" -ForegroundColor Cyan
+        }
+    }
+
+    if (-not $WithDebugInfo -and -not $isPrebuiltArchiveRun -and ($env:CARGO_PROFILE_DEV_DEBUG -eq "0" -or $env:CARGO_PROFILE_TEST_DEBUG -eq "0")) {
+        $existingRustflags = if ($null -ne $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS.Trim() } else { "" }
+        if (-not ($existingRustflags -match '(?i)(?:^|\s|=)/DEBUG(?::|\s|$)')) {
+            $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = if ($existingRustflags) { "$existingRustflags -C link-arg=/DEBUG:NONE" } else { "-C link-arg=/DEBUG:NONE" }
         }
     }
 
@@ -2061,7 +2060,7 @@ try {
         $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
         if ($review) {
             Write-Host $review
-            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
         }
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0
@@ -2453,7 +2452,7 @@ try {
     }
     if (Test-StepEnabled "PrototypeAuditTests") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype audit unit tests" }
-        $localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 1; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })
+        $localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 6; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })
     }
     if ($localStaticSteps.Count -gt 0) {
         $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
@@ -2514,8 +2513,8 @@ try {
     $e5ExcludeArgs = @(
         "--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment",
         "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance",
-        "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-identity",
-        "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-proofs",
+        "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime", "--exclude", "pqvcs-server-identity",
+        "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness",
         "--exclude", "pqvcs-server-qualification", "--exclude", "pqvcs-e5-test-adapter",
         "--exclude", "pqvcs-feature-qualification-adapter"
     )
@@ -2683,7 +2682,7 @@ try {
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
-                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
+                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification @featureArgs }
             }
         }
         if (Test-StepEnabled "ConformanceBinary") {
@@ -2840,10 +2839,10 @@ try {
                 "--exclude", "pqvcs-server-concealment",
                 "--exclude", "pqvcs-server-foundation",
                 "--exclude", "pqvcs-server-governance",
-                "--exclude", "pqvcs-server-hosted",
+                "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-hosted-lifecycle", "--exclude", "pqvcs-server-hosted-ops", "--exclude", "pqvcs-server-hosted-runtime",
                 "--exclude", "pqvcs-server-identity",
-                "--exclude", "pqvcs-server-ops",
-                "--exclude", "pqvcs-server-proofs",
+                "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-ops-core", "--exclude", "pqvcs-server-ops-workflows",
+                "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-proofs-aux", "--exclude", "pqvcs-server-proofs-change", "--exclude", "pqvcs-server-proofs-core", "--exclude", "pqvcs-server-proofs-custody", "--exclude", "pqvcs-server-proofs-witness",
                 "--exclude", "pqvcs-server-qualification"
             )
             Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
@@ -2950,6 +2949,7 @@ try {
     $env:PATH = $originalPath
     $env:PROPTEST_CASES = $originalCases
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $originalLinker
+    if ($hadMsvcRustflags) { $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $originalMsvcRustflags } else { Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue }
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadAwsLcSysCc) { $env:AWS_LC_SYS_CC = $originalAwsLcSysCc } else { Remove-Item Env:AWS_LC_SYS_CC -ErrorAction SilentlyContinue }
