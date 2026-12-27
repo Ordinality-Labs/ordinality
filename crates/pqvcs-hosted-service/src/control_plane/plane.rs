@@ -5,13 +5,13 @@ use pqvcs_hosted_net::{HostedRequest, HostedScope as WireScope, TransportError};
 use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_review::{
+use pqvcs_server_hosted_runtime::hosted_review::{
     ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
 };
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_proofs::change_proof::{ProofTrustAnchors, TrustedProofKey};
+use pqvcs_server_proofs_change::change_proof::{ProofTrustAnchors, TrustedProofKey};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedGrant, HostedScope as CoreScope};
 
 use crate::control_plane::{
@@ -343,7 +343,11 @@ impl<S: HostedStateStore> Plane<S> {
                 }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,
-                    Err(pqvcs_server_hosted::hosted_review::HostedReviewError::ProofRefused(_)) => {
+                    Err(
+                        pqvcs_server_hosted_runtime::hosted_review::HostedReviewError::ProofRefused(
+                            _,
+                        ),
+                    ) => {
                         return Ok(Applied::new("host-conflict", Vec::new(), false));
                     }
                     Err(e) => return Err(rej(e.to_string())),
@@ -413,7 +417,7 @@ impl<S: HostedStateStore> Plane<S> {
                         Ok(Applied::new("host-accepted", out, true))
                     }
                     Err(
-                        pqvcs_server_hosted::hosted_review::HostedReviewError::RevisionConflict {
+                        pqvcs_server_hosted_runtime::hosted_review::HostedReviewError::RevisionConflict {
                             ..
                         },
                     ) => Ok(Applied::new("host-conflict", Vec::new(), true)),

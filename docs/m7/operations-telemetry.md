@@ -2,7 +2,7 @@
 
 This document freezes the M7-1.6 operations-signal contract required by design
 section 6. The implementation is the sans-I/O module
-`crates/pqvcs-server-ops/src/hosted_operations.rs`; the machine-readable pin
+`crates/pqvcs-server-hosted-ops/src/hosted_operations.rs`; the machine-readable pin
 is `docs/m7/operations-contract.json`; the independent oracle is
 `scripts/m7_operations_contract.py`.
 
