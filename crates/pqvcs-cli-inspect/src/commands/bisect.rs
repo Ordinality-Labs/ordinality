@@ -22,7 +22,8 @@ use pqvcs_kernel::KernelError;
 use self::dag::{compute_plan, is_ancestor, BisectPlan, PlanOutcome};
 use self::materialize::{materialize_tree_diff, materialize_tree_full, IsolatedDir};
 use self::render::emit_output;
-use self::state::{BisectState, BisectStep, StepVerdict};
+pub(crate) use self::state::BisectState;
+use self::state::{BisectStep, StepVerdict};
 use super::integrate::{load_change, load_current_view, rev_prefix};
 use super::log::{hex_prefix, prefix, read_workload, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use super::verify;
@@ -516,12 +517,9 @@ fn ensure_clean_working_copy(
 ) -> Result<(), CliError> {
     // 1. Refuse if the working-copy tree has unresolved conflicts.
     let mut tree_cache = TreeCache::new(repo.store());
-    let mut clean_trees = HashSet::new();
-    if let Some(conflict_path) = tree_merge::first_conflict_path_with_cache(
-        &mut tree_cache,
-        &mut clean_trees,
-        &current_change.tree,
-    )? {
+    if let Some(conflict_path) =
+        tree_merge::first_conflict_path_with_cache(&mut tree_cache, &current_change.tree)?
+    {
         return Err(CliError::Bisect(format!(
             "cannot start bisect with unresolved conflict at {}; your working copy was kept unchanged; run 'ord resolve --list' to resolve conflicts before starting bisect",
             escape(&conflict_path)

@@ -1376,7 +1376,7 @@ try {
             $rules.Add([PSCustomObject]@{ Package = "pqvcs-cli"; TestRegex = '^(backend_prop_git_crash|prop_git_(agent|clean|drift|export|ignore|import|index|no_panic|objects|smudge|undo|verify|wc))::'; Group = "windows-subprocess-heavy" })
             $rules.Add([PSCustomObject]@{
                 Package = "pqvcs-cli"
-                TestRegex = '^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::'
+                TestRegex = '^(backend_prop_no_panic|prop_no_escape)::'
                 Group = "windows-ord-property"
             })
         }

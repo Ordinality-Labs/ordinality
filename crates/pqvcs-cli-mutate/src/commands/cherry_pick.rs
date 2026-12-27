@@ -1,8 +1,6 @@
 //! `ord cherry-pick <REV>... [--no-commit] [--force] [--dry-run]` — replays
 //! selected revisions linearly onto the active branch or working copy.
 
-use std::collections::HashSet;
-
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -174,6 +172,7 @@ pub fn cherry_pick(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), CliErr
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_wc,
+            ctx.presentation().style(),
         ));
     }
 
@@ -229,7 +228,10 @@ fn cherry_pick_dry_run(args: &CherryPickArgs, ctx: &RunContext) -> Result<(), Cl
             out.push_str(line);
             out.push('\n');
         }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        out.push_str(&format_dry_run_conflicts(
+            &plan.conflicted_revs,
+            ctx.presentation().style(),
+        ));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
@@ -286,18 +288,10 @@ fn compute_cherry_pick(
     }
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for rev_id in &targets {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &active_wc,
-            "cherry-pick",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &active_wc, "cherry-pick")?;
     }
 
     let now = SystemClock.now();
@@ -305,7 +299,6 @@ fn compute_cherry_pick(
     if args.no_commit {
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &active_wc,
             &wc_change,
             &active_wc,
@@ -380,7 +373,6 @@ fn compute_cherry_pick(
     let base_change = load_change(store, &base_id)?;
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         &base_id,
         &base_change,
         &active_wc,

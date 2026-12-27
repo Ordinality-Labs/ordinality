@@ -40,7 +40,7 @@ class CheckPs1PartitionerModelingMixin:
         self.assertNotIn("if ($CiShardCount -eq 8) {", text)
         self.assertIn("return [Math]::Min(12, [Math]::Max(1, [Environment]::ProcessorCount))", text)
         self.assertIn(
-            "TestRegex = '^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::'",
+            "TestRegex = '^(backend_prop_no_panic|prop_no_escape)::'",
             text,
         )
         self.assertIn("ci-windows-shard-large", text)

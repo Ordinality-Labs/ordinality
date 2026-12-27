@@ -21,11 +21,11 @@ store-failure-output = true
 # never occupy the last runner slots alone.
 # Overrides are evaluated in order (first match wins).
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo))::/)'
 priority = 95
 
 [[profile.default.overrides]]
@@ -37,7 +37,7 @@ filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escap
 priority = 85
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo_revision)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo|prop_undo_revision|prop_undo_run)::/)'
 priority = 80
 
 # Schedule slow pqvcs-server-sim M6 offline integration and tail fault/history
@@ -83,11 +83,11 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo))::/)'
 priority = 95
 
 # Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
@@ -114,7 +114,7 @@ filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escap
 priority = 85
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo_revision)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable|prop_undo|prop_undo_revision|prop_undo_run)::/)'
 priority = 80
 
 [[profile.ci.overrides]]
@@ -182,7 +182,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|c
 test-group = "windows-subprocess-heavy"
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape)::/)'
 test-group = "windows-ord-property"
 
 [[profile.ci-windows-shard.overrides]]
@@ -200,5 +200,5 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|c
 test-group = "windows-subprocess-heavy-large"
 
 [[profile.ci-windows-shard-large.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape)::/)'
 test-group = "windows-ord-property-large"
