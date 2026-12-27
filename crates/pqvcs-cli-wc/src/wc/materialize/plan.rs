@@ -2,15 +2,16 @@
 //! [`NameFolding`] clash filtering.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
+use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::wc::checkout::clash_losers;
-use crate::wc::portable::NameFolding;
+use crate::wc::checkout::{clash_losers, split_last};
+use crate::wc::portable::{fold_key, NameFolding};
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, TreeBudget, TreeCache};
 
@@ -463,4 +464,42 @@ fn handle_matched_entry(
             Ok(())
         }
     }
+}
+
+pub(super) fn fold_path_components(rel: &[u8]) -> Vec<Vec<u8>> {
+    rel.split(|&b| b == b'/').map(fold_key).collect()
+}
+
+/// Refuses a batch of writes if any symlink entry's case-folded path is a
+/// proper ancestor of another entry in the same batch (e.g. `Ext` symlink +
+/// `ext/canary.sh`).
+pub(super) fn reject_case_colliding_symlink_ancestors(
+    entries: &[(Vec<u8>, Entry)],
+) -> Result<(), CliError> {
+    let mut folded_symlinks: HashSet<Vec<Vec<u8>>> = HashSet::new();
+    for (rel, entry) in entries {
+        if entry.kind == EntryKind::Symlink {
+            folded_symlinks.insert(fold_path_components(rel));
+        }
+    }
+    if folded_symlinks.is_empty() {
+        return Ok(());
+    }
+    for (rel, _) in entries {
+        let (parent, _) = split_last(rel);
+        if parent.is_empty() {
+            continue;
+        }
+        let mut prefix = Vec::new();
+        for comp in parent.split(|&b| b == b'/') {
+            prefix.push(fold_key(comp));
+            if folded_symlinks.contains(&prefix) {
+                return Err(CliError::Bisect(format!(
+                    "refusing to materialize '{}' through case-colliding symlink ancestor",
+                    escape(rel)
+                )));
+            }
+        }
+    }
+    Ok(())
 }
