@@ -62,6 +62,7 @@ fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
         paths: vec!["Cargo.toml".to_owned()],
         allow_patterns: vec!["docs/**".to_owned()],
         deny_patterns: vec!["docs/secret/**".to_owned()],
+        reverted: false,
     };
     let shown = err.to_string();
     assert!(shown.contains("Cargo.toml"), "{shown}");
@@ -69,6 +70,29 @@ fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
     assert!(shown.contains("denied: docs/secret/**"), "{shown}");
     assert!(shown.contains("ord restore Cargo.toml"), "{shown}");
     assert_eq!(err.stable_kind(), "agent_scope_violation");
+    let kept_hint = err.diagnostic().hint.unwrap_or_default();
+    assert!(kept_hint.contains("kept on disk"), "{kept_hint}");
+    assert!(kept_hint.contains("ord restore Cargo.toml"), "{kept_hint}");
+
+    let rev = CliError::AgentScopeViolation {
+        paths: vec!["Cargo.toml".to_owned()],
+        allow_patterns: vec!["docs/**".to_owned()],
+        deny_patterns: Vec::new(),
+        reverted: true,
+    };
+    let rev_hint = rev.diagnostic().hint.unwrap_or_default();
+    assert!(rev_hint.contains("automatically reverted"), "{rev_hint}");
+    assert!(rev_hint.contains("--on-scope-violation keep"), "{rev_hint}");
+    assert!(!rev_hint.contains("ord restore"), "{rev_hint}");
+
+    let timeout = CliError::AgentTimeout {
+        limit: "2s".to_owned(),
+        reason: "timeout",
+        forced_kill: true,
+    };
+    assert_eq!(timeout.stable_kind(), "agent_timeout");
+    assert!(timeout.to_string().contains("timed out after 2s"));
+    assert!(timeout.to_string().contains("SIGKILL"));
 }
 
 #[test]

@@ -28,8 +28,7 @@ use zeroize::Zeroizing;
 use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
     create_temp, select_signer_with_env_and_mode, sync_dir, ProfileArg, SignerBackendArg,
 };
@@ -83,7 +82,7 @@ pub struct AttestOidcArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`, `file://...`).
     #[arg(long, value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`).
+    /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the ephemeral key must have.

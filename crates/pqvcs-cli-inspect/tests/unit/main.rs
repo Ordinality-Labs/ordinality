@@ -8,9 +8,12 @@
 
 mod bisect;
 mod bugreport;
+mod doctor;
 mod evolog;
 mod file;
 mod gc;
+mod gc_render;
+mod key_manifest_format;
 mod log;
 mod log_export;
 mod log_export_html;
@@ -18,5 +21,6 @@ mod op;
 mod orphan_locks;
 mod provenance;
 mod range_diff;
+mod rev_order;
 mod status;
 mod verify;

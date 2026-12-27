@@ -37,8 +37,6 @@ pub mod https;
 pub(crate) mod https_kms;
 #[doc(hidden)]
 pub mod json;
-#[doc(hidden)]
-pub mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
 #[doc(hidden)]

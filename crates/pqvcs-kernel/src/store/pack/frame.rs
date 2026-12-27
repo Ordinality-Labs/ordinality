@@ -1,0 +1,384 @@
+//! Positional packframe reading and decoding with speculative 4 KiB stack reads
+//! and a bounded thread-local scratch buffer.
+
+use std::cell::RefCell;
+use std::fs::File;
+use std::io;
+
+use super::{
+    invalid_data, read_u32_be, read_u64_be, LookupHit, PackVersion, VerifiedPackFile, COMP_LZ4,
+    COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+    OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
+};
+use crate::error::KernelError;
+use crate::hash::ObjectId;
+use crate::store::fs::MAX_OBJECT_LEN;
+
+/// Stack buffer size for speculative single-`pread` uncached ancestor frame reads (4 KiB).
+const SPECULATIVE_FRAME_READ_BYTES: usize = 4096;
+
+/// Maximum retained capacity of the per-thread frame scratch buffer (4 MiB).
+const MAX_THREAD_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
+
+thread_local! {
+    static FRAME_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) enum DecodedFrame {
+    Full(Vec<u8>),
+    Delta {
+        base_offset: u64,
+        expected_len: usize,
+        delta_bytes: Vec<u8>,
+    },
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.read_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_read(buf, offset)
+}
+
+#[doc(hidden)]
+pub fn read_at_least_with<R>(
+    buf: &mut [u8],
+    offset: u64,
+    min_bytes: usize,
+    mut read_fn: R,
+) -> io::Result<usize>
+where
+    R: FnMut(&mut [u8], u64) -> io::Result<usize>,
+{
+    let mut total = 0usize;
+    while total < min_bytes {
+        let dst = buf
+            .get_mut(total..)
+            .ok_or_else(|| invalid_data("pack read slice overflow"))?;
+        let cur_offset = offset
+            .checked_add(
+                u64::try_from(total).map_err(|_| invalid_data("pack read length overflow"))?,
+            )
+            .ok_or_else(|| invalid_data("pack read offset overflow"))?;
+        match read_fn(dst, cur_offset) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            Ok(n) => {
+                total = total
+                    .checked_add(n)
+                    .ok_or_else(|| invalid_data("pack read length overflow"))?;
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(total)
+}
+
+fn read_at_least(file: &File, buf: &mut [u8], offset: u64, min_bytes: usize) -> io::Result<usize> {
+    read_at_least_with(buf, offset, min_bytes, |dst, off| read_at(file, dst, off))
+}
+
+#[cfg(unix)]
+pub(super) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+pub(super) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    read_at_least(file, buf, offset, buf.len()).map(|_| ())
+}
+
+fn with_frame_scratch<T, F>(frame_len: usize, f: F) -> Result<T, KernelError>
+where
+    F: FnOnce(&mut [u8]) -> Result<T, KernelError>,
+{
+    FRAME_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        if scratch.len() < frame_len {
+            let additional = frame_len.saturating_sub(scratch.len());
+            let reserve_res = if frame_len > MAX_THREAD_SCRATCH_BYTES {
+                scratch.try_reserve_exact(additional)
+            } else {
+                scratch.try_reserve(additional)
+            };
+            reserve_res.map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+            scratch.resize(frame_len, 0);
+        }
+        let slice = scratch
+            .get_mut(..frame_len)
+            .ok_or_else(|| io::Error::other("scratch slice overflow"))?;
+        let result = f(slice);
+        if scratch.capacity() > MAX_THREAD_SCRATCH_BYTES {
+            *scratch = Vec::new();
+        }
+        result
+    })
+}
+
+fn parse_frame_lengths(
+    id: &ObjectId,
+    uncompressed_len: u32,
+    stored_len: u32,
+) -> Result<(usize, usize, usize), KernelError> {
+    if u64::from(uncompressed_len) > MAX_OBJECT_LEN || u64::from(stored_len) > MAX_OBJECT_LEN {
+        return Err(KernelError::Integrity(id.clone()));
+    }
+    let stored_usize =
+        usize::try_from(stored_len).map_err(|_| KernelError::Integrity(id.clone()))?;
+    let uncompressed_usize =
+        usize::try_from(uncompressed_len).map_err(|_| KernelError::Integrity(id.clone()))?;
+    let frame_len = ENTRY_HEADER_LEN
+        .checked_add(stored_usize)
+        .and_then(|n| n.checked_add(ENTRY_CRC_LEN))
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    Ok((stored_usize, uncompressed_usize, frame_len))
+}
+
+fn copy_slice_to_vec(src: &[u8]) -> Result<Vec<u8>, KernelError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(src.len())
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+    out.extend_from_slice(src);
+    Ok(out)
+}
+
+fn decode_frame_slice(
+    pack: &VerifiedPackFile,
+    id: &ObjectId,
+    offset: u64,
+    expected_hit: Option<LookupHit>,
+    frame: &[u8],
+    stored_usize: usize,
+    uncompressed_usize: usize,
+) -> Result<DecodedFrame, KernelError> {
+    let crc_start = ENTRY_HEADER_LEN
+        .checked_add(stored_usize)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let entry_body = frame
+        .get(..crc_start)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let expected_crc = frame
+        .get(crc_start..)
+        .and_then(read_u32_be)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    if crc32c::crc32c(entry_body) != expected_crc {
+        return Err(KernelError::Integrity(id.clone()));
+    }
+
+    let comp = *entry_body
+        .first()
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let entry_uncompressed = entry_body
+        .get(1..5)
+        .and_then(read_u32_be)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let entry_stored = entry_body
+        .get(5..9)
+        .and_then(read_u32_be)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    if let Some(hit) = expected_hit
+        && (entry_uncompressed != hit.uncompressed_len || entry_stored != hit.stored_len)
+    {
+        return Err(KernelError::Integrity(id.clone()));
+    }
+
+    let payload = entry_body
+        .get(ENTRY_HEADER_LEN..)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    match comp {
+        COMP_RAW => {
+            if stored_usize != uncompressed_usize {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            Ok(DecodedFrame::Full(copy_slice_to_vec(payload)?))
+        }
+        COMP_LZ4 => {
+            let decompressed = lz4_flex::block::decompress(payload, uncompressed_usize)
+                .map_err(|_| KernelError::Integrity(id.clone()))?;
+            if decompressed.len() != uncompressed_usize {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            Ok(DecodedFrame::Full(decompressed))
+        }
+        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {
+            if pack.version != PackVersion::V2 {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            let rel_offset = payload
+                .get(..OFS_DELTA_HEADER_LEN)
+                .and_then(read_u64_be)
+                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+            let header_len_u64 = u64::try_from(HEADER_LEN).unwrap_or(16);
+            if rel_offset == 0 {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            let base_offset = offset
+                .checked_sub(rel_offset)
+                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+            if base_offset < header_len_u64 {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+
+            let delta_bytes = if comp == COMP_OFS_DELTA_RAW {
+                let raw_delta = payload
+                    .get(OFS_DELTA_HEADER_LEN..)
+                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+                copy_slice_to_vec(raw_delta)?
+            } else {
+                let raw_delta_len_u32 = payload
+                    .get(OFS_DELTA_HEADER_LEN..OFS_DELTA_LZ4_HEADER_LEN)
+                    .and_then(read_u32_be)
+                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+                if u64::from(raw_delta_len_u32) > MAX_OBJECT_LEN {
+                    return Err(KernelError::Integrity(id.clone()));
+                }
+                let raw_delta_len = usize::try_from(raw_delta_len_u32)
+                    .map_err(|_| KernelError::Integrity(id.clone()))?;
+                let compressed_delta = payload
+                    .get(OFS_DELTA_LZ4_HEADER_LEN..)
+                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+                let decompressed = lz4_flex::block::decompress(compressed_delta, raw_delta_len)
+                    .map_err(|_| KernelError::Integrity(id.clone()))?;
+                if decompressed.len() != raw_delta_len {
+                    return Err(KernelError::Integrity(id.clone()));
+                }
+                decompressed
+            };
+
+            Ok(DecodedFrame::Delta {
+                base_offset,
+                expected_len: uncompressed_usize,
+                delta_bytes,
+            })
+        }
+        _ => Err(KernelError::Integrity(id.clone())),
+    }
+}
+
+pub(super) fn read_and_decode_frame(
+    pack: &VerifiedPackFile,
+    id: &ObjectId,
+    offset: u64,
+    expected_hit: Option<LookupHit>,
+) -> Result<DecodedFrame, KernelError> {
+    let mut stack_buf = [0u8; SPECULATIVE_FRAME_READ_BYTES];
+    if let Some(hit) = expected_hit {
+        let (stored_usize, uncompressed_usize, frame_len) =
+            parse_frame_lengths(id, hit.uncompressed_len, hit.stored_len)?;
+        if frame_len <= SPECULATIVE_FRAME_READ_BYTES {
+            let frame = stack_buf
+                .get_mut(..frame_len)
+                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+            read_exact_at(&pack.file, frame, offset)
+                .map_err(|_| KernelError::Integrity(id.clone()))?;
+            return decode_frame_slice(
+                pack,
+                id,
+                offset,
+                expected_hit,
+                frame,
+                stored_usize,
+                uncompressed_usize,
+            );
+        }
+        return with_frame_scratch(frame_len, |frame| {
+            read_exact_at(&pack.file, frame, offset)
+                .map_err(|_| KernelError::Integrity(id.clone()))?;
+            decode_frame_slice(
+                pack,
+                id,
+                offset,
+                expected_hit,
+                frame,
+                stored_usize,
+                uncompressed_usize,
+            )
+        });
+    }
+
+    let n_read = read_at_least(&pack.file, &mut stack_buf, offset, ENTRY_HEADER_LEN)
+        .map_err(|_| KernelError::Integrity(id.clone()))?;
+    let entry_uncompressed = stack_buf
+        .get(1..5)
+        .and_then(read_u32_be)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let entry_stored = stack_buf
+        .get(5..9)
+        .and_then(read_u32_be)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let (stored_usize, uncompressed_usize, frame_len) =
+        parse_frame_lengths(id, entry_uncompressed, entry_stored)?;
+
+    if frame_len <= n_read {
+        let frame = stack_buf
+            .get(..frame_len)
+            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+        return decode_frame_slice(
+            pack,
+            id,
+            offset,
+            None,
+            frame,
+            stored_usize,
+            uncompressed_usize,
+        );
+    }
+
+    let tail_offset = offset
+        .checked_add(u64::try_from(n_read).map_err(|_| KernelError::Integrity(id.clone()))?)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    if frame_len <= SPECULATIVE_FRAME_READ_BYTES {
+        let tail_slice = stack_buf
+            .get_mut(n_read..frame_len)
+            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+        read_exact_at(&pack.file, tail_slice, tail_offset)
+            .map_err(|_| KernelError::Integrity(id.clone()))?;
+        let frame = stack_buf
+            .get(..frame_len)
+            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+        return decode_frame_slice(
+            pack,
+            id,
+            offset,
+            None,
+            frame,
+            stored_usize,
+            uncompressed_usize,
+        );
+    }
+
+    let prefix = stack_buf
+        .get(..n_read)
+        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    with_frame_scratch(frame_len, |frame| {
+        let head_dst = frame
+            .get_mut(..n_read)
+            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+        head_dst.copy_from_slice(prefix);
+        let tail_dst = frame
+            .get_mut(n_read..)
+            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+        read_exact_at(&pack.file, tail_dst, tail_offset)
+            .map_err(|_| KernelError::Integrity(id.clone()))?;
+        decode_frame_slice(
+            pack,
+            id,
+            offset,
+            None,
+            frame,
+            stored_usize,
+            uncompressed_usize,
+        )
+    })
+}

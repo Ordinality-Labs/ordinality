@@ -3,27 +3,7 @@ use super::*;
 use pqvcs_cli_engine::commands::{mergetool, RunContext};
 #[allow(unused_imports)]
 use pqvcs_cli_mutate::commands::resolve::interactive::{self, resolve_interactive_in};
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if let Some(next) = chars.next()
-                && next == '['
-            {
-                for seq in chars.by_ref() {
-                    if seq.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+use pqvcs_cli_runtime::term::strip_ansi;
 
 #[test]
 fn wizard_tty_handles_multi_sided_conflict_reprompts_without_snapshot_and_prints_summary() {

@@ -11,13 +11,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, JsonValue as Value, LeadingZeroPolicy, NumberMode,
+    ParseOptions, SurrogatePolicy,
+};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::candidate_tree::Loader;
 use super::git_probe::{GitAccess, Resolved};
 use super::graph;
 use super::inventory::render_id;
-use super::json_parse::{self, Value};
 use super::pairs_types::{
     BasePin, CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,
 };
@@ -670,8 +673,21 @@ fn parse_string_array(val: &Value, ctx: &str) -> Result<Vec<String>, CliError> {
         .collect()
 }
 
+const REHEARSE_JSON_OPTIONS: ParseOptions = ParseOptions {
+    max_depth: 64,
+    duplicate_keys: DuplicateKeyPolicy::Reject,
+    surrogates: SurrogatePolicy::Decode,
+    leading_zeros: LeadingZeroPolicy::Reject,
+    numbers: NumberMode::U64Only,
+};
+
 fn parse_rehearsal_json(text: &str) -> Result<Rehearsal, CliError> {
-    let root = json_parse::parse(text)?;
+    let root = parse_with_options(text, REHEARSE_JSON_OPTIONS).map_err(|err| {
+        CliError::Rehearse(format!(
+            "invalid rehearsal JSON at byte {}: {}",
+            err.offset, err.message
+        ))
+    })?;
     let env = root.as_object().ok_or_else(|| {
         CliError::Rehearse("invalid rehearsal JSON: root must be an object".to_owned())
     })?;

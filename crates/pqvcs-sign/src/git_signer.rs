@@ -92,7 +92,7 @@ pub struct GitSignerArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have (`default` or `strict`).
@@ -115,61 +115,103 @@ pub struct GitSignerArgs {
     pub files: Vec<PathBuf>,
 }
 
-enum StatusSink {
+enum StatusTarget {
     None,
     Stdout,
     Stderr,
     #[cfg(unix)]
     File(File),
+    #[cfg(debug_assertions)]
+    Recorder(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>),
+}
+
+struct StatusSink {
+    target: StatusTarget,
+    buf: Vec<u8>,
 }
 
 impl StatusSink {
     fn open(fd: Option<u32>) -> Result<Self, ToolError> {
-        match fd {
-            None => Ok(Self::None),
-            Some(1) => Ok(Self::Stdout),
-            Some(2) => Ok(Self::Stderr),
-            Some(n) => open_extra_fd(n),
+        let target = match fd {
+            None => StatusTarget::None,
+            Some(1) => StatusTarget::Stdout,
+            Some(2) => StatusTarget::Stderr,
+            Some(n) => open_extra_fd(n)?,
+        };
+        Ok(Self {
+            target,
+            buf: Vec::new(),
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    #[allow(dead_code)]
+    fn with_recorder(recorder: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) -> Self {
+        Self {
+            target: StatusTarget::Recorder(recorder),
+            buf: Vec::new(),
         }
     }
 
     fn write_line(&mut self, line: &str) {
-        match self {
-            Self::None => {}
-            Self::Stdout => {
+        if matches!(self.target, StatusTarget::None) {
+            return;
+        }
+        self.buf.extend_from_slice(line.as_bytes());
+        self.buf.push(b'\n');
+    }
+
+    fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        match &mut self.target {
+            StatusTarget::None => {}
+            StatusTarget::Stdout => {
                 let mut out = io::stdout().lock();
-                let _ = out.write_all(line.as_bytes());
-                let _ = out.write_all(b"\n");
+                let _ = out.write_all(&self.buf);
                 let _ = out.flush();
             }
-            Self::Stderr => {
+            StatusTarget::Stderr => {
                 let mut err = io::stderr().lock();
-                let _ = err.write_all(line.as_bytes());
-                let _ = err.write_all(b"\n");
+                let _ = err.write_all(&self.buf);
                 let _ = err.flush();
             }
             #[cfg(unix)]
-            Self::File(file) => {
-                let _ = file.write_all(line.as_bytes());
-                let _ = file.write_all(b"\n");
+            StatusTarget::File(file) => {
+                let _ = file.write_all(&self.buf);
                 let _ = file.flush();
             }
+            #[cfg(debug_assertions)]
+            StatusTarget::Recorder(chunks) => {
+                chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(self.buf.clone());
+            }
         }
+        self.buf.clear();
+    }
+}
+
+impl Drop for StatusSink {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
 #[cfg(unix)]
-fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
+fn open_extra_fd(fd: u32) -> Result<StatusTarget, ToolError> {
     let path = PathBuf::from(format!("/dev/fd/{fd}"));
     let file = fs::OpenOptions::new()
         .write(true)
         .open(&path)
         .map_err(|source| ToolError::Io { path, source })?;
-    Ok(StatusSink::File(file))
+    Ok(StatusTarget::File(file))
 }
 
 #[cfg(not(unix))]
-fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
+fn open_extra_fd(fd: u32) -> Result<StatusTarget, ToolError> {
     Err(ToolError::GitSigner(format!(
         "unsupported --status-fd={fd} on this platform (expected 1 or 2)"
     )))
@@ -521,6 +563,7 @@ fn run_verify(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolE
         "[GNUPG:] VALIDSIG {key_id_upper} {date_part} {unix_secs} 0 4 0 22 10 00 {key_id_upper}"
     ));
     status.write_line("[GNUPG:] TRUST_ULTIMATE 0 pgp");
+    status.flush();
 
     crate::errln!(
         "pqvcs-sign: Good signature from {signer_label} [key {}] ({})",
@@ -536,7 +579,7 @@ pub(crate) fn git_signer_with_mode(
     _mode: OutputMode,
 ) -> Result<(), ToolError> {
     let mut status = StatusSink::open(args.status_fd)?;
-    if args.verify {
+    let result = if args.verify {
         run_verify(args, &mut status)
     } else if args.sign || args.detach_sign || args.armor {
         run_sign(args, &mut status)
@@ -544,5 +587,7 @@ pub(crate) fn git_signer_with_mode(
         Err(ToolError::GitSigner(
             "expected signing flags (-bsau) or --verify".to_owned(),
         ))
-    }
+    };
+    status.flush();
+    result
 }

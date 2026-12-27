@@ -10,7 +10,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::error::ToolError;
 use crate::https::{https_get_utf8, HttpsUrl};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 use crate::keys::{create_temp, sync_dir, KEY_DIR_NAME, KEY_DIR_VAR};
 #[cfg(feature = "https-transport")]
 #[doc(hidden)]

@@ -319,7 +319,13 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
                     let cand_change = load_change(repo.store(), cand)?;
                     let (run_dir, guard) = if args.isolated {
                         let iso = IsolatedDir::create()?;
-                        materialize_tree_full(repo.store(), iso.path(), &cand_change.tree)?;
+                        let folding = iso.probe_name_folding()?;
+                        materialize_tree_full(
+                            repo.store(),
+                            iso.path(),
+                            &cand_change.tree,
+                            folding,
+                        )?;
                         let dir = iso.path().to_path_buf();
                         (dir, Some(iso))
                     } else {
@@ -329,6 +335,7 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
                                 repo.root(),
                                 &state.checked_out_tree,
                                 &cand_change.tree,
+                                repo.config().name_folding(),
                             )?;
                             state.checked_out_tree = cand_change.tree.clone();
                         }
@@ -463,6 +470,7 @@ fn reset(ctx: &RunContext) -> Result<(), CliError> {
             repo.root(),
             &state.checked_out_tree,
             &state.original_tree,
+            repo.config().name_folding(),
         )?;
     }
     BisectState::remove(&repo)?;
@@ -595,6 +603,7 @@ fn apply_plan_to_state(
                         repo.root(),
                         &state.checked_out_tree,
                         &change.tree,
+                        repo.config().name_folding(),
                     )?;
                     state.checked_out_tree = change.tree;
                 }

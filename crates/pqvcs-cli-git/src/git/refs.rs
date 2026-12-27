@@ -16,10 +16,10 @@ use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
-
 #[doc(hidden)]
 pub mod barriers;
-mod files_txn;
+#[doc(hidden)]
+pub mod files_txn;
 #[doc(hidden)]
 pub mod txn;
 

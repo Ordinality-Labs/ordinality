@@ -31,17 +31,31 @@ const MIN_ITEMS_PER_SMUDGE_WORKER: usize = 24;
 
 static WORKER_SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[doc(hidden)]
+pub fn filter_worker_count_with_budget(
+    item_count: usize,
+    min_per_worker: usize,
+    worker_budget: usize,
+) -> usize {
+    let threshold = min_per_worker.saturating_mul(2);
+    if item_count < threshold || min_per_worker == 0 {
+        return 1;
+    }
+    let max_workers = worker_budget.clamp(1, MAX_FILTER_WORKERS);
+    let desired = item_count.checked_div(min_per_worker).unwrap_or(1);
+    desired.clamp(1, max_workers)
+}
+
 pub(super) fn filter_worker_count(item_count: usize, min_per_worker: usize) -> usize {
     let threshold = min_per_worker.saturating_mul(2);
     if item_count < threshold || min_per_worker == 0 {
         return 1;
     }
-    let cpus = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
-    let max_workers = cpus.clamp(1, MAX_FILTER_WORKERS);
-    let desired = item_count.checked_div(min_per_worker).unwrap_or(1);
-    desired.clamp(1, max_workers)
+    filter_worker_count_with_budget(
+        item_count,
+        min_per_worker,
+        pqvcs_kernel::store::worker_budget(MAX_FILTER_WORKERS),
+    )
 }
 
 /// Checks whether the real working tree's `.gitattributes` files match `attrs`
@@ -235,6 +249,29 @@ pub fn clean_batch_with_git(
     format: ObjectFormat,
     items: &[(&[u8], &[u8])],
 ) -> Result<Vec<GitId>, CliError> {
+    clean_batch_with_git_impl(git, scratch, attrs, format, items, None)
+}
+
+#[doc(hidden)]
+pub fn clean_batch_with_git_with_budget(
+    git: &Git,
+    scratch: &mut AttributeScratch,
+    attrs: &Attributes,
+    format: ObjectFormat,
+    items: &[(&[u8], &[u8])],
+    worker_budget: usize,
+) -> Result<Vec<GitId>, CliError> {
+    clean_batch_with_git_impl(git, scratch, attrs, format, items, Some(worker_budget))
+}
+
+fn clean_batch_with_git_impl(
+    git: &Git,
+    scratch: &mut AttributeScratch,
+    attrs: &Attributes,
+    format: ObjectFormat,
+    items: &[(&[u8], &[u8])],
+    worker_budget_override: Option<usize>,
+) -> Result<Vec<GitId>, CliError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -270,7 +307,14 @@ pub fn clean_batch_with_git(
         });
 
     if !safe_indices.is_empty() {
-        let worker_count = filter_worker_count(safe_indices.len(), MIN_ITEMS_PER_CLEAN_WORKER);
+        let worker_count = match worker_budget_override {
+            Some(budget) => filter_worker_count_with_budget(
+                safe_indices.len(),
+                MIN_ITEMS_PER_CLEAN_WORKER,
+                budget,
+            ),
+            None => filter_worker_count(safe_indices.len(), MIN_ITEMS_PER_CLEAN_WORKER),
+        };
         if direct_clean {
             let empty_index = scratch.index();
             let env_snapshot = pqvcs_cli_core::env::snapshot_overrides();
@@ -591,6 +635,27 @@ pub fn smudge_batch_with_attributes(
     attrs: &Attributes,
     items: &[(&[u8], &GitId)],
 ) -> Result<Vec<Vec<u8>>, CliError> {
+    smudge_batch_with_attributes_impl(git, scratch, attrs, items, None)
+}
+
+#[doc(hidden)]
+pub fn smudge_batch_with_attributes_with_budget(
+    git: &Git,
+    scratch: &mut AttributeScratch,
+    attrs: &Attributes,
+    items: &[(&[u8], &GitId)],
+    worker_budget: usize,
+) -> Result<Vec<Vec<u8>>, CliError> {
+    smudge_batch_with_attributes_impl(git, scratch, attrs, items, Some(worker_budget))
+}
+
+fn smudge_batch_with_attributes_impl(
+    git: &Git,
+    scratch: &mut AttributeScratch,
+    attrs: &Attributes,
+    items: &[(&[u8], &GitId)],
+    worker_budget_override: Option<usize>,
+) -> Result<Vec<Vec<u8>>, CliError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
@@ -615,7 +680,14 @@ pub fn smudge_batch_with_attributes(
         work_tree_matches_attributes(git.work_tree(), attrs, items.iter().map(|&(path, _)| path));
 
     if !batch_indices.is_empty() {
-        let worker_count = filter_worker_count(batch_indices.len(), MIN_ITEMS_PER_SMUDGE_WORKER);
+        let worker_count = match worker_budget_override {
+            Some(budget) => filter_worker_count_with_budget(
+                batch_indices.len(),
+                MIN_ITEMS_PER_SMUDGE_WORKER,
+                budget,
+            ),
+            None => filter_worker_count(batch_indices.len(), MIN_ITEMS_PER_SMUDGE_WORKER),
+        };
         if worker_count == 1 {
             ensure_batch_smudge_reader(git, scratch, attrs, direct)?;
             let batch_reqs: Vec<(&GitId, &[u8])> = batch_indices

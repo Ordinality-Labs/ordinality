@@ -418,6 +418,13 @@ fn dead_end_cli_errors_include_actionable_next_command_hints() {
             },
             "ord key trust 0123abcd",
         ),
+        (
+            "RevokedSigner",
+            CliError::RevokedSigner {
+                entries: vec!["0123abcd (lost laptop)".to_owned()],
+            },
+            "ord key list",
+        ),
         ("AgentWindow", CliError::AgentWindow, "ord agent"),
         (
             "UnknownAgentProfile",
@@ -730,6 +737,13 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "RevokedSigner",
+            CliError::RevokedSigner {
+                entries: vec!["0123 (compromised)".to_owned()],
+            },
+            true,
+        ),
+        (
             "Rehearse",
             CliError::Rehearse("unknown mode".to_owned()),
             true,
@@ -742,11 +756,31 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DeadRunRecovery", CliError::DeadRunRecovery, true),
         ("AgentWindow", CliError::AgentWindow, true),
         (
+            "AgentTimeout",
+            CliError::AgentTimeout {
+                limit: "2s".to_owned(),
+                reason: "timeout",
+                forced_kill: false,
+            },
+            true,
+        ),
+        (
             "AgentScopeViolation",
             CliError::AgentScopeViolation {
                 paths: vec!["Cargo.toml".to_owned()],
                 allow_patterns: vec!["src/**".to_owned()],
                 deny_patterns: vec!["src/secret/**".to_owned()],
+                reverted: false,
+            },
+            true,
+        ),
+        (
+            "AgentScopeViolationReverted",
+            CliError::AgentScopeViolation {
+                paths: vec!["Cargo.toml".to_owned()],
+                allow_patterns: vec!["src/**".to_owned()],
+                deny_patterns: vec!["src/secret/**".to_owned()],
+                reverted: true,
             },
             true,
         ),
@@ -854,7 +888,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 72);
+    assert_eq!(cases.len(), 75);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

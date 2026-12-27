@@ -4,10 +4,13 @@ use std::fmt::Write as _;
 
 use super::GcSummary;
 use crate::commands::orphan::OrphanItem;
+use crate::display::escape;
 use crate::json::{self, Json};
+use crate::term::Style;
+use pqvcs_cli_runtime::term::format_bytes;
 
 /// Human-readable output for `ord gc`.
-pub fn render(summary: &GcSummary) -> String {
+pub fn render(summary: &GcSummary, style: Style) -> String {
     if summary.dry_run {
         let total_removable_files = summary
             .loose_removed
@@ -20,24 +23,48 @@ pub fn render(summary: &GcSummary) -> String {
             .saturating_add(summary.temp_bytes_removed)
             .saturating_add(summary.discarded_sidecar_bytes_removed)
             .saturating_add(summary.pack_bytes_reclaimed);
-        let mut out = format!(
-            "dry-run: {} reachable objects; would pack {} objects ({} bytes), consolidate {} packs ({} bytes), remove {} unreachable loose objects, {} temp files, {} temp dirs, and {} discarded sidecars ({} files / {} bytes before compression)\n",
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "{} {} reachable objects",
+            style.header("dry-run:"),
             summary.reachable_objects,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} objects ({})",
+            style.header("pack:"),
             summary.packed_objects,
-            summary.packed_uncompressed_bytes,
+            format_bytes(summary.packed_uncompressed_bytes),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} packs ({})",
+            style.header("consolidate:"),
             summary.packs_consolidated,
-            summary.pack_bytes_reclaimed,
+            format_bytes(summary.pack_bytes_reclaimed),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} unreachable, {} temp files, {} temp dirs, {} discarded sidecars",
+            style.header("remove:"),
             summary.unreachable_removed,
             summary.temp_files_removed,
             summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} files ({} before compression)",
+            style.header("reclaimable:"),
             total_removable_files,
-            total_removable_bytes,
+            format_bytes(total_removable_bytes),
         );
         if summary.guard_blocked {
             let _ = writeln!(
                 out,
-                "safety guard: would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                "{} would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                style.warning("safety guard:"),
                 summary.blocking_orphans.len(),
             );
         }
@@ -49,29 +76,52 @@ pub fn render(summary: &GcSummary) -> String {
         let files_reclaimed = summary
             .metadata_files_before
             .saturating_sub(summary.metadata_files_after);
-        let mut out = format!(
-            "gc: packed {} objects ({} bytes -> {} bytes), consolidated {} packs ({} bytes reclaimed), removed {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
+        let mut out = String::new();
+        let _ = writeln!(out, "{} compacted repository", style.ok("gc:"));
+        let _ = writeln!(
+            out,
+            "  {} {} objects ({} -> {})",
+            style.header("packed:"),
             summary.packed_objects,
-            summary.packed_uncompressed_bytes,
-            summary.pack_bytes_written,
+            format_bytes(summary.packed_uncompressed_bytes),
+            format_bytes(summary.pack_bytes_written),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} packs ({} reclaimed)",
+            style.header("consolidated:"),
             summary.packs_consolidated,
-            summary.pack_bytes_reclaimed,
+            format_bytes(summary.pack_bytes_reclaimed),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars",
+            style.header("removed:"),
             summary.loose_removed,
             summary.unreachable_removed,
             summary.temp_files_removed,
             summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
-            bytes_reclaimed,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} and {} files ({} -> {}, {} -> {} files)",
+            style.header("reclaimed:"),
+            format_bytes(bytes_reclaimed),
             files_reclaimed,
-            summary.metadata_bytes_before,
-            summary.metadata_bytes_after,
+            format_bytes(summary.metadata_bytes_before),
+            format_bytes(summary.metadata_bytes_after),
             summary.metadata_files_before,
             summary.metadata_files_after,
         );
         if let Some(rev) = &summary.rescued_revision {
+            let escaped_rev = escape(rev.as_bytes());
             let _ = writeln!(
                 out,
-                "rescued unsaved working-copy files into revision {rev} (RESCUE)"
+                "{} unsaved working-copy files into revision {} {}",
+                style.ok("rescued"),
+                style.revision_id_unique(&escaped_rev),
+                style.warning("(RESCUE)"),
             );
         }
         out

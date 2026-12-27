@@ -186,23 +186,7 @@ impl<'a> Ctx<'a> {
                     }
                     DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
                     #[cfg(not(target_os = "linux"))]
-                    DirLookup::SearchOnly => {
-                        if self.folding.any() {
-                            let Some(abs) = abs_path(&root, &a) else {
-                                return Ok(Err(reason_of(Problem::NotUtf8)));
-                            };
-                            if let Some(other) = self.other_alias_of(&a, &abs)? {
-                                self.invalidate_dir_cache(&a);
-                                if !self.clear_alias_dir(&other)? {
-                                    return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                                }
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            continue;
-                        }
-                    }
+                    DirLookup::SearchOnly => continue,
                     DirLookup::Blocked(blocker) => {
                         if blocker != a {
                             return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
@@ -258,14 +242,7 @@ impl<'a> Ctx<'a> {
                                 }
                             }
                             #[cfg(not(target_os = "linux"))]
-                            DirLookup::SearchOnly => {
-                                if self.folding.any() {
-                                    self.listings.remove(split_last(&a).0);
-                                    if self.other_alias_of(&a, &abs)?.is_some() {
-                                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                                    }
-                                }
-                            }
+                            DirLookup::SearchOnly => {}
                             _ => return Ok(Err(reason::PATH_IN_THE_WAY.to_vec())),
                         }
                     }

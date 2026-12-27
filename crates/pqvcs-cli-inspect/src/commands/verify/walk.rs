@@ -126,9 +126,19 @@ pub struct Walk<'a> {
 impl<'a> Walk<'a> {
     #[doc(hidden)]
     pub fn new(repo: &'a Repo) -> Self {
+        Self::from_pool(repo, BatchWorkerPool::new(MAX_OBJECT_VERIFY_WORKERS))
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn with_workers(repo: &'a Repo, max_workers: usize) -> Self {
+        Self::from_pool(repo, BatchWorkerPool::with_exact_workers(max_workers))
+    }
+
+    fn from_pool(repo: &'a Repo, pool: BatchWorkerPool) -> Self {
         Self {
             repo,
-            pool: BatchWorkerPool::new(MAX_OBJECT_VERIFY_WORKERS),
+            pool,
             seen: HashMap::new(),
             not_decoded: 0,
             git_commits: Vec::new(),

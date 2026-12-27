@@ -114,6 +114,10 @@ pub fn configured_dir_fd_cache_cap() -> usize {
 
 #[cfg(any(unix, windows))]
 pub(super) fn now_ns() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(overridden) = checkout_probe::now_ns_override() {
+        return overridden;
+    }
     let base = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -175,13 +179,14 @@ pub(super) fn stat_exec_bit(st: &UnixStat) -> bool {
 
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileFingerprint {
-    pub(super) dev: u64,
-    pub(super) ino: u64,
-    pub(super) size: u64,
-    pub(super) mtime_ns: u64,
-    pub(super) ctime_ns: u64,
-    pub(super) mode: u32,
+#[doc(hidden)]
+pub struct FileFingerprint {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime_ns: u64,
+    pub ctime_ns: u64,
+    pub mode: u32,
 }
 
 #[cfg(unix)]
@@ -201,13 +206,14 @@ impl FileFingerprint {
 
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FileFingerprint {
-    pub(super) volume_serial: u32,
-    pub(super) file_index: u64,
-    pub(super) size: u64,
-    pub(super) mtime_ns: u64,
-    pub(super) creation_time_ns: u64,
-    pub(super) file_attributes: u32,
+#[doc(hidden)]
+pub struct FileFingerprint {
+    pub volume_serial: u32,
+    pub file_index: u64,
+    pub size: u64,
+    pub mtime_ns: u64,
+    pub creation_time_ns: u64,
+    pub file_attributes: u32,
 }
 
 #[cfg(windows)]
@@ -228,10 +234,11 @@ impl FileFingerprint {
 
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone)]
-pub(super) struct PrepassFile {
-    pub(super) fingerprint: FileFingerprint,
-    pub(super) observed_ns: u64,
-    pub(super) disk: Disk,
+#[doc(hidden)]
+pub struct PrepassFile {
+    pub fingerprint: FileFingerprint,
+    pub observed_ns: u64,
+    pub disk: Disk,
 }
 
 #[cfg(unix)]

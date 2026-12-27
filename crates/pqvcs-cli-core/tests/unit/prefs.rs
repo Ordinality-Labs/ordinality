@@ -1,10 +1,11 @@
 #![allow(unused_imports)]
 use pqvcs_cli_core::env::EnvGuard;
 use pqvcs_cli_core::prefs::{
-    expand_command_alias, global_preferences_path, is_builtin_command, read_preferences_if_exists,
-    validate_command_alias_name, write_preferences, AgentProfileField, LayeredPreferences,
-    LogPlaceholder, LogTemplate, PrefKey, PrefScope, Preferences, TemplateSegment, CONFIG_HOME_ENV,
-    MAX_COMMAND_ALIAS_DEPTH, MAX_PREFS_LEN,
+    expand_command_alias, global_preferences_path, is_builtin_command, parse_diff_context,
+    read_preferences_if_exists, resolve_diff_context, validate_command_alias_name,
+    write_preferences, AgentDuration, AgentProfileField, LayeredPreferences, LogPlaceholder,
+    LogTemplate, PrefKey, PrefScope, Preferences, ScopeViolationAction, TemplateSegment,
+    CONFIG_HOME_ENV, MAX_COMMAND_ALIAS_DEPTH, MAX_PREFS_LEN,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -453,6 +454,129 @@ fn agent_guardrail_validation_rejects_invalid_keys_and_values() {
 }
 
 #[test]
+fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("5m").unwrap().as_millis(),
+        300_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("90s").unwrap().as_millis(),
+        90_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("2h").unwrap().as_millis(),
+        7_200_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("1500ms").unwrap().as_millis(),
+        1_500
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(300_000)),
+        "5m"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(7_200_000)),
+        "2h"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(90_000)),
+        "90s"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(1_500)),
+        "1500ms"
+    );
+
+    // Bounds and invalid inputs.
+    for bad in ["", "0s", "500ms", "169h", "5d", "abc", "-5s"] {
+        assert!(
+            AgentDuration::parse_ttl_arg(bad).is_err(),
+            "expected TTL error for {bad:?}"
+        );
+        assert!(
+            AgentDuration::parse_timeout_arg(bad).is_err(),
+            "expected timeout error for {bad:?}"
+        );
+    }
+
+    assert_eq!(
+        ScopeViolationAction::parse("revert").unwrap(),
+        ScopeViolationAction::Revert
+    );
+    assert_eq!(
+        ScopeViolationAction::parse("keep").unwrap(),
+        ScopeViolationAction::Keep
+    );
+    assert_eq!(ScopeViolationAction::Revert.as_str(), "revert");
+    assert_eq!(ScopeViolationAction::Keep.as_str(), "keep");
+    assert!(ScopeViolationAction::parse("abort").is_none());
+
+    // Valid preference keys and values.
+    let parsed = Preferences::parse(
+        b"agent.default_ttl = 15m\n\
+          agent.default_timeout = 5m\n\
+          agent.on_scope_violation = keep\n\
+          agent.profile.ci.ttl = 10m\n\
+          agent.profile.ci.timeout = 2m\n\
+          agent.profile.ci.on_scope_violation = revert\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.get(&PrefKey::AgentDefaultTtl), Some("15m"));
+    assert_eq!(parsed.get(&PrefKey::AgentDefaultTimeout), Some("5m"));
+    assert_eq!(parsed.get(&PrefKey::AgentOnScopeViolation), Some("keep"));
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::Ttl,
+        }),
+        Some("10m")
+    );
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::Timeout,
+        }),
+        Some("2m")
+    );
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::OnScopeViolation,
+        }),
+        Some("revert")
+    );
+
+    // Defaults.
+    let empty = LayeredPreferences::default();
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentDefaultTtl),
+        Some(("8h".to_owned(), PrefScope::Default))
+    );
+    assert_eq!(empty.effective_get(&PrefKey::AgentDefaultTimeout), None);
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentOnScopeViolation),
+        Some(("revert".to_owned(), PrefScope::Default))
+    );
+
+    // Invalid values rejected on parse.
+    for bad_line in [
+        "agent.default_ttl = 0s\n",
+        "agent.default_ttl = 200h\n",
+        "agent.default_timeout = 500ms\n",
+        "agent.on_scope_violation = warn\n",
+        "agent.profile.ci.ttl = nope\n",
+        "agent.profile.ci.timeout = 0s\n",
+        "agent.profile.ci.on_scope_violation = ignore\n",
+    ] {
+        assert!(
+            Preferences::parse(bad_line.as_bytes()).is_err(),
+            "expected parse error for {bad_line:?}"
+        );
+    }
+}
+
+#[test]
 fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_gc() {
     let mut aliases = BTreeMap::new();
     for name in ["key", "redo", "provenance", "gc"] {
@@ -475,6 +599,52 @@ fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_
             expand_command_alias(name, &aliases).unwrap(),
             None,
             "expected expand_command_alias({name:?}) to return Ok(None)"
+        );
+    }
+}
+
+#[test]
+fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
+    for (raw, expected_default) in [
+        ("ui.color", Some("auto")),
+        ("ui.pager", Some("auto")),
+        ("ui.time", Some("auto")),
+        ("diff.context", Some("3")),
+        ("diff.tool", None),
+        ("diff.tool_cmd", None),
+    ] {
+        let key = PrefKey::parse(raw).expect(raw);
+        assert_eq!(key.as_key_string(), raw);
+        assert_eq!(key.builtin_default(), expected_default);
+    }
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::DiffContext, "5".to_owned())
+        .expect("global diff.context");
+    let mut local = Preferences::new();
+    local
+        .set(PrefKey::DiffContext, "7".to_owned())
+        .expect("local diff.context");
+
+    let empty = LayeredPreferences::default();
+    assert_eq!(resolve_diff_context(None, &empty).unwrap(), 3);
+    assert_eq!(resolve_diff_context(Some(1), &empty).unwrap(), 1);
+
+    let global_only = LayeredPreferences::from_layers(global.clone(), Preferences::new());
+    assert_eq!(resolve_diff_context(None, &global_only).unwrap(), 5);
+    assert_eq!(resolve_diff_context(Some(0), &global_only).unwrap(), 0);
+
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(resolve_diff_context(None, &layered).unwrap(), 7);
+    assert_eq!(resolve_diff_context(Some(2), &layered).unwrap(), 2);
+
+    assert_eq!(parse_diff_context("0").unwrap(), 0);
+    assert_eq!(parse_diff_context("12").unwrap(), 12);
+    for bad_val in ["", "-1", "+3", " 3", "abc", "3.5"] {
+        assert!(
+            parse_diff_context(bad_val).is_err(),
+            "expected error for {bad_val:?}"
         );
     }
 }

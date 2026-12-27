@@ -5,27 +5,9 @@ use pqvcs_cli_engine::commands::diff_core::render::{
 use pqvcs_cli_engine::commands::diff_core::{
     render_patches_styled, render_stat_entries_styled, DiffChangeKind, FileDiff, PatchRenderMode,
 };
-use pqvcs_cli_runtime::term::{Presentation, Style};
+use pqvcs_cli_runtime::term::{strip_ansi, Presentation, Style};
 use pqvcs_kernel::history::EntryKind;
 use std::fmt::Write as _;
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 fn text_file_diff(path: &[u8], patch: &str) -> FileDiff {
     FileDiff {

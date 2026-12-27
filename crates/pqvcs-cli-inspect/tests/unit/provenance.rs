@@ -47,6 +47,10 @@ fn sample_report() -> ProvenanceReport {
         human_signers: vec![HumanGroup {
             key_id: human_key,
             is_you: true,
+            label: None,
+            trusted: false,
+            revoked: false,
+            revocation_reason: None,
             revisions: vec![RevisionInfo {
                 op_position: 1,
                 change_id_prefix: "kmnopqrs".to_owned(),

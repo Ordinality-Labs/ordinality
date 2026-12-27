@@ -11,6 +11,7 @@ mod diff_core;
 mod diff_search;
 mod difftool;
 mod editor;
+mod file_blame_blob_cache;
 mod file_diff;
 mod file_search;
 mod integrate;

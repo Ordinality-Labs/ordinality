@@ -1,5 +1,8 @@
 #![allow(unused_imports)]
-use pqvcs_cli_engine::commands::difftool::{build_launch_spec, DiffPaths};
+use pqvcs_cli_core::env::EnvGuard;
+use pqvcs_cli_engine::commands::difftool::{
+    build_launch_spec, resolve_effective_tool, validate_tool_cmd, DiffPaths, DIFFTOOL_ENV,
+};
 use pqvcs_cli_engine::commands::ext_tool::PRESET_NAMES;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -76,4 +79,39 @@ fn unknown_tool_returns_actionable_error() {
     let msg = err.to_string();
     assert!(msg.contains("vimdiff"), "{msg}");
     assert!(msg.contains("ORD_DIFFTOOL"), "{msg}");
+}
+
+#[test]
+fn resolve_effective_tool_follows_cli_env_pref_precedence() {
+    let mut env = EnvGuard::new();
+    env.remove(DIFFTOOL_ENV);
+
+    assert_eq!(resolve_effective_tool(None, None, None), None);
+    assert_eq!(
+        resolve_effective_tool(None, Some("meld"), None),
+        Some(("meld".to_owned(), None))
+    );
+    assert_eq!(
+        resolve_effective_tool(None, Some("custom"), Some("mydiff $LOCAL $REMOTE")),
+        Some((
+            "custom".to_owned(),
+            Some("mydiff $LOCAL $REMOTE".to_owned())
+        ))
+    );
+
+    env.set(DIFFTOOL_ENV, "envdiff $LOCAL $REMOTE");
+    assert_eq!(
+        resolve_effective_tool(None, Some("meld"), Some("mydiff $LOCAL $REMOTE")),
+        Some(("env".to_owned(), Some("envdiff $LOCAL $REMOTE".to_owned())))
+    );
+    assert_eq!(
+        resolve_effective_tool(Some("vimdiff"), Some("meld"), None),
+        Some((
+            "vimdiff".to_owned(),
+            Some("envdiff $LOCAL $REMOTE".to_owned())
+        ))
+    );
+
+    assert!(validate_tool_cmd("mydiff $LOCAL $REMOTE").is_ok());
+    assert!(validate_tool_cmd("   ").is_err());
 }

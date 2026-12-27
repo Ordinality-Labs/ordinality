@@ -9,8 +9,8 @@ autotests = false
 
 [lib]
 test = false
-doctest = false
 bench = false
+doctest = false
 
 [[example]]
 name = "fs_store_bench"

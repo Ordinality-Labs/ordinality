@@ -18,8 +18,8 @@ use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
 };
 
 use crate::wc::state::WcFingerprint;
@@ -142,6 +142,65 @@ pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileI
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     query_regular_file_info(&file)
+}
+
+/// Queries `(size, mtime_ns, fingerprint)` from an already-open `File` handle
+/// via `GetFileType` and `GetFileInformationByHandle`.
+///
+/// Regular disk files return `Some(WcFingerprint::Windows { .. })`, while
+/// directories, symlinks, reparse points, and non-disk handles return `None`
+/// for the fingerprint.
+pub(crate) fn query_record_metadata(file: &File) -> io::Result<(u64, u64, Option<WcFingerprint>)> {
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    let size = ((info.nFileSizeHigh as u64) << 32) | (info.nFileSizeLow as u64);
+    let mtime_ns = filetime_to_unix_ns(info.ftLastWriteTime);
+    let fingerprint = (file_type == FILE_TYPE_DISK
+        && is_regular_file_attributes(info.dwFileAttributes))
+    .then(|| {
+        let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+        WindowsFileInfo {
+            volume_serial: info.dwVolumeSerialNumber,
+            file_index,
+            size,
+            mtime_ns,
+            creation_time_ns: filetime_to_unix_ns(info.ftCreationTime),
+            file_attributes: info.dwFileAttributes,
+        }
+        .wc_fingerprint()
+    });
+    Ok((size, mtime_ns, fingerprint))
+}
+
+/// Queries `(size, mtime_ns, fingerprint)` for `path` in a single Win32 handle
+/// open without following reparse points and without requesting read or write
+/// data access (`access_mode(0)`).
+///
+/// Passes `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` so
+/// regular files, symlinks, directories, and directory junctions open in one
+/// call. Regular disk files return `Some(WcFingerprint::Windows { .. })`,
+/// while directories, symlinks, reparse points, and non-disk handles return
+/// `None` for the fingerprint.
+pub fn record_metadata_for_path(path: &Path) -> io::Result<(u64, u64, Option<WcFingerprint>)> {
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    query_record_metadata(&file)
 }
 
 /// Opens `path` for reading without following reparse points and captures its

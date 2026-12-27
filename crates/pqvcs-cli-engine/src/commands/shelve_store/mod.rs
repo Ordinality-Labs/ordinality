@@ -7,16 +7,17 @@
 //! - Damaged or unknown-version files under `.ord/shelves/` return a clear error
 //!   including the file path rather than silently dropping shelves.
 
-mod json_parse;
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
+    SurrogatePolicy,
+};
 
-use self::json_parse::{parse_json, JsonValue};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::read_bounded;
@@ -31,6 +32,14 @@ pub const SHELVES_DIR: &str = "shelves";
 
 /// Maximum shelf manifest size read (64 KiB, per M9 local-file rules).
 pub const MAX_SHELF_MANIFEST_LEN: u64 = 64 * 1024;
+
+const SHELF_JSON_OPTIONS: ParseOptions = ParseOptions {
+    max_depth: 16,
+    duplicate_keys: DuplicateKeyPolicy::Reject,
+    surrogates: SurrogatePolicy::Decode,
+    leading_zeros: LeadingZeroPolicy::Reject,
+    numbers: NumberMode::IntU64OrI64,
+};
 
 /// Maximum length of a shelf name in bytes.
 const MAX_SHELF_NAME_LEN: usize = 128;
@@ -105,7 +114,7 @@ impl ShelfManifest {
         let shown = escape(path.as_os_str().as_encoded_bytes());
         let text = std::str::from_utf8(bytes)
             .map_err(|_| CliError::Shelve(format!("shelf manifest {shown} is not valid UTF-8")))?;
-        let root = parse_json(text).map_err(|reason| {
+        let root = parse_with_options(text, SHELF_JSON_OPTIONS).map_err(|reason| {
             CliError::Shelve(format!("damaged shelf manifest {shown}: {reason}"))
         })?;
         let obj = root.as_object().ok_or_else(|| {

@@ -7,8 +7,9 @@ publish.workspace = true
 license.workspace = true
 
 [lib]
-doctest = false
+test = false
 bench = false
+doctest = false
 
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.

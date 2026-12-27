@@ -6,6 +6,7 @@ use pqvcs_cli_engine::commands::file_diff::hunk_select::{
 };
 use pqvcs_cli_engine::commands::file_diff::hunks::diff_text_hunks;
 use pqvcs_cli_engine::commands::file_diff::DEFAULT_CONTEXT_LINES;
+use pqvcs_cli_runtime::term::Style;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use std::io::Cursor;
@@ -64,7 +65,8 @@ fn prompt_select_hunks_handles_split_accept_skip_all_drop_quit_help() {
 
     let mut input = Cursor::new(b"?\ns\ny\nn\n");
     let mut out = Vec::new();
-    let selection = prompt_select_hunks(&candidates, "Save", &mut input, &mut out).unwrap();
+    let selection =
+        prompt_select_hunks(&candidates, "Save", &mut input, &mut out, Style::plain()).unwrap();
     assert!(selection.has_accepted());
     let SelectedFile::TextHunks {
         accepted, rejected, ..

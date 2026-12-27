@@ -16,7 +16,8 @@ const HASH_LEN: usize = 8;
 /// Minimum match length required to emit a COPY instruction instead of literals.
 const MIN_MATCH_LEN: usize = 12;
 /// Maximum number of candidate offsets stored per hash bucket.
-const BUCKET_SLOTS: usize = 4;
+#[doc(hidden)]
+pub const BUCKET_SLOTS: usize = 4;
 /// Maximum number of hash buckets (power of two).
 const MAX_BUCKETS: usize = 16_384;
 /// Minimum number of hash buckets (power of two).
@@ -29,12 +30,20 @@ const MAX_COPY_LEN: usize = 0x00FF_FFFF;
 const ZERO_COPY_LEN: usize = 0x1_0000;
 /// Maximum single INSERT instruction length.
 const MAX_INSERT_LEN: usize = 127;
+/// Minimum target size in bytes before running the anchor similarity pre-filter.
+#[doc(hidden)]
+pub const PREFILTER_MIN_TARGET_LEN: usize = 1_024;
+/// Number of evenly spaced anchor positions probed by the similarity pre-filter.
+const PREFILTER_ANCHORS: usize = 16;
+/// Upper bound on consecutive positions probed per anchor for very large strides.
+const PREFILTER_MAX_STRIDE_PROBES: usize = 64;
 /// Sentinel marking an empty hash bucket slot.
 const EMPTY_SLOT: u32 = u32::MAX;
 
 /// Errors returned when decoding or applying a byte delta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeltaError {
+#[doc(hidden)]
+pub enum DeltaError {
     Truncated,
     VarintOverflow,
     BaseLengthMismatch,
@@ -48,15 +57,17 @@ pub(super) enum DeltaError {
 /// Precomputed hash index over a base byte slice for fast, deterministic
 /// copy-and-insert delta encoding.
 #[derive(Debug)]
-pub(super) struct DeltaIndex {
-    buckets: Vec<[u32; BUCKET_SLOTS]>,
+#[doc(hidden)]
+pub struct DeltaIndex {
+    pub buckets: Vec<[u32; BUCKET_SLOTS]>,
     mask: usize,
-    stride: usize,
+    pub stride: usize,
 }
 
 impl DeltaIndex {
     /// Builds a bounded hash index over `base`.
-    pub(super) fn new(base: &[u8]) -> Self {
+    #[doc(hidden)]
+    pub fn new(base: &[u8]) -> Self {
         if base.len() < HASH_LEN || u32::try_from(base.len()).is_err() {
             return Self {
                 buckets: Vec::new(),
@@ -99,20 +110,71 @@ impl DeltaIndex {
         }
     }
 
+    /// Returns the heap memory in bytes allocated by this index's bucket table.
+    #[doc(hidden)]
+    pub fn memory_bytes(&self) -> usize {
+        self.buckets
+            .capacity()
+            .saturating_mul(std::mem::size_of::<[u32; BUCKET_SLOTS]>())
+    }
+
+    /// Fast deterministic similarity pre-filter for targets of at least
+    /// `PREFILTER_MIN_TARGET_LEN` bytes.
+    ///
+    /// Probes `PREFILTER_ANCHORS` evenly spaced offsets across `target`, checking
+    /// `self.stride` consecutive positions per anchor (capped safely for large
+    /// strides) for at least one exact `HASH_LEN` byte match in `base`.
+    #[doc(hidden)]
+    pub fn has_anchor_match(&self, base: &[u8], target: &[u8]) -> bool {
+        if target.len() < PREFILTER_MIN_TARGET_LEN {
+            return true;
+        }
+        let max_t = target.len().saturating_sub(HASH_LEN);
+        let probe_span = self.stride.clamp(1, PREFILTER_MAX_STRIDE_PROBES);
+        let usable_max = max_t.saturating_sub(probe_span.saturating_sub(1));
+        let denom = PREFILTER_ANCHORS.saturating_sub(1);
+
+        for anchor_idx in 0..PREFILTER_ANCHORS {
+            let anchor_start = anchor_idx
+                .saturating_mul(usable_max)
+                .checked_div(denom)
+                .unwrap_or(0);
+            for delta in 0..probe_span {
+                let pos = anchor_start.saturating_add(delta);
+                let Some(window) = target.get(pos..pos.saturating_add(HASH_LEN)) else {
+                    break;
+                };
+                let b_idx = hash_window(window) & self.mask;
+                if let Some(bucket) = self.buckets.get(b_idx) {
+                    for &slot in bucket {
+                        if slot == EMPTY_SLOT {
+                            break;
+                        }
+                        if let Ok(cand_b) = usize::try_from(slot)
+                            && base.get(cand_b..cand_b.saturating_add(HASH_LEN)) == Some(window)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Encodes `target` as a delta against `base`, returning `None` if the
     /// resulting delta would exceed `max_delta_len` bytes or if `base` / `target`
     /// cannot be delta-encoded.
-    pub(super) fn encode(
-        &self,
-        base: &[u8],
-        target: &[u8],
-        max_delta_len: usize,
-    ) -> Option<Vec<u8>> {
+    #[doc(hidden)]
+    pub fn encode(&self, base: &[u8], target: &[u8], max_delta_len: usize) -> Option<Vec<u8>> {
         if self.buckets.is_empty()
             || base.len() < MIN_MATCH_LEN
             || target.len() < MIN_MATCH_LEN
             || max_delta_len == 0
         {
+            return None;
+        }
+        if !self.has_anchor_match(base, target) {
             return None;
         }
         let base_len_u64 = u64::try_from(base.len()).ok()?;
@@ -181,6 +243,10 @@ impl DeltaIndex {
 
             if best_len >= MIN_MATCH_LEN {
                 if best_target_start > lit_start {
+                    let lit_len = best_target_start.saturating_sub(lit_start);
+                    if out.len().saturating_add(encoded_insert_len(lit_len)) > max_delta_len {
+                        return None;
+                    }
                     let literals = target.get(lit_start..best_target_start)?;
                     emit_inserts(&mut out, literals);
                 }
@@ -192,10 +258,20 @@ impl DeltaIndex {
                 lit_start = t;
             } else {
                 t = t.saturating_add(1);
+                let committed = t
+                    .saturating_sub(lit_start)
+                    .saturating_sub(self.stride.saturating_sub(1));
+                if out.len().saturating_add(encoded_insert_len(committed)) > max_delta_len {
+                    return None;
+                }
             }
         }
 
         if lit_start < target.len() {
+            let trailing_len = target.len().saturating_sub(lit_start);
+            if out.len().saturating_add(encoded_insert_len(trailing_len)) > max_delta_len {
+                return None;
+            }
             let literals = target.get(lit_start..)?;
             emit_inserts(&mut out, literals);
         }
@@ -211,7 +287,8 @@ impl DeltaIndex {
 ///
 /// Rejects malformed streams, base length mismatches, out-of-bounds copies,
 /// and targets larger than `max_output_len`.
-pub(super) fn apply_delta(
+#[doc(hidden)]
+pub fn apply_delta(
     base: &[u8],
     delta: &[u8],
     max_output_len: usize,
@@ -382,7 +459,13 @@ fn read_varint(input: &[u8], pos: &mut usize) -> Result<u64, DeltaError> {
     }
 }
 
-fn emit_inserts(out: &mut Vec<u8>, mut literals: &[u8]) {
+#[doc(hidden)]
+pub fn encoded_insert_len(len: usize) -> usize {
+    len.saturating_add(len.div_ceil(MAX_INSERT_LEN))
+}
+
+#[doc(hidden)]
+pub fn emit_inserts(out: &mut Vec<u8>, mut literals: &[u8]) {
     while !literals.is_empty() {
         let chunk_len = literals.len().min(MAX_INSERT_LEN);
         if let Some(chunk) = literals.get(..chunk_len)

@@ -72,7 +72,7 @@ pub enum SignerBackendArg {
     OsKeychain,
     /// External PKCS#11 helper bridge (`pkcs11:...`; requires `PQVCS_PKCS11_HELPER`, no native HSM driver).
     Pkcs11,
-    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT`, no native cloud SDKs).
+    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT` with `--features https-transport`, no native cloud SDKs).
     #[value(name = "cloud-kms")]
     CloudKms,
 }
@@ -139,7 +139,7 @@ pub struct KeyBaseArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
@@ -172,7 +172,7 @@ pub struct KeyArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.

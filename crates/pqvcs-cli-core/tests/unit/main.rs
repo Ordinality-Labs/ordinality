@@ -23,4 +23,6 @@ mod test_tmp;
 mod tree_path;
 mod wc;
 #[cfg(windows)]
+mod windows_file_info;
+#[cfg(windows)]
 mod windows_owner;

@@ -28,6 +28,7 @@ pub mod dry_run;
 pub mod editor;
 #[doc(hidden)]
 pub mod ext_tool;
+pub mod file_blame;
 pub mod file_diff;
 pub mod file_search;
 pub mod integrate;
