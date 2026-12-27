@@ -422,7 +422,7 @@ impl TopCommand {
                 .long_about(None),
             Self::Hosted => cmd
                 .about("Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync")
-                .long_about("Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact the network, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) only run when explicitly invoked against an enrolled self-hosted appliance."),
+                .long_about("Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls."),
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
                 .long_about(None),
@@ -702,7 +702,7 @@ pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync")
         .long_about(
-            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nOffline-first by default: local commands never contact the network unless a repository is explicitly enrolled with a self-hosted appliance (`ord hosted`) or you invoke `ord git fetch`, `ord git push`, or `ord rehearse --github`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
+            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.",
         )
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)

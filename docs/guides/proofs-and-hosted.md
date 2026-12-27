@@ -1,8 +1,8 @@
-# Local proof bundles and offline hosted controls guide
+# Local proof bundles and hosted controls guide
 
-This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
+This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (offline enrollment pins, publisher trust, and policy/sync controls by default, plus opt-in `--features hosted-client` TLS appliance sync).
 
-> **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
+> **Early developer preview — offline by default.** Ordinality is a local-first early developer preview with no shipped remote server, no background daemon, and no multi-user landing service. **Default `ord` builds keep `ord hosted` strictly offline and link no networking crates for `ord hosted`. Building `ord` with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.** File formats are drafts and not frozen, neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, no FIPS-validated build is shipped, and Git author/committer identities remain unverified claims.
 
 ---
 
@@ -113,7 +113,7 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | login | policy-pull | proof-push | sync-status>`
 
-**Offline-first by default:** All local `ord` commands run with **zero network calls** when a repository is unenrolled or when `ord hosted disable-sync` is active. Only the explicit online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) contact your customer-operated single-tenant appliance—and every `.ocp` proof remains independently verifiable offline via `ord proof verify`.
+**Offline-first by default:** All local `ord` commands run with **zero network calls** when a repository is unenrolled or when `ord hosted disable-sync` is active. Only the explicit online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact your customer-operated single-tenant appliance—and every `.ocp` proof remains independently verifiable offline via `ord proof verify`. No hosted service is operated by Ordinality in this preview.
 
 - **Default release builds** include `hosted-client` so teams can enroll and authenticate with `ord hosted login` out of the box while keeping zero-network defaults when unenrolled.
 - **Air-gapped offline-only builds** omit all networking crates completely: `cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context`.
@@ -126,16 +126,17 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 #### Offline subcommands (zero network I/O)
 
-- `ord hosted preview (--from-bundle <path> | <enrollment flags>) [--out <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Supports `--json` (`ordinality.cli.v1`).
-- `ord hosted enroll (--from-bundle <path> | --from-preview <path> | <enrollment flags>) --approve-digest <hex48> [--client-credentials <path>] [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`.
-- `ord hosted unenroll (--yes | --confirm-digest <hex48>)`: removes the local enrollment pin while keeping local proofs and staged policies intact.
-- `ord hosted status [--json]`: displays the currently installed local enrollment pin and local sync gate state.
+- `ord hosted preview (--from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [-o|--output <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Local bundle paths work completely offline; HTTPS `--from-bundle` URLs (with optional `--bundle-ca <path>` DER root CA certificate) require `hosted-client`. Optionally writes the canonical `EnrollmentPreview` artifact to `-o`/`--output` (alias `--out`). Supports `--json` (`ordinality.cli.v1`).
+  - Required inline enrollment flags (when `--from-bundle` is omitted): `--team <hex16>`, `--authority-journal <hex16>`, `--target-log <hex16>`, `--target <name>`, `--trusted-policy-publisher <hex48>`, `--witness-roster-digest <hex48>`, `--grant <grant>` (repeatable), `--transfer <kind>` (repeatable), `--evidence <class>` (repeatable), `--retention-ms <u64>`, `--cancellation-export-ms <u64>`.
+- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [--client-credentials <path>] --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--client-credentials <path>` to save mTLS client credentials alongside the appliance transport profile, and `--replace` to replace an existing different pin.
+- `ord hosted unenroll (--yes | --confirm-digest <hex48>)`: removes the local enrollment pin while keeping local proofs and staged policies intact. Requires either `--yes` or `--confirm-digest` matching the pinned preview digest.
+- `ord hosted status [--json]`: displays the currently installed local enrollment pin and local sync gate state. Supports `--json` (`ordinality.cli.v1`).
 - `ord hosted trust-publisher <key-file>`: validates and installs a `pqvcs/publickey/v1` policy publisher public key locally so signed policy releases from that publisher can be verified offline.
-- `ord hosted policy-import <release> [--dry-run] [--json]`: verifies and activates a `pqvcs/storedrecord/v1` signed hosted policy release from a local file.
-- `ord hosted disable-sync`: disables the local client transfer gate without deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
-- `ord hosted enable-sync`: re-enables the local transfer choices selected in the pinned enrollment.
+- `ord hosted policy-import <release> [--dry-run] [--json]`: verifies and activates a `pqvcs/storedrecord/v1` signed hosted policy release from a local file. Pass `--dry-run` to verify the signature, chain, and rule delta preview under a read lock without staging or activating. Supports `--json` (`ordinality.cli.v1`).
+- `ord hosted disable-sync`: disables the offline local client transfer gate without contacting a host, deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
+- `ord hosted enable-sync`: re-enables the offline local transfer gate for the pinned enrollment without contacting a host.
 
-#### Online subcommands (optional self-hosted appliance)
+#### Online subcommands (optional self-hosted appliance, `hosted-client` feature)
 
 - `ord hosted login [--id-token <JWT> | --id-token-env <VAR> | --device-authorization-endpoint <URL> --token-endpoint <URL> --client-id <ID>] [--endpoint <URL>] [--output <PATH>] [--json]`: authenticates against the appliance's TLS 1.3 OIDC token-exchange endpoint and writes short-lived per-user mTLS credentials (mode `0600`) bound to your OIDC subject, updating `.ord/hosted-transport`.
 - `ord hosted policy-pull [--credentials <path>] [--dry-run] [--json]`: fetches, verifies, and activates the latest signed `HostedPolicyRelease` from the enrolled appliance over mTLS 1.3.

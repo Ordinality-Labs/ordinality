@@ -1,5 +1,5 @@
 //! `ord hosted`: local enrollment pins, signed policies, sync gate, and optional appliance sync.
-//! Local subcommands never contact a host; online subcommands use TLS 1.3 only when enrolled.
+//! Default builds include `hosted-client` with zero network when unenrolled or sync-disabled; `--no-default-features --features mldsa-context` omits networking crates.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -76,7 +76,7 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Manage enrollment pins, signed policies, sync gates, and optional appliance sync.
+/// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync (offline-first by default; `--features hosted-client` adds TLS sync).
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -112,10 +112,10 @@ pub enum HostedCommand {
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
 pub struct PreviewArgs {
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long)]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
@@ -137,10 +137,10 @@ pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long, conflicts_with = "from_preview")]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Optional path to client mTLS credentials saved alongside the appliance transport profile.

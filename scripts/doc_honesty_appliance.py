@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Appliance pin parity, preview disclaimer, and CLI help honesty checks."""
+
+from __future__ import annotations
+
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
+APPLIANCE_DOCKERFILE_REL_PATH = Path("deploy/appliance/Dockerfile")
+RUST_TOOLCHAIN_REL_PATH = Path("rust-toolchain.toml")
+PROTOTYPE_INDEX_REL_PATH = Path("docs/prototypes/index.html")
+CLI_HELP_SOURCE_FILES = tuple(
+    Path(p)
+    for p in (
+        "crates/pqvcs-cli/src/cli.rs",
+        "crates/pqvcs-cli/src/cli/help.rs",
+        "crates/pqvcs-cli/src/cli/dispatch.rs",
+        "crates/pqvcs-cli-hosted/src/hosted.rs",
+    )
+)
+
+EARLY_PREVIEW_DISCLAIMER_RE = re.compile(r"\bearly\s+(?:developer\s+)?preview\b", re.IGNORECASE)
+RUST_TOOLCHAIN_CHANNEL_RE = re.compile(r'^\s*channel\s*=\s*"([^"]+)"', re.MULTILINE)
+DOCKERFILE_RUST_IMAGE_RE = re.compile(
+    r"^\s*ARG\s+RUST_IMAGE\s*=\s*(?:docker\.io/library/)?rust:(\d+\.\d+(?:\.\d+)?)(?:-[^\s]+)?\s*$",
+    re.MULTILINE,
+)
+UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE = re.compile(
+    r"(?:"
+    r"(?:`?ord\s+hosted`?|hosted\s+(?:commands?|subcommands?))[^.!?\n]{0,140}\bnever\s+contacts?\s+(?:a\s+)?(?:remote\s+)?(?:server|host)\b"
+    r"|\bthese\s+(?:sub)?commands\b[^.!?\n]{0,120}\bnever\s+contacts?\s+(?:a\s+)?(?:remote\s+)?(?:server|host)\b"
+    r"|\blocal-only\s+(?:offline\s+pins/policies|enrollment\s+pins)[^.!?\n]{0,80}\bno\s+remote\s+server\b"
+    r")",
+    re.IGNORECASE,
+)
+HOSTED_CLIENT_QUALIFIER_RE = re.compile(
+    r"(?:\bhosted-client\b|\bin\s+default\s+(?:`?ord`?\s+)?builds?\b|\bdefault\s+(?:`?ord`?\s+)?builds?\b|\bby\s+default\b)",
+    re.IGNORECASE,
+)
+INVALID_REHEARSE_GITHUB_SYNTAX_RE = re.compile(r"\bord\s+rehearse\s+--github\b")
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def check_hosted_markdown_block(
+    rel_path: str, block: list[tuple[int, str]], joined: str
+) -> list[str]:
+    """Reject unqualified `ord hosted` never-contacts-a-server claims in a markdown block."""
+    if UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE.search(joined) and not HOSTED_CLIENT_QUALIFIER_RE.search(joined):
+        lineno = next(
+            (ln for ln, line in block if UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE.search(line)),
+            block[0][0],
+        )
+        return [
+            f"{rel_path}:{lineno}: unqualified `ord hosted` never-contacts-a-server claim; distinguish default offline builds from opt-in `--features hosted-client`"
+        ]
+    return []
+
+
+def check_appliance_dockerfile_rust_pin(repo_root: Path) -> list[str]:
+    """Verify deploy/appliance/Dockerfile RUST_IMAGE matches rust-toolchain.toml."""
+    toolchain_path = repo_root / RUST_TOOLCHAIN_REL_PATH
+    dockerfile_path = repo_root / APPLIANCE_DOCKERFILE_REL_PATH
+    if not toolchain_path.is_file() or not dockerfile_path.is_file():
+        return []
+    toolchain_text = toolchain_path.read_text(encoding="utf-8")
+    dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
+    tc_match = RUST_TOOLCHAIN_CHANNEL_RE.search(toolchain_text)
+    if not tc_match:
+        return [f'{RUST_TOOLCHAIN_REL_PATH.as_posix()}:1: missing pinned `channel = "..."`']
+    expected = tc_match.group(1)
+    df_match = DOCKERFILE_RUST_IMAGE_RE.search(dockerfile_text)
+    if not df_match:
+        return [
+            f"{APPLIANCE_DOCKERFILE_REL_PATH.as_posix()}:1: missing `ARG RUST_IMAGE=rust:<version>-...` matching {expected}"
+        ]
+    actual = df_match.group(1)
+    if actual != expected:
+        lineno = dockerfile_text[: df_match.start()].count("\n") + 1
+        return [
+            f"{APPLIANCE_DOCKERFILE_REL_PATH.as_posix()}:{lineno}: RUST_IMAGE pins Rust {actual}, expected {expected} from {RUST_TOOLCHAIN_REL_PATH.as_posix()}"
+        ]
+    return []
+
+
+def check_appliance_preview_disclaimer(repo_root: Path) -> list[str]:
+    """Verify deploy/appliance/README.md includes an explicit early-preview disclaimer."""
+    readme_path = repo_root / APPLIANCE_README_REL_PATH
+    if not readme_path.is_file():
+        return []
+    text = readme_path.read_text(encoding="utf-8")
+    if not EARLY_PREVIEW_DISCLAIMER_RE.search(text):
+        return [
+            f"{APPLIANCE_README_REL_PATH.as_posix()}:1: missing explicit early-preview disclaimer"
+        ]
+    return []
+
+
+def scan_cli_help_and_prototype_sources(repo_root: Path) -> list[str]:
+    """Scan CLI help sources and prototype HTML for stale hosted/rehearse network claims."""
+    violations: list[str] = []
+    for rel in CLI_HELP_SOURCE_FILES:
+        abs_path = repo_root / rel
+        if not abs_path.is_file():
+            continue
+        text = abs_path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if INVALID_REHEARSE_GITHUB_SYNTAX_RE.search(line):
+                violations.append(
+                    f"{rel.as_posix()}:{lineno}: invalid `ord rehearse --github` syntax; `--github` belongs on `ord rehearse` subcommands"
+                )
+            if (
+                UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE.search(line)
+                and not HOSTED_CLIENT_QUALIFIER_RE.search(line)
+            ):
+                violations.append(
+                    f"{rel.as_posix()}:{lineno}: unqualified `ord hosted` never-contacts-a-server claim; distinguish default offline builds from opt-in `--features hosted-client`"
+                )
+    proto_path = repo_root / PROTOTYPE_INDEX_REL_PATH
+    if proto_path.is_file():
+        text = proto_path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            plain = HTML_TAG_RE.sub("", line)
+            if (
+                UNQUALIFIED_HOSTED_NEVER_CONTACTS_RE.search(plain)
+                and not HOSTED_CLIENT_QUALIFIER_RE.search(plain)
+            ):
+                violations.append(
+                    f"{PROTOTYPE_INDEX_REL_PATH.as_posix()}:{lineno}: unqualified `ord hosted` never-contacts-a-server claim; distinguish default offline builds from opt-in `--features hosted-client`"
+                )
+    return violations
+
+
+def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
+    """Run all repository-level appliance and hosted CLI/prototype honesty checks."""
+    return [
+        *check_appliance_dockerfile_rust_pin(repo_root),
+        *check_appliance_preview_disclaimer(repo_root),
+        *scan_cli_help_and_prototype_sources(repo_root),
+    ]
+
+
+def make_appliance_honesty_test_case(scan_repository):
+    """Build a unittest.TestCase covering appliance pin, preview, and CLI help honesty."""
+
+    class ApplianceAndHostedHonestyTests(unittest.TestCase):
+        def test_enforces_appliance_dockerfile_rust_pin_parity(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/appliance").mkdir(parents=True)
+                (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
+                (root / "deploy/appliance/Dockerfile").write_text("ARG RUST_IMAGE=rust:1.86-bookworm\n", encoding="utf-8")
+                violations = check_appliance_dockerfile_rust_pin(root)
+                self.assertEqual(len(violations), 1)
+                self.assertIn("deploy/appliance/Dockerfile:1:", violations[0])
+                self.assertIn("1.86", violations[0])
+                self.assertIn("1.100.1", violations[0])
+                (root / "deploy/appliance/Dockerfile").write_text("ARG RUST_IMAGE=rust:1.100.1-bookworm\n", encoding="utf-8")
+                self.assertEqual(check_appliance_dockerfile_rust_pin(root), [])
+
+        def test_requires_deploy_appliance_preview_disclaimer(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/appliance").mkdir(parents=True)
+                (root / "deploy/appliance/README.md").write_text("# Appliance\nRuns PostgreSQL.\n", encoding="utf-8")
+                violations = scan_repository(root)
+                self.assertTrue(any(v.startswith("deploy/appliance/README.md:1:") and "early-preview" in v for v in violations), violations)
+                (root / "deploy/appliance/README.md").write_text(
+                    "# Appliance\n\n> **Early developer preview.** Not a production release.\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(scan_repository(root), [])
+
+        def test_rejects_unqualified_hosted_offline_claims_and_invalid_rehearse_syntax(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel in (
+                    "docs/guides",
+                    "docs/prototypes",
+                    "crates/pqvcs-cli/src/cli",
+                    "crates/pqvcs-cli-hosted/src",
+                ):
+                    (root / rel).mkdir(parents=True)
+                (root / "docs/guides/proofs-and-hosted.md").write_text(
+                    "`ord hosted` commands operate strictly locally and never contact a server or remote host.\n",
+                    encoding="utf-8",
+                )
+                (root / "docs/prototypes/index.html").write_text(
+                    '<div class="notice-bar"><code class="mono">ord hosted</code> never contacts a remote server.</div>\n',
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli/src/cli.rs").write_text(
+                    "/// contacting the network only for `ord rehearse --github`.\n",
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli/src/cli/help.rs").write_text(
+                    '  Run `ord hosted --help` (local-only offline pins/policies; no remote server)\n',
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli-hosted/src/hosted.rs").write_text(
+                    "/// These subcommands manage local pins and policy state and never contact a remote host.\n",
+                    encoding="utf-8",
+                )
+                violations = scan_repository(root)
+                for prefix in (
+                    "docs/guides/proofs-and-hosted.md:1:",
+                    "docs/prototypes/index.html:1:",
+                    "crates/pqvcs-cli/src/cli.rs:1:",
+                    "crates/pqvcs-cli/src/cli/help.rs:1:",
+                    "crates/pqvcs-cli-hosted/src/hosted.rs:1:",
+                ):
+                    self.assertTrue(any(v.startswith(prefix) for v in violations), violations)
+
+                # Properly qualified offline-by-default vs --features hosted-client copy passes.
+                (root / "docs/guides/proofs-and-hosted.md").write_text(
+                    "Default `ord` builds keep `ord hosted` strictly offline and never contact a server; `--features hosted-client` opts into TLS sync.\n",
+                    encoding="utf-8",
+                )
+                (root / "docs/prototypes/index.html").write_text(
+                    '<div class="notice-bar">Default <code class="mono">ord</code> builds keep <code class="mono">ord hosted</code> strictly offline; opt-in <code class="mono">--features hosted-client</code> enables TLS sync.</div>\n',
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli/src/cli.rs").write_text(
+                    "/// `ord rehearse` subcommands with `--github` or `--forge`.\n",
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli/src/cli/help.rs").write_text(
+                    '  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS sync)\n',
+                    encoding="utf-8",
+                )
+                (root / "crates/pqvcs-cli-hosted/src/hosted.rs").write_text(
+                    "/// Default builds stay strictly offline; `--features hosted-client` enables TLS sync.\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(scan_repository(root), [])
+
+    return ApplianceAndHostedHonestyTests
