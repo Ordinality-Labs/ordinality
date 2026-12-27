@@ -9,21 +9,31 @@
 //!   `CKO_PUBLIC_KEY`, delegating `sign()` directly to `C_Sign` on the token
 //!   without ever exporting private key material.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
-use std::sync::Mutex;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
+use cryptoki::error::{Error as CryptokiError, RvError};
 use cryptoki::mechanism::dsa::{HedgeType, SignAdditionalContext};
 use cryptoki::mechanism::Mechanism;
 use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
-use cryptoki::slot::Slot;
+use cryptoki::slot::{Limit, Slot};
 use cryptoki::types::AuthPin;
 use pqvcs_kernel::crypto::{KeyPair, PublicKey, SecretKey, SigAlgorithm, Signature};
 use pqvcs_kernel::{KernelError, SigError};
 use thiserror::Error;
 use zeroize::Zeroizing;
+
+/// Upper bound on pooled read-only sessions when the token reports
+/// `Limit::Infinite` or `Limit::Unavailable`.
+const DEFAULT_MAX_POOL_SIZE: usize = 16;
+
+/// Process-wide cache of initialized PKCS#11 modules keyed by canonical path.
+static MODULE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Pkcs11>>> = OnceLock::new();
 
 /// Errors returned by the native PKCS#11 adapter.
 #[derive(Debug, Error)]
@@ -72,15 +82,298 @@ pub struct NativePkcs11Handle {
     inner: NativePkcs11Inner,
 }
 
+struct PooledSession {
+    session: Session,
+    private_handle: ObjectHandle,
+}
+
+trait SessionOpener<S> {
+    fn open(&self) -> Result<S, Pkcs11Error>;
+}
+
+struct HardwareSessionOpener {
+    ctx: Pkcs11,
+    slot: Slot,
+    object_label: String,
+    pin: Option<Zeroizing<String>>,
+}
+
+impl HardwareSessionOpener {
+    fn open_session(&self) -> Result<PooledSession, Pkcs11Error> {
+        let session = self
+            .ctx
+            .open_ro_session(self.slot)
+            .map_err(|e| Pkcs11Error::Session(format!("open_ro_session failed: {e}")))?;
+        login_user_session(&session, self.pin.as_deref().map(String::as_str))?;
+        let private_handle = find_private_key_handle(&session, &self.object_label)?;
+        Ok(PooledSession {
+            session,
+            private_handle,
+        })
+    }
+}
+
+impl SessionOpener<PooledSession> for HardwareSessionOpener {
+    fn open(&self) -> Result<PooledSession, Pkcs11Error> {
+        self.open_session()
+    }
+}
+
+struct PoolState<S> {
+    idle: Vec<S>,
+    live: usize,
+}
+
+struct SessionPool<S, O> {
+    state: Mutex<PoolState<S>>,
+    available: Condvar,
+    max_sessions: usize,
+    opener: O,
+}
+
+impl<S, O> SessionPool<S, O> {
+    fn new(initial: Vec<S>, max_sessions: usize, opener: O) -> Self {
+        let max_sessions = max_sessions.max(initial.len()).max(1);
+        let live = initial.len();
+        Self {
+            state: Mutex::new(PoolState {
+                idle: initial,
+                live,
+            }),
+            available: Condvar::new(),
+            max_sessions,
+            opener,
+        }
+    }
+
+    #[cfg(test)]
+    fn idle_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .idle
+            .len()
+    }
+
+    #[cfg(test)]
+    fn live_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .live
+    }
+}
+
+impl<S, O: SessionOpener<S>> SessionPool<S, O> {
+    fn lease(&self) -> Result<SessionLease<'_, S, O>, KernelError> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| KernelError::InvalidParams("PKCS#11 session pool lock poisoned"))?;
+        loop {
+            if let Some(entry) = guard.idle.pop() {
+                return Ok(SessionLease {
+                    pool: self,
+                    entry: Some(entry),
+                    discarded: false,
+                });
+            }
+            if guard.live < self.max_sessions {
+                guard.live = guard.live.saturating_add(1);
+                drop(guard);
+                let mut reservation = OpenReservation {
+                    pool: self,
+                    active: true,
+                };
+                let entry = self
+                    .opener
+                    .open()
+                    .map_err(|_| KernelError::from(SigError::Malformed))?;
+                reservation.active = false;
+                return Ok(SessionLease {
+                    pool: self,
+                    entry: Some(entry),
+                    discarded: false,
+                });
+            }
+            guard = self
+                .available
+                .wait(guard)
+                .map_err(|_| KernelError::InvalidParams("PKCS#11 session pool lock poisoned"))?;
+        }
+    }
+}
+
+struct OpenReservation<'a, S, O> {
+    pool: &'a SessionPool<S, O>,
+    active: bool,
+}
+
+impl<S, O> Drop for OpenReservation<'_, S, O> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut guard = self
+                .pool
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.live = guard.live.saturating_sub(1);
+            self.pool.available.notify_one();
+        }
+    }
+}
+
+struct SessionLease<'a, S, O> {
+    pool: &'a SessionPool<S, O>,
+    entry: Option<S>,
+    discarded: bool,
+}
+
+impl<S, O> SessionLease<'_, S, O> {
+    fn as_ref(&self) -> Option<&S> {
+        self.entry.as_ref()
+    }
+
+    fn discard(&mut self) {
+        self.discarded = true;
+    }
+}
+
+impl<S, O> Drop for SessionLease<'_, S, O> {
+    fn drop(&mut self) {
+        let entry = self.entry.take();
+        let mut guard = self
+            .pool
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.discarded {
+            guard.live = guard.live.saturating_sub(1);
+            self.pool.available.notify_one();
+            drop(guard);
+            // Drop the discarded session outside the pool mutex so C_CloseSession
+            // does not block other threads (and never calls C_Logout).
+            drop(entry);
+        } else if let Some(entry) = entry {
+            guard.idle.push(entry);
+            self.pool.available.notify_one();
+        }
+    }
+}
+
+fn compute_session_pool_size(max_sessions: Limit, parallelism: usize) -> usize {
+    let target = parallelism.clamp(1, DEFAULT_MAX_POOL_SIZE);
+    match max_sessions {
+        Limit::Max(0) | Limit::Max(1) => 1,
+        Limit::Max(n) => {
+            // Reserve 1 session of headroom for administrative or concurrent operations.
+            let usable = usize::try_from(n.saturating_sub(1))
+                .unwrap_or(usize::MAX)
+                .max(1);
+            usable.min(target)
+        }
+        Limit::Infinite | Limit::Unavailable => target,
+    }
+}
+
+fn is_fatal_session_error(err: &CryptokiError) -> bool {
+    matches!(
+        err,
+        CryptokiError::Pkcs11(
+            RvError::SessionClosed
+                | RvError::SessionHandleInvalid
+                | RvError::DeviceRemoved
+                | RvError::TokenNotPresent,
+            _
+        )
+    )
+}
+
+fn canonical_module_key(module_path: &Path) -> PathBuf {
+    std::fs::canonicalize(module_path).unwrap_or_else(|_| module_path.to_path_buf())
+}
+
+fn get_or_init_cached<T, E, F>(
+    cache: &Mutex<HashMap<PathBuf, T>>,
+    module_path: &Path,
+    init: F,
+) -> Result<T, E>
+where
+    T: Clone,
+    F: FnOnce(&Path) -> Result<T, E>,
+{
+    let key = canonical_module_key(module_path);
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(existing) = guard.get(&key) {
+        return Ok(existing.clone());
+    }
+    let value = init(module_path)?;
+    guard.insert(key, value.clone());
+    Ok(value)
+}
+
+fn get_or_init_module(module_path: &Path) -> Result<Pkcs11, Pkcs11Error> {
+    let cache = MODULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    get_or_init_cached(cache, module_path, |path| {
+        let ctx = Pkcs11::new(path).map_err(|e| Pkcs11Error::ModuleLoad {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        match ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK)) {
+            Ok(()) | Err(CryptokiError::Pkcs11(RvError::CryptokiAlreadyInitialized, _)) => Ok(ctx),
+            Err(e) => Err(Pkcs11Error::ModuleLoad {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            }),
+        }
+    })
+}
+
+fn login_user_session(session: &Session, pin: Option<&str>) -> Result<(), Pkcs11Error> {
+    if let Some(pin) = pin.filter(|p| !p.is_empty()) {
+        let auth_pin = AuthPin::new(pin.to_owned().into());
+        match session.login(UserType::User, Some(&auth_pin)) {
+            Ok(()) | Err(CryptokiError::Pkcs11(RvError::UserAlreadyLoggedIn, _)) => {}
+            Err(e) => {
+                return Err(Pkcs11Error::Session(format!("user PIN login failed: {e}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_private_key_handle(
+    session: &Session,
+    object_label: &str,
+) -> Result<ObjectHandle, Pkcs11Error> {
+    let priv_template = [
+        Attribute::Class(ObjectClass::PRIVATE_KEY),
+        Attribute::KeyType(KeyType::ML_DSA),
+        Attribute::Label(object_label.as_bytes().to_vec()),
+    ];
+    let priv_handles = session
+        .find_objects(&priv_template)
+        .map_err(|e| Pkcs11Error::Object {
+            object: object_label.to_owned(),
+            reason: format!("find_objects(PRIVATE_KEY) failed: {e}"),
+        })?;
+    priv_handles
+        .first()
+        .copied()
+        .ok_or_else(|| Pkcs11Error::Object {
+            object: object_label.to_owned(),
+            reason: "matching ML-DSA PRIVATE_KEY object not found on token".to_owned(),
+        })
+}
+
 enum NativePkcs11Inner {
     /// Token-stored `pqvcs-sk-v1:` key loaded from a `CKO_DATA` object on the HSM.
     TokenKeyPair { pair: KeyPair },
     /// Native PKCS#11 hardware private key signed directly via `C_Sign`.
     HardwareKey {
-        /// Kept alive so the PKCS#11 module remains loaded while `session` is open.
+        /// Kept alive so the PKCS#11 module remains loaded while pooled sessions are open.
         _ctx: Pkcs11,
-        session: Mutex<Session>,
-        private_handle: ObjectHandle,
+        pool: SessionPool<PooledSession, HardwareSessionOpener>,
         public: PublicKey,
     },
 }
@@ -113,23 +406,24 @@ impl NativePkcs11Handle {
     pub fn sign(&self, message: &[u8]) -> Result<Signature, KernelError> {
         match &self.inner {
             NativePkcs11Inner::TokenKeyPair { pair } => pair.sign(message),
-            NativePkcs11Inner::HardwareKey {
-                session,
-                private_handle,
-                public,
-                ..
-            } => {
-                let guard = session
-                    .lock()
-                    .map_err(|_| KernelError::InvalidParams("PKCS#11 session lock poisoned"))?;
-                let sig_bytes = guard
-                    .sign(
-                        &Mechanism::MlDsa(SignAdditionalContext::new(HedgeType::Preferred, None)),
-                        *private_handle,
-                        message,
-                    )
-                    .map_err(|_| KernelError::from(SigError::Malformed))?;
-                Ok(Signature::new(public.alg(), sig_bytes))
+            NativePkcs11Inner::HardwareKey { pool, public, .. } => {
+                let mut lease = pool.lease()?;
+                let Some(pooled) = lease.as_ref() else {
+                    return Err(KernelError::from(SigError::Malformed));
+                };
+                match pooled.session.sign(
+                    &Mechanism::MlDsa(SignAdditionalContext::new(HedgeType::Preferred, None)),
+                    pooled.private_handle,
+                    message,
+                ) {
+                    Ok(sig_bytes) => Ok(Signature::new(public.alg(), sig_bytes)),
+                    Err(err) => {
+                        if is_fatal_session_error(&err) {
+                            lease.discard();
+                        }
+                        Err(KernelError::from(SigError::Malformed))
+                    }
+                }
             }
         }
     }
@@ -185,27 +479,14 @@ fn select_slot(
 
 /// Opens a native PKCS#11 signing handle using `cryptoki`.
 pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Handle, Pkcs11Error> {
-    let ctx = Pkcs11::new(opts.module_path).map_err(|e| Pkcs11Error::ModuleLoad {
-        path: opts.module_path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
-        .map_err(|e| Pkcs11Error::ModuleLoad {
-            path: opts.module_path.display().to_string(),
-            reason: e.to_string(),
-        })?;
+    let ctx = get_or_init_module(opts.module_path)?;
 
     let slot = select_slot(&ctx, opts.slot_id, opts.token)?;
     let session = ctx
         .open_ro_session(slot)
         .map_err(|e| Pkcs11Error::Session(format!("open_ro_session failed: {e}")))?;
 
-    if let Some(pin) = opts.pin.filter(|p| !p.is_empty()) {
-        let auth_pin = AuthPin::new(pin.to_owned().into());
-        session
-            .login(UserType::User, Some(&auth_pin))
-            .map_err(|e| Pkcs11Error::Session(format!("user PIN login failed: {e}")))?;
-    }
+    login_user_session(&session, opts.pin)?;
 
     let label_bytes = opts.object.as_bytes().to_vec();
 
@@ -293,11 +574,61 @@ pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Ha
                             reason: format!("invalid ML-DSA-87 public key on token: {e}"),
                         }
                     })?;
+                let token_info = ctx
+                    .get_token_info(slot)
+                    .map_err(|e| Pkcs11Error::Session(format!("get_token_info failed: {e}")))?;
+                let parallelism = std::thread::available_parallelism()
+                    .map(NonZeroUsize::get)
+                    .unwrap_or(1);
+                let target_pool_size =
+                    compute_session_pool_size(token_info.max_session_count(), parallelism);
+
+                let opener = HardwareSessionOpener {
+                    ctx: ctx.clone(),
+                    slot,
+                    object_label: opts.object.to_owned(),
+                    pin: opts
+                        .pin
+                        .filter(|p| !p.is_empty())
+                        .map(|p| Zeroizing::new(p.to_owned())),
+                };
+
+                let mut initial_sessions = Vec::with_capacity(target_pool_size);
+                initial_sessions.push(PooledSession {
+                    session,
+                    private_handle,
+                });
+
+                for _ in 1..target_pool_size {
+                    match ctx.open_ro_session(slot) {
+                        Ok(extra_session) => {
+                            login_user_session(
+                                &extra_session,
+                                opener.pin.as_deref().map(String::as_str),
+                            )?;
+                            let extra_handle =
+                                find_private_key_handle(&extra_session, opts.object)?;
+                            initial_sessions.push(PooledSession {
+                                session: extra_session,
+                                private_handle: extra_handle,
+                            });
+                        }
+                        Err(CryptokiError::Pkcs11(RvError::SessionCount, _)) => break,
+                        Err(e) => {
+                            return Err(Pkcs11Error::Session(format!(
+                                "open_ro_session failed: {e}"
+                            )));
+                        }
+                    }
+                }
+
+                let effective_pool_size = initial_sessions.len().max(1);
+                let pool = SessionPool::new(initial_sessions, effective_pool_size, opener);
+
                 return Ok(NativePkcs11Handle {
                     inner: NativePkcs11Inner::HardwareKey {
                         _ctx: ctx,
-                        session: Mutex::new(session),
-                        private_handle,
+                        pool,
                         public,
                     },
                 });
@@ -314,25 +645,12 @@ pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Ha
 /// Stores a `CKO_DATA` object on a PKCS#11 token (used for provisioning
 /// SoftHSM2 tokens and integration tests).
 pub fn store_data_object(opts: &Pkcs11OpenOptions<'_>, value: &[u8]) -> Result<(), Pkcs11Error> {
-    let ctx = Pkcs11::new(opts.module_path).map_err(|e| Pkcs11Error::ModuleLoad {
-        path: opts.module_path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    ctx.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))
-        .map_err(|e| Pkcs11Error::ModuleLoad {
-            path: opts.module_path.display().to_string(),
-            reason: e.to_string(),
-        })?;
+    let ctx = get_or_init_module(opts.module_path)?;
     let slot = select_slot(&ctx, opts.slot_id, opts.token)?;
     let session = ctx
         .open_rw_session(slot)
         .map_err(|e| Pkcs11Error::Session(format!("open_rw_session failed: {e}")))?;
-    if let Some(pin) = opts.pin.filter(|p| !p.is_empty()) {
-        let auth_pin = AuthPin::new(pin.to_owned().into());
-        session
-            .login(UserType::User, Some(&auth_pin))
-            .map_err(|e| Pkcs11Error::Session(format!("user PIN login failed: {e}")))?;
-    }
+    login_user_session(&session, opts.pin)?;
     let template = [
         Attribute::Class(ObjectClass::DATA),
         Attribute::Token(true),
@@ -349,6 +667,9 @@ pub fn store_data_object(opts: &Pkcs11OpenOptions<'_>, value: &[u8]) -> Result<(
         })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

@@ -32,12 +32,12 @@ SCAN_DIRS = (
 )
 
 CANONICAL_PACKED_REGISTRY_KEY = (
-    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
-    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}"
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
+    "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(inputs.lockfile) }}"
 )
 CANONICAL_PACKED_REGISTRY_RESTORE_KEYS = (
-    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
-    "cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-"
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-\n"
+    "${{ inputs.key-prefix }}-${{ runner.os }}-${{ runner.arch }}-"
 )
 CARGO_REGISTRY_CACHE_ACTION = "./actions/cargo-registry-cache"
 CARGO_REGISTRY_CACHE_ACTION_FILE = "actions/cargo-registry-cache/action.yml"
@@ -284,6 +284,14 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         action_text,
         r"(?m)^inputs:\n\s+save:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']false[\"']",
     )
+    test_case.assertRegex(
+        action_text,
+        r"(?m)^\s+lockfile:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']Cargo\.lock[\"']",
+    )
+    test_case.assertRegex(
+        action_text,
+        r"(?m)^\s+key-prefix:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']cargo-registry-packed[\"']",
+    )
     test_case.assertNotIn("Swatinem/rust-cache", action_text)
     test_case.assertIn("if: runner.environment == 'github-hosted' && inputs.save == 'true'", action_text)
     test_case.assertIn("if: runner.environment == 'github-hosted' && inputs.save != 'true'", action_text)
@@ -323,7 +331,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         shared_action_counts,
         {
-            ".github/workflows/check.yml": 11,
+            ".github/workflows/check.yml": 13,
             ".github/workflows/codeql.yml": 1,
             ".github/workflows/preview-release.yml": 4,
             ".github/workflows/release.yml": 1,
@@ -440,7 +448,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
         for job_name in (
             "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-            "windows_secondary_fault_build", "windows_secondary_no_default",
+            "windows_secondary_fault_build", "windows_secondary_no_default_build",
         ):
             with self.subTest(job=job_name):
                 job_match = re.search(
@@ -554,7 +562,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
-        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
+        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
             body = job_body(guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
@@ -879,10 +887,12 @@ class WorkflowCacheKeysTest(unittest.TestCase):
     def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
         assert_target_cache_encodes_aws_lc_prefix_state(self)
 
-    def test_sentry_sidecar_jobs_restore_mtimes_cache_registry_src_and_gate_saves_to_main(
+    def test_sentry_sidecar_jobs_use_packed_registry_aws_lc_sccache_and_main_saves(
         self,
     ) -> None:
         check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+        main_save = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+        awslc_seg = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
         for job_name in ("linux_sentry_sidecar", "windows_sentry_sidecar"):
             with self.subTest(job=job_name):
                 match = re.search(
@@ -895,19 +905,20 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 body = match.group(1)
                 steps = extract_steps(body)
 
-                reg_restore = [s for s in steps if s.name == "Restore sidecar Cargo registry cache"]
-                reg_save = [s for s in steps if s.name == "Save sidecar Cargo registry cache"]
-                self.assertEqual(len(reg_restore), 1)
-                self.assertEqual(len(reg_save), 1)
-                self.assertTrue(reg_restore[0].uses_raw and reg_restore[0].uses_raw.startswith("actions/cache/restore@"))
-                self.assertTrue(reg_save[0].uses_raw and reg_save[0].uses_raw.startswith("actions/cache/save@"))
-                self.assertIn("~/.cargo/registry/src", reg_restore[0].with_inputs.get("path", ""))
-                self.assertIn("~/.cargo/registry/src", reg_save[0].with_inputs.get("path", ""))
-                self.assertIn("-src-${{ hashFiles('rust-toolchain.toml') }}", reg_restore[0].with_inputs.get("key", ""))
-                self.assertEqual(
-                    reg_save[0].with_inputs.get("key"),
-                    "${{ steps.sidecar_registry_cache.outputs.cache-primary-key }}",
-                )
+                reg_steps = [s for s in steps if s.uses_raw and strip_yaml_scalar(s.uses_raw) == CARGO_REGISTRY_CACHE_ACTION]
+                self.assertEqual(len(reg_steps), 1)
+                self.assertEqual(reg_steps[0].with_inputs.get("lockfile"), "sidecars/sentry-telemetry/Cargo.lock")
+                self.assertEqual(reg_steps[0].with_inputs.get("key-prefix"), "sentry-sidecar-cargo-registry-packed")
+                self.assertEqual(reg_steps[0].with_inputs.get("save"), main_save)
+                self.assertNotIn("~/.cargo/registry/src", body)
+
+                self.assertIn("--cargo-lock sidecars/sentry-telemetry/Cargo.lock --cargo-toml sidecars/sentry-telemetry/Cargo.toml --cargo-config .cargo/config.toml", body)
+                self.assertIn("path: ~/.cache/aws-lc-prefix-sidecar", body)
+                self.assertIn("--prefix ~/.cache/aws-lc-prefix-sidecar --cargo-lock sidecars/sentry-telemetry/Cargo.lock", body)
+                self.assertIn("--allow-missing", body)
+                self.assertIn("--repo-root sidecars/sentry-telemetry", body)
+                self.assertIn("uses: ./actions/export-gha-cache-env", body)
+                self.assertIn("run: sccache --show-stats", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]
@@ -916,30 +927,20 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertTrue(tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@"))
                 self.assertTrue(tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@"))
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
-                self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", tgt_key)
-                self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.toml')", tgt_key)
-                self.assertIn("needs.scope.outputs.cache_bucket", tgt_key)
+                for token in (awslc_seg, "hashFiles('.cargo/config.toml')", "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", "hashFiles('sidecars/sentry-telemetry/Cargo.toml')", "needs.scope.outputs.cache_bucket"):
+                    self.assertIn(token, tgt_key)
+                for rk in tgt_restore[0].with_inputs.get("restore-keys", "").splitlines():
+                    self.assertIn(awslc_seg, rk)
+                    self.assertIn("hashFiles('.cargo/config.toml')", rk)
                 self.assertNotIn("src/**/*.rs", tgt_key)
-                self.assertEqual(
-                    tgt_save[0].with_inputs.get("key"),
-                    "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}",
-                )
+                self.assertEqual(tgt_save[0].with_inputs.get("key"), "${{ steps.sidecar_target_cache.outputs.cache-primary-key }}")
 
-                self.assertIn(
-                    "if: steps.sidecar_target_cache.outputs.cache-matched-key != ''",
-                    body,
-                )
-                self.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_registry_cache.outputs.cache-hit != 'true'",
-                    body,
-                )
-                self.assertIn(
-                    "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'",
-                    body,
-                )
+                self.assertIn("if: steps.sidecar_target_cache.outputs.cache-matched-key != ''", body)
+                self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'", body)
                 self.assertIn("--restore-mtimes --target sidecars/sentry-telemetry/target --repo .", body)
                 self.assertIn("--prepare --target sidecars/sentry-telemetry/target --marker", body)
                 if job_name == "windows_sentry_sidecar":
+                    self.assertEqual(steps[0].name, "Disable Defender real-time scanning")
                     self.assertIn("--max-age-days 1", body)
                     self.assertIn("shell: cmd", body)
                 else:

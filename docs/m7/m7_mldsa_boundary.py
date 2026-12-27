@@ -66,7 +66,7 @@ def _resolve_prebuilt_boundary(cwd: Path | None = None) -> list[str] | None:
     else:
         target_dir = root / "target"
     binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
-    candidate = target_dir / "debug" / "examples" / binary_name
+    candidate = target_dir / "debug" / binary_name
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return [str(candidate)]
     return None
