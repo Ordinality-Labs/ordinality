@@ -470,3 +470,283 @@ fn delete_modify_text_conflict_keeps_whole_file_markers_and_one_hunk() {
     assert_eq!(summary.kind, ConflictKind::Text);
     assert_eq!(summary.hunk_count, Some(1));
 }
+
+fn has_bare_lf(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(idx, &b)| b == b'\n' && (idx == 0 || bytes.get(idx - 1) != Some(&b'\r')))
+}
+
+#[test]
+fn pure_crlf_hunk_conflicts_emit_crlf_markers_across_all_origins() {
+    let base = bytes(b"header\r\nline 2\r\nbase edit\r\nfooter\r\n");
+    let cur = bytes(b"header\r\nline 2\r\ncurrent edit\r\nfooter\r\n");
+    let oth = bytes(b"header\r\nline 2\r\nother edit\r\nfooter\r\n");
+
+    let cases = [
+        (
+            ConflictOrigin::UndoRun,
+            concat!(
+                "header\r\nline 2\r\n",
+                "<<<<<<< current\r\n",
+                "current edit\r\n",
+                "||||||| after agent run\r\n",
+                "base edit\r\n",
+                "=======\r\n",
+                "other edit\r\n",
+                ">>>>>>> before agent run\r\n",
+                "footer\r\n",
+            ),
+        ),
+        (
+            ConflictOrigin::Merge,
+            concat!(
+                "header\r\nline 2\r\n",
+                "<<<<<<< ours\r\n",
+                "current edit\r\n",
+                "||||||| base\r\n",
+                "base edit\r\n",
+                "=======\r\n",
+                "other edit\r\n",
+                ">>>>>>> theirs\r\n",
+                "footer\r\n",
+            ),
+        ),
+        (
+            ConflictOrigin::Rebase,
+            concat!(
+                "header\r\nline 2\r\n",
+                "<<<<<<< ours (destination)\r\n",
+                "current edit\r\n",
+                "||||||| base\r\n",
+                "base edit\r\n",
+                "=======\r\n",
+                "other edit\r\n",
+                ">>>>>>> theirs (rebased)\r\n",
+                "footer\r\n",
+            ),
+        ),
+    ];
+
+    for (origin, want) in cases {
+        let got = render_sides_for_origin(origin, &cur, &base, &oth).unwrap();
+        assert_eq!(got, want.as_bytes(), "origin={origin:?}");
+        assert!(!has_bare_lf(&got), "bare LF found for origin={origin:?}");
+        assert!(contains_markers(&got));
+        assert!(merge::contains_conflict_markers(&got));
+
+        let markers = markers_for_origin(origin);
+        let preview = format_bounded_diff3(&got, markers, 1);
+        assert!(preview.contains("@@ lines 2-10 @@\n"), "{preview}");
+        assert!(
+            preview.contains(std::str::from_utf8(markers.current).unwrap()),
+            "{preview}"
+        );
+        assert!(
+            preview.contains(std::str::from_utf8(markers.end).unwrap()),
+            "{preview}"
+        );
+    }
+}
+
+#[test]
+fn pure_crlf_missing_trailing_newline_inserts_crlf_separator() {
+    // Hunk-level conflict where current and other lack trailing newlines.
+    let base = bytes(b"line 1\r\nbase tail\r\n");
+    let cur = bytes(b"line 1\r\ncurrent tail");
+    let oth = bytes(b"line 1\r\nother tail");
+
+    let got = render_sides_for_origin(ConflictOrigin::Merge, &cur, &base, &oth).unwrap();
+    let want = concat!(
+        "line 1\r\n",
+        "<<<<<<< ours\r\n",
+        "current tail\r\n",
+        "||||||| base\r\n",
+        "base tail\r\n",
+        "=======\r\n",
+        "other tail\r\n",
+        ">>>>>>> theirs\r\n",
+    );
+    assert_eq!(got, want.as_bytes());
+    assert!(!has_bare_lf(&got));
+
+    // Whole-file fallback (absent other) where current lacks trailing newline.
+    let whole = render_sides_for_origin(ConflictOrigin::Merge, &cur, &base, &Side::Absent).unwrap();
+    let want_whole = concat!(
+        "<<<<<<< ours\r\n",
+        "line 1\r\ncurrent tail\r\n",
+        "||||||| base\r\n",
+        "line 1\r\nbase tail\r\n",
+        "=======\r\n",
+        ">>>>>>> theirs\r\n",
+    );
+    assert_eq!(whole, want_whole.as_bytes());
+    assert!(!has_bare_lf(&whole));
+}
+
+#[test]
+fn crlf_delete_modify_conflicts_emit_crlf_markers() {
+    let base = bytes(b"line 1\r\nline 2\r\n");
+    let modified = bytes(b"line 1\r\nmodified\r\n");
+
+    // Modified on current, deleted on other.
+    let got_cur =
+        render_sides_for_origin(ConflictOrigin::Merge, &modified, &base, &Side::Absent).unwrap();
+    let want_cur = concat!(
+        "<<<<<<< ours\r\n",
+        "line 1\r\nmodified\r\n",
+        "||||||| base\r\n",
+        "line 1\r\nline 2\r\n",
+        "=======\r\n",
+        ">>>>>>> theirs\r\n",
+    );
+    assert_eq!(got_cur, want_cur.as_bytes());
+    assert!(!has_bare_lf(&got_cur));
+    assert!(contains_markers(&got_cur));
+    assert!(merge::contains_conflict_markers(&got_cur));
+
+    // Deleted on current, modified on other.
+    let got_oth =
+        render_sides_for_origin(ConflictOrigin::Merge, &Side::Absent, &base, &modified).unwrap();
+    let want_oth = concat!(
+        "<<<<<<< ours\r\n",
+        "||||||| base\r\n",
+        "line 1\r\nline 2\r\n",
+        "=======\r\n",
+        "line 1\r\nmodified\r\n",
+        ">>>>>>> theirs\r\n",
+    );
+    assert_eq!(got_oth, want_oth.as_bytes());
+    assert!(!has_bare_lf(&got_oth));
+    assert!(contains_markers(&got_oth));
+    assert!(merge::contains_conflict_markers(&got_oth));
+}
+
+#[test]
+fn mixed_ending_and_no_newline_detection_is_deterministic_and_preserves_content() {
+    // 2 CRLF sides vs 1 LF side -> CRLF markers; LF side content stays verbatim.
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b"ours\r\n"),
+        &bytes(b"base\r\n"),
+        &bytes(b"theirs\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\r\nours\r\n||||||| base\r\nbase\r\n=======\r\ntheirs\n>>>>>>> theirs\r\n"
+    );
+
+    // 2 LF sides vs 1 CRLF side -> LF markers; CRLF side content stays verbatim.
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b"ours\r\n"),
+        &bytes(b"base\n"),
+        &bytes(b"theirs\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\nours\r\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
+    );
+
+    // Exact 1-vs-1 tie with absent base: prefers current side (CRLF).
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b"ours\r\n"),
+        &Side::Absent,
+        &bytes(b"theirs\nline 2\nline 3\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\r\nours\r\n||||||| base\r\n=======\r\ntheirs\nline 2\nline 3\n>>>>>>> theirs\r\n"
+    );
+
+    // Exact 1-vs-1 tie with absent base: prefers current side (LF).
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b"ours\n"),
+        &Side::Absent,
+        &bytes(b"theirs\r\nline 2\r\nline 3\r\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\nours\n||||||| base\n=======\ntheirs\r\nline 2\r\nline 3\r\n>>>>>>> theirs\n"
+    );
+
+    // No line breaks on any side -> defaults to LF.
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b"ours"),
+        &bytes(b"base"),
+        &bytes(b"theirs"),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> theirs\n"
+    );
+
+    // Empty sides -> defaults to LF.
+    let got = render_sides_for_origin(
+        ConflictOrigin::Merge,
+        &bytes(b""),
+        &Side::Absent,
+        &bytes(b""),
+    )
+    .unwrap();
+    assert_eq!(
+        got,
+        b"<<<<<<< ours\n||||||| base\n=======\n>>>>>>> theirs\n"
+    );
+}
+
+#[test]
+fn multi_sided_pure_crlf_conflict_emits_crlf_markers_and_separators() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put = |data: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let text_mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::File, put(b"base-1\r\n")),
+            ConflictSide::entry(EntryKind::File, put(b"base-2")),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put(b"side-a\r\n")),
+            ConflictSide::entry(EntryKind::File, put(b"side-b\r\n")),
+            ConflictSide::entry(EntryKind::File, put(b"side-c")),
+        ],
+    };
+
+    let rendered = render_multi(&store, &text_mc).unwrap().unwrap();
+    let want = concat!(
+        "<<<<<<< conflict (3 sides)\r\n",
+        "+++++++ side 1\r\n",
+        "side-a\r\n",
+        "------- base 1\r\n",
+        "base-1\r\n",
+        "+++++++ side 2\r\n",
+        "side-b\r\n",
+        "------- base 2\r\n",
+        "base-2\r\n",
+        "+++++++ side 3\r\n",
+        "side-c\r\n",
+        ">>>>>>> conflict ends\r\n",
+    );
+    assert_eq!(rendered, want.as_bytes());
+    assert!(!has_bare_lf(&rendered));
+    assert!(contains_markers(&rendered));
+    assert!(merge::contains_conflict_markers(&rendered));
+}

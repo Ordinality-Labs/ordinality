@@ -28,25 +28,29 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::wc::merge::{self, MergeOutcome};
 
-/// The line that opens the current side (undo-run origin).
-pub const CURRENT_MARKER: &[u8] = b"<<<<<<< current\n";
-/// The line that opens the base side (undo-run origin).
-pub const BASE_MARKER: &[u8] = b"||||||| after agent run\n";
-/// The line that opens the other side.
-pub const OTHER_MARKER: &[u8] = b"=======\n";
-/// The line that ends the conflict (undo-run origin).
-pub const END_MARKER: &[u8] = b">>>>>>> before agent run\n";
+mod preview;
 
-/// Diff3 marker lines for a specific [`ConflictOrigin`].
+use preview::{decimal_digits, format_bounded_multi, push_merged_window};
+
+/// The marker text that opens the current side (undo-run origin), without a line ending.
+pub const CURRENT_MARKER: &[u8] = b"<<<<<<< current";
+/// The marker text that opens the base side (undo-run origin), without a line ending.
+pub const BASE_MARKER: &[u8] = b"||||||| after agent run";
+/// The marker text that opens the other side, without a line ending.
+pub const OTHER_MARKER: &[u8] = b"=======";
+/// The marker text that ends the conflict (undo-run origin), without a line ending.
+pub const END_MARKER: &[u8] = b">>>>>>> before agent run";
+
+/// Diff3 marker lines for a specific [`ConflictOrigin`] (without line terminators).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarkerSet {
-    /// Line opening the current/ours side.
+    /// Marker text opening the current/ours side.
     pub current: &'static [u8],
-    /// Line opening the base side.
+    /// Marker text opening the base side.
     pub base: &'static [u8],
-    /// Line separating base from other/theirs.
+    /// Marker text separating base from other/theirs.
     pub other: &'static [u8],
-    /// Line closing the conflict block.
+    /// Marker text closing the conflict block.
     pub end: &'static [u8],
 }
 
@@ -60,19 +64,131 @@ pub const UNDO_RUN_MARKERS: MarkerSet = MarkerSet {
 
 /// Marker set for `ord merge` conflicts.
 pub const MERGE_MARKERS: MarkerSet = MarkerSet {
-    current: b"<<<<<<< ours\n",
-    base: b"||||||| base\n",
+    current: b"<<<<<<< ours",
+    base: b"||||||| base",
     other: OTHER_MARKER,
-    end: b">>>>>>> theirs\n",
+    end: b">>>>>>> theirs",
 };
 
 /// Marker set for `ord rebase` and `ord duplicate` conflicts.
 pub const REBASE_MARKERS: MarkerSet = MarkerSet {
-    current: b"<<<<<<< ours (destination)\n",
-    base: b"||||||| base\n",
+    current: b"<<<<<<< ours (destination)",
+    base: b"||||||| base",
     other: OTHER_MARKER,
-    end: b">>>>>>> theirs (rebased)\n",
+    end: b">>>>>>> theirs (rebased)",
 };
+
+/// Line ending used when emitting conflict markers and synthetic trailing separators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineEnding {
+    /// Unix line feed (`\n`).
+    Lf,
+    /// Windows carriage return + line feed (`\r\n`).
+    Crlf,
+}
+
+impl LineEnding {
+    /// Raw byte representation of this line ending.
+    pub(crate) const fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Lf => b"\n",
+            Self::Crlf => b"\r\n",
+        }
+    }
+
+    /// UTF-8 string representation of this line ending.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+        }
+    }
+}
+
+/// Counts `(crlf, lf_only)` line terminators in `bytes`.
+fn count_line_endings(bytes: &[u8]) -> (usize, usize) {
+    let mut crlf = 0usize;
+    let mut lf = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if idx > 0 && bytes.get(idx.saturating_sub(1)) == Some(&b'\r') {
+                crlf = crlf.saturating_add(1);
+            } else {
+                lf = lf.saturating_add(1);
+            }
+        }
+    }
+    (crlf, lf)
+}
+
+/// Returns the dominant line ending for a single byte slice, or `None` when
+/// the slice has no line breaks or an exact internal tie.
+fn detect_single_line_ending(bytes: &[u8]) -> Option<LineEnding> {
+    let (crlf, lf) = count_line_endings(bytes);
+    if crlf > lf {
+        Some(LineEnding::Crlf)
+    } else if lf > crlf {
+        Some(LineEnding::Lf)
+    } else {
+        None
+    }
+}
+
+/// Deterministically detects the marker [`LineEnding`] from present text byte slices.
+///
+/// Selects CRLF when present text sides use CRLF line endings, breaks mixed-ending
+/// ties deterministically by preferring `current`, and defaults to LF when no side
+/// has line breaks.
+pub(crate) fn detect_line_ending_bytes<'a>(
+    current: Option<&[u8]>,
+    sides: impl IntoIterator<Item = &'a [u8]>,
+) -> LineEnding {
+    let mut crlf_sides = 0usize;
+    let mut lf_sides = 0usize;
+    let mut total_crlf = 0usize;
+    let mut total_lf = 0usize;
+    for bytes in sides {
+        let (crlf, lf) = count_line_endings(bytes);
+        total_crlf = total_crlf.saturating_add(crlf);
+        total_lf = total_lf.saturating_add(lf);
+        match detect_single_line_ending(bytes) {
+            Some(LineEnding::Crlf) => crlf_sides = crlf_sides.saturating_add(1),
+            Some(LineEnding::Lf) => lf_sides = lf_sides.saturating_add(1),
+            None => {}
+        }
+    }
+    if crlf_sides > lf_sides {
+        return LineEnding::Crlf;
+    }
+    if lf_sides > crlf_sides {
+        return LineEnding::Lf;
+    }
+    if let Some(cur) = current
+        && let Some(ending) = detect_single_line_ending(cur)
+    {
+        return ending;
+    }
+    if total_crlf > total_lf {
+        LineEnding::Crlf
+    } else {
+        LineEnding::Lf
+    }
+}
+
+fn detect_line_ending_sides<'a>(
+    current: Option<&Side>,
+    sides: impl IntoIterator<Item = &'a Side>,
+) -> LineEnding {
+    let current_bytes = match current {
+        Some(Side::Bytes(b)) => Some(b.as_slice()),
+        _ => None,
+    };
+    let text_sides = sides.into_iter().filter_map(|side| match side {
+        Side::Bytes(b) => Some(b.as_slice()),
+        Side::Absent | Side::Symlink(_) | Side::Opaque => None,
+    });
+    detect_line_ending_bytes(current_bytes, text_sides)
+}
 
 /// Returns the diff3 [`MarkerSet`] appropriate for `origin`.
 pub fn markers_for_origin(origin: ConflictOrigin) -> MarkerSet {
@@ -121,10 +237,7 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
             || ALL_SETS.iter().any(|set| {
                 [set.current, set.base, set.other, set.end]
                     .iter()
-                    .any(|marker| {
-                        let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
-                        line_bytes == trimmed
-                    })
+                    .any(|marker| line_bytes == strip_crlf(marker))
             })
     })
 }
@@ -222,6 +335,7 @@ fn render_whole_file(
     other: &Side,
     markers: MarkerSet,
 ) -> Option<Vec<u8>> {
+    let eol = detect_line_ending_sides(Some(current), [current, base, other]).as_bytes();
     let mut out = Vec::new();
     for (marker, side) in [
         (markers.current, current),
@@ -229,15 +343,34 @@ fn render_whole_file(
         (markers.other, other),
     ] {
         out.extend_from_slice(marker);
+        out.extend_from_slice(eol);
         if let Side::Bytes(b) = side {
             out.extend_from_slice(b);
             if !b.is_empty() && !b.ends_with(b"\n") {
-                out.push(b'\n');
+                out.extend_from_slice(eol);
             }
         }
     }
     out.extend_from_slice(markers.end);
+    out.extend_from_slice(eol);
     Some(out)
+}
+
+fn load_multi_sides(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<(Vec<Side>, Vec<Side>), CliError> {
+    let bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((bases, adds))
 }
 
 /// The content of the conflict file for `conflict`, reading its sides from
@@ -294,16 +427,7 @@ pub fn is_mode_only_conflict(
     if conflict.bases.len() != 1 || conflict.adds.len() != 2 {
         return Ok(false);
     }
-    let loaded_bases = conflict
-        .bases
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let loaded_adds = conflict
-        .adds
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (loaded_bases, loaded_adds) = load_multi_sides(store, conflict)?;
     Ok(mode_only_merged_bytes(conflict, &loaded_bases, &loaded_adds).is_some())
 }
 
@@ -323,16 +447,7 @@ pub fn render_multi(
     store: &dyn ObjectStore,
     conflict: &MultiConflict,
 ) -> Result<Option<Vec<u8>>, CliError> {
-    let loaded_bases = conflict
-        .bases
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let loaded_adds = conflict
-        .adds
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (loaded_bases, loaded_adds) = load_multi_sides(store, conflict)?;
 
     if loaded_bases.iter().any(Side::is_symlink) || loaded_adds.iter().any(Side::is_symlink) {
         return Ok(None);
@@ -363,28 +478,32 @@ pub fn render_multi(
 }
 
 fn render_stacked_multi(bases: &[Side], adds: &[Side]) -> Vec<u8> {
+    let line_ending = detect_line_ending_sides(adds.first(), adds.iter().chain(bases.iter()));
+    let eol = line_ending.as_bytes();
+    let eol_str = line_ending.as_str();
     let mut out = Vec::new();
-    out.extend_from_slice(format!("<<<<<<< conflict ({} sides)\n", adds.len()).as_bytes());
+    out.extend_from_slice(format!("<<<<<<< conflict ({} sides){eol_str}", adds.len()).as_bytes());
     for (idx, add) in adds.iter().enumerate() {
         let side_num = idx.saturating_add(1);
-        out.extend_from_slice(format!("+++++++ side {side_num}\n").as_bytes());
+        out.extend_from_slice(format!("+++++++ side {side_num}{eol_str}").as_bytes());
         if let Side::Bytes(b) = add {
             out.extend_from_slice(b);
             if !b.is_empty() && !b.ends_with(b"\n") {
-                out.push(b'\n');
+                out.extend_from_slice(eol);
             }
         }
         if let Some(base) = bases.get(idx) {
-            out.extend_from_slice(format!("------- base {side_num}\n").as_bytes());
+            out.extend_from_slice(format!("------- base {side_num}{eol_str}").as_bytes());
             if let Side::Bytes(b) = base {
                 out.extend_from_slice(b);
                 if !b.is_empty() && !b.ends_with(b"\n") {
-                    out.push(b'\n');
+                    out.extend_from_slice(eol);
                 }
             }
         }
     }
-    out.extend_from_slice(b">>>>>>> conflict ends\n");
+    out.extend_from_slice(b">>>>>>> conflict ends");
+    out.extend_from_slice(eol);
     out
 }
 
@@ -557,16 +676,7 @@ pub fn classify_multi(
     store: &dyn ObjectStore,
     conflict: &MultiConflict,
 ) -> Result<ConflictKind, CliError> {
-    let loaded_bases = conflict
-        .bases
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let loaded_adds = conflict
-        .adds
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (loaded_bases, loaded_adds) = load_multi_sides(store, conflict)?;
     Ok(classify_loaded_multi(conflict, &loaded_bases, &loaded_adds))
 }
 
@@ -610,16 +720,7 @@ pub fn summarize_multi(
     store: &dyn ObjectStore,
     conflict: &MultiConflict,
 ) -> Result<ConflictSummary, CliError> {
-    let loaded_bases = conflict
-        .bases
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let loaded_adds = conflict
-        .adds
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (loaded_bases, loaded_adds) = load_multi_sides(store, conflict)?;
     let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
     let hunk_count = if !kind.is_text() {
         None
@@ -687,49 +788,18 @@ pub fn render_preview_multi(
     conflict: &MultiConflict,
     context_lines: usize,
 ) -> Result<String, CliError> {
-    let loaded_bases = conflict
-        .bases
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
-    let loaded_adds = conflict
-        .adds
-        .iter()
-        .map(|s| Side::load(store, s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (loaded_bases, loaded_adds) = load_multi_sides(store, conflict)?;
     let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
 
     if kind.is_text() {
         if mode_only_merged_bytes(conflict, &loaded_bases, &loaded_adds).is_some() {
-            let absent_side = ConflictSide::absent();
-            let current_side = conflict.adds.first().unwrap_or(&absent_side);
-            let base_side = conflict.bases.first().unwrap_or(&absent_side);
-            let other_side = conflict.adds.get(1).unwrap_or(&absent_side);
-            let current_sum = summarize_side(
+            return format_three_side_summary(
                 store,
-                current_side,
-                loaded_adds.first().unwrap_or(&Side::Absent),
-            )?;
-            let base_sum = summarize_side(
-                store,
-                base_side,
-                loaded_bases.first().unwrap_or(&Side::Absent),
-            )?;
-            let other_sum = summarize_side(
-                store,
-                other_side,
-                loaded_adds.get(1).unwrap_or(&Side::Absent),
-            )?;
-            let (cur_label, base_label, oth_label) = side_labels(conflict.origin);
-            let cur_prefix = format!("{cur_label}:");
-            let base_prefix = format!("{base_label}:");
-            let oth_prefix = format!("{oth_label}:");
-            return Ok(format!(
-                "(mode-only conflict: text merges cleanly, but file modes differ)\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
-                current_sum.render_detailed(),
-                base_sum.render_detailed(),
-                other_sum.render_detailed(),
-            ));
+                conflict,
+                &loaded_bases,
+                &loaded_adds,
+                "(mode-only conflict: text merges cleanly, but file modes differ)",
+            );
         }
         if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
             let markers = markers_for_origin(conflict.origin);
@@ -763,23 +833,34 @@ pub fn render_preview_multi(
         return Ok(out);
     }
 
+    let header = format!(
+        "({} conflict: inline text preview unavailable)",
+        kind.as_str()
+    );
+    format_three_side_summary(store, conflict, &loaded_bases, &loaded_adds, &header)
+}
+
+fn format_three_side_summary(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+    loaded_bases: &[Side],
+    loaded_adds: &[Side],
+    header: &str,
+) -> Result<String, CliError> {
     let absent_side = ConflictSide::absent();
-    let current_side = conflict.adds.first().unwrap_or(&absent_side);
-    let base_side = conflict.bases.first().unwrap_or(&absent_side);
-    let other_side = conflict.adds.get(1).unwrap_or(&absent_side);
     let current_sum = summarize_side(
         store,
-        current_side,
+        conflict.adds.first().unwrap_or(&absent_side),
         loaded_adds.first().unwrap_or(&Side::Absent),
     )?;
     let base_sum = summarize_side(
         store,
-        base_side,
+        conflict.bases.first().unwrap_or(&absent_side),
         loaded_bases.first().unwrap_or(&Side::Absent),
     )?;
     let other_sum = summarize_side(
         store,
-        other_side,
+        conflict.adds.get(1).unwrap_or(&absent_side),
         loaded_adds.get(1).unwrap_or(&Side::Absent),
     )?;
     let (cur_label, base_label, oth_label) = side_labels(conflict.origin);
@@ -787,8 +868,7 @@ pub fn render_preview_multi(
     let base_prefix = format!("{base_label}:");
     let oth_prefix = format!("{oth_label}:");
     Ok(format!(
-        "({} conflict: inline text preview unavailable)\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
-        kind.as_str(),
+        "{header}\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
         current_sum.render_detailed(),
         base_sum.render_detailed(),
         other_sum.render_detailed(),
@@ -805,11 +885,8 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         return String::new();
     }
 
-    let open_marker = markers
-        .current
-        .strip_suffix(b"\n")
-        .unwrap_or(markers.current);
-    let close_marker = markers.end.strip_suffix(b"\n").unwrap_or(markers.end);
+    let open_marker = strip_crlf(markers.current);
+    let close_marker = strip_crlf(markers.end);
 
     let mut windows: Vec<(usize, usize)> = Vec::new();
     let mut block_start: Option<usize> = None;
@@ -873,120 +950,9 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
     out
 }
 
-/// Renders a bounded, line-numbered inline preview of a multi-sided text
-/// conflict so large multi-sided conflicts do not dump unbounded output.
-fn format_bounded_multi(bases: &[Side], adds: &[Side], context_lines: usize) -> String {
-    let head_lines = context_lines.saturating_add(2);
-    let tail_lines = context_lines.saturating_add(2);
-    let max_section_lines = head_lines.saturating_add(tail_lines);
-
-    let mut max_line_no = 1usize;
-    for side in adds.iter().chain(bases.iter()) {
-        if let Side::Bytes(b) = side {
-            max_line_no = max_line_no.max(merge::split_lines(b).len());
-        }
-    }
-    let num_width = decimal_digits(max_line_no);
-
-    let mut out = format!(
-        "@@ conflict ({} sides, {} bases) @@\n",
-        adds.len(),
-        bases.len(),
-    );
-    out.push_str(&format!("<<<<<<< conflict ({} sides)\n", adds.len()));
-    for (idx, add) in adds.iter().enumerate() {
-        let side_num = idx.saturating_add(1);
-        out.push_str(&format!("+++++++ side {side_num}\n"));
-        push_bounded_side_lines(
-            &mut out,
-            add,
-            head_lines,
-            tail_lines,
-            max_section_lines,
-            num_width,
-        );
-        if let Some(base) = bases.get(idx) {
-            out.push_str(&format!("------- base {side_num}\n"));
-            push_bounded_side_lines(
-                &mut out,
-                base,
-                head_lines,
-                tail_lines,
-                max_section_lines,
-                num_width,
-            );
-        }
-    }
-    out.push_str(">>>>>>> conflict ends\n");
-    out
-}
-
-fn push_bounded_side_lines(
-    out: &mut String,
-    side: &Side,
-    head_lines: usize,
-    tail_lines: usize,
-    max_section_lines: usize,
-    num_width: usize,
-) {
-    let Side::Bytes(b) = side else {
-        return;
-    };
-    let lines = merge::split_lines(b);
-    if lines.is_empty() {
-        return;
-    }
-    if lines.len() <= max_section_lines {
-        for (idx, line) in lines.iter().enumerate() {
-            let line_no = idx.saturating_add(1);
-            let escaped = crate::display::escape(strip_crlf(line));
-            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
-        }
-        return;
-    }
-    if let Some(head) = lines.get(..head_lines) {
-        for (idx, line) in head.iter().enumerate() {
-            let line_no = idx.saturating_add(1);
-            let escaped = crate::display::escape(strip_crlf(line));
-            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
-        }
-    }
-    let tail_start = lines.len().saturating_sub(tail_lines);
-    let omitted = tail_start.saturating_sub(head_lines);
-    let word = if omitted == 1 { "line" } else { "lines" };
-    out.push_str(&format!("... ({omitted} {word} omitted)\n"));
-    if let Some(tail) = lines.get(tail_start..) {
-        for (offset, line) in tail.iter().enumerate() {
-            let line_no = tail_start.saturating_add(offset).saturating_add(1);
-            let escaped = crate::display::escape(strip_crlf(line));
-            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
-        }
-    }
-}
-
-fn decimal_digits(n: usize) -> usize {
-    let mut digits = 1usize;
-    let mut value = n;
-    while value >= 10 {
-        value /= 10;
-        digits = digits.saturating_add(1);
-    }
-    digits
-}
-
 fn strip_crlf(line: &[u8]) -> &[u8] {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     line.strip_suffix(b"\r").unwrap_or(line)
-}
-
-fn push_merged_window(windows: &mut Vec<(usize, usize)>, start: usize, end: usize) {
-    if let Some((_, last_end)) = windows.last_mut()
-        && start <= *last_end
-    {
-        *last_end = (*last_end).max(end);
-        return;
-    }
-    windows.push((start, end));
 }
 
 #[cfg(test)]

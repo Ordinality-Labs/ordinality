@@ -9,8 +9,8 @@
 use std::ops::Range;
 
 use crate::wc::conflict::{
-    MarkerSet, BASE_MARKER, CURRENT_MARKER, END_MARKER, MERGE_MARKERS, REBASE_MARKERS,
-    UNDO_RUN_MARKERS,
+    detect_line_ending_bytes, LineEnding, MarkerSet, BASE_MARKER, CURRENT_MARKER, END_MARKER,
+    MERGE_MARKERS, REBASE_MARKERS, UNDO_RUN_MARKERS,
 };
 use crate::wc::myers::collect_matches;
 
@@ -178,6 +178,8 @@ pub fn merge_text_with_markers(
         return MergeOutcome::Clean(current.to_vec());
     }
 
+    let line_ending = detect_line_ending_bytes(Some(current), [current, base, other]);
+
     let base_lines = split_lines(base);
     let current_lines = split_lines(current);
     let other_lines = split_lines(other);
@@ -291,7 +293,7 @@ pub fn merge_text_with_markers(
             append_lines(&mut out, c_slice);
         } else {
             conflict_hunks = conflict_hunks.saturating_add(1);
-            emit_conflict_hunk(&mut out, c_slice, b_slice, o_slice, markers);
+            emit_conflict_hunk(&mut out, c_slice, b_slice, o_slice, markers, line_ending);
         }
 
         b_pos = cluster_base.end;
@@ -360,22 +362,26 @@ fn emit_conflict_hunk(
     base: &[&[u8]],
     other: &[&[u8]],
     markers: MarkerSet,
+    line_ending: LineEnding,
 ) {
+    let eol = line_ending.as_bytes();
     for (marker, lines) in [
         (markers.current, current),
         (markers.base, base),
         (markers.other, other),
     ] {
         out.extend_from_slice(marker);
+        out.extend_from_slice(eol);
         append_lines(out, lines);
         if let Some(last) = lines.last()
             && !last.is_empty()
             && !last.ends_with(b"\n")
         {
-            out.push(b'\n');
+            out.extend_from_slice(eol);
         }
     }
     out.extend_from_slice(markers.end);
+    out.extend_from_slice(eol);
 }
 
 /// Computes sorted, disjoint edit hunks transforming `base` into `side`.
