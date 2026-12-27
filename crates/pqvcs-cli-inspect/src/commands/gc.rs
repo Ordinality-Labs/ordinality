@@ -146,7 +146,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
-        ctx.print_human(&render(&summary))?;
+        ctx.print_human(&render(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
