@@ -10,7 +10,12 @@ license.workspace = true
 doctest = false
 
 [features]
-default = ["mldsa-context"]
+default = [
+    "mldsa-context",
+    "pqvcs-hosted-service?/default",
+    "pqvcs-hosted-store?/default",
+    "pqvcs-kernel?/default",
+]
 mldsa-context = ["pqvcs-hosted-service?/mldsa-context", "pqvcs-kernel?/mldsa-context"]
 postgres = [
     "dep:aws-lc-rs",
