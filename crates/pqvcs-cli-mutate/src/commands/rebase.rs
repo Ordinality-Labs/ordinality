@@ -1,5 +1,13 @@
-//! `ord rebase [-r REV | -s REV | -b REV] -d DEST...` — conflict-preserving
-//! revision rebasing with automatic descendant replay.
+//! `ord rebase [-r REV | -s REV | -b REV] (-d DEST... | -A REV | -B REV)`
+//! and `ord rebase -i [<BASE> | -s REV]` — conflict-preserving revision
+//! rebasing, linear splicing, and atomic interactive plan execution.
+
+mod interactive;
+mod splice;
+mod stack;
+mod todo;
+
+pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,10 +43,22 @@ pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
 
 /// Arguments of `ord rebase`.
 #[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("selection")
-        .args(["revision", "source", "branch"])
-))]
+#[command(
+    group(
+        ArgGroup::new("selection")
+            .args(["revision", "source", "branch"])
+    ),
+    group(
+        ArgGroup::new("placement")
+            .args(["destination", "insert_after", "insert_before"])
+    ),
+    group(
+        ArgGroup::new("mode")
+            .args(["destination", "insert_after", "insert_before", "interactive"])
+            .multiple(true)
+            .required(true)
+    )
+)]
 pub struct RebaseArgs {
     /// Rebase only this revision; its descendants are rebased onto its parents.
     #[arg(short = 'r', long = "revision", value_name = "REV")]
@@ -54,11 +74,26 @@ pub struct RebaseArgs {
         short = 'd',
         long = "destination",
         value_name = "DEST",
-        required = true,
         num_args = 1..,
         action = ArgAction::Append
     )]
     pub destination: Vec<String>,
+    /// Splice moved revision(s) immediately after REV, reparenting REV's children onto the moved tip.
+    #[arg(short = 'A', long = "insert-after", value_name = "REV")]
+    pub insert_after: Option<String>,
+    /// Splice moved revision(s) immediately before REV, reparenting REV onto the moved tip.
+    #[arg(short = 'B', long = "insert-before", value_name = "REV")]
+    pub insert_before: Option<String>,
+    /// Edit a linear stack plan interactively in your configured editor (atomic execution).
+    #[arg(
+        short = 'i',
+        long = "interactive",
+        conflicts_with_all = ["insert_after", "insert_before", "dry_run"]
+    )]
+    pub interactive: bool,
+    /// Base revision for interactive rebase (`ord rebase -i <BASE>`).
+    #[arg(value_name = "BASE", requires = "interactive")]
+    pub base: Option<String>,
     /// Allow rebase during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
@@ -67,7 +102,7 @@ pub struct RebaseArgs {
     pub dry_run: bool,
 }
 
-struct RebasePlan {
+pub(super) struct RebasePlan {
     old_wc_tree: ObjectId,
     new_wc_tree: ObjectId,
     next_view: View,
@@ -76,9 +111,13 @@ struct RebasePlan {
     conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
 
-/// Rebases revisions onto one or more destination revisions, preserving any
-/// conflicts as first-class tree entries.
+/// Rebases revisions onto one or more destination revisions, splices them into
+/// a linear stack, or executes an atomic interactive rebase plan, preserving
+/// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.interactive {
+        return interactive::rebase_interactive(args, ctx);
+    }
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
@@ -100,49 +139,76 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
-        if ctx.is_json() {
-            let out = json::success_stream("rebase", 192, |w| {
-                w.object(|obj| {
-                    obj.field_str("schema", REBASE_JSON_SCHEMA);
-                    obj.field_bool("dry_run", false);
-                    obj.field_bool("noop", true);
-                    obj.field_null("op_id");
-                    obj.field_u64("rebased_count", 0);
-                    obj.field_array("created_revisions", |_| {});
-                    obj.field_array("conflicts", |_| {});
-                });
-            });
-            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
-        }
-        return write_stdout(ctx, "nothing to rebase\n")
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return emit_noop_rebase(ctx, snapshot_op.as_ref());
     };
 
+    record_and_emit_rebase_plan(
+        &repo,
+        &mut idx,
+        &signer,
+        &mut bridge,
+        snapshot_op.as_ref(),
+        plan,
+        ctx,
+    )
+}
+
+pub(super) fn emit_noop_rebase(
+    ctx: &RunContext,
+    snapshot_op: Option<&ObjectId>,
+) -> Result<(), CliError> {
+    if ctx.is_json() {
+        let out = json::success_stream("rebase", 192, |w| {
+            w.object(|obj| {
+                obj.field_str("schema", REBASE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
+                obj.field_bool("noop", true);
+                obj.field_null("op_id");
+                obj.field_u64("rebased_count", 0);
+                obj.field_array("created_revisions", |_| {});
+                obj.field_array("conflicts", |_| {});
+            });
+        });
+        return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op, e));
+    }
+    write_stdout(ctx, "nothing to rebase\n").map_err(|e| after_snapshot(snapshot_op, e))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_and_emit_rebase_plan(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &LazySigner<'_>,
+    bridge: &mut super::BridgeContext,
+    snapshot_op: Option<&ObjectId>,
+    plan: RebasePlan,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
     if needs_checkout {
-        checkout::begin(&repo, &plan.old_wc_tree, &plan.new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        checkout::begin(repo, &plan.old_wc_tree, &plan.new_wc_tree)
+            .map_err(|e| after_snapshot(snapshot_op, e))?;
     }
 
     let resolved_signer = signer
         .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+        .map_err(|e| after_snapshot(snapshot_op, e))?;
     let op = record(
-        &repo,
-        &mut idx,
+        repo,
+        idx,
         resolved_signer,
         op_type::REBASE,
         &plan.next_view,
         &plan.created,
         None,
     )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    .map_err(|e| after_snapshot(snapshot_op, e))?;
 
     if needs_checkout {
         let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
+            repo,
+            idx,
+            signer,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
             bridge.take_wc_state(),
@@ -183,7 +249,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         });
-        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        return super::finish_with_context(repo, idx, signer, Some(bridge))
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -208,7 +274,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     write_stdout(ctx, &out)
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        .and_then(|()| super::finish_with_context(repo, idx, signer, Some(bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -290,9 +356,30 @@ fn compute_rebase(
     view: &View,
     args: &RebaseArgs,
 ) -> Result<Option<RebasePlan>, CliError> {
+    if let Some(after_expr) = args.insert_after.as_deref() {
+        let anchor = resolve_single(repo, store, idx, view, after_expr)?;
+        return splice::compute_splice_rebase(
+            repo,
+            store,
+            idx,
+            view,
+            args,
+            splice::SplicePlacement::After(anchor),
+        );
+    }
+    if let Some(before_expr) = args.insert_before.as_deref() {
+        let anchor = resolve_single(repo, store, idx, view, before_expr)?;
+        return splice::compute_splice_rebase(
+            repo,
+            store,
+            idx,
+            view,
+            args,
+            splice::SplicePlacement::Before(anchor),
+        );
+    }
+
     let hash_alg = repo.config().hash;
-    let active_wc = repo.workspace_working_copy(view)?;
-    let old_wc_change = load_change(store, active_wc)?;
     let destinations = dedup_preserving_order(resolve_revisions(
         repo,
         store,
@@ -302,7 +389,8 @@ fn compute_rebase(
     )?);
     if destinations.is_empty() {
         return Err(CliError::Integrate(
-            "rebase requires at least one destination revision".to_owned(),
+            "rebase requires -d/--destination, --insert-after, --insert-before, or -i/--interactive"
+                .to_owned(),
         ));
     }
     let mut cache = TreeCache::new(store);
@@ -505,30 +593,81 @@ fn compute_rebase(
         )?;
     }
 
+    build_rebase_plan(repo, store, view, &rewritten, created, conflicted_revs)
+}
+
+pub(super) fn build_rebase_plan(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    rewritten: &HashMap<ObjectId, ObjectId>,
+    created: Vec<ObjectId>,
+    conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+) -> Result<Option<RebasePlan>, CliError> {
+    let empty_fallbacks = HashMap::new();
+    build_rebase_plan_with_fallbacks(
+        repo,
+        store,
+        view,
+        rewritten,
+        &empty_fallbacks,
+        None,
+        created,
+        conflicted_revs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_rebase_plan_with_fallbacks(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    rewritten: &HashMap<ObjectId, ObjectId>,
+    dropped_fallback: &HashMap<ObjectId, Option<ObjectId>>,
+    wc_override: Option<ObjectId>,
+    created: Vec<ObjectId>,
+    conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+) -> Result<Option<RebasePlan>, CliError> {
     if created.is_empty() {
         return Ok(None);
     }
 
-    let next_default_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
-        .workspaces()
-        .iter()
-        .map(|(name, rev)| {
-            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
-            (name.clone(), updated)
-        })
-        .collect();
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
+
+    let next_default_wc = match wc_override {
+        Some(wc) => wc,
+        None => rewritten
+            .get(&view.working_copy)
+            .cloned()
+            .unwrap_or_else(|| view.working_copy.clone()),
+    };
+
+    let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
+    for (name, tip) in view.branches() {
+        if let Some(updated) = rewritten.get(tip) {
+            next_branches.push((name.clone(), updated.clone()));
+        } else if let Some(fallback) = dropped_fallback.get(tip) {
+            if let Some(fb) = fallback {
+                next_branches.push((name.clone(), fb.clone()));
+            }
+        } else {
+            next_branches.push((name.clone(), tip.clone()));
+        }
+    }
+
+    let mut next_workspaces: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.workspaces().len());
+    for (name, rev) in view.workspaces() {
+        let updated = if let Some(mapped) = rewritten.get(rev) {
+            mapped.clone()
+        } else if let Some(fallback) = dropped_fallback.get(rev) {
+            fallback.clone().unwrap_or_else(|| next_default_wc.clone())
+        } else {
+            rev.clone()
+        };
+        next_workspaces.push((name.clone(), updated));
+    }
+
     let next_view = View::new_with_workspaces(
         next_default_wc,
         next_branches,
@@ -619,261 +758,4 @@ pub(crate) fn replay_revision(
     };
     let new_id = cache.store().put(&new_change.encode()?)?;
     Ok((new_id, conflicts))
-}
-
-/// Outcome of a conflict-preserving stack rebase executed via [`execute_stack_rebase`].
-pub(crate) struct StackRebaseOutcome {
-    pub(crate) rebased_count: usize,
-    pub(crate) conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
-    pub(crate) working_copy: ObjectId,
-    pub(crate) op_id: Option<ObjectId>,
-    pub(crate) trunk_fast_forwarded: bool,
-}
-
-/// Computes a single conflict-preserving rebase plan that replays all
-/// revisions reachable from `stack_tips` not already in `destination` onto
-/// `destination`, optionally fast-forwarding `trunk_ff` in the same `View`
-/// and advancing the working copy to `destination` when requested.
-#[allow(clippy::too_many_arguments)]
-fn compute_stack_rebase(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    view: &View,
-    stack_tips: &[ObjectId],
-    destination: &ObjectId,
-    trunk_ff: Option<(&[u8], &ObjectId)>,
-    advance_wc_to_dest: bool,
-) -> Result<Option<(RebasePlan, bool)>, CliError> {
-    let hash_alg = repo.config().hash;
-    let active_wc = repo.workspace_working_copy(view)?;
-    let old_wc_change = load_change(store, active_wc)?;
-    let destinations = vec![destination.clone()];
-
-    let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    let dest_change = load_change(store, destination)?;
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        destination,
-        &dest_change,
-        &view.working_copy,
-        "rebase onto",
-    )?;
-
-    let children = reachable_children(store, view)?;
-    let now = SystemClock.now();
-    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
-    let mut created: Vec<ObjectId> = Vec::new();
-    let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
-
-    if !stack_tips.is_empty() {
-        let dest_ancestors = revset::ancestors_of_with(store, destinations.clone())?;
-        let stack_ancestors = revset::ancestors_of_with(store, stack_tips.to_vec())?;
-        let stack_only: HashSet<ObjectId> = stack_ancestors
-            .difference(&dest_ancestors)
-            .cloned()
-            .collect();
-
-        if !stack_only.is_empty() {
-            let mut roots = HashSet::new();
-            for rev_id in &stack_only {
-                let change = load_change(store, rev_id)?;
-                if !change.parents.iter().any(|p| stack_only.contains(p)) {
-                    roots.insert(rev_id.clone());
-                }
-            }
-            let mut to_rebase = descendants_of(roots.iter().cloned(), &children);
-            to_rebase.extend(stack_only);
-
-            if to_rebase.contains(destination) {
-                return Err(CliError::Integrate(format!(
-                    "cannot rebase stack onto its descendant {}",
-                    rev_prefix(destination)
-                )));
-            }
-
-            let order = topo_sort(store, &to_rebase)?;
-            for rev_id in &order {
-                let change = load_change(store, rev_id)?;
-                ensure_no_existing_conflicts(
-                    &mut cache,
-                    &mut clean_trees,
-                    rev_id,
-                    &change,
-                    &view.working_copy,
-                    "rebase",
-                )?;
-            }
-
-            replay_set(
-                &mut cache,
-                hash_alg,
-                &order,
-                &roots,
-                &destinations,
-                now,
-                &mut rewritten,
-                &mut created,
-                &mut conflicted_revs,
-            )?;
-        }
-    }
-
-    let mut trunk_fast_forwarded = false;
-    let mut next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            if let Some((trunk_name, trunk_target)) = trunk_ff
-                && name.as_slice() == trunk_name
-                && tip != trunk_target
-            {
-                trunk_fast_forwarded = true;
-                return (name.clone(), trunk_target.clone());
-            }
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    // Ensure deterministic order (View::new_with_workspaces sorts/validates).
-    next_branches.sort_by(|(a, _), (b, _)| a.cmp(b));
-
-    let rebased_count = created.len();
-    let mut advanced_wc_id: Option<ObjectId> = None;
-    if advance_wc_to_dest && !rewritten.contains_key(active_wc) {
-        let new_wc_change = Change {
-            id: pqvcs_kernel::history::ChangeId::random()?,
-            parents: vec![destination.clone()],
-            predecessors: vec![active_wc.clone()],
-            tree: dest_change.tree.clone(),
-            description: Vec::new(),
-            time: now,
-        };
-        let new_wc_id = store.put(&new_wc_change.encode()?)?;
-        created.push(new_wc_id.clone());
-        advanced_wc_id = Some(new_wc_id);
-    }
-
-    if created.is_empty() && !trunk_fast_forwarded {
-        return Ok(None);
-    }
-
-    let next_default_wc = if let Some(new_wc) = &advanced_wc_id
-        && active_wc == &view.working_copy
-    {
-        new_wc.clone()
-    } else {
-        rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone())
-    };
-    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
-        .workspaces()
-        .iter()
-        .map(|(name, rev)| {
-            if let Some(new_wc) = &advanced_wc_id
-                && name.as_slice() == repo.workspace_name().as_bytes()
-            {
-                return (name.clone(), new_wc.clone());
-            }
-            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_workspaces(
-        next_default_wc,
-        next_branches,
-        view.tags().to_vec(),
-        next_workspaces,
-    )?;
-    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
-
-    Ok(Some((
-        RebasePlan {
-            old_wc_tree: old_wc_change.tree,
-            new_wc_tree: new_wc_change.tree,
-            next_view,
-            created,
-            rebased_count,
-            conflicted_revs,
-        },
-        trunk_fast_forwarded,
-    )))
-}
-
-/// Executes a conflict-preserving stack rebase in a single signed
-/// `op_type::REBASE` operation under an already-held repository write lock.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_stack_rebase(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &LazySigner<'_>,
-    bridge: &mut super::BridgeContext,
-    view: &View,
-    stack_tips: &[ObjectId],
-    destination: &ObjectId,
-    trunk_ff: Option<(&[u8], &ObjectId)>,
-    advance_wc_to_dest: bool,
-) -> Result<StackRebaseOutcome, CliError> {
-    let Some((plan, trunk_fast_forwarded)) = repo.with_store_batch(|batch| {
-        compute_stack_rebase(
-            repo,
-            batch,
-            view,
-            stack_tips,
-            destination,
-            trunk_ff,
-            advance_wc_to_dest,
-        )
-    })?
-    else {
-        return Ok(StackRebaseOutcome {
-            rebased_count: 0,
-            conflicted_revs: Vec::new(),
-            working_copy: view.working_copy.clone(),
-            op_id: None,
-            trunk_fast_forwarded: false,
-        });
-    };
-
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(repo, &plan.old_wc_tree, &plan.new_wc_tree)?;
-    }
-
-    let op = record(
-        repo,
-        idx,
-        signer.resolve()?,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
-    )?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            repo,
-            idx,
-            signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-        bridge.set_wc_state(wc_state);
-    }
-
-    Ok(StackRebaseOutcome {
-        rebased_count: plan.rebased_count,
-        conflicted_revs: plan.conflicted_revs,
-        working_copy: plan.next_view.working_copy,
-        op_id: Some(op),
-        trunk_fast_forwarded,
-    })
 }

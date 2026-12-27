@@ -29,6 +29,7 @@ pub mod difftool;
 pub mod dry_run;
 pub mod editor;
 pub(crate) mod ext_tool;
+pub mod file_blame;
 pub mod file_diff;
 pub mod file_search;
 pub mod integrate;
