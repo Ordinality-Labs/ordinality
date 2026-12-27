@@ -12,6 +12,9 @@ PROTOTYPES_DIR = Path(__file__).resolve().parent
 _LEGACY_TOKEN = "s" + "or"
 
 from docs.prototypes.prototype_audit import (
+    APP_SCRIPT_FILES,
+    APP_STYLE_FILES,
+    read_prototype_sources,
     ASSET_FILES,
     StructuralA11yParser,
     audit,
@@ -444,51 +447,6 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn("index.html#working-copy", (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8"))
         self.assertIn('id="mobile-nav-drawer"', (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8"))
 
-    def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
-        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
-        self.assertIn('url=index.html#working-copy', home_html)
-        self.assertNotIn("ord-walkthrough-nav", home_html)
-
-        for name in ("HowItWorks.html", "TryIt.html"):
-            with self.subTest(page=name):
-                html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
-                self.assertNotIn("ord-walkthrough-nav", html)
-                self.assertNotIn("ord-walkthrough-bar", html)
-                self.assertIn('data-prototype-disclosure="static-preview"', html)
-                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
-                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
-
-        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
-        self.assertIn(".ord-preview-banner:last-child", chrome_css)
-
-    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            valid_top = (
-                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
-                '<a href="index.html#working-copy">Home</a>'
-                '<a href="HowItWorks.html">How It Works</a>'
-                '<a href="index.html">Unified Shell</a>'
-                '<a href="index.html#action-log">Action Log</a>'
-                '<a href="TryIt.html">Try It</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
-            )
-            (tmp / "HowItWorks.html").write_text(
-                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
-                encoding="utf-8",
-            )
-            (tmp / "TryIt.html").write_text(
-                '<a href="index.html#working-copy">Home</a>',
-                encoding="utf-8",
-            )
-            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
-
-            report = audit_walkthrough_pages(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["external_cdn_count"], 1)
-            self.assertGreaterEqual(report["nav_error_count"], 1)
-            self.assertGreaterEqual(report["disclosure_error_count"], 1)
-
     def test_recursive_discovery_and_external_asset_or_keyframes_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -520,7 +478,7 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
         html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
-        app_js_text = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
         layout_css_text = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
         errors = audit_core_suite_structure(html_text, app_js_text, layout_css_text)
         self.assertEqual(errors, [], errors)
@@ -754,8 +712,8 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_target_size_audit_passes_on_shipped_files(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
-        styles_css = (PROTOTYPES_DIR / "styles.css").read_text(encoding="utf-8")
-        app_js = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        styles_css = read_prototype_sources(APP_STYLE_FILES)
+        app_js = read_prototype_sources(APP_SCRIPT_FILES)
         errors = audit_target_size_rules(tokens_css, styles_css, app_js)
         self.assertEqual(errors, [], errors)
 

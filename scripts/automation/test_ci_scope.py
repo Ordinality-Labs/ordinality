@@ -920,6 +920,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("actions/sign/run.sh", "true", "true", "false"),
             ("actions/sign/README.md", "true", "true", "false"),
             ("actions/fetch-preview-binary.sh", "true", "true", "true"),
+            ("scripts/fetch-release-binary.sh", "false", "true", "true"),
             ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
             ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
             ("actions/verify-proof/action.yml", "true", "false", "true"),
@@ -951,6 +952,32 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
         empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
+
+    def test_action_graph_scoping_closures_and_fail_closed(self) -> None:
+        _, sign_deps = self._workspace_graph.closures["sign_action"]
+        _, cli_deps = self._workspace_graph.closures["verify_proof_action"]
+        self.assertEqual(sign_deps, frozenset({"pqvcs-kernel-primitives", "pqvcs-keystore"}))
+        self.assertGreaterEqual(len(cli_deps), 21)
+        for dep in sorted(sign_deps):
+            self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["sign_action"], "true", dep)
+        for dep in sorted(cli_deps):
+            self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["verify_proof_action"], "true", dep)
+        for skipped in ("crates/pqvcs-kernel/tests/example.rs", "crates/pqvcs-kernel/benches/b.rs", "crates/pqvcs-kernel/examples/e.rs", "crates/pqvcs-cli/tests/smoke.rs", "crates/pqvcs-bench/src/lib.rs"):
+            self.assertEqual(self.classify_action_graph_in_process([skipped]), {"sign_action": "false", "verify_proof_action": "false"}, skipped)
+        for pr_key, exp_sign, exp_verify in (
+            ("kernel_src", "false", "true"),
+            ("proof_verifier_src", "false", "true"),
+            ("kernel_tests_only", "false", "false"),
+            ("cli_tests_only", "false", "false"),
+            ("bench_plus_fetch_release", "true", "true"),
+        ):
+            with self.subTest(gha_action_pr=pr_key):
+                out = self.run_gha_mode(self._workspace_template_repo, {"EVENT_NAME": "pull_request", "BASE_SHA": self._workspace_base_sha, "HEAD_SHA": self._workspace_pr_shas[pr_key]}, mode="check", include_metadata=True)
+                self.assertEqual((out["sign_action"], out["verify_proof_action"]), (exp_sign, exp_verify))
+        repo, base = self.init_workspace_repo()
+        (repo / "Cargo.toml").write_text("[workspace\nbroken\n", encoding="utf-8")
+        fc = self.run_gha_mode(repo, {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"]}, mode="check", include_metadata=True)
+        self.assertEqual((fc["sign_action"], fc["verify_proof_action"]), ("true", "true"))
 
 
 if __name__ == "__main__":

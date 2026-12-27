@@ -537,3 +537,66 @@ fn missing_entry_in_loose_permission_directory_returns_none() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn rotate_archives_existing_key_preserves_permissions_and_updates_durability_marker() {
+    let base = std::env::temp_dir().join(format!("pqks-rotate-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let dir = base.join("keys");
+    let store = KeyStore::file(&dir);
+
+    let (initial, _) = store.load_or_create("default", Profile::Default).unwrap();
+    let initial_id = initial.key_id();
+    let original_bytes = fs::read(dir.join("default")).unwrap();
+
+    let rotated = store.rotate("default", Profile::Default).unwrap();
+    assert_eq!(rotated.previous_key_id, Some(initial_id));
+    let archived_entry = rotated
+        .archive_entry
+        .as_deref()
+        .expect("previous key should be archived");
+    assert!(archived_entry.starts_with("default.archived-"));
+    assert_ne!(rotated.new_key.key_id(), initial_id);
+
+    // Active entry now holds the new key and passes durability confirmation.
+    let active_confirmed = store.load_confirmed_key_pair("default").unwrap().unwrap();
+    assert_eq!(active_confirmed.key_id(), rotated.new_key.key_id());
+
+    // Archived entry still holds the exact original key material and key ID.
+    let archived_bytes = fs::read(dir.join(archived_entry)).unwrap();
+    assert_eq!(archived_bytes, original_bytes);
+    let archived_kp = store.load_key_pair(archived_entry).unwrap().unwrap();
+    assert_eq!(archived_kp.key_id(), initial_id);
+
+    #[cfg(unix)]
+    {
+        let active_mode = fs::metadata(dir.join("default"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let archived_mode = fs::metadata(dir.join(archived_entry))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(active_mode, 0o600);
+        assert_eq!(archived_mode, 0o600);
+    }
+
+    // Rotating a second time produces a distinct archive entry without overwriting the first.
+    let rotated_again = store.rotate("default", Profile::Default).unwrap();
+    assert_eq!(
+        rotated_again.previous_key_id,
+        Some(rotated.new_key.key_id())
+    );
+    let second_archive = rotated_again
+        .archive_entry
+        .as_deref()
+        .expect("second rotation should archive previous key");
+    assert_ne!(second_archive, archived_entry);
+    assert!(store.load(archived_entry).unwrap().is_some());
+    assert!(store.load(second_archive).unwrap().is_some());
+
+    let _ = fs::remove_dir_all(&base);
+}
