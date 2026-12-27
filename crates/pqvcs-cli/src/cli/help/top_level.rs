@@ -32,6 +32,20 @@ pub(in crate::cli) struct TopLevelHelp {
     pub(in crate::cli) exit_code: u8,
 }
 
+impl TopLevelHelp {
+    pub(in crate::cli) fn write_and_exit_code(self) -> std::process::ExitCode {
+        match self.stream {
+            TopLevelHelpStream::Stdout => {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), self.text.as_bytes());
+            }
+            TopLevelHelpStream::Stderr => {
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), self.text.as_bytes());
+            }
+        }
+        std::process::ExitCode::from(self.exit_code)
+    }
+}
+
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
 }
@@ -276,26 +290,6 @@ pub(in crate::cli) fn resolve_top_level_help(
         stream,
         exit_code,
     })
-}
-
-/// Resolves and writes pre-rendered top-level help to stdout/stderr when applicable.
-pub(in crate::cli) fn try_print_top_level_help(
-    raw_args: &[OsString],
-) -> Option<std::process::ExitCode> {
-    let top_help = resolve_top_level_help(
-        raw_args,
-        || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-        || std::io::IsTerminal::is_terminal(&std::io::stderr()),
-    )?;
-    match top_help.stream {
-        TopLevelHelpStream::Stdout => {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-        }
-        TopLevelHelpStream::Stderr => {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-        }
-    }
-    Some(std::process::ExitCode::from(top_help.exit_code))
 }
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_PLAIN: &str = "\

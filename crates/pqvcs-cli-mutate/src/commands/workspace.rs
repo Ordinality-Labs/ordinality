@@ -15,6 +15,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -22,8 +23,8 @@ use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::checkout;
-use crate::wc::scan::SnapshotReport;
 use pqvcs_cli_bridge_api::mutate::{attach_or_create_git_worktree, remove_git_worktree};
 
 /// Subcommands of `ord workspace`.
@@ -221,27 +222,45 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
 
-    let short_change = prefix(&new_change.id.render(), CHANGE_PREFIX).to_owned();
-    let short_rev = hex_prefix(new_rev.digest(), HEX_PREFIX);
+    let change_id = new_change.id.render();
+    let rev_hex = hex::encode(new_rev.digest());
     let output = if ctx.is_json() {
         json::success(
             "workspace add",
             Json::Object(vec![
                 ("name", Json::text(name)),
                 ("path", Json::text(ws_root.display().to_string())),
-                ("change_id", Json::text(new_change.id.render())),
+                ("change_id", Json::text(change_id)),
                 ("revision", Json::text(format_object_id(&new_rev))),
                 ("git_worktree", Json::Bool(git_worktree)),
                 ("operation", Json::text(format_object_id(&op))),
             ]),
         )
     } else {
+        let style = ctx.presentation().style();
         format!(
-            "added workspace {name} at {} ({short_change} {short_rev})\n",
-            ws_root.display()
+            "{} workspace {} at {} ({} {})\n",
+            style.ok("added"),
+            style.branch_badge(&escape(name.as_bytes())),
+            style.path(&escape(ws_root.as_os_str().as_encoded_bytes())),
+            style.format_unique_prefix(
+                prefix(&change_id, CHANGE_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::revision_id_unique,
+            ),
         )
     };
-    ctx.write_stdout(&output)
+    let write_res = if ctx.is_json() {
+        ctx.write_stdout(&output)
+    } else {
+        ctx.print_human(&output)
+    };
+    write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -295,21 +314,64 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
-    let mut out = String::new();
+    let mut rows = Vec::with_capacity(entries.len());
     for (name, rev, current) in &entries {
         let change = load_change(&repo, rev)?;
-        let marker = if *current { "*" } else { " " };
         let change_id = change.id.render();
-        let change_short = prefix(&change_id, CHANGE_PREFIX);
-        let rev_short = hex_prefix(rev.digest(), HEX_PREFIX);
+        let rev_hex = hex::encode(rev.digest());
+        rows.push((name, *current, change_id, rev_hex, change));
+    }
+    let change_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, _, cid, _, _)| cid.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rows.iter().map(|(_, _, _, rhex, _)| rhex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+
+    let mut out = String::new();
+    for (name, current, change_id, rev_hex, change) in &rows {
+        let marker = if *current {
+            style.working_copy("*")
+        } else {
+            " ".to_owned()
+        };
+        let change_u = change_unique
+            .get(change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(rev_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let change_styled = style.format_unique_prefix(
+            prefix(change_id, CHANGE_PREFIX),
+            change_u,
+            Style::change_id_unique,
+        );
+        let rev_styled = style.format_unique_prefix(
+            prefix(rev_hex, HEX_PREFIX),
+            rev_u,
+            Style::revision_id_unique,
+        );
+        let time_styled =
+            style.timestamp(&format_timestamp(change.time, presentation.time, now_ms));
         let desc = if change.description.is_empty() {
-            "(no description)".to_owned()
+            style.dim("(no description)")
         } else {
             escape(&change.description)
         };
-        let _ = writeln!(out, "{marker} {name}: {change_short} {rev_short} {desc}");
+        let _ = writeln!(
+            out,
+            "{marker} {}: {change_styled} {rev_styled}  {time_styled}  {desc}",
+            style.branch_badge(&escape(name.as_bytes())),
+        );
     }
-    ctx.write_stdout(&out)
+    ctx.print_paged(&out)
 }
 
 fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -358,9 +420,19 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
             ]),
         )
     } else {
-        format!("forgot workspace {}\n", args.name)
+        let style = ctx.presentation().style();
+        format!(
+            "{} workspace {}\n",
+            style.ok("forgot"),
+            style.branch_badge(&escape(args.name.as_bytes())),
+        )
     };
-    ctx.write_stdout(&output)
+    let write_res = if ctx.is_json() {
+        ctx.write_stdout(&output)
+    } else {
+        ctx.print_human(&output)
+    };
+    write_res
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -417,19 +489,37 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
             ]),
         )
     } else if updated {
+        let style = ctx.presentation().style();
+        let change_id = target_change.id.render();
+        let rev_hex = hex::encode(target_rev.digest());
         format!(
-            "updated workspace {} to {} {}\n",
-            repo.workspace_name(),
-            prefix(&target_change.id.render(), CHANGE_PREFIX),
-            hex_prefix(target_rev.digest(), HEX_PREFIX),
+            "{} workspace {} to {} {}\n",
+            style.ok("updated"),
+            style.branch_badge(&escape(repo.workspace_name().as_bytes())),
+            style.format_unique_prefix(
+                prefix(&change_id, CHANGE_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::change_id_unique,
+            ),
+            style.format_unique_prefix(
+                prefix(&rev_hex, HEX_PREFIX),
+                MIN_UNIQUE_PREFIX,
+                Style::revision_id_unique,
+            ),
         )
     } else {
+        let style = ctx.presentation().style();
         format!(
-            "workspace {} is already up to date\n",
-            repo.workspace_name()
+            "workspace {} is {}\n",
+            style.branch_badge(&escape(repo.workspace_name().as_bytes())),
+            style.dim("already up to date"),
         )
     };
-    ctx.write_stdout(&output)
+    if ctx.is_json() {
+        ctx.write_stdout(&output)
+    } else {
+        ctx.print_human(&output)
+    }
 }
 
 fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
@@ -442,10 +532,4 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
-
-fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
-    for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
-    }
 }

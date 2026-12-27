@@ -64,7 +64,10 @@ pub fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<SyncPoin
         return Ok(fallback_state);
     };
     let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-    match sync.head {
+    let Some(ws_head) = sync.head_for_workspace(repo.workspace_name().as_bytes()) else {
+        return Ok(fallback_state);
+    };
+    match ws_head {
         HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
         HeadState::Attached(head) | HeadState::Unborn(head) => {
             let Some(branch) = head.strip_prefix(b"refs/heads/") else {
