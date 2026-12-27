@@ -81,9 +81,9 @@
     "note": "input evidence only; exact source hashes pin the prerequisite registry, offline bundle and warm-artifact implementations without naming a self-referential publication commit",
     "sources": [
       {
-        "byteLength": 43357,
+        "byteLength": 43348,
         "path": "crates/pqvcs-server-qualification/src/conformance_index.rs",
-        "sha256": "ac3613d34084d37aa5a47bf6393940993becda764db9582f63bf3419004852c4",
+        "sha256": "99c264fbd3c5814567db738f865a86546bd1320097eeece8a3a90e7fb2e83acb",
         "task": "1.48"
       },
       {
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "63c678d5e8b18b7d8aef3300578ff227fc2e8493dd3dd88cf30ab3652b6dfb22",
+  "publicationDigest": "7c2bb606a4aa011bec2f6177f01961b68bd74879c1b06e18b62d3375d9dd301c",
   "requirements": [
     "2.6",
     "14.3"
