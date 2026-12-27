@@ -689,3 +689,43 @@ fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
 
     ok(ord_command(&ord, &["verify"]));
 }
+
+#[test]
+fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
+    let ord = OrdHarness::new("switch-delta-journal");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+
+    let base_path = ord.work().join(".ord/wc-state");
+    let jpath = ord.work().join(".ord/wc-state.journal");
+    let base_bytes = fs::read(&base_path).unwrap();
+    let jlen_before = fs::metadata(&jpath).map(|m| m.len()).unwrap_or(0);
+
+    ok(ord_command(&ord, &["switch", "main"]));
+    assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
+    assert_eq!(
+        fs::read(&base_path).unwrap(),
+        base_bytes,
+        "single-file ord switch must not rewrite base .ord/wc-state"
+    );
+    assert!(
+        jpath.exists(),
+        "single-file ord switch must keep/append .ord/wc-state.journal"
+    );
+    assert!(
+        fs::metadata(&jpath).unwrap().len() > jlen_before,
+        "single-file ord switch must append a delta frame to .ord/wc-state.journal"
+    );
+    ok(ord_command(&ord, &["status"]));
+    ok(ord_command(&ord, &["verify"]));
+}
