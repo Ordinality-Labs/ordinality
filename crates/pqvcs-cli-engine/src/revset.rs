@@ -489,7 +489,7 @@ pub fn all_reachable_cached(
     result
 }
 
-fn all_reachable_with_remotes_cached(
+pub(crate) fn all_reachable_with_remotes_cached(
     store: &dyn ObjectStore,
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
@@ -582,17 +582,21 @@ pub fn resolve_set(
     RevsetResolver::new(repo, idx).resolve_set(expr, ctx)
 }
 
-/// Evaluates a composable revset expression using `store` and an explicit
-/// effective [`View`].
-pub fn resolve_set_with(
+/// Evaluates a revset using `store`, `view`, and a reusable `Change` cache.
+pub fn resolve_set_with_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: Option<&View>,
     expr: &str,
     ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    RevsetResolver::with_view(repo, store, idx, view).resolve_set(expr, ctx)
+    let mut resolver = RevsetResolver::with_view(repo, store, idx, view);
+    std::mem::swap(&mut resolver.changes, cache);
+    let result = resolver.resolve_set(expr, ctx);
+    std::mem::swap(&mut resolver.changes, cache);
+    result
 }
 
 /// Evaluates a revset expression for `ord log -r`: a bare single-revision

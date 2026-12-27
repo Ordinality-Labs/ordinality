@@ -6,8 +6,7 @@
 //! `Operation`. When any input revset references `@`, unsaved working-copy
 //! edits are scanned into an ephemeral [`ScanOverlayStore`].
 
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 
 use clap::Args;
 use pqvcs_kernel::encoding::Canonical;
@@ -18,8 +17,8 @@ use pqvcs_kernel::KernelError;
 
 use super::diff::{diff_path_entries, FileDiff};
 use super::file_diff::diff_text_lines;
-use super::integrate::load_change;
 use super::log::{warn_unreadable_key, Listing};
+use super::rev_order::{ensure_change_cached, order_oldest_first};
 use super::save::print_snapshot_warnings;
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
@@ -34,6 +33,9 @@ use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod render;
+mod summary;
+
+pub use self::summary::{summarize_compare, summarize_predecessors, RangeDiffSummary};
 
 #[cfg(test)]
 mod tests;
@@ -112,6 +114,7 @@ impl PairStatus {
     }
 }
 
+#[derive(Debug)]
 struct RevisionData {
     id: ObjectId,
     change: Change,
@@ -129,6 +132,7 @@ struct RawPair {
     matched_by: Option<MatchMethod>,
 }
 
+#[derive(Debug)]
 struct MetadataDelta {
     change_id_changed: bool,
     description_changed: bool,
@@ -136,6 +140,7 @@ struct MetadataDelta {
     signer_changed: bool,
 }
 
+#[derive(Debug)]
 struct RangeDiffEntry {
     status: PairStatus,
     matched_by: Option<MatchMethod>,
@@ -187,8 +192,16 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
         ctx.presentation(),
     )?;
 
-    let (left_ids, right_ids) =
-        resolve_ranges(&repo, &overlay, &idx, &effective_view, &mut listing, args)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let (left_ids, right_ids) = resolve_ranges(
+        &repo,
+        &overlay,
+        &idx,
+        &effective_view,
+        &mut listing,
+        args,
+        &mut changes,
+    )?;
 
     let effective_wc = repo.workspace_working_copy(&effective_view)?;
     let stored_wc = repo.workspace_working_copy(&stored_view)?;
@@ -200,6 +213,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             &idx,
             &mut listing,
             &mut tree_cache,
+            &mut changes,
             effective_wc,
             stored_wc,
             used_simulated,
@@ -215,6 +229,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             &idx,
             &mut listing,
             &mut tree_cache,
+            &mut changes,
             effective_wc,
             stored_wc,
             used_simulated,
@@ -282,179 +297,87 @@ fn resolve_ranges<S: ObjectStore>(
     view: &View,
     listing: &mut Listing<'_, S>,
     args: &RangeDiffArgs,
+    changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), CliError> {
     let mut resolver = revset::RevsetResolver::with_view(repo, store, idx, Some(view));
-    if let Some(rev_expr) = &args.revision {
-        let new_id = resolver.resolve(rev_expr)?;
-        let new_change = resolver.load_change(&new_id)?;
-        let old_id = new_change
-            .predecessors
-            .first()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "revision has no predecessor to compare against",
-            ))?;
-        return Ok((vec![old_id], vec![new_id]));
-    }
-
-    let wc = repo.workspace_working_copy(view)?;
-    match args.specs.as_slice() {
-        [range1, range2] => {
-            let left_set = resolver.resolve_set(range1, listing)?;
-            let right_set = resolver.resolve_set(range2, listing)?;
-            let left_ordered = order_oldest_first(store, idx, Some(wc), &left_set)?;
-            let right_ordered = order_oldest_first(store, idx, Some(wc), &right_set)?;
-            Ok((left_ordered, right_ordered))
+    std::mem::swap(resolver.changes_mut(), changes);
+    let result = (|| {
+        if let Some(rev_expr) = &args.revision {
+            let new_id = resolver.resolve(rev_expr)?;
+            let new_change = resolver.load_change(&new_id)?;
+            let old_id =
+                new_change
+                    .predecessors
+                    .first()
+                    .cloned()
+                    .ok_or(KernelError::InvalidParams(
+                        "revision has no predecessor to compare against",
+                    ))?;
+            return Ok((vec![old_id], vec![new_id]));
         }
-        [base_expr, rev1_expr, rev2_expr] => {
-            let base_id = resolver.resolve(base_expr)?;
-            let rev1_id = resolver.resolve(rev1_expr)?;
-            let rev2_id = resolver.resolve(rev2_expr)?;
 
-            let base_anc = revset::ancestors_of_cached(store, [base_id], resolver.changes_mut())?;
-            let mut left_set =
-                revset::ancestors_of_cached(store, [rev1_id], resolver.changes_mut())?;
-            left_set.retain(|id| !base_anc.contains(id));
-            let mut right_set =
-                revset::ancestors_of_cached(store, [rev2_id], resolver.changes_mut())?;
-            right_set.retain(|id| !base_anc.contains(id));
+        let wc = repo.workspace_working_copy(view)?;
+        match args.specs.as_slice() {
+            [range1, range2] => {
+                let left_set = resolver.resolve_set(range1, listing)?;
+                let right_set = resolver.resolve_set(range2, listing)?;
+                let left_ordered = order_oldest_first(
+                    store,
+                    idx,
+                    Some(wc),
+                    &left_set,
+                    None,
+                    resolver.changes_mut(),
+                )?;
+                let right_ordered = order_oldest_first(
+                    store,
+                    idx,
+                    Some(wc),
+                    &right_set,
+                    None,
+                    resolver.changes_mut(),
+                )?;
+                Ok((left_ordered, right_ordered))
+            }
+            [base_expr, rev1_expr, rev2_expr] => {
+                let base_id = resolver.resolve(base_expr)?;
+                let rev1_id = resolver.resolve(rev1_expr)?;
+                let rev2_id = resolver.resolve(rev2_expr)?;
 
-            let left_ordered = order_oldest_first(store, idx, Some(wc), &left_set)?;
-            let right_ordered = order_oldest_first(store, idx, Some(wc), &right_set)?;
-            Ok((left_ordered, right_ordered))
+                let base_anc =
+                    revset::ancestors_of_cached(store, [base_id], resolver.changes_mut())?;
+                let mut left_set =
+                    revset::ancestors_of_cached(store, [rev1_id], resolver.changes_mut())?;
+                left_set.retain(|id| !base_anc.contains(id));
+                let mut right_set =
+                    revset::ancestors_of_cached(store, [rev2_id], resolver.changes_mut())?;
+                right_set.retain(|id| !base_anc.contains(id));
+
+                let left_ordered = order_oldest_first(
+                    store,
+                    idx,
+                    Some(wc),
+                    &left_set,
+                    Some(&base_anc),
+                    resolver.changes_mut(),
+                )?;
+                let right_ordered = order_oldest_first(
+                    store,
+                    idx,
+                    Some(wc),
+                    &right_set,
+                    Some(&base_anc),
+                    resolver.changes_mut(),
+                )?;
+                Ok((left_ordered, right_ordered))
+            }
+            _ => Err(CliError::Kernel(KernelError::InvalidParams(
+                "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
+            ))),
         }
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
-        ))),
-    }
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct RangeTopoKey {
-    time: u64,
-    is_working_copy: bool,
-    op_position: Option<usize>,
-    id: ObjectId,
-}
-
-impl Ord for RangeTopoKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.time
-            .cmp(&other.time)
-            .then_with(|| self.is_working_copy.cmp(&other.is_working_copy))
-            .then_with(|| self.op_position.cmp(&other.op_position))
-            .then_with(|| self.id.digest().cmp(other.id.digest()))
-    }
-}
-
-impl PartialOrd for RangeTopoKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Orders `selected` deterministically in oldest-first (parent-before-child)
-/// topological order.
-fn order_oldest_first(
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    working_copy: Option<&ObjectId>,
-    selected: &HashSet<ObjectId>,
-) -> Result<Vec<ObjectId>, CliError> {
-    if selected.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut changes: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
-    for id in selected {
-        changes.insert(id.clone(), load_change(store, id)?);
-    }
-
-    let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
-        HashMap::with_capacity(selected.len());
-    for id in selected {
-        let mut visited: HashSet<ObjectId> = HashSet::new();
-        let mut queue: VecDeque<ObjectId> = changes
-            .get(id)
-            .map_or_else(VecDeque::new, |c| c.parents.iter().cloned().collect());
-        let mut found = Vec::new();
-        while let Some(cand) = queue.pop_front() {
-            if !visited.insert(cand.clone()) {
-                continue;
-            }
-            if selected.contains(&cand) {
-                found.push(cand);
-                continue;
-            }
-            if !changes.contains_key(&cand) {
-                changes.insert(cand.clone(), load_change(store, &cand)?);
-            }
-            if let Some(ch) = changes.get(&cand) {
-                for p in &ch.parents {
-                    if !visited.contains(p) {
-                        queue.push_back(p.clone());
-                    }
-                }
-            }
-        }
-        effective_parents.insert(id.clone(), found);
-    }
-
-    // Kahn's topological sort (children before parents), then reverse for oldest-first.
-    let mut in_degree: HashMap<ObjectId, usize> = HashMap::with_capacity(selected.len());
-    for id in selected {
-        in_degree.insert(id.clone(), 0);
-    }
-    for parents in effective_parents.values() {
-        for parent in parents {
-            if let Some(deg) = in_degree.get_mut(parent) {
-                *deg = deg.saturating_add(1);
-            }
-        }
-    }
-
-    let make_key = |id: &ObjectId| RangeTopoKey {
-        time: changes.get(id).map_or(0, |c| c.time),
-        is_working_copy: working_copy == Some(id),
-        op_position: idx.creator(id).map(|op| op.position),
-        id: id.clone(),
-    };
-
-    let mut heap: BinaryHeap<RangeTopoKey> = BinaryHeap::new();
-    for (id, &deg) in &in_degree {
-        if deg == 0 {
-            heap.push(make_key(id));
-        }
-    }
-
-    let mut ordered = Vec::with_capacity(selected.len());
-    while let Some(key) = heap.pop() {
-        let id = key.id;
-        ordered.push(id.clone());
-        if let Some(parents) = effective_parents.get(&id) {
-            for parent in parents {
-                if let Some(deg) = in_degree.get_mut(parent) {
-                    *deg = deg.saturating_sub(1);
-                    if *deg == 0 {
-                        heap.push(make_key(parent));
-                    }
-                }
-            }
-        }
-    }
-
-    if ordered.len() < selected.len() {
-        let emitted: HashSet<&ObjectId> = ordered.iter().collect();
-        let mut remaining: Vec<RangeTopoKey> = selected
-            .iter()
-            .filter(|id| !emitted.contains(id))
-            .map(make_key)
-            .collect();
-        remaining.sort_by(|a, b| b.cmp(a));
-        ordered.extend(remaining.into_iter().map(|k| k.id));
-    }
-
-    ordered.reverse();
-    Ok(ordered)
+    })();
+    std::mem::swap(resolver.changes_mut(), changes);
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,13 +386,18 @@ fn load_revision_data<S: ObjectStore>(
     idx: &OpIndex,
     listing: &mut Listing<'_, S>,
     tree_cache: &mut TreeCache<'_>,
+    changes: &mut HashMap<ObjectId, Change>,
     effective_wc: &ObjectId,
     stored_wc: &ObjectId,
     used_simulated: bool,
     id: &ObjectId,
     context: usize,
 ) -> Result<RevisionData, CliError> {
-    let change = load_change(store, id)?;
+    ensure_change_cached(store, id, changes)?;
+    let change = changes
+        .get(id)
+        .cloned()
+        .ok_or_else(|| KernelError::NotFound(id.clone()))?;
     let has_conflict = tree_cache.has_conflict(&change.tree)?;
     let creator = idx.creator(id).or_else(|| {
         if used_simulated && id == effective_wc {
@@ -484,7 +412,16 @@ fn load_revision_data<S: ObjectStore>(
     };
 
     let parent_tree = match change.parents.first() {
-        Some(parent_id) => Some(load_change(store, parent_id)?.tree),
+        Some(parent_id) => {
+            ensure_change_cached(store, parent_id, changes)?;
+            Some(
+                changes
+                    .get(parent_id)
+                    .ok_or_else(|| KernelError::NotFound(parent_id.clone()))?
+                    .tree
+                    .clone(),
+            )
+        }
         None => None,
     };
     let tree_diff = match &parent_tree {
