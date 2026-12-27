@@ -588,3 +588,35 @@ pub(super) fn record_export_operation_with_barrier(
     fault::hit(fault::Point::OperationRecorded)?;
     Ok(sync_id)
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn import_interference_if_needed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    git: &Git,
+    cfg: &GitConfig,
+    source: Option<&GitState>,
+    actual: &GitState,
+    interference: &Interference,
+) -> Result<(), CliError> {
+    if !interference.any() {
+        return Ok(());
+    }
+    let logical = logical_sync_state(source, actual, interference);
+    let baseline = sync_for_state(
+        repo.workspace_name().as_bytes(),
+        cfg.object_format,
+        &logical,
+    )?;
+    let mut import_ctx = BridgeContext::default();
+    import_ctx.set_git(git.clone());
+    import_ctx.set_config(cfg.clone());
+    crate::git::import::import_with_baseline(
+        repo,
+        idx,
+        signer,
+        Some(&baseline),
+        Some(&mut import_ctx),
+    )
+}

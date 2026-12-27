@@ -1355,7 +1355,7 @@ pub mod state;
 use state::{
     build_sync_record, copy_state, copy_updates, derive_post_export_state,
     detect_interference_for_workspace, export_operation_sync, first_sync_has_unreconciled_commit,
-    head_matches_before_during_recovery, logical_sync_state, marker_observed_state,
+    head_matches_before_during_recovery, import_interference_if_needed, marker_observed_state,
     planned_interference, planned_refs, record_export_operation,
     record_export_operation_with_barrier, render_head, resolve_git_and_config, same_git_state,
     state_from_sync, sync_for_state, ApplyRefsError,
@@ -1408,27 +1408,6 @@ fn apply_carried_deletions(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(())
-}
-
-fn import_interference_if_needed(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &(impl SignerProvider + ?Sized),
-    cfg: &GitConfig,
-    source: Option<&GitState>,
-    actual: &GitState,
-    interference: &Interference,
-) -> Result<(), CliError> {
-    if !interference.any() {
-        return Ok(());
-    }
-    let logical = logical_sync_state(source, actual, interference);
-    let baseline = sync_for_state(
-        repo.workspace_name().as_bytes(),
-        cfg.object_format,
-        &logical,
-    )?;
-    super::import::import_with_baseline(repo, idx, signer, Some(&baseline))
 }
 
 mod summary;
@@ -1541,6 +1520,7 @@ pub fn export_with_context_and_policy(
                 published_sync,
                 deletions,
                 super::import::ImportSummary::default(),
+                ctx,
                 desired_head.as_ref(),
                 policy,
             )
@@ -1568,6 +1548,7 @@ fn reimport_and_export(
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
     mut reimported: super::import::ImportSummary,
+    ctx: Option<&mut BridgeContext>,
     desired_head: Option<&DesiredHead>,
     policy: GitUnavailablePolicy,
 ) -> Result<ExportSummary, CliError> {
@@ -1583,6 +1564,8 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(ws_name, format, state))
         .transpose()?;
+    let mut owned_ctx = BridgeContext::default();
+    let retry_ctx = ctx.unwrap_or(&mut owned_ctx);
     let mut observed_for_retry = None;
     if let Some((observed, import_summary)) = super::import::import_transient(
         repo,
@@ -1590,13 +1573,13 @@ fn reimport_and_export(
         signer,
         baseline.as_ref(),
         published.as_ref(),
+        Some(retry_ctx),
         policy,
     )? {
         observed_for_retry = Some(copy_state(&observed));
         expected = Some(observed);
         reimported.extend(import_summary);
     }
-    let mut retry_ctx = BridgeContext::default();
     if let Some(observed) = observed_for_retry {
         retry_ctx.set_git_state(observed);
     }
@@ -1607,7 +1590,7 @@ fn reimport_and_export(
         signer,
         &mapping,
         expected.as_ref(),
-        Some(&mut retry_ctx),
+        Some(retry_ctx),
         &carried_deletions,
         desired_head,
         policy,
@@ -1629,6 +1612,7 @@ fn reimport_and_export(
                     published_sync,
                     carried_deletions,
                     reimported,
+                    Some(retry_ctx),
                     desired_head,
                     policy,
                 )
