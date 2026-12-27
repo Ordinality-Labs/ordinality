@@ -9,10 +9,12 @@
 //! when `syncfs(2)` returns `ENOSYS`/`EPERM`, across mount boundaries, or on
 //! non-Linux platforms.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::{collections::HashSet, fs::File, io::Write, path::Path};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
@@ -20,6 +22,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record_batch_coalesced_with_op_ids, OpIndex, PendingOp};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
+#[cfg(target_os = "linux")]
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
@@ -27,14 +30,15 @@ use pqvcs_kernel::KernelError;
 use super::fault::{self, Point};
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
-use super::sync::PendingSync;
 #[cfg(target_os = "linux")]
-use super::sync::{syncfs_dir, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
+use super::sync::{syncfs_dir, PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
 use super::{
-    abs_path, ancestors, depth, dirs_of, format_marker, is_real_dir, marker_path, random_hex,
-    remove_marker, run_with_coalesced, split_last, write_marker, Action, CheckoutReport, Ctx,
-    Marker, MarkerDirty, Mode, Staged,
+    abs_path, ancestors, depth, dirs_of, is_real_dir, marker_path, random_hex, remove_marker,
+    run_with_coalesced, split_last, write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty,
+    Mode,
 };
+#[cfg(target_os = "linux")]
+use super::{format_marker, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::TreeCache;
@@ -84,6 +88,7 @@ pub(super) struct CoalescedRun {
     pub(super) head_needs_file_sync: bool,
     /// Whether `.ord` and the working copy share a Linux filesystem and
     /// `syncfs(2)` remained enabled through Barrier 2.
+    #[cfg(target_os = "linux")]
     pub(super) coalesce_final_syncfs: bool,
 }
 
@@ -139,12 +144,14 @@ impl Drop for PreStagedWrites {
 }
 
 /// RAII guard for a staged `.ord/checkout-pending` temporary file.
+#[cfg(target_os = "linux")]
 struct StagedMarker {
     temp: PathBuf,
     target: PathBuf,
     published: bool,
 }
 
+#[cfg(target_os = "linux")]
 impl StagedMarker {
     fn stage(repo: &Repo, marker: &Marker) -> Result<Self, CliError> {
         let text = format_marker(marker);
@@ -192,6 +199,7 @@ impl StagedMarker {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for StagedMarker {
     fn drop(&mut self) {
         if !self.published {
@@ -509,6 +517,7 @@ pub fn execute_transaction(
         Some(state) => state,
         None => WcState::load(repo)?,
     };
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (upfront, marker_dirty) =
         match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state) {
             Ok(plan) => {
@@ -521,7 +530,10 @@ pub fn execute_transaction(
     let marker = Marker {
         from: tx.from.clone(),
         to: tx.to.clone(),
+        #[cfg(target_os = "linux")]
         nonce: Some(nonce.clone()),
+        #[cfg(not(target_os = "linux"))]
+        nonce: Some(nonce),
         dirty: marker_dirty,
     };
 
@@ -558,6 +570,7 @@ pub fn execute_transaction(
 
     // Barrier 2: append oplog batch + pre-stage `.ord/head.tmp` and eligible
     // working-copy temp files before the coalesced oplog `syncfs(2)` barrier.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut pre_staged = PreStagedWrites::default();
     let mut staged_head: Option<StagedHead> = None;
     let head_transition = tx.head_transition;
@@ -591,6 +604,7 @@ pub fn execute_transaction(
         Ok(())
     };
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (op_ids, syncfs_used) = record_batch_coalesced_with_op_ids(
         repo,
         idx,
@@ -629,6 +643,7 @@ pub fn execute_transaction(
         pre_staged,
         staged_head,
         head_needs_file_sync: !coalesce_final_syncfs,
+        #[cfg(target_os = "linux")]
         coalesce_final_syncfs,
     };
 
@@ -820,6 +835,7 @@ pub(super) fn finalize_coalesced(
 
     // Collect surviving dirty working-copy directories before consuming `ctx`.
     let surviving = collect_surviving_dirty_dirs(&ctx)?;
+    #[cfg(target_os = "linux")]
     let syncfs_enabled = ctx.syncfs_enabled;
     let current_view = ctx.idx.current_view().cloned();
     let sync_pool = super::sync::SyncPool::shared();
