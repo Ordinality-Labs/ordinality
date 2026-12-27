@@ -433,3 +433,45 @@ fn streaming_key_ids_match_single_buffer_sha384() {
         assert_eq!(pk.key_id(), ref_enc(&[alg.id(), m, e]));
     }
 }
+
+#[test]
+fn concurrent_generate_composite_produces_distinct_valid_keys() {
+    use pqvcs_kernel::crypto::verify_signature;
+    use std::collections::HashSet;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    const THREADS: usize = 6;
+    const ITERS: usize = 8;
+    let barrier = Arc::new(Barrier::new(THREADS));
+
+    let handles: Vec<_> = (0..THREADS)
+        .map(|tid| {
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || {
+                barrier.wait();
+                let mut ids = Vec::with_capacity(ITERS);
+                for iter in 0..ITERS {
+                    let pair = KeyPair::generate_composite(default_composite_algorithm()).unwrap();
+                    assert_eq!(pair.alg(), default_composite_algorithm());
+                    assert_eq!(pair.public().encode().len(), COMPOSITE_PUBLIC_KEY_LEN);
+                    if iter == 0 {
+                        let msg = format!("composite-gen-{tid}");
+                        let sig = pair.sign(msg.as_bytes()).unwrap();
+                        verify_signature(pair.public(), msg.as_bytes(), &sig).unwrap();
+                    }
+                    ids.push(pair.key_id());
+                }
+                ids
+            })
+        })
+        .collect();
+
+    let mut all_ids = HashSet::with_capacity(THREADS * ITERS);
+    for handle in handles {
+        for id in handle.join().unwrap() {
+            assert!(all_ids.insert(id), "duplicate KeyId generated");
+        }
+    }
+    assert_eq!(all_ids.len(), THREADS * ITERS);
+}
