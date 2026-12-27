@@ -17,7 +17,8 @@ use pqvcs_kernel::artifact::{
     VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
-use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::encoding::{Canonical, Decoder};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::{ArtifactError, SigError};
 
 use crate::display::escape;
@@ -35,10 +36,16 @@ use crate::regular_file::{
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
-use crate::tlog::{resolve_tlog_proof_path, verify_tlog_proof_file, VerifiedTlogProof};
+use crate::tlog::{
+    resolve_tlog_proof_path, verify_tlog_proof_file, verify_tlog_proof_file_cached,
+    VerifiedTlogProof,
+};
 use crate::verify_output::{
     print_claims, write_claims_fields, write_verified_fields, write_verified_human,
 };
+
+mod cache;
+pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
@@ -304,12 +311,14 @@ struct VerifyContext {
     tlog_key: Option<KeyId>,
     tlog_root: Option<String>,
     require_tlog: bool,
+    batch_cache: BatchVerifyCache,
 }
 
 fn verify_oidc_for_sig(
     sig_path: &Path,
     ctx: &VerifyContext,
     args: &VerifyArgs,
+    use_cache: bool,
 ) -> Result<Option<VerifiedOidcAttestation>, ToolError> {
     if !ctx.oidc_mode {
         return Ok(None);
@@ -323,13 +332,26 @@ fn verify_oidc_for_sig(
         .as_deref()
         .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
     let att_path = resolve_attestation_path(sig_path, args.oidc_attestation.as_deref());
-    let att = verify_oidc_attestation_with_resolver(
-        &att_path,
-        resolver,
-        issuer,
-        args.oidc_repo.as_deref(),
-        ctx.tsa_cert.as_deref(),
-    )?;
+    let att = if use_cache {
+        let cached = ctx.batch_cache.get_or_verify_oidc(&att_path, || {
+            verify_oidc_attestation_with_resolver(
+                &att_path,
+                resolver,
+                issuer,
+                args.oidc_repo.as_deref(),
+                ctx.tsa_cert.as_deref(),
+            )
+        })?;
+        (*cached).clone()
+    } else {
+        verify_oidc_attestation_with_resolver(
+            &att_path,
+            resolver,
+            issuer,
+            args.oidc_repo.as_deref(),
+            ctx.tsa_cert.as_deref(),
+        )?
+    };
     if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
         return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
             signer: att.key_id,
@@ -341,12 +363,11 @@ fn verify_oidc_for_sig(
     Ok(Some(att))
 }
 
-fn verify_tlog_for_sig(
+fn resolve_required_tlog_path(
     sig_path: &Path,
-    sig_bytes: &[u8],
     ctx: &VerifyContext,
     args: &VerifyArgs,
-) -> Result<Option<VerifiedTlogProof>, ToolError> {
+) -> Result<Option<PathBuf>, ToolError> {
     if ctx.tlog_key.is_none() && ctx.tlog_root.is_none() {
         if args.tlog_proof.is_some() {
             return Err(ToolError::TlogVerification(
@@ -363,6 +384,18 @@ fn verify_tlog_for_sig(
                 sig_path.display()
             )));
         }
+        return Ok(None);
+    };
+    Ok(Some(tlog_path))
+}
+
+fn verify_tlog_for_sig(
+    sig_path: &Path,
+    sig_bytes: &[u8],
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedTlogProof>, ToolError> {
+    let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
         return Ok(None);
     };
     let proof = verify_tlog_proof_file(
@@ -404,7 +437,7 @@ fn verify_oidc_witnessed_times(
 fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args, false)?;
     let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
@@ -439,8 +472,36 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
     Ok((sig_path, v, attested, tlog))
 }
 
-/// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
-/// [`ArtifactVerifyScratch`].
+fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
+    let mut d = Decoder::new(sig_bytes, SignatureFile::TAG)
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
+    d.bytes()
+        .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))
+}
+
+fn verify_tlog_for_sig_cached(
+    sig_path: &Path,
+    statement_bytes: &[u8],
+    statement_id: &ObjectId,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+) -> Result<Option<VerifiedTlogProof>, ToolError> {
+    let Some(tlog_path) = resolve_required_tlog_path(sig_path, ctx, args)? else {
+        return Ok(None);
+    };
+    let proof = verify_tlog_proof_file_cached(
+        &tlog_path,
+        statement_bytes,
+        statement_id,
+        ctx.tlog_key.as_ref(),
+        ctx.tlog_root.as_deref(),
+        &ctx.batch_cache,
+    )?;
+    Ok(Some(proof))
+}
+
+/// Verifies a single file using a shared [`ArtifactVerifier`], per-worker
+/// [`ArtifactVerifyScratch`], and batch-scoped [`BatchVerifyCache`].
 fn verify_one_with(
     input: &Path,
     ctx: &VerifyContext,
@@ -450,8 +511,7 @@ fn verify_one_with(
 ) -> FileVerifyOutcome {
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
-    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+    let attested = verify_oidc_for_sig(&sig_path, ctx, args, true)?;
 
     let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
     let effective_pins: &[KeyId] = match &oidc_pin {
@@ -480,6 +540,12 @@ fn verify_one_with(
             ArtifactError::Io(source) => io_error(input, source),
             other => other.into(),
         })?;
+    let tlog = if ctx.tlog_key.is_some() || ctx.tlog_root.is_some() || args.tlog_proof.is_some() {
+        let statement_bytes = extract_statement_payload(&sig)?;
+        verify_tlog_for_sig_cached(&sig_path, statement_bytes, &v.statement_id, ctx, args)?
+    } else {
+        None
+    };
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
@@ -736,6 +802,7 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         tlog_key: args.tlog_key,
         tlog_root,
         require_tlog,
+        batch_cache: BatchVerifyCache::default(),
     };
 
     if let [single] = args.files.as_slice() {
