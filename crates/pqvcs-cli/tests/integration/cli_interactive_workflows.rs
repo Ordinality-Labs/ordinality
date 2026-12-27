@@ -13,9 +13,10 @@ use pqvcs_cli_mutate::commands::stash::{
     stash_push_with_terminal_and_input_for_test, StashPushArgs,
 };
 use pqvcs_cli_test_support::{
-    init_repo_with_snapshot as init_repo, ok_output as ok, read_work as read, stderr, stdout,
-    write_work as write, OrdHarness,
+    init_repo_with_snapshot as init_repo, ok_output as ok, stdout, write_work as write, OrdHarness,
 };
+#[cfg(unix)]
+use pqvcs_cli_test_support::{read_work as read, stderr};
 
 #[cfg(unix)]
 fn write_executable_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {

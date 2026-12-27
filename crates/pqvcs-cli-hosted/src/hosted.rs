@@ -1,11 +1,5 @@
-//! `ord hosted`: explicit enrollment pins, signed policies, and the client sync gate.
-//!
-//! Default builds keep `ord hosted` strictly offline with no remote host contact.
-//! Building with `--features hosted-client` opts into TLS appliance sync
-//! (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
-//! `preview` renders scope, grants, transfers, evidence, and retention terms;
-//! `enroll` installs a local pin only after `--approve-digest`; `disable-sync` and
-//! `enable-sync` remain offline local transfer gate controls that never contact a host.
+//! `ord hosted`: local enrollment pins, signed policies, sync gate, and optional appliance sync.
+//! Default builds include `hosted-client` with zero network when unenrolled or sync-disabled; `--no-default-features --features mldsa-context` omits networking crates.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -35,7 +29,7 @@ use super::hosted_bundle::{
     OptionalPreviewEnrollmentArgs,
 };
 #[cfg(feature = "hosted-client")]
-pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
+pub use super::hosted_online::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -86,9 +80,7 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Enrollment pin, signed policy, and sync-gate management (offline by default; opt-in `--features hosted-client` adds TLS sync).
-///
-/// Default builds stay strictly offline; `--features hosted-client` enables TLS sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
+/// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync (offline-first by default; `--features hosted-client` adds TLS sync).
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -107,6 +99,9 @@ pub enum HostedCommand {
     DisableSync,
     /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
+    /// Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance.
+    #[cfg(feature = "hosted-client")]
+    Login(LoginArgs),
     /// Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS.
     #[cfg(feature = "hosted-client")]
     PolicyPull(PolicyPullArgs),
@@ -263,7 +258,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
         #[cfg(feature = "hosted-client")]
-        HostedCommand::PolicyPull(_) => LockMode::Write,
+        HostedCommand::Login(_) | HostedCommand::PolicyPull(_) => LockMode::Write,
     };
     let repo = ctx.open_repo(mode)?;
     match command {
@@ -275,6 +270,8 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false, ctx),
         HostedCommand::EnableSync => set_sync(&repo, true, ctx),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::Login(args) => super::hosted_online::login(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]

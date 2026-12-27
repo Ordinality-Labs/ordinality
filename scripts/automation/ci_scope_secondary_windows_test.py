@@ -427,7 +427,7 @@ WINDOWS_GATE_CASES = (
         0,
     ),
     (
-        "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build_and_secondary",
+        "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build_and_secondary_when_static_succeeded",
         {
             **BASE_WINDOWS_PR_ENV,
             "SCOPE_FAULT": "true",
@@ -438,7 +438,10 @@ WINDOWS_GATE_CASES = (
     ),
     (
         "pr_without_full_ci_with_skipped_windows_static_fails",
-        {**BASE_WINDOWS_PR_ENV, "WINDOWS_STATIC_RESULT": "skipped"},
+        {
+            **BASE_WINDOWS_PR_ENV,
+            "WINDOWS_STATIC_RESULT": "skipped",
+        },
         1,
     ),
     (

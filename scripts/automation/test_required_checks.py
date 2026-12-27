@@ -227,9 +227,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
         queue_conditions = extract_mergify_conditions(mergify_text, "queue_conditions")
         merge_conditions = extract_mergify_conditions(mergify_text, "merge_conditions")
-        protection_conditions = extract_mergify_conditions(
-            mergify_text, "success_conditions"
-        )
+        protection_conditions = extract_mergify_conditions(mergify_text, "success_conditions")
 
         self.assertIn("base=main", queue_conditions)
         self.assertEqual(
