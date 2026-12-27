@@ -87,6 +87,14 @@ fn clone_kernel_error(err: &KernelError) -> KernelError {
         KernelError::SecretKey(msg) => KernelError::SecretKey(msg),
         KernelError::Artifact(e) => KernelError::Io(io::Error::other(e.to_string())),
         KernelError::ContextUnavailable => KernelError::ContextUnavailable,
+        KernelError::PackIndex { path, reason } => KernelError::PackIndex {
+            path: path.clone(),
+            reason: reason.clone(),
+        },
+        KernelError::PackFile { path, reason } => KernelError::PackFile {
+            path: path.clone(),
+            reason: reason.clone(),
+        },
         KernelError::Io(e) => KernelError::Io(clone_io_error(e)),
     }
 }

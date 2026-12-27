@@ -350,7 +350,7 @@ pub(super) fn export_once(
         )?,
         IndexUpdateOutcome::Pending
     );
-    let actual_state = resolve_actual_state(
+    let (actual_state, derived_state) = resolve_actual_state(
         &git,
         &cfg,
         mapping,
@@ -385,6 +385,14 @@ pub(super) fn export_once(
         write_marker(repo, &marker)?;
     } else {
         remove_marker_coalesced(repo, defer_barrier)?;
+        super::super::import::ref_state_cache::refresh_after_write_with_settled(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+            !derived_state,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.set_git(git);
