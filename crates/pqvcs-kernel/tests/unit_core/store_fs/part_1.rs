@@ -367,7 +367,8 @@ fn batch_deduplicates_and_never_overwrites_existing() {
 
     assert_no_temp_files(dir.path());
     assert_eq!(store.get(&id1).unwrap(), dup);
-    assert_eq!(fs::read(&existing_path).unwrap(), corrupt);
+    assert_eq!(fs::read(&existing_path).unwrap(), existing);
+    assert_eq!(store.get(&existing_id).unwrap(), existing);
 }
 
 #[test]
@@ -435,15 +436,12 @@ fn batch_finish_sync_failure_removes_every_staged_temp_file() {
         );
     }
 
-    // Inject a failure on Phase 1 syncfs (call index 0), before any rename.
+    // Inject a failure on the single syncfs barrier (call index 0).
     syncfs_hook::fail_on_call(0);
     let err = batch.finish().unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 1);
     assert_no_temp_files(dir.path());
-    for id in &ids {
-        assert!(!store.contains(id).unwrap());
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -587,8 +585,8 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
     assert_eq!(sync_data_hook::take_count(), 1);
     assert_eq!(store.get(&small_extra_id).unwrap(), small_extra_bytes);
 
-    // finish_with_same_mount_publish at threshold uses two-phase syncfs and
-    // invokes publish_extra between phases.
+    // finish_with_same_mount_publish at threshold uses a single syncfs barrier
+    // and invokes publish_extra before syncfs.
     synced::take();
     syncfs_hook::reset();
     sync_data_hook::reset();
@@ -606,12 +604,12 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         .unwrap();
     assert!(used_syncfs);
     assert!(extra_called);
-    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(syncfs_hook::take_count(), 1);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
-    // use exactly 2 syncfs barriers and zero sync_dir / sync_data calls.
+    // use 1 syncfs barrier and zero sync_dir / sync_data calls.
     for count in [
         LINUX_SYNCFS_THRESHOLD,
         LINUX_SYNCFS_THRESHOLD + 1,
@@ -635,7 +633,7 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
             );
         }
         batch.finish().unwrap();
-        assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(syncfs_hook::take_count(), 1, "count={count}");
         assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
@@ -705,8 +703,8 @@ fn batch_finish_large_rename_failure_cleans_every_unrenamed_temp_file() {
     syncfs_hook::reset();
     let err = batch.finish().unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-    // Phase 1 syncfs ran, rename failed on the first item, Phase 2 skipped.
-    assert_eq!(syncfs_hook::take_count(), 1);
+    // Rename failed on the first item before the single syncfs barrier.
+    assert_eq!(syncfs_hook::take_count(), 0);
     assert_no_temp_files(dir.path());
 }
 

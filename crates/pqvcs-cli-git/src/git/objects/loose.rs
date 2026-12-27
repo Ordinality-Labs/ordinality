@@ -62,6 +62,10 @@ struct WriterState {
     /// Parent directories that received new subdirectory entries when a shard
     /// directory was lazily created; flushed deepest-first.
     created_parents: BTreeSet<PathBuf>,
+    /// Target paths published by [`LooseWriter::publish_without_sync`] awaiting
+    /// confirmation of the caller's `syncfs(2)` barrier on Linux.
+    #[cfg(target_os = "linux")]
+    published_for_fallback: Vec<PathBuf>,
     /// Reusable scratch buffer for small stored-zlib objects.
     zlib_buf: Vec<u8>,
 }
@@ -242,18 +246,43 @@ impl LooseWriter {
     }
 
     /// Publishes staged loose objects without issuing its own `syncfs(2)`
-    /// barriers. The caller MUST have already issued Phase 1 `syncfs(2)` on
-    /// the same filesystem mount before calling this and MUST issue Phase 2
-    /// `syncfs(2)` afterward.
+    /// barriers. The caller MUST issue `syncfs(2)` on the same filesystem mount
+    /// afterward and then call either [`mark_published_durable`](Self::mark_published_durable)
+    /// (if `syncfs` succeeded) or [`sync_published_fallback`](Self::sync_published_fallback)
+    /// (if `syncfs` returned `ENOSYS`/`EPERM`).
     #[cfg(target_os = "linux")]
     pub(crate) fn publish_without_sync(&self) -> Result<(), CliError> {
         let mut state = self.state.borrow_mut();
         let staged = std::mem::take(&mut state.staged);
         state.staged_objects.clear();
+        let published: Vec<PathBuf> = staged.iter().map(|item| item.target.clone()).collect();
         publish_staged_objects(staged, &mut state.touched_dirs)?;
+        state.published_for_fallback.extend(published);
+        Ok(())
+    }
+
+    /// Clears pending fallback tracking after the caller's `syncfs(2)` barrier
+    /// succeeded.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn mark_published_durable(&self) {
+        let mut state = self.state.borrow_mut();
+        state.published_for_fallback.clear();
         state.touched_dirs.clear();
         state.created_parents.clear();
-        Ok(())
+    }
+
+    /// Targeted fallback sync for objects already published via
+    /// [`publish_without_sync`](Self::publish_without_sync) when the caller's
+    /// `syncfs(2)` returned `ENOSYS` or `EPERM`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_published_fallback(&self) -> Result<(), CliError> {
+        let mut state = self.state.borrow_mut();
+        let published = std::mem::take(&mut state.published_for_fallback);
+        for target in &published {
+            let file = File::open(target).map_err(|source| CliError::io(target, source))?;
+            sync_staged_file(&file).map_err(|source| CliError::io(target, source))?;
+        }
+        flush_pending_dirs_sequential(&mut state)
     }
 
     /// Flushes any staged objects in two durability phases and makes all
