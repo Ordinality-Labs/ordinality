@@ -12,10 +12,12 @@ use pqvcs_cli_git::git::objects::zlib::{
     ADLER_NMAX, ZLIB_BUFFER_CAP,
 };
 use pqvcs_cli_git::git::objects::{
-    read_cat_file_header, read_cat_file_response, tree_body, GitTreeEntry, LooseWriter,
-    CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
+    commit_body, read_cat_file_header, read_cat_file_response, tree_body, GitTreeEntry,
+    LooseWriter, NewCommit, CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
 };
-use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::crypto::KeyId;
+use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::history::ChangeId;
 
 fn scratch_dir() -> pqvcs_cli_core::test_tmp::TestDir {
     pqvcs_cli_core::test_tmp::TestDir::new("ord-git-objects")
@@ -612,4 +614,108 @@ fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
     })
     .unwrap_err();
     assert_eq!(err, 7);
+}
+
+#[test]
+fn commit_body_detects_crlf_and_mixed_trailer_paragraph_breaks() {
+    let format = ObjectFormat::Sha256;
+    let tree = git_object_id(format, GitObjectType::Tree, b"");
+    let signer = KeyId::from_slice(&[0x12; 48]).unwrap();
+    let signer_hex = hex::encode(signer.as_bytes());
+    let run = vec![0xab; 16];
+    let run_hex = hex::encode(&run);
+
+    let make = |message: &[u8], ord_signer: Option<KeyId>, ord_agent_run: Option<Vec<u8>>| {
+        let body = commit_body(&NewCommit {
+            tree: tree.clone(),
+            parents: Vec::new(),
+            name: b"Ord Test".to_vec(),
+            email: b"test@ord.invalid".to_vec(),
+            time_ms: 1_700_000_000_000,
+            change_id: ChangeId([0xab; 16]),
+            message: message.to_vec(),
+            ord_signer,
+            ord_agent_run,
+        })
+        .unwrap();
+        parse_commit_body(format, &body).unwrap().message.to_vec()
+    };
+
+    // CRLF message with existing trailer block appends directly without extra blank line.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // CRLF message with all provenance trailers already present is preserved byte-for-byte.
+    let already_crlf =
+        format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\r\nOrd-Agent-Run: {run_hex}\r\n");
+    assert_eq!(
+        make(already_crlf.as_bytes(), Some(signer), Some(run.clone())),
+        already_crlf.into_bytes()
+    );
+    // CRLF message with one existing provenance trailer appends only the missing trailer.
+    let partial_crlf = format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\r\n");
+    assert_eq!(
+        make(partial_crlf.as_bytes(), Some(signer), Some(run.clone())),
+        format!("Agent edit\r\n\r\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n")
+            .into_bytes()
+    );
+    // Mixed LF/CRLF blank lines before a trailer block are detected as paragraph breaks.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    assert_eq!(
+        make(
+            b"Add feature\n\r\nSigned-off-by: Alice <a@example.com>\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // Multiple consecutive CRLF blank lines before a trailer block are handled.
+    assert_eq!(
+        make(
+            b"Add feature\r\n\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n",
+            Some(signer),
+            None
+        ),
+        format!(
+            "Add feature\r\n\r\n\r\nSigned-off-by: Alice <a@example.com>\nOrd-Signer: {signer_hex}\n"
+        )
+        .into_bytes()
+    );
+    // Single-paragraph trailer-only message with CRLF endings appends without extra blank line.
+    assert_eq!(
+        make(
+            format!("Signed-off-by: Alice <a@example.com>\r\nOrd-Signer: {signer_hex}\r\n")
+                .as_bytes(),
+            Some(signer),
+            Some(run)
+        ),
+        format!(
+            "Signed-off-by: Alice <a@example.com>\r\nOrd-Signer: {signer_hex}\nOrd-Agent-Run: {run_hex}\n"
+        )
+        .into_bytes()
+    );
+    // When provenance trailers are disabled, CRLF message is preserved byte-for-byte.
+    let disabled_crlf = b"Add feature\r\n\r\nSigned-off-by: Alice <a@example.com>\r\n";
+    assert_eq!(make(disabled_crlf, None, None), disabled_crlf.to_vec());
 }

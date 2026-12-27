@@ -423,6 +423,129 @@ fn agent_guardrail_validation_rejects_invalid_keys_and_values() {
 }
 
 #[test]
+fn agent_duration_and_scope_violation_action_parsing_and_prefs() {
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("5m").unwrap().as_millis(),
+        300_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("90s").unwrap().as_millis(),
+        90_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("2h").unwrap().as_millis(),
+        7_200_000
+    );
+    assert_eq!(
+        AgentDuration::parse_ttl_arg("1500ms").unwrap().as_millis(),
+        1_500
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(300_000)),
+        "5m"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(7_200_000)),
+        "2h"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(90_000)),
+        "90s"
+    );
+    assert_eq!(
+        AgentDuration::format(std::time::Duration::from_millis(1_500)),
+        "1500ms"
+    );
+
+    // Bounds and invalid inputs.
+    for bad in ["", "0s", "500ms", "169h", "5d", "abc", "-5s"] {
+        assert!(
+            AgentDuration::parse_ttl_arg(bad).is_err(),
+            "expected TTL error for {bad:?}"
+        );
+        assert!(
+            AgentDuration::parse_timeout_arg(bad).is_err(),
+            "expected timeout error for {bad:?}"
+        );
+    }
+
+    assert_eq!(
+        ScopeViolationAction::parse("revert").unwrap(),
+        ScopeViolationAction::Revert
+    );
+    assert_eq!(
+        ScopeViolationAction::parse("keep").unwrap(),
+        ScopeViolationAction::Keep
+    );
+    assert_eq!(ScopeViolationAction::Revert.as_str(), "revert");
+    assert_eq!(ScopeViolationAction::Keep.as_str(), "keep");
+    assert!(ScopeViolationAction::parse("abort").is_none());
+
+    // Valid preference keys and values.
+    let parsed = Preferences::parse(
+        b"agent.default_ttl = 15m\n\
+          agent.default_timeout = 5m\n\
+          agent.on_scope_violation = keep\n\
+          agent.profile.ci.ttl = 10m\n\
+          agent.profile.ci.timeout = 2m\n\
+          agent.profile.ci.on_scope_violation = revert\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.get(&PrefKey::AgentDefaultTtl), Some("15m"));
+    assert_eq!(parsed.get(&PrefKey::AgentDefaultTimeout), Some("5m"));
+    assert_eq!(parsed.get(&PrefKey::AgentOnScopeViolation), Some("keep"));
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::Ttl,
+        }),
+        Some("10m")
+    );
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::Timeout,
+        }),
+        Some("2m")
+    );
+    assert_eq!(
+        parsed.get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::OnScopeViolation,
+        }),
+        Some("revert")
+    );
+
+    // Defaults.
+    let empty = LayeredPreferences::default();
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentDefaultTtl),
+        Some(("8h".to_owned(), PrefScope::Default))
+    );
+    assert_eq!(empty.effective_get(&PrefKey::AgentDefaultTimeout), None);
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentOnScopeViolation),
+        Some(("revert".to_owned(), PrefScope::Default))
+    );
+
+    // Invalid values rejected on parse.
+    for bad_line in [
+        "agent.default_ttl = 0s\n",
+        "agent.default_ttl = 200h\n",
+        "agent.default_timeout = 500ms\n",
+        "agent.on_scope_violation = warn\n",
+        "agent.profile.ci.ttl = nope\n",
+        "agent.profile.ci.timeout = 0s\n",
+        "agent.profile.ci.on_scope_violation = ignore\n",
+    ] {
+        assert!(
+            Preferences::parse(bad_line.as_bytes()).is_err(),
+            "expected parse error for {bad_line:?}"
+        );
+    }
+}
+
+#[test]
 fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_gc() {
     let mut aliases = BTreeMap::new();
     for name in ["key", "redo", "provenance", "gc"] {

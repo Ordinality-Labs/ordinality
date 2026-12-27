@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "aws-lc-prefix.py"
 CHECK_YML = ROOT / ".github" / "workflows" / "check.yml"
 REPRO_YML = ROOT / ".github" / "workflows" / "repro.yml"
+BENCHER_YML = ROOT / ".github" / "workflows" / "bencher.yml"
 
 
 def _load_module():
@@ -169,6 +170,45 @@ class AwsLcPrefixTest(unittest.TestCase):
                 compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
             )
         self.assertEqual(env_override["no_jitter_entropy"], "0")
+        self.assertEqual(env_override["key"], base["key"])
+
+    def test_cache_key_changes_with_small_config_and_env(self) -> None:
+        import os
+        from unittest import mock
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "AWS_LC_SYS_SMALL"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            base = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(base["small"], "0")
+
+            cargo_config = self.root / ".cargo" / "config.toml"
+            cargo_config.parent.mkdir(parents=True, exist_ok=True)
+            cargo_config.write_text('[env]\nAWS_LC_SYS_SMALL = "1"\n', encoding="utf-8")
+            small = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+            self.assertEqual(small["small"], "1")
+            self.assertNotEqual(base["key"], small["key"])
+
+        with mock.patch.dict(os.environ, {"AWS_LC_SYS_SMALL": "0"}):
+            env_override = self.mod.compute_cache_key(
+                cargo_lock=self.cargo_lock,
+                cargo_toml=self.cargo_toml,
+                runner_os="Linux",
+                runner_arch="X64",
+                compiler_version="cc (Ubuntu 13.3.0) 13.3.0",
+            )
+        self.assertEqual(env_override["small"], "0")
         self.assertEqual(env_override["key"], base["key"])
 
     def test_extract_and_verify_linux_and_windows_layouts(self) -> None:
@@ -387,6 +427,73 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertGreater(unset_idx, -1, "repro.yml must explicitly unset AWS_LC_SYS_SYSTEM_DIR")
         self.assertGreater(record_idx, -1, "repro.yml must invoke scripts/repro-record.ps1")
         self.assertLess(unset_idx, record_idx, "AWS_LC_SYS_SYSTEM_DIR must be unset before repro-record.ps1")
+
+    def test_bencher_yml_wires_aws_lc_prefix_mold_and_gates_prune_caches(self) -> None:
+        text = BENCHER_YML.read_text(encoding="utf-8")
+        self.assertEqual(
+            text.count("'scripts/aws-lc-prefix.py'"),
+            2,
+            "bencher.yml must list scripts/aws-lc-prefix.py in push.paths and pull_request.paths",
+        )
+        self.assertEqual(
+            text.count("'scripts/aws_lc_prefix.py'"),
+            2,
+            "bencher.yml must list scripts/aws_lc_prefix.py in push.paths and pull_request.paths",
+        )
+
+        bench_match = re.search(
+            r"^  bench:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(bench_match, "missing bench job in bencher.yml")
+        assert bench_match is not None
+        bench_body = bench_match.group(1)
+
+        # Read-only mold restore/install/configure before target cache restore.
+        for needle in (
+            "- name: Restore mold cache",
+            "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+            "- name: Check preinstalled mold",
+            "- name: Install mold",
+            "tool: mold@3.0.0",
+            "- name: Configure mold",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
+        ):
+            self.assertIn(needle, bench_body)
+        self.assertNotIn("- name: Save mold cache", bench_body)
+
+        # Read-only AWS-LC static prefix restore/verify with --allow-missing before target cache restore.
+        for needle in (
+            "- name: Compute AWS-LC prefix cache key",
+            "scripts/aws-lc-prefix.py cache-key",
+            "- name: Restore AWS-LC static prefix cache",
+            "path: ~/.cache/aws-lc-prefix",
+            "key: ${{ steps.aws_lc_key.outputs.key }}",
+            "- name: Activate AWS-LC static prefix",
+            "scripts/aws-lc-prefix.py verify",
+            "--allow-missing",
+        ):
+            self.assertIn(needle, bench_body)
+        self.assertNotIn("- name: Save AWS-LC static prefix cache", bench_body)
+
+        target_restore_idx = bench_body.find("- name: Restore target cache")
+        self.assertGreater(target_restore_idx, -1)
+        self.assertLess(bench_body.find("- name: Configure mold"), target_restore_idx)
+        self.assertLess(bench_body.find("- name: Activate AWS-LC static prefix"), target_restore_idx)
+
+        # Target cache save output and prune_caches gating.
+        self.assertIn("cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}", bench_body)
+        self.assertIn("- name: Save target cache\n        id: save_target_cache", bench_body)
+
+        prune_match = re.search(
+            r"^  prune_caches:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(prune_match, "missing prune_caches job in bencher.yml")
+        assert prune_match is not None
+        self.assertIn("needs.bench.outputs.cache_saved == 'true'", prune_match.group(1))
 
 
 if __name__ == "__main__":
