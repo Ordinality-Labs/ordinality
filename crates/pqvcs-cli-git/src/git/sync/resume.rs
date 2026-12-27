@@ -9,13 +9,12 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
-use super::super::config::{self, FoundGitConfig};
-use super::super::{git_unavailable_error, index, refs, GitUnavailablePolicy};
+use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
     copy_state, detect_interference, export_operation_sync, finish_interrupted_refs, head_commit,
     import_interference_if_needed, load, marker_exists, marker_observed_state, parse_marker,
-    perform_index_update_with_barrier, planned_interference, print_git_ownership_refused,
-    print_git_unavailable, print_warning, record_export_operation, remove_marker, same_git_state,
+    perform_index_update_with_barrier, planned_interference, print_warning,
+    record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
     state_from_sync, sync_ref_map, write_marker, Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
@@ -155,23 +154,9 @@ fn resume_export_with_policy(
             super::super::colocate::validate_dot_git(repo.root())?;
         }
     }
-    let (git, cfg) = match config::find_and_read(repo) {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-        Ok(FoundGitConfig::Unavailable(unavailable)) => {
-            if matches!(unavailable_policy, GitUnavailablePolicy::Fail) {
-                return Err(git_unavailable_error(unavailable.0));
-            }
-            print_git_unavailable(unavailable.0);
-            return Ok(());
-        }
-        Err(CliError::GitOwnershipRefused(message)) => {
-            if matches!(unavailable_policy, GitUnavailablePolicy::Fail) {
-                return Err(CliError::GitOwnershipRefused(message));
-            }
-            print_git_ownership_refused(&message);
-            return Ok(());
-        }
-        Err(error) => return Err(error),
+    let Some((git, cfg)) = resolve_git_and_config(repo, ctx.as_deref_mut(), unavailable_policy)?
+    else {
+        return Ok(());
     };
     let mut marker = parse_marker(repo, cfg.object_format)?;
     let planned: GitSyncRecord = load(repo, &marker.sync)?;
@@ -198,6 +183,10 @@ fn resume_export_with_policy(
             print_warning(&format!(
                 "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
             ));
+            if let Some(ctx) = ctx {
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+            }
             return Ok(());
         }
         for warning in
@@ -212,6 +201,10 @@ fn resume_export_with_policy(
                 print_warning(&format!(
                     "deferred blocked pending Git export ({error}); continuing recovery so the replacement export can supersede it"
                 ));
+                if let Some(ctx) = ctx {
+                    ctx.set_git(git);
+                    ctx.set_config(cfg);
+                }
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -281,6 +274,7 @@ fn resume_export_with_policy(
             repo,
             idx,
             signer,
+            &git,
             &cfg,
             source.as_ref(),
             &current,
@@ -294,6 +288,8 @@ fn resume_export_with_policy(
     }
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
+        ctx.set_git(git);
+        ctx.set_config(cfg);
     }
     Ok(())
 }
