@@ -654,7 +654,7 @@ fn run_with_sinks(
     .with_presentation(presentation)
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
-    .with_command_label(command_label(&cli.command));
+    .with_command_label(dispatch::command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -719,61 +719,6 @@ fn run_with_sinks(
         Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
-    }
-}
-
-fn command_label(command: &Command) -> &'static str {
-    match command {
-        Command::Init(_) => "init",
-        Command::Clone(_) => "clone",
-        Command::Pull(_) => "pull",
-        Command::Status(_) => "status",
-        Command::Diff(_) => "diff",
-        Command::Show(_) => "show",
-        Command::RangeDiff(_) => "range-diff",
-        Command::Save(_) => "save",
-        Command::Describe(_) => "describe",
-        Command::Squash(_) => "squash",
-        Command::Absorb(_) => "absorb",
-        Command::Split(_) => "split",
-        Command::Abandon(_) => "abandon",
-        Command::Rebase(_) => "rebase",
-        Command::Merge(_) => "merge",
-        Command::Duplicate(_) => "duplicate",
-        Command::CherryPick(_) => "cherry-pick",
-        Command::Resolve(_) => "resolve",
-        Command::Restore(_) => "restore",
-        Command::Apply(_) => "apply",
-        Command::Undo(_) => "undo",
-        Command::Redo(_) => "redo",
-        Command::Log(_) => "log",
-        Command::Evolog(_) => "evolog",
-        Command::Op(_) => "op",
-        Command::Who(_) => "who",
-        Command::Verify(_) => "verify",
-        Command::Provenance(_) => "provenance",
-        Command::Gc(_) => "gc",
-        Command::Config(_) => "config",
-        Command::Proof(_) => "proof",
-        Command::Version(_) => "version",
-        Command::Agent(_) => "agent",
-        Command::Hosted(_) => "hosted",
-        Command::Git(_) => "git",
-        Command::Pr(_) => "pr",
-        Command::File(_) => "file",
-        Command::Blame(_) => "blame",
-        Command::Branch(_) => "branch",
-        Command::Switch(_) => "switch",
-        Command::Stash(_) => "stash",
-        Command::Tag(_) => "tag",
-        Command::Key(_) => "key",
-        Command::Rehearse(_) => "rehearse",
-        Command::Bisect(_) => "bisect",
-        Command::Workspace(_) => "workspace",
-        Command::Shelve(_) => "shelve",
-        Command::Doctor(_) => "doctor",
-        Command::Completions(_) => "completions",
-        Command::Bugreport(_) => "bugreport",
     }
 }
 
