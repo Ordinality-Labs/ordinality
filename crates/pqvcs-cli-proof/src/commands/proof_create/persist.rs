@@ -10,7 +10,7 @@ use crate::commands::save::stage_saved_revision_in_batch;
 use crate::commands::{finish_with_context, BridgeContext};
 use crate::git::sync::{try_stage_save_export, StagedSaveExport, StagedSaveExportOutcome};
 use crate::keys::Signer;
-use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
+use crate::ops::{record_batch_coalesced, CheckpointPolicy, OpIndex, PendingOp};
 use crate::proof::ScanOverlayStore;
 use crate::repo::Repo;
 use crate::wc::scan::RevisionScan;
@@ -71,6 +71,11 @@ pub(super) fn stage_and_record_proof_save(
     }];
     let mut wc_state_persisted = false;
     let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    let checkpoint = if staged_export.is_some() {
+        CheckpointPolicy::Defer
+    } else {
+        CheckpointPolicy::Write
+    };
     let mut pre_sync = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(repo)?;
@@ -81,8 +86,15 @@ pub(super) fn stage_and_record_proof_save(
         }
         Ok(())
     };
-    let op_ids =
-        record_batch_coalesced(repo, idx, signer, &pending_ops, Some(&mut pre_sync), false)?;
+    let op_ids = record_batch_coalesced(
+        repo,
+        idx,
+        signer,
+        &pending_ops,
+        Some(&mut pre_sync),
+        false,
+        checkpoint,
+    )?;
     let save_op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
         "proof create recorded no operation",
     ))?;
