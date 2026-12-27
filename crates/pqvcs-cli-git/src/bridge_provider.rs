@@ -84,6 +84,44 @@ fn mapping_lacks_exportable_revision(
     Ok(false)
 }
 
+/// Returns `true` when the latest Git sync operation matches `current_id` and
+/// guarantees no unexported revision or ref change can exist in `current_id`:
+/// - `op_type::GIT_EXPORT` (not undone) directly exported `current_id`, or
+/// - `op_type::GIT_IMPORT` (not undone) produced `current_id` and every
+///   preceding operation back to the previous non-undone `GIT_EXPORT` or
+///   repository `INIT` is a non-undone working-copy `SNAPSHOT` or `GIT_IMPORT`.
+fn sync_op_covers_current_view(idx: &OpIndex, current_id: &ObjectId) -> bool {
+    let Some((sync_pos, sync_op)) = idx
+        .ops()
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, op)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+    else {
+        return false;
+    };
+    if sync_op.undone || sync_op.output_view != *current_id {
+        return false;
+    }
+    if sync_op.op_type == op_type::GIT_EXPORT {
+        return true;
+    }
+    let Some(preceding) = idx.ops().get(..sync_pos) else {
+        return false;
+    };
+    for prev in preceding.iter().rev() {
+        if prev.undone {
+            return false;
+        }
+        match prev.op_type {
+            op_type::GIT_EXPORT | op_type::INIT => return true,
+            op_type::SNAPSHOT | op_type::GIT_IMPORT => continue,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Fast-path check that avoids loading `.ord/git/mapping-cache` or decoding
 /// `View`/`Change` when cheap preconditions prove no Git export is needed.
 fn can_skip_export_without_mapping(
@@ -100,13 +138,7 @@ fn can_skip_export_without_mapping(
     let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git export needs a current view",
     ))?;
-    let exported_current_view = idx
-        .ops()
-        .iter()
-        .rev()
-        .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .is_some_and(|op| op.op_type == op_type::GIT_EXPORT && op.output_view == *current_id);
-    if !exported_current_view {
+    if !sync_op_covers_current_view(idx, current_id) {
         return Ok(false);
     }
     if ctx.as_deref_mut().is_some_and(|c| c.export_pending(repo)) {
