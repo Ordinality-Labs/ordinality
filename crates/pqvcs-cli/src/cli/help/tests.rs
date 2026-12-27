@@ -225,11 +225,9 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
 
     use pqvcs_cli_core::env::EnvGuard;
 
-    #[cfg(not(windows))]
-    use super::TOP_LEVEL_SHORT_HELP_ANSI;
     use super::{
         resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_LONG_HELP_ANSI,
-        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };

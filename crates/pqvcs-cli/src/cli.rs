@@ -24,7 +24,6 @@ mod fast_path;
 mod fast_path_tests;
 mod help;
 mod in_process;
-mod lock_timeout;
 #[cfg(test)]
 mod shallow_help_tests;
 #[cfg(test)]
@@ -32,8 +31,7 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
-use lock_timeout::parse_lock_timeout;
-
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
@@ -173,6 +171,40 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     verbose: bool,
+}
+
+fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
+    if raw.is_empty() {
+        return Err("lock timeout cannot be empty".to_owned());
+    }
+    if let Some(ms_str) = raw.strip_suffix("ms") {
+        let ms = parse_unsigned_digits(ms_str, raw)?;
+        return Ok(Duration::from_millis(ms));
+    }
+    if let Some(sec_str) = raw.strip_suffix('s') {
+        let secs = parse_unsigned_digits(sec_str, raw)?;
+        return Ok(Duration::from_secs(secs));
+    }
+    if let Some(min_str) = raw.strip_suffix('m') {
+        let mins = parse_unsigned_digits(min_str, raw)?;
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
+        return Ok(Duration::from_secs(secs));
+    }
+    let ms = parse_unsigned_digits(raw, raw)?;
+    Ok(Duration::from_millis(ms))
+}
+
+fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
+        ));
+    }
+    digits
+        .parse::<u64>()
+        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
 
 #[derive(Debug, Parser)]
@@ -748,55 +780,6 @@ fn command_label(command: &Command) -> &'static str {
 
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-}
-
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
-            }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
-            {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
-            }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
-        }
-    }
 }
 
 fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
