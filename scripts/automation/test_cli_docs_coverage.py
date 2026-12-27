@@ -397,7 +397,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             )
             guide = tmp_root / "guide.md"
             guide.write_text(
-                "# Guide\n\n### `ord git`\n\n### `ord agent`\n",
+                "# Guide\n\n### `ord git <sync | fetch>`\n\n### `ord agent <list | diff>`\n",
                 encoding="utf-8",
             )
             readme = tmp_root / "README.md"
@@ -625,6 +625,164 @@ class CliDocsCoverageTests(unittest.TestCase):
                     "git": ["sync"],
                 },
             )
+
+    def test_fails_on_duplicate_command_headings_within_or_across_guides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n    Branch,\n    Switch,\n}\n",
+                encoding="utf-8",
+            )
+            guide1 = tmp_root / "guide1.md"
+            guide1.write_text(
+                "# Guide 1\n\n### `ord branch <list>`\n\n### `ord branch <set>`\n\n### `ord switch <target>`\n",
+                encoding="utf-8",
+            )
+            guide2 = tmp_root / "guide2.md"
+            guide2.write_text(
+                "# Guide 2\n\n### `ord switch <target>`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("branch", "switch"), guide_links=("guide1.md", "guide2.md")),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide1, guide2),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("Duplicate command heading `ord branch`" in e for e in errors), errors)
+            self.assertTrue(any("Duplicate command heading `ord switch`" in e for e in errors), errors)
+
+    def test_fails_on_missing_guide_subcommand_and_unknown_guide_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "struct Cli {\n    #[arg(long)]\n    pub json: bool,\n}\n"
+                "enum Command {\n"
+                "    #[command(subcommand)]\n"
+                "    Op(OpCommand),\n"
+                "}\n"
+                "enum OpCommand {\n"
+                "    Log(OpLogArgs),\n"
+                "    Restore,\n"
+                "}\n"
+                "struct OpLogArgs {\n"
+                "    #[arg(short = 'n')]\n"
+                "    pub count: Option<u64>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord op <log>`\n\nRun `ord op log --bogus`.\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord op` | Operations (`log`, `restore`). |\n\n"
+                "- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("ord op restore" in e and "missing" in e for e in errors), errors)
+            self.assertTrue(any("unknown flag `--bogus`" in e for e in errors), errors)
+
+    def test_fails_on_pqvcs_sign_drift_and_extra_cli_doc_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            readme = tmp_root / "README.md"
+            readme.write_text(make_readme(commands=("init",)), encoding="utf-8")
+
+            sign_rs = tmp_root / "pqvcs_sign_main.rs"
+            sign_rs.write_text(
+                "enum Command {\n    Sign(SignArgs),\n    Verify,\n}\n"
+                "struct SignArgs {\n    #[arg(long)]\n    pub tag: Option<String>,\n}\n",
+                encoding="utf-8",
+            )
+            onramp = tmp_root / "onramp.md"
+            onramp.write_text(
+                "# Onramp\n\n#### `pqvcs-sign sign`\n\nRun `pqvcs-sign sign --unknown-opt file.bin`.\n",
+                encoding="utf-8",
+            )
+            agents = tmp_root / "AGENTS.md"
+            agents.write_text("Run `ord init --nonexistent`.\n", encoding="utf-8")
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+                pqvcs_sign_src=sign_rs,
+                onramp_readme=onramp,
+                extra_cli_docs=(agents,),
+            )
+            self.assertTrue(any("pqvcs-sign verify" in e for e in errors), errors)
+            self.assertTrue(any("--unknown-opt" in e for e in errors), errors)
+            self.assertTrue(any("AGENTS.md:1:" in e and "--nonexistent" in e for e in errors), errors)
+
+    def test_fails_on_action_manifest_input_and_output_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            action_dir = tmp_root / "actions" / "demo"
+            action_dir.mkdir(parents=True)
+            (action_dir / "action.yml").write_text(
+                "name: demo\n"
+                "inputs:\n"
+                "  files:\n"
+                "    description: Files\n"
+                "  missing-in-doc:\n"
+                "    description: Extra\n"
+                "outputs:\n"
+                "  result:\n"
+                "    description: Result\n",
+                encoding="utf-8",
+            )
+            (action_dir / "README.md").write_text(
+                "# Demo\n\n## Inputs\n\n| Input | Meaning |\n| --- | --- |\n"
+                "| `files` | Files |\n| `removed-in-yml` | Gone |\n\n"
+                "## Outputs\n\n| Output | Meaning |\n| --- | --- |\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("init",), guide_links=("guide.md", "actions/demo/README.md")),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("Action input `missing-in-doc`" in e for e in errors), errors)
+            self.assertTrue(any("removed input `removed-in-yml`" in e for e in errors), errors)
+            self.assertTrue(any("Action output `result`" in e for e in errors), errors)
 
     def test_onramp_and_actions_parity_passes_at_head(self) -> None:
         errors = self.mod.check_onramp_and_actions_parity()
