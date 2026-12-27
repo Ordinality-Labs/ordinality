@@ -25,7 +25,7 @@ use crate::log::authorize::{
     PreverifiedIdentityEntry, VerifiedDelegation,
 };
 use crate::log::checkpoint::Checkpoint;
-use crate::log::{LogStorage, ServerEnvelope, StoredEntry};
+use crate::log::{LogReader, LogStorage, ServerEnvelope, StoredEntry};
 use crate::record::{SignedHeader, SignedRecord};
 
 /// Default maximum number of pre-verified entries coalesced into one group-commit batch.
@@ -132,6 +132,7 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     pub state: RwLock<LogState>,
     #[doc(hidden)]
     pub storage: Mutex<S>,
+    pub(super) reader: Option<Arc<dyn LogReader>>,
     #[doc(hidden)]
     pub clock: Mutex<Box<dyn Clock>>,
     pub(super) delegation_cache: RwLock<DelegationCache>,
@@ -172,6 +173,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                 .as_ref()
                 .map_or_else(HashMap::new, IdentityState::parsed_signers),
         );
+        let reader = storage.concurrent_reader();
         Self {
             log_id,
             is_identity,
@@ -180,6 +182,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             max_batch_size: DEFAULT_MAX_BATCH_SIZE,
             state: RwLock::new(state),
             storage: Mutex::new(storage),
+            reader,
             clock: Mutex::new(clock),
             delegation_cache,
             delegation_loads: Mutex::new(HashMap::new()),
@@ -216,6 +219,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
     /// Unwraps and returns the inner [`ActionLog`].
     pub fn into_inner(self) -> Result<ActionLog<S>, KernelError> {
+        drop(self.reader);
         let state = self.state.into_inner().map_err(|_| lock_poisoned())?;
         let storage = self.storage.into_inner().map_err(|_| lock_poisoned())?;
         let clock = self.clock.into_inner().map_err(|_| lock_poisoned())?;
@@ -239,14 +243,16 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
 
     /// The stored entry at `index`.
     pub fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
-        self.lock_storage()?.get(index)
+        if let Some(ref reader) = self.reader {
+            reader.get(index)
+        } else {
+            self.lock_storage()?.get(index)
+        }
     }
 
     /// The envelope of the entry at `index`.
     pub fn envelope(&self, index: u64) -> Result<ServerEnvelope, KernelError> {
-        Ok(ServerEnvelope::decode(
-            &self.lock_storage()?.get(index)?.envelope,
-        )?)
+        Ok(ServerEnvelope::decode(&self.get(index)?.envelope)?)
     }
 
     /// The log index of the entry with this Entry_ID, if it is in the log.

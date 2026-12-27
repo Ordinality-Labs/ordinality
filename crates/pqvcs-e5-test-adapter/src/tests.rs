@@ -903,7 +903,7 @@ fn verify_evidence_succeeds_for_valid_workspace_evidence_with_non_server_binarie
 #[test]
 fn verify_evidence_rejects_missing_server_crate() {
     let (list_json, execution_jsonl) =
-        synthetic_workspace_evidence(Some("pqvcs-server-hosted"), None, None);
+        synthetic_workspace_evidence(Some("pqvcs-server-hosted-runtime"), None, None);
     let err = verify_evidence(&list_json, &execution_jsonl).unwrap_err();
     assert!(matches!(
         err,
@@ -912,7 +912,7 @@ fn verify_evidence_rejects_missing_server_crate() {
             ..
         }
     ));
-    assert!(err.to_string().contains("pqvcs-server-hosted"));
+    assert!(err.to_string().contains("pqvcs-server-hosted-runtime"));
 }
 
 #[test]

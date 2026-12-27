@@ -108,12 +108,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
-        self.assertIn("- name: Restore sccache cache", build_body)
-        self.assertIn("- name: Save sccache cache", build_body)
+        self.assertIn("uses: ./actions/setup-ci-tools", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
         self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
         self.assertIn("- name: Restore target cache", build_body)
-        self.assertIn("- name: Restore cargo-nextest cache", build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             build_body,
@@ -121,6 +119,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("name: windows-pr-core-archive", build_body)
         self.assertIn("${{ runner.temp }}/windows-pr-core-archive.tar.zst", build_body)
         self.assertIn("${{ runner.temp }}/windows-pr-core-list.json", build_body)
+        self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
 
@@ -134,8 +133,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("shard: [1, 2, 3, 4, 5, 6]", shard_body)
         self.assertIn('RUSTC_WRAPPER: ""', shard_body)
         self.assertIn("PROPTEST_CASES: 32", shard_body)
-        self.assertIn("- name: Restore cargo-nextest cache", shard_body)
-        self.assertIn("cargo-nextest nextest --version", shard_body)
+        self.assertIn("- name: Activate bundled cargo-nextest", shard_body)
+        self.assertIn("nextest --version", shard_body)
         self.assertIn("name: windows-pr-core-archive", shard_body)
         self.assertIn(
             "- name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/6)",
@@ -147,6 +146,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         for forbidden_in_shard in (
             "setup-rust-toolchain",
+            "setup-ci-tools",
+            "Restore cargo-nextest cache",
             "Restore sccache cache",
             "Save sccache cache",
             "Configure sccache",
