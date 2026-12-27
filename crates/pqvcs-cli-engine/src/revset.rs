@@ -465,28 +465,13 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
 }
 
 /// All Revisions reachable from `view` using `store`.
-pub fn all_reachable_with(
+#[cfg(test)]
+pub(crate) fn all_reachable_with(
     store: &dyn ObjectStore,
     view: Option<&View>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let mut cache = HashMap::new();
     all_reachable_with_remotes_cached(store, view, &BTreeMap::new(), &mut cache)
-}
-
-/// All Revisions reachable from `view.working_copy`, every branch in
-/// `View::branches`, and every tag in `View::tags`, populating `cache` so
-/// callers can reuse decoded `Change` structs without re-reading from `store`.
-pub fn all_reachable_cached(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut resolver = RevsetResolver::with_store(repo, store, idx);
-    std::mem::swap(&mut resolver.changes, cache);
-    let result = resolver.all_reachable();
-    std::mem::swap(&mut resolver.changes, cache);
-    result
 }
 
 pub(crate) fn all_reachable_with_remotes_cached(
@@ -611,24 +596,6 @@ pub fn resolve_log_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     RevsetResolver::new(repo, idx).resolve_log_set(expr, ctx)
-}
-
-/// Evaluates a revset expression for `ord log -r`, populating `cache` with
-/// every `Change` decoded during evaluation.
-pub fn resolve_log_set_cached(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    expr: &str,
-    aliases: &BTreeMap<String, String>,
-    ctx: &mut impl RevsetContext,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    let mut resolver = RevsetResolver::with_store(repo, store, idx).with_borrowed_aliases(aliases);
-    std::mem::swap(&mut resolver.changes, cache);
-    let result = resolver.resolve_log_set(expr, ctx);
-    std::mem::swap(&mut resolver.changes, cache);
-    result
 }
 
 /// Parsed revset AST.
