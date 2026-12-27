@@ -970,5 +970,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "signer_pkcs11_tests.rs"]
 mod pkcs11_tests;
