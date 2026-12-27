@@ -78,6 +78,24 @@ SELF_PATHS = frozenset(
         DEFAULT_BASELINE_REL_PATH,
     }
 )
+TEXT_SOURCE_EXTENSIONS = frozenset(
+    {
+        ".rs",
+        ".py",
+        ".md",
+        ".toml",
+        ".json",
+        ".yml",
+        ".yaml",
+        ".sh",
+        ".ps1",
+        ".txt",
+        ".js",
+        ".ts",
+        ".html",
+        ".css",
+    }
+)
 SCHEMA_VERSION = 1
 MAX_REPORTED_ERRORS = 50
 MAX_REPORTED_STALE = 25
@@ -172,6 +190,10 @@ def is_binary_content(raw: bytes) -> bool:
     return b"\x00" in raw
 
 
+def is_known_text_path(rel_path: str) -> bool:
+    return Path(normalize_rel_path(rel_path)).suffix.lower() in TEXT_SOURCE_EXTENSIONS
+
+
 def _spans_overlap(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
     return any(start < other_end and end > other_start for other_start, other_end in spans)
 
@@ -218,7 +240,7 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
     normalized = normalize_rel_path(rel_path)
     if normalized in SELF_PATHS:
         return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
-    if is_binary_content(raw):
+    if not is_known_text_path(normalized) and is_binary_content(raw):
         return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
 
     raw_lower = raw.lower()
