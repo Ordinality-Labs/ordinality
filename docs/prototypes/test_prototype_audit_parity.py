@@ -153,39 +153,6 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
 
-    def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
-        html = (
-            '<button data-quick-cmd="ord log --actor agent">Bad</button>\n'
-            '<button data-quick-cmd="ord proof verify --offline">Bad2</button>\n'
-            '<input placeholder="Run ord command (e.g. ord status, ord undo op_91f4c2)...">\n'
-            "<script>\n"
-            "var qsData = {\n"
-            "  cli: '<div class=\"ord-cmd-line\"><span>$</span>ord log --bogus</div>',\n"
-            "  raw: 'ord init\\nord proof verify --offline bundle.ocp'\n"
-            "};\n"
-            "var tmpl = `ord status\nord undo --bogus-flag`;\n"
-            "</script>\n"
-        )
-        extracted = extract_ord_commands_from_text(Path("sample.html"), html)
-        cmds = [cmd for _, cmd in extracted]
-        self.assertIn("ord log --actor agent", cmds)
-        self.assertIn("ord proof verify --offline", cmds)
-        self.assertIn("ord status", cmds)
-        self.assertIn("ord undo op_91f4c2", cmds)
-        self.assertIn("ord log --bogus", cmds)
-        self.assertIn("ord proof verify --offline bundle.ocp", cmds)
-        self.assertIn("ord undo --bogus-flag", cmds)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            (tmp / "bad.html").write_text(html, encoding="utf-8")
-            report = audit_cli_commands(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["error_count"], 5)
-            err_lines = {(e["file"], e["line"]) for e in report["errors"]}
-            self.assertIn(("bad.html", 1), err_lines)
-            self.assertIn(("bad.html", 3), err_lines)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1271,6 +1271,10 @@ pub fn prepare_import(
             let parent_change: Change = load(object_store, parent)?;
             let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
             let cat_file = reader.get_mut()?;
+            // Reuse already-converted entries from `parent_change.tree` when
+            // `head_git` was converted in this run or verified fresh via
+            // `FilterState`, avoiding a second smudge-filter pass while still
+            // preserving foreign-entry warnings via `imported_foreign`.
             let tree = checkout_head_move(
                 repo,
                 object_store,
