@@ -759,6 +759,11 @@ pub fn scan_revision_with_store_scoped(
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
+    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
+        return super::scoped::scan_revision_read_only_scoped(
+            repo, idx, include, path_scope, scan_store, git_rules,
+        );
+    }
     scan_revision_with_store_and_rules_inner(
         repo,
         idx,

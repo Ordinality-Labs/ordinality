@@ -524,6 +524,7 @@ mod input;
 mod parallel;
 mod parallel_worker;
 mod paths;
+mod scoped;
 mod walk;
 use batch::PendingSmallFile;
 #[cfg(test)]
@@ -830,7 +831,7 @@ impl<'a> Scan<'a> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(
+    pub(super) fn add_excludes(
         &mut self,
         root: &Path,
         ord_dir: &Path,
@@ -857,7 +858,7 @@ impl<'a> Scan<'a> {
     }
 
     /// Step 4, and the paths kept in step 3.
-    fn add_back(&mut self, opaque: &[Vec<u8>]) {
+    pub(super) fn add_back(&mut self, opaque: &[Vec<u8>]) {
         let old = self.input.old;
         let old_state = self.input.old_state;
         for prefix in std::mem::take(&mut self.kept) {
