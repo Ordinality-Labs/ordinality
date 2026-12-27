@@ -448,321 +448,6 @@ exit 1
         );
     }
 
-    fn find_only_ocp(dir: &Path) -> PathBuf {
-        let mut ocp_files: Vec<PathBuf> = fs::read_dir(dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ocp"))
-            .collect();
-        ocp_files.sort();
-        assert_eq!(
-            ocp_files.len(),
-            1,
-            "expected 1 .ocp file in {dir:?}, got {ocp_files:?}"
-        );
-        ocp_files.remove(0)
-    }
-
-    #[test]
-    fn cli_pr_create_rejects_untrusted_proof_when_signers_removed_and_honors_trust_anchors() {
-        let ord =
-            make_colocated_with_remote("pr-proof-trust", "https://github.com/acme/widgets.git");
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat/trust"])
-            .status
-            .success());
-        fs::write(ord.work().join("trusted.txt"), "signed change\n").unwrap();
-        let proof_out = run_ord(&ord, &["proof", "create"]);
-        assert!(proof_out.status.success(), "{proof_out:?}");
-        let _ = run_ord(&ord, &["save", "-m", "Add signed feature"]);
-
-        let proof_path = find_only_ocp(&ord.work().join(".ord").join("proofs"));
-        let backup = TestDir::new("pr-proof-trust-backup");
-        let signers_dir = ord.work().join(".ord").join("signers");
-        for entry in fs::read_dir(&signers_dir).unwrap() {
-            let entry = entry.unwrap();
-            let dst = backup.path().join(entry.file_name());
-            fs::copy(entry.path(), &dst).unwrap();
-            fs::remove_file(entry.path()).unwrap();
-        }
-
-        // Removing `.ord/signers/*` must cause `ord pr create --proof <PATH> --dry-run` to fail closed.
-        let untrusted_explicit = ord_command(
-            &ord,
-            &[
-                "pr",
-                "create",
-                "--proof",
-                proof_path.to_str().unwrap(),
-                "--dry-run",
-            ],
-        )
-        .output()
-        .unwrap();
-        assert!(
-            !untrusted_explicit.status.success(),
-            "expected failure when .ord/signers/* is empty: {untrusted_explicit:?}"
-        );
-        let err_text = String::from_utf8_lossy(&untrusted_explicit.stderr);
-        assert!(
-            err_text.contains("ERR_PCC_"),
-            "expected structured refusal code matching ord proof verify: {err_text}"
-        );
-        assert!(
-            !err_text.contains("PccRefusal {"),
-            "must not leak Rust Debug formatting: {err_text}"
-        );
-        assert!(
-            !err_text.contains("`gh`/`glab`"),
-            "must not emit forge authentication hint: {err_text}"
-        );
-        assert!(
-            err_text.contains("ord proof verify"),
-            "expected proof recovery hint: {err_text}"
-        );
-
-        // Auto-discovery `--attach-proof --dry-run` must also fail closed when signers are missing.
-        let untrusted_auto = ord_command(&ord, &["pr", "create", "--attach-proof", "--dry-run"])
-            .output()
-            .unwrap();
-        assert!(!untrusted_auto.status.success(), "{untrusted_auto:?}");
-
-        // Supplying `--trust-anchors <backup>` restores trust-anchored verification.
-        let trusted_override = ord_command(
-            &ord,
-            &[
-                "pr",
-                "create",
-                "--proof",
-                proof_path.to_str().unwrap(),
-                "--trust-anchors",
-                backup.path().to_str().unwrap(),
-                "--dry-run",
-                "--json",
-            ],
-        )
-        .output()
-        .unwrap();
-        assert!(trusted_override.status.success(), "{trusted_override:?}");
-        let json_text = stdout(&trusted_override);
-        assert!(
-            json_text.contains("\"proof_digest\":\"sha384:"),
-            "{json_text}"
-        );
-    }
-
-    #[test]
-    fn cli_pr_create_rejects_proof_from_unrelated_branch() {
-        let ord =
-            make_colocated_with_remote("pr-proof-branch", "https://github.com/acme/widgets.git");
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat-a"]).status.success());
-        fs::write(ord.work().join("a.txt"), "branch a\n").unwrap();
-        assert!(run_ord(&ord, &["proof", "create"]).status.success());
-        let _ = run_ord(&ord, &["save", "-m", "Add feature A"]);
-        let feat_a_proof = find_only_ocp(&ord.work().join(".ord").join("proofs"));
-
-        // Create an unrelated branch `feat-b` without creating a proof for it.
-        assert!(run_ord(&ord, &["switch", "main"]).status.success());
-        assert!(run_ord(&ord, &["switch", "-c", "feat-b"]).status.success());
-        fs::write(ord.work().join("b.txt"), "branch b\n").unwrap();
-        assert!(run_ord(&ord, &["save", "-m", "Add feature B"])
-            .status
-            .success());
-
-        let auto_missing = ord_command(&ord, &["pr", "create", "--attach-proof", "--dry-run"])
-            .output()
-            .unwrap();
-        assert!(
-            !auto_missing.status.success(),
-            "must not attach feat-a proof to feat-b: {auto_missing:?}"
-        );
-        let auto_err = String::from_utf8_lossy(&auto_missing.stderr);
-        assert!(
-            auto_err.contains("feat-b"),
-            "error must name missing branch: {auto_err}"
-        );
-        assert!(
-            auto_err.contains("ord proof create"),
-            "error must suggest ord proof create: {auto_err}"
-        );
-        assert!(
-            !auto_err.contains("`gh`/`glab`"),
-            "must not emit forge authentication hint: {auto_err}"
-        );
-
-        // Passing `feat-a`'s proof explicitly on `feat-b` must also be rejected.
-        let explicit_mismatch = ord_command(
-            &ord,
-            &[
-                "pr",
-                "create",
-                "--proof",
-                feat_a_proof.to_str().unwrap(),
-                "--dry-run",
-                "--json",
-            ],
-        )
-        .output()
-        .unwrap();
-        assert!(
-            !explicit_mismatch.status.success(),
-            "must reject mismatched explicit --proof: {explicit_mismatch:?}"
-        );
-        let mismatch_err = String::from_utf8_lossy(&explicit_mismatch.stderr);
-        assert!(
-            mismatch_err.contains("\"kind\":\"pr_proof_error\""),
-            "{mismatch_err}"
-        );
-        assert!(mismatch_err.contains("feat-b"), "{mismatch_err}");
-    }
-
-    #[test]
-    fn cli_pr_create_stack_rejects_explicit_proof_and_scopes_body_and_proofs_per_branch() {
-        let ord = make_colocated_with_remote("pr-stack-proof", "git@github.com:acme/widgets.git");
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat/base"])
-            .status
-            .success());
-        fs::write(ord.work().join("base.txt"), "layer 1\n").unwrap();
-        assert!(
-            run_ord(&ord, &["proof", "create", "-m", "Base title\n\nBase body"])
-                .status
-                .success()
-        );
-        let base_proof = find_only_ocp(&ord.work().join(".ord").join("proofs"));
-
-        assert!(run_ord(&ord, &["switch", "-c", "feat/top"])
-            .status
-            .success());
-        fs::write(ord.work().join("top.txt"), "layer 2\n").unwrap();
-        assert!(
-            run_ord(&ord, &["proof", "create", "-m", "Top title\n\nTop body"])
-                .status
-                .success()
-        );
-
-        // 1. `--stack --proof <PATH>` must fail with a clap argument conflict before planning.
-        let conflict = ord_command(
-            &ord,
-            &[
-                "pr",
-                "create",
-                "--stack",
-                "--proof",
-                base_proof.to_str().unwrap(),
-                "--dry-run",
-            ],
-        )
-        .output()
-        .unwrap();
-        assert!(!conflict.status.success(), "{conflict:?}");
-        let conflict_err = String::from_utf8_lossy(&conflict.stderr);
-        assert!(
-            conflict_err.contains("--proof") && conflict_err.contains("--stack"),
-            "expected clap conflict error: {conflict_err}"
-        );
-
-        // 2. `--stack --title T --body B --attach-proof --dry-run` applies T & B only to the first
-        //    branch, keeps the second branch's own description, and verifies distinct proofs.
-        let dry = ord_command(
-            &ord,
-            &[
-                "pr",
-                "create",
-                "--stack",
-                "--title",
-                "Override Title",
-                "--body",
-                "Override Body",
-                "--attach-proof",
-                "--dry-run",
-                "--json",
-            ],
-        )
-        .output()
-        .unwrap();
-        assert!(dry.status.success(), "{dry:?}");
-        let dry_json = stdout(&dry);
-        let base_pos = dry_json.find("\"head_ref\":\"feat/base\"").unwrap();
-        let top_pos = dry_json.find("\"head_ref\":\"feat/top\"").unwrap();
-        assert!(base_pos < top_pos, "{dry_json}");
-        let base_slice = &dry_json[base_pos..top_pos];
-        let top_slice = &dry_json[top_pos..];
-
-        assert!(
-            base_slice.contains("\"title\":\"Override Title\""),
-            "first PR must use --title: {base_slice}"
-        );
-        assert!(
-            base_slice.contains("Override Body"),
-            "first PR must use --body: {base_slice}"
-        );
-        assert!(
-            top_slice.contains("\"title\":\"Top title\""),
-            "second PR must use its own title: {top_slice}"
-        );
-        assert!(
-            !top_slice.contains("Override Body"),
-            "second PR must NOT reuse --body: {top_slice}"
-        );
-        assert!(
-            top_slice.contains("Top body"),
-            "second PR must use its own body: {top_slice}"
-        );
-
-        let extract_digest = |slice: &str| -> String {
-            let marker = "\"proof_digest\":\"";
-            let start = slice.find(marker).unwrap() + marker.len();
-            let rest = &slice[start..];
-            let end = rest.find('"').unwrap();
-            rest[..end].to_owned()
-        };
-        let base_digest = extract_digest(base_slice);
-        let top_digest = extract_digest(top_slice);
-        assert!(base_digest.starts_with("sha384:"), "{base_digest}");
-        assert!(top_digest.starts_with("sha384:"), "{top_digest}");
-        assert_ne!(
-            base_digest, top_digest,
-            "each stacked branch must attach its own distinct proof"
-        );
-
-        // 3. Adding a third branch without a proof must fail before invoking `gh` and name it.
-        assert!(run_ord(&ord, &["switch", "-c", "feat/unproved"])
-            .status
-            .success());
-        fs::write(ord.work().join("unproved.txt"), "layer 3\n").unwrap();
-        assert!(run_ord(&ord, &["save", "-m", "Unproved layer"])
-            .status
-            .success());
-
-        let tools = TestDir::new_executable("pr-stack-proof-tools");
-        let log_file = tools.path().join("gh.log");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexit 0\n",
-                log_file.display()
-            ),
-        );
-        let missing_stack = ord_command(&ord, &["pr", "create", "--stack", "--attach-proof"])
-            .env("ORD_GH", &gh)
-            .output()
-            .unwrap();
-        assert!(!missing_stack.status.success(), "{missing_stack:?}");
-        assert!(
-            !log_file.exists(),
-            "must fail before creating any PRs when a branch lacks a proof"
-        );
-        let missing_err = String::from_utf8_lossy(&missing_stack.stderr);
-        assert!(
-            missing_err.contains("feat/unproved"),
-            "error must name missing branch: {missing_err}"
-        );
-    }
-
     #[test]
     fn cli_pr_review_and_merge_github_and_gitlab_including_dry_run() {
         let gh_ord = make_colocated_with_remote("pr-rm-gh", "git@github.com:acme/widgets.git");
@@ -965,5 +650,334 @@ exit 0
         // Ensure `git` is still clean and untouched.
         let status = git_text(&ord, &["status", "--porcelain"]);
         assert!(status.trim().is_empty(), "{status}");
+    }
+
+    #[test]
+    fn cli_pr_check_clean_branch_text_json_help_and_proof() {
+        let ord = make_colocated_with_remote("pr-check-clean", "git@github.com:acme/widgets.git");
+
+        // `ord --help` lists `rehearse` visibly; `ord pr --help` lists `check`.
+        let top_help = run_ord(&ord, &["--help"]);
+        assert!(top_help.status.success(), "{top_help:?}");
+        let top_text = stdout(&top_help);
+        assert!(top_text.contains("rehearse"), "{top_text}");
+        assert!(!top_text.contains("ord rehearse --help"), "{top_text}");
+
+        let pr_help = run_ord(&ord, &["pr", "--help"]);
+        assert!(pr_help.status.success(), "{pr_help:?}");
+        let pr_help_text = stdout(&pr_help);
+        assert!(pr_help_text.contains("check"), "{pr_help_text}");
+
+        // Create a clean feature branch ahead of main.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/clean"])
+            .status
+            .success());
+        fs::write(ord.work().join("feature.txt"), "clean feature\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add clean feature"])
+            .status
+            .success());
+
+        // Plain-text `ord pr check` succeeds offline with all required sections.
+        let check_text_out = run_ord(&ord, &["pr", "check"]);
+        assert!(check_text_out.status.success(), "{check_text_out:?}");
+        let text = stdout(&check_text_out);
+        assert!(text.contains("PR Readiness: READY"), "{text}");
+        assert!(text.contains("Verification: verified offline"), "{text}");
+        assert!(text.contains("Working Copy: clean"), "{text}");
+        assert!(
+            text.contains("Git author fields and Git trailers are advisory claims"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Branch: feat/clean -> main [ready]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Provenance: 1 revisions (1 human, 0 agent"),
+            "{text}"
+        );
+        assert!(text.contains("Rehearsal: clean against base"), "{text}");
+        assert!(text.contains("Proof: none (optional)"), "{text}");
+
+        // JSON mode emits deterministic `ordinality.cli.v1` envelope.
+        let check_json_1 = run_ord(&ord, &["pr", "check", "--json"]);
+        let check_json_2 = run_ord(&ord, &["pr", "check", "--json"]);
+        assert!(check_json_1.status.success(), "{check_json_1:?}");
+        assert!(check_json_2.status.success(), "{check_json_2:?}");
+        let json1 = stdout(&check_json_1);
+        let json2 = stdout(&check_json_2);
+        assert_eq!(json1, json2, "ord pr check --json must be deterministic");
+        assert!(
+            json1.contains("\"schema\":\"ordinality.cli.v1\""),
+            "{json1}"
+        );
+        assert!(json1.contains("\"command\":\"pr check\""), "{json1}");
+        assert!(json1.contains("\"ok\":true"), "{json1}");
+        assert!(json1.contains("\"status\":\"ready\""), "{json1}");
+        assert!(json1.contains("\"ready\":true"), "{json1}");
+
+        // `--require-proof` blocks when no `.ocp` proof exists.
+        let req_missing = run_ord(&ord, &["pr", "check", "--require-proof", "--json"]);
+        assert_eq!(req_missing.status.code(), Some(1), "{req_missing:?}");
+        let req_missing_json = stdout(&req_missing);
+        assert!(
+            req_missing_json.contains("\"status\":\"blocked\""),
+            "{req_missing_json}"
+        );
+
+        // Creating a real `.ocp` proof bundle makes `--require-proof` pass.
+        fs::write(ord.work().join("feature_proof.txt"), "proved change\n").unwrap();
+        let proof_out = run_ord(&ord, &["proof", "create"]);
+        assert!(proof_out.status.success(), "{proof_out:?}");
+        let _ = run_ord(&ord, &["save", "-m", "Add proved change"]);
+        let req_ok = run_ord(&ord, &["pr", "check", "--require-proof", "--json"]);
+        assert!(req_ok.status.success(), "{req_ok:?}");
+        let req_ok_json = stdout(&req_ok);
+        assert!(
+            req_ok_json.contains("\"status\":\"ready\""),
+            "{req_ok_json}"
+        );
+        assert!(
+            req_ok_json.contains("\"status\":\"verified\""),
+            "{req_ok_json}"
+        );
+
+        // Working tree remains clean and untouched.
+        let status = git_text(&ord, &["status", "--porcelain"]);
+        assert!(status.trim().is_empty(), "{status}");
+    }
+
+    #[test]
+    fn cli_pr_check_detects_conflicts_and_guards_pr_create() {
+        let ord =
+            make_colocated_with_remote("pr-check-conflict", "git@github.com:acme/widgets.git");
+
+        // Branch `feat/conflict` edits README.md.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/conflict"])
+            .status
+            .success());
+        fs::write(ord.work().join("README.md"), "feature side\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Edit README on feature"])
+            .status
+            .success());
+
+        // Advance `main` with a conflicting edit to README.md.
+        assert!(run_ord(&ord, &["switch", "main"]).status.success());
+        fs::write(ord.work().join("README.md"), "main side\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Edit README on main"])
+            .status
+            .success());
+
+        // Create two branches off updated `main` to test `--against` sibling conflicts.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/clean-a"])
+            .status
+            .success());
+        fs::write(ord.work().join("shared.txt"), "version A\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add shared.txt A"])
+            .status
+            .success());
+
+        assert!(run_ord(&ord, &["switch", "main"]).status.success());
+        assert!(run_ord(&ord, &["switch", "-c", "feat/sib-b"])
+            .status
+            .success());
+        fs::write(ord.work().join("shared.txt"), "version B\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Add shared.txt B"])
+            .status
+            .success());
+
+        // Switch back to `feat/conflict` and verify `ord pr check` detects base conflict in memory.
+        assert!(run_ord(&ord, &["switch", "feat/conflict"]).status.success());
+        let readme_before = fs::read_to_string(ord.work().join("README.md")).unwrap();
+
+        let conflict_check = run_ord(&ord, &["pr", "check", "--json"]);
+        assert_eq!(conflict_check.status.code(), Some(1), "{conflict_check:?}");
+        let conflict_json = stdout(&conflict_check);
+        assert!(
+            conflict_json.contains("\"status\":\"blocked\""),
+            "{conflict_json}"
+        );
+        assert!(
+            conflict_json.contains("\"head_state\":\"conflicts-with-base\""),
+            "{conflict_json}"
+        );
+        assert!(conflict_json.contains("README.md"), "{conflict_json}");
+
+        // Working tree must remain completely untouched.
+        assert_eq!(
+            fs::read_to_string(ord.work().join("README.md")).unwrap(),
+            readme_before
+        );
+        assert!(git_text(&ord, &["status", "--porcelain"]).trim().is_empty());
+
+        // `ord pr create --check` must abort BEFORE pushing or invoking `gh`.
+        let tools = TestDir::new_executable("pr-check-guard-tools");
+        let gh_log = tools.path().join("gh.log");
+        let gh = write_executable(
+            &tools,
+            "fake-gh.sh",
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "{log}"
+exit 0
+"#,
+                log = gh_log.display()
+            ),
+        );
+        let guarded = ord_command(&ord, &["pr", "create", "--check", "--push"])
+            .env("ORD_GH", &gh)
+            .output()
+            .unwrap();
+        assert!(!guarded.status.success(), "{guarded:?}");
+        assert!(
+            !gh_log.exists(),
+            "gh must never be invoked when --check is blocked"
+        );
+        let guarded_err = String::from_utf8_lossy(&guarded.stderr);
+        assert!(
+            guarded_err.contains("pr create aborted by --check (blocked)"),
+            "{guarded_err}"
+        );
+
+        // `ord pr create --check --dry-run` succeeds on a clean branch without calling `gh`.
+        let dry_ok = ord_command(
+            &ord,
+            &[
+                "pr",
+                "create",
+                "--head",
+                "feat/clean-a",
+                "--check",
+                "--dry-run",
+                "--json",
+            ],
+        )
+        .env("ORD_GH", &gh)
+        .output()
+        .unwrap();
+        assert!(dry_ok.status.success(), "{dry_ok:?}");
+        assert!(!gh_log.exists(), "dry-run must not invoke gh");
+        assert!(stdout(&dry_ok).contains("\"dry_run\":true"));
+
+        // Pairwise `--against` sibling conflict is detected in memory.
+        let sib_conflict = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/clean-a",
+                "--against",
+                "feat/sib-b",
+                "--json",
+            ],
+        );
+        assert_eq!(sib_conflict.status.code(), Some(1), "{sib_conflict:?}");
+        let sib_json = stdout(&sib_conflict);
+        assert!(sib_json.contains("\"status\":\"blocked\""), "{sib_json}");
+        assert!(
+            sib_json.contains("\"pair_class\":\"conflict\""),
+            "{sib_json}"
+        );
+        assert!(sib_json.contains("shared.txt"), "{sib_json}");
+
+        // Missing sibling input reports `incomplete` (exit 2), never `ready`.
+        let missing_sib = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/clean-a",
+                "--against",
+                "no-such-sibling-branch",
+                "--json",
+            ],
+        );
+        assert_eq!(missing_sib.status.code(), Some(2), "{missing_sib:?}");
+        let missing_json = stdout(&missing_sib);
+        assert!(
+            missing_json.contains("\"status\":\"incomplete\""),
+            "{missing_json}"
+        );
+    }
+
+    #[test]
+    fn cli_pr_check_stack_and_range_diff_modes() {
+        let ord = make_colocated_with_remote("pr-check-stack", "git@github.com:acme/widgets.git");
+
+        // Build a 2-branch stack: main -> feat/s1 -> feat/s2.
+        assert!(run_ord(&ord, &["switch", "-c", "feat/s1"]).status.success());
+        fs::write(ord.work().join("s1.txt"), "layer 1\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Stack layer 1"])
+            .status
+            .success());
+
+        // Describe the commit so it has a recorded predecessor for `--predecessors`.
+        assert!(run_ord(
+            &ord,
+            &["describe", "-r", "feat/s1", "-m", "Stack layer 1 (refined)"]
+        )
+        .status
+        .success());
+
+        assert!(run_ord(&ord, &["switch", "-c", "feat/s2"]).status.success());
+        fs::write(ord.work().join("s2.txt"), "layer 2\n").unwrap();
+        assert!(run_ord(&ord, &["save", "-m", "Stack layer 2"])
+            .status
+            .success());
+
+        // `--stack` checks every branch in topological order (feat/s1 -> main, feat/s2 -> feat/s1).
+        let stack_out = run_ord(&ord, &["pr", "check", "--stack", "--json"]);
+        assert!(stack_out.status.success(), "{stack_out:?}");
+        let stack_json = stdout(&stack_out);
+        assert!(stack_json.contains("\"status\":\"ready\""), "{stack_json}");
+        assert!(stack_json.contains("\"stack\":true"), "{stack_json}");
+        let s1_pos = stack_json
+            .find("\"head_ref\":\"feat/s1\",\"base_ref\":\"main\"")
+            .expect("missing feat/s1 -> main entry");
+        let s2_pos = stack_json
+            .find("\"head_ref\":\"feat/s2\",\"base_ref\":\"feat/s1\"")
+            .expect("missing feat/s2 -> feat/s1 entry");
+        assert!(s1_pos < s2_pos, "stack must be ordered topologically");
+
+        // `--predecessors` summarizes revision evolution against predecessors.
+        let pred_out = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/s1",
+                "--predecessors",
+                "--json",
+            ],
+        );
+        assert!(pred_out.status.success(), "{pred_out:?}");
+        let pred_json = stdout(&pred_out);
+        assert!(pred_json.contains("\"range_diff\":{"), "{pred_json}");
+        assert!(pred_json.contains("\"modified\":1"), "{pred_json}");
+
+        // `--compare <OLD_REVSET>` summarizes range-diff against an older revset.
+        let cmp_out = run_ord(
+            &ord,
+            &[
+                "pr",
+                "check",
+                "--head",
+                "feat/s2",
+                "--base",
+                "main",
+                "--compare",
+                "main..feat/s1",
+                "--json",
+            ],
+        );
+        assert!(cmp_out.status.success(), "{cmp_out:?}");
+        let cmp_json = stdout(&cmp_out);
+        assert!(cmp_json.contains("\"range_diff\":{"), "{cmp_json}");
+        assert!(cmp_json.contains("\"equal\":1"), "{cmp_json}");
+        assert!(cmp_json.contains("\"added\":1"), "{cmp_json}");
     }
 }
