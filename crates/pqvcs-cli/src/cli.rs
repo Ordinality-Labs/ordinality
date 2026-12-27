@@ -1,15 +1,17 @@
 //! Argument parsing and top-level command dispatch shared by the `ord` and
 //! `ord-fault` binaries.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Duration;
 
+use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
 #[cfg(test)]
 mod alias_tests;
-mod binary;
 mod color;
 #[cfg(test)]
 mod color_tests;
@@ -29,13 +31,13 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
-pub use binary::run_binary;
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use fast_path::{match_fast_path, run_fast_path, FastPath};
+use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -90,6 +92,7 @@ use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
+use pqvcs_cli_core::helpers;
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
@@ -775,55 +778,172 @@ fn command_label(command: &Command) -> &'static str {
     }
 }
 
+use in_process::finish_exit_code;
+
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+    if fast.command == FastPathCommand::Version
+        && fast.change_dir.is_empty()
+        && fast.repository.is_none()
+    {
+        let presentation = Presentation {
+            verbosity: fast.verbosity(),
+            ..if fast.is_json() {
+                Presentation::json()
+            } else {
+                Presentation::plain()
+            }
+        };
+        presentation.verbose("running command: version");
+        let ctx = RunContext::without_directory(presentation);
+        let result = version::version(&VersionArgs {}, &ctx);
+        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
+    }
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    if result.is_ok() {
+        return ExitCode::SUCCESS;
+    }
+    let ctx = match RunContext::current() {
+        Ok(ctx) => ctx.with_presentation(presentation),
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            return ExitCode::FAILURE;
+        }
+    };
+    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
 }
 
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
+/// Parse command-line arguments and execute the requested `ord` subcommand,
+/// returning the process exit code (0 success, 1 failure, 2 usage error,
+/// 3 incomplete proof evidence).
+pub fn run_binary() -> ExitCode {
+    if complete::try_handle_env_completion() {
+        return ExitCode::SUCCESS;
+    }
+    crate::ensure_dead_run_closer_registered();
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(rest) = raw_args.get(1..) {
+        if let Some(topic_text) = help_topic_text(rest) {
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
+            return ExitCode::SUCCESS;
+        }
+        if let Some(top_help) = help::resolve_top_level_help(
+            &raw_args,
+            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        ) {
+            return top_help.write_and_exit_code();
+        }
+        if let Some(fast) = match_fast_path(rest) {
+            return execute_fast_path_binary(&fast);
+        }
+    }
+
+    let (early_color, early_json) = color::scan_color_and_json(&raw_args);
+    let expanded_args = match expand_cli_aliases_from(None, raw_args) {
+        Ok(args) => args,
         Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
-            }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
+            let stderr_color = Presentation::resolve_stderr_color_with_prefs(
+                early_color,
+                early_json,
+                &UiPreferences::default(),
+            );
+            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(rest) = expanded_args.get(1..)
+        && let Some(fast) = match_fast_path(rest)
+    {
+        return execute_fast_path_binary(&fast);
+    }
+    let cli = match dispatch::parse_cli_from(&expanded_args) {
+        Ok(cli) => cli,
+        Err(err) => {
+            if dispatch::targets_proof_verify(&expanded_args)
+                && !matches!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                )
             {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
+                let _ = err.print();
+                return ExitCode::from(64);
             }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
+            err.exit();
+        }
+    };
+    let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
+    let json_cmd = json_command(&cli);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
+    let verbosity =
+        Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
+    let ui_prefs = if json_cmd.is_some() {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(
+            None,
+            &cli.global.change_dir,
+            cli.global.repository.as_deref(),
+        )
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        cli.global.color,
+        cli.global.no_pager,
+        cli.global.time,
+        json_cmd.is_some(),
+        verbosity,
+        &ui_prefs,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let ctx = RunContext::current();
+    match ctx {
+        Ok(ctx) => {
+            let ctx = ctx.with_presentation(presentation);
+            ExitCode::from(finish_exit_code(
+                run_with_sinks(
+                    &cli,
+                    Some(ctx.work_dir()),
+                    None,
+                    presentation,
+                    ui_prefs.pager,
+                ),
+                json_cmd,
+                is_proof_verify,
+                &ctx,
+            ))
+        }
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            ExitCode::FAILURE
         }
     }
 }
