@@ -143,6 +143,63 @@ mod tests {
         assert!(!text.contains("deleted outside.txt"), "{text}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn status_in_sparse_repo_parses_index_once_and_spawns_no_ls_files() {
+        let ord = colocated_repo("git-status-sparse-in-process");
+        save(&ord, "keep.txt", b"keep\n", "keep");
+        save(&ord, "outside.txt", b"outside\n", "outside");
+
+        fs::write(ord.work().join(".git/info/sparse-checkout"), b"keep.txt\n").unwrap();
+        let mark = git(&ord, ["update-index", "--skip-worktree", "outside.txt"]);
+        assert!(mark.status.success(), "{mark:?}");
+        fs::remove_file(ord.work().join("outside.txt")).unwrap();
+
+        let log = ord.dir().join("status-git-spawns.log");
+        let real_git = pqvcs_cli_git::git::binary::find_on_path().unwrap();
+        let bin_dir =
+            pqvcs_cli_git::git::binary::test_support::TestDir::new_executable("status-sparse-log");
+        let shim = pqvcs_cli_git::git::binary::test_support::fake_git(
+            bin_dir.path(),
+            "git-status-sparse-log",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                pqvcs_cli_git::git::binary::test_support::shell_quote(&log),
+                pqvcs_cli_git::git::binary::test_support::shell_quote(&real_git),
+            ),
+            "",
+        );
+
+        #[cfg(debug_assertions)]
+        let _ = pqvcs_cli_git::git::index::dirc::take_dirc_parse_count();
+
+        let status = ord.run_in_process_with_env(
+            &ord.work(),
+            ["status"],
+            &[("ORD_GIT", Some(shim.as_os_str()))],
+        );
+        assert!(status.status.success(), "{status:?}");
+        let text = stdout(&status);
+        assert!(
+            text.contains("  outside Git's sparse checkout:\n"),
+            "{text}"
+        );
+        assert!(text.contains("    outside.txt\n"), "{text}");
+
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            pqvcs_cli_git::git::index::dirc::take_dirc_parse_count(),
+            1,
+            "ord status in a sparse repo must parse .git/index at most once"
+        );
+
+        let invocations = fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !invocations.contains("ls-files"),
+            "ord status in a sparse DIRC v3 repo must spawn zero git ls-files processes:\n{invocations}"
+        );
+    }
+
     fn make_drift(ord: &OrdHarness) {
         fs::write(ord.work().join("ord-side.txt"), b"ord side\n").unwrap();
         let mut save = ord_command(ord, &["save", "-m", "ord side"]);
