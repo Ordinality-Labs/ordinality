@@ -318,7 +318,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True, sign_action=False))
+        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
