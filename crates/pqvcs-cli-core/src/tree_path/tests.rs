@@ -574,7 +574,6 @@ fn unicode_normalization_lookup_prefix_and_ambiguity() {
         Err(CliError::Kernel(KernelError::InvalidParams(_)))
     ));
 }
-
 #[cfg(windows)]
 #[test]
 fn repo_names_accepts_windows_verbatim_and_flipped_drive_prefixes() {
@@ -608,4 +607,336 @@ fn repo_names_accepts_windows_verbatim_and_flipped_drive_prefixes() {
             .join("escape.rs");
         assert!(repo_names(&plain_root, &plain_root, &escaped, CASE_ONLY).is_err());
     }
+}
+
+#[test]
+fn resolve_lexical_handles_windows_drive_relative_root_relative_and_unnormalized_absolute() {
+    let segs = |parts: &[&'static str]| -> Vec<LexicalSegment<&'static str>> {
+        parts
+            .iter()
+            .map(|&s| match s {
+                "." => LexicalSegment::CurDir,
+                ".." => LexicalSegment::ParentDir,
+                other => LexicalSegment::Normal(other),
+            })
+            .collect()
+    };
+
+    // Drive-relative on matching drive (`C:src\main.rs` from `C:\repo\sub`),
+    // independent of process CWD.
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "sub", "src", "main.rs"],
+        }
+    );
+
+    // Lowercase drive-relative with `..` (`c:..\lib.rs` from `C:\repo\sub`).
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("c:"),
+            Some(b'c'),
+            false,
+            segs(&["..", "lib.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "lib.rs"],
+        }
+    );
+
+    // Bare drive-relative (`C:` from `C:\repo\sub`) resolves to `cwd`.
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&[]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "sub"],
+        }
+    );
+
+    // Drive-relative against verbatim `cwd` (`\\?\C:\repo\sub` + `C:..\main.rs`).
+    assert_eq!(
+        resolve_lexical(
+            Some(r"\\?\C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["..", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some(r"\\?\C:"),
+            segments: vec!["repo", "main.rs"],
+        }
+    );
+
+    // Drive-relative on a different drive (`D:src\main.rs` from `C:\repo\sub`).
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("D:"),
+            Some(b'D'),
+            false,
+            segs(&["src", "main.rs"]),
+        ),
+        LexicalResolve::OtherDrive
+    );
+
+    // Windows root-relative (`\repo\src\main.rs` and `\other\..\repo\src\main.rs`).
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            None,
+            None,
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    // Unnormalized Windows absolute (`C:\other\..\repo\src\main.rs`).
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    // Unnormalized UNC absolute (`\\server\share\other\..\repo\src\main.rs`).
+    assert_eq!(
+        resolve_lexical(
+            Some(r"\\server\share"),
+            None,
+            segs(&["repo", "sub"]),
+            Some(r"\\server\share"),
+            None,
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some(r"\\server\share"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    // Escaping above root is rejected.
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["..", "..", "outside.rs"]),
+        ),
+        LexicalResolve::EscapedRoot
+    );
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo"]),
+            None,
+            None,
+            true,
+            segs(&["..", "repo"]),
+        ),
+        LexicalResolve::EscapedRoot
+    );
+}
+
+#[test]
+fn repo_path_and_names_accept_unnormalized_absolute_and_validate_entries() {
+    let f = crate::ops::test_support::fixture();
+    let root = f.repo.root();
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    // Unnormalized absolute path with `..` collapsing into repo root.
+    let unnormalized = root
+        .parent()
+        .unwrap()
+        .join("other")
+        .join("..")
+        .join(root.file_name().unwrap())
+        .join("src")
+        .join("main.rs");
+    assert_eq!(
+        repo_names(root, &sub, &unnormalized, STRICT).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
+    assert_eq!(
+        paths_for_repo(&f.repo, &sub, &[unnormalized, PathBuf::from("..")]).unwrap(),
+        vec![b"src/main.rs".to_vec(), Vec::new()]
+    );
+
+    // Out-of-repository path returns CliError::InvalidPath with actionable hint (no bug report).
+    let err = repo_names(root, root, Path::new("../outside.rs"), STRICT).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::InvalidPath {
+                reason: InvalidPathReason::OutsideRepository,
+                ..
+            }
+        ),
+        "expected InvalidPath::OutsideRepository, got {err:?}"
+    );
+    let diag = err.diagnostic();
+    assert!(diag.summary.contains("outside the repository"), "{diag:?}");
+    assert!(
+        !diag.hint.as_deref().unwrap_or("").contains("report a bug"),
+        "user path error must not show bug-report hint: {diag:?}"
+    );
+
+    // Reserved repository entry names are rejected uniformly.
+    for bad in [".ord", ".git", "dir/.ord/config", "ORD~1"] {
+        let err = repo_names(root, root, Path::new(bad), STRICT).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CliError::InvalidPath {
+                    reason: InvalidPathReason::InvalidTreeEntryName,
+                    ..
+                }
+            ),
+            "expected InvalidTreeEntryName for {bad:?}, got {err:?}"
+        );
+    }
+
+    // HFS+ repository aliases are rejected uniformly.
+    for alias in [".g\u{200c}it", ".o\u{feff}rd", "sub/.g\u{200c}it/config"] {
+        let err = repo_names(root, root, Path::new(alias), STRICT).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CliError::InvalidPath {
+                    reason: InvalidPathReason::RepositoryAlias,
+                    ..
+                }
+            ),
+            "expected RepositoryAlias for {alias:?}, got {err:?}"
+        );
+    }
+
+    // All four InvalidPathReason variants emit actionable user diagnostics without bug-report hints.
+    for (raw_path, reason, summary_needle, hint_needle) in [
+        (
+            "../other\x1b[31m\n.rs",
+            InvalidPathReason::OutsideRepository,
+            "outside the repository",
+            "inside the repository root",
+        ),
+        (
+            "bad-utf8",
+            InvalidPathReason::InvalidUnicode,
+            "not valid Unicode",
+            "UTF-8",
+        ),
+        (
+            ".ord/config",
+            InvalidPathReason::InvalidTreeEntryName,
+            "tree cannot hold",
+            ".ord",
+        ),
+        (
+            ".g\u{200c}it/config",
+            InvalidPathReason::RepositoryAlias,
+            "repository directory alias",
+            ".git",
+        ),
+    ] {
+        let diag = CliError::invalid_path(raw_path, reason).diagnostic();
+        assert!(diag.summary.contains(summary_needle), "{diag:?}");
+        assert!(!diag.summary.contains(['\x1b', '\n']), "{diag:?}");
+        let hint = diag.hint.as_deref().unwrap_or("");
+        assert!(hint.contains(hint_needle), "{diag:?}");
+        assert!(!hint.contains("report a bug"), "{diag:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn repo_names_accepts_windows_drive_relative_root_relative_and_unnormalized_absolute() {
+    let f = crate::ops::test_support::fixture();
+    let canon = std::fs::canonicalize(f.repo.root()).unwrap();
+    let canon_str = canon.to_str().unwrap();
+    let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
+    let plain_root = PathBuf::from(plain_str);
+    let sub = plain_root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    let drive = plain_str.chars().next().unwrap();
+    let without_drive = &plain_str[2..]; // starts with `\`
+
+    // Drive-relative path resolved against `sub` (which differs from process CWD).
+    let drive_rel = PathBuf::from(format!("{drive}:main.rs"));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &drive_rel, STRICT).unwrap(),
+        vec![b"sub".to_vec(), b"main.rs".to_vec()]
+    );
+    let lower_drive_rel = PathBuf::from(format!("{}:..\\lib.rs", drive.to_ascii_lowercase()));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &lower_drive_rel, STRICT).unwrap(),
+        vec![b"lib.rs".to_vec()]
+    );
+
+    // Root-relative path (`\...\repo\src\main.rs`).
+    let root_rel = PathBuf::from(format!(r"{without_drive}\src\main.rs"));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &root_rel, STRICT).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
+
+    // Unnormalized absolute path (`C:\...\other\..\repo\src\main.rs`).
+    let unnormalized = plain_root
+        .parent()
+        .unwrap()
+        .join("other")
+        .join("..")
+        .join(plain_root.file_name().unwrap())
+        .join("src")
+        .join("main.rs");
+    assert_eq!(
+        repo_names(&plain_root, &sub, &unnormalized, STRICT).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
 }

@@ -1,21 +1,21 @@
-//! Shared Merkle tree path lookup and relative path normalization for
-//! `ord log` and `ord who`.
+//! Shared Merkle tree path lookup and unified repository-relative path
+//! resolution across CLI commands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry as KernelTreeEntry};
+use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry as KernelTreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::error::CliError;
+use crate::error::{CliError, InvalidPathReason};
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
-use crate::wc::portable::NameFolding;
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::tree::TreeCache;
 
 const AMBIGUOUS_FOLDED_PATH_MSG: &str =
@@ -371,58 +371,279 @@ fn has_tree_tag(bytes: &[u8]) -> bool {
         .is_some_and(|rest| rest.first() == Some(&0))
 }
 
-/// The path's components below the Working_Copy root, as the names a Tree
-/// uses. `..` and `.` are resolved by name; a path that leaves the root, or
-/// holds a name that isn't valid UTF-8 on Windows, is an error.
+/// Converts user paths to repository-relative, `/`-separated byte paths.
+///
+/// Relative, Windows root-relative, Windows drive-relative, and unnormalized
+/// absolute paths are resolved against `cwd` and lexically normalized before
+/// matching `repo.root()`. An empty byte vector names the repository root.
+pub fn paths_for_repo(
+    repo: &Repo,
+    cwd: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<Vec<u8>>, CliError> {
+    let folding = repo.config().name_folding();
+    paths
+        .iter()
+        .map(|path| repo_path(repo.root(), cwd, path, folding))
+        .collect()
+}
+
+/// Converts a single user path to a repository-relative, `/`-separated byte
+/// path. An empty byte vector names the repository root.
+fn repo_path(
+    root: &Path,
+    cwd: &Path,
+    path: &Path,
+    folding: NameFolding,
+) -> Result<Vec<u8>, CliError> {
+    let parts = repo_names(root, cwd, path, folding)?;
+    let mut out = Vec::new();
+    for part in parts {
+        if !out.is_empty() {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&part);
+    }
+    Ok(out)
+}
+
+/// The path's components below the Working_Copy root, as the validated names a
+/// Tree uses.
+///
+/// Resolves relative, Windows root-relative, Windows drive-relative (matching
+/// `cwd`'s drive without consulting the process working directory), and
+/// unnormalized absolute paths against `cwd`, collapses `.` and `..` segments
+/// before stripping `root`, and validates each component with
+/// [`check_entry_name`] and [`is_hfs_repository_alias`].
 pub fn repo_names(
     root: &Path,
     cwd: &Path,
     path: &Path,
     folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
-    let outside = || {
-        CliError::io(
-            path,
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path is outside the repository",
-            ),
-        )
-    };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| CliError::io(path, e))?;
-    let target = normalize(&joined).ok_or_else(outside)?;
-    let root = normalize(root).ok_or_else(outside)?;
-    let relative = strip_repo_prefix(&target, &root, folding).ok_or_else(outside)?;
-    relative
-        .components()
-        .map(|c| match c {
-            Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                CliError::io(
-                    path,
-                    io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
-                )
-            }),
-            _ => Err(outside()),
-        })
-        .collect()
+    let outside = || CliError::invalid_path(path, InvalidPathReason::OutsideRepository);
+    let target = resolve_target_path(cwd, path)
+        .map_err(|e| CliError::io(path, e))?
+        .ok_or_else(outside)?;
+    let abs_root = std::path::absolute(root).map_err(|e| CliError::io(root, e))?;
+    let norm_root = normalize(&abs_root).ok_or_else(outside)?;
+    let relative = strip_repo_prefix(&target, &norm_root, folding).ok_or_else(outside)?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                let bytes = name_bytes(name).ok_or_else(|| {
+                    CliError::invalid_path(path, InvalidPathReason::InvalidUnicode)
+                })?;
+                if check_entry_name(&bytes).is_err() {
+                    return Err(CliError::invalid_path(
+                        path,
+                        InvalidPathReason::InvalidTreeEntryName,
+                    ));
+                }
+                if is_hfs_repository_alias(&bytes) {
+                    return Err(CliError::invalid_path(
+                        path,
+                        InvalidPathReason::RepositoryAlias,
+                    ));
+                }
+                parts.push(bytes);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(outside());
+            }
+        }
+    }
+    Ok(parts)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LexicalSegment<T> {
+    CurDir,
+    ParentDir,
+    Normal(T),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LexicalResolve<P, T> {
+    Resolved { prefix: Option<P>, segments: Vec<T> },
+    EscapedRoot,
+    OtherDrive,
+}
+
+#[derive(Debug)]
+struct SplitPath<'a> {
+    prefix: Option<&'a OsStr>,
+    disk_drive: Option<u8>,
+    cwd_drive: Option<u8>,
+    has_root: bool,
+    segments: Vec<LexicalSegment<&'a OsStr>>,
+}
+
+fn split_path(path: &Path) -> SplitPath<'_> {
+    let mut prefix = None;
+    let mut disk_drive = None;
+    let mut cwd_drive = None;
+    let mut has_root = false;
+    let mut segments = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(p) => {
+                prefix = Some(p.as_os_str());
+                match p.kind() {
+                    Prefix::Disk(d) => {
+                        disk_drive = Some(d);
+                        cwd_drive = Some(d);
+                    }
+                    Prefix::VerbatimDisk(d) => {
+                        cwd_drive = Some(d);
+                    }
+                    _ => {}
+                }
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
+            Component::CurDir => segments.push(LexicalSegment::CurDir),
+            Component::ParentDir => segments.push(LexicalSegment::ParentDir),
+            Component::Normal(name) => segments.push(LexicalSegment::Normal(name)),
+        }
+    }
+
+    SplitPath {
+        prefix,
+        disk_drive,
+        cwd_drive,
+        has_root,
+        segments,
+    }
+}
+
+fn normalize_segments<T>(
+    base: Vec<T>,
+    extra: impl IntoIterator<Item = LexicalSegment<T>>,
+) -> Option<Vec<T>> {
+    let mut out = base;
+    for seg in extra {
+        match seg {
+            LexicalSegment::CurDir => {}
+            LexicalSegment::ParentDir => {
+                out.pop()?;
+            }
+            LexicalSegment::Normal(name) => out.push(name),
+        }
+    }
+    Some(out)
+}
+
+fn resolve_lexical<P, T>(
+    cwd_prefix: Option<P>,
+    cwd_drive: Option<u8>,
+    cwd_segments: impl IntoIterator<Item = LexicalSegment<T>>,
+    path_prefix: Option<P>,
+    path_disk_drive: Option<u8>,
+    path_has_root: bool,
+    path_segments: impl IntoIterator<Item = LexicalSegment<T>>,
+) -> LexicalResolve<P, T> {
+    match (path_prefix, path_has_root) {
+        // Absolute path with prefix + root (e.g. `C:\other\..\repo\a`, `\\?\C:\repo\a`, `\\server\share\a`).
+        (Some(prefix), true) => match normalize_segments(Vec::new(), path_segments) {
+            Some(segments) => LexicalResolve::Resolved {
+                prefix: Some(prefix),
+                segments,
+            },
+            None => LexicalResolve::EscapedRoot,
+        },
+        // Drive-relative path (e.g. `C:src\main.rs`, `c:..\lib.rs`, or bare `C:`).
+        (Some(_), false) => match (path_disk_drive, cwd_drive) {
+            (Some(p_drive), Some(c_drive)) if p_drive.eq_ignore_ascii_case(&c_drive) => {
+                let Some(base) = normalize_segments(Vec::new(), cwd_segments) else {
+                    return LexicalResolve::EscapedRoot;
+                };
+                match normalize_segments(base, path_segments) {
+                    Some(segments) => LexicalResolve::Resolved {
+                        prefix: cwd_prefix,
+                        segments,
+                    },
+                    None => LexicalResolve::EscapedRoot,
+                }
+            }
+            _ => LexicalResolve::OtherDrive,
+        },
+        // Unix absolute (`/tmp/other/../repo/a`) or Windows root-relative (`\repo\src\main.rs`).
+        (None, true) => match normalize_segments(Vec::new(), path_segments) {
+            Some(segments) => LexicalResolve::Resolved {
+                prefix: cwd_prefix,
+                segments,
+            },
+            None => LexicalResolve::EscapedRoot,
+        },
+        // Relative path (`a/b`, `./a`, `../b`, or empty `""`).
+        (None, false) => {
+            let Some(base) = normalize_segments(Vec::new(), cwd_segments) else {
+                return LexicalResolve::EscapedRoot;
+            };
+            match normalize_segments(base, path_segments) {
+                Some(segments) => LexicalResolve::Resolved {
+                    prefix: cwd_prefix,
+                    segments,
+                },
+                None => LexicalResolve::EscapedRoot,
+            }
+        }
+    }
+}
+
+fn rebuild_path(prefix: Option<&OsStr>, has_root: bool, segments: Vec<&OsStr>) -> PathBuf {
+    let mut out = PathBuf::new();
+    if let Some(p) = prefix {
+        out.push(p);
+    }
+    if has_root {
+        out.push(Component::RootDir.as_os_str());
+    }
+    for seg in segments {
+        out.push(seg);
+    }
+    out
+}
+
+/// Resolves `path` against `cwd` and lexically normalizes `.` and `..`
+/// segments. Returns `Ok(None)` if a `..` segment escapes above the root.
+fn resolve_target_path(cwd: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    let abs_cwd = std::path::absolute(cwd)?;
+    let cwd_split = split_path(&abs_cwd);
+    let path_split = split_path(path);
+
+    match resolve_lexical(
+        cwd_split.prefix,
+        cwd_split.cwd_drive,
+        cwd_split.segments,
+        path_split.prefix,
+        path_split.disk_drive,
+        path_split.has_root,
+        path_split.segments,
+    ) {
+        LexicalResolve::Resolved { prefix, segments } => {
+            let has_root = cwd_split.has_root || path_split.has_root;
+            Ok(Some(rebuild_path(prefix, has_root, segments)))
+        }
+        LexicalResolve::EscapedRoot => Ok(None),
+        LexicalResolve::OtherDrive => {
+            let abs_path = std::path::absolute(path)?;
+            Ok(normalize(&abs_path))
+        }
+    }
 }
 
 /// `path` with `.` removed and each `..` cancelling the name before it, or
 /// `None` if a `..` would go above the root.
 fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    Some(out)
+    let split = split_path(path);
+    let segments = normalize_segments(Vec::new(), split.segments)?;
+    Some(rebuild_path(split.prefix, split.has_root, segments))
 }
 
 /// A file name as the bytes a Tree stores: the OS bytes on Unix, UTF-8 on

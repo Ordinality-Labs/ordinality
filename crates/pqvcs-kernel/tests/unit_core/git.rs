@@ -523,3 +523,184 @@ fn parse_commit_body_ord_change_headers_and_continuations() {
         Err(invalid("commit header continuation"))
     );
 }
+
+#[test]
+fn git_sync_record_v1_when_empty_and_v2_with_secondary_workspaces() {
+    let main_id = git_id(ObjectFormat::Sha1, 1);
+    let feat_id = git_id(ObjectFormat::Sha1, 2);
+
+    // No secondary workspaces encodes as pqvcs/gitsync/v1.
+    let v1 = GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        vec![(b"refs/heads/main".to_vec(), main_id.clone())],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    let v1_bytes = v1.encode().unwrap();
+    assert!(v1_bytes.starts_with(b"pqvcs/gitsync/v1\0"));
+    assert_eq!(GitSyncRecord::decode(&v1_bytes).unwrap(), v1);
+    assert_eq!(
+        v1.head_for_workspace(b"default"),
+        Some(&HeadState::Attached(b"refs/heads/main".to_vec()))
+    );
+    assert_eq!(v1.head_for_workspace(b"ws-a"), None);
+
+    // Secondary workspaces are sorted and encode as pqvcs/gitsync/v2.
+    let v2 = GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        vec![
+            (b"refs/heads/main".to_vec(), main_id.clone()),
+            (b"refs/heads/feat".to_vec(), feat_id.clone()),
+        ],
+        vec![object_id(1)],
+        vec![object_id(2)],
+        vec![
+            (b"ws-b".to_vec(), HeadState::Detached(feat_id.clone())),
+            (
+                b"ws-a".to_vec(),
+                HeadState::Attached(b"refs/heads/feat".to_vec()),
+            ),
+        ],
+    )
+    .unwrap();
+    let v2_bytes = v2.encode().unwrap();
+    assert!(v2_bytes.starts_with(b"pqvcs/gitsync/v2\0"));
+    let decoded = GitSyncRecord::decode(&v2_bytes).unwrap();
+    assert_eq!(decoded, v2);
+    assert_eq!(
+        decoded.workspace_heads(),
+        &[
+            (
+                b"ws-a".to_vec(),
+                HeadState::Attached(b"refs/heads/feat".to_vec())
+            ),
+            (b"ws-b".to_vec(), HeadState::Detached(feat_id.clone())),
+        ]
+    );
+    assert_eq!(
+        decoded.head_for_workspace(b"ws-a"),
+        Some(&HeadState::Attached(b"refs/heads/feat".to_vec()))
+    );
+    assert_eq!(
+        decoded.head_for_workspace(b"ws-b"),
+        Some(&HeadState::Detached(feat_id.clone()))
+    );
+    assert_eq!(decoded.all_heads().count(), 3);
+
+    // inspect_object dispatches pqvcs/gitsync/v2 as GitSync.
+    let inspected = pqvcs_kernel::object::inspect_object(&v2_bytes).unwrap();
+    assert_eq!(inspected.kind(), pqvcs_kernel::object::ObjectKind::GitSync);
+
+    // with_workspace_head updates a single workspace without altering others.
+    let updated = decoded
+        .with_workspace_head(b"ws-a", HeadState::Unborn(b"refs/heads/new".to_vec()))
+        .unwrap();
+    assert_eq!(
+        updated.head_for_workspace(b"ws-a"),
+        Some(&HeadState::Unborn(b"refs/heads/new".to_vec()))
+    );
+    assert_eq!(
+        updated.head_for_workspace(b"ws-b"),
+        Some(&HeadState::Detached(feat_id))
+    );
+    assert_eq!(
+        updated.head_for_workspace(b"default"),
+        Some(&HeadState::Attached(b"refs/heads/main".to_vec()))
+    );
+}
+
+#[test]
+fn git_sync_record_v2_rejects_invalid_workspace_heads() {
+    let sha1_id = git_id(ObjectFormat::Sha1, 1);
+    let sha256_id = git_id(ObjectFormat::Sha256, 2);
+
+    // Empty name, "default", duplicates, and wrong object format are rejected.
+    assert!(GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![(Vec::new(), HeadState::Attached(b"refs/heads/a".to_vec()))],
+    )
+    .is_err());
+    assert!(GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![(
+            b"default".to_vec(),
+            HeadState::Attached(b"refs/heads/a".to_vec())
+        )],
+    )
+    .is_err());
+    assert!(GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![
+            (
+                b"ws".to_vec(),
+                HeadState::Attached(b"refs/heads/a".to_vec())
+            ),
+            (
+                b"ws".to_vec(),
+                HeadState::Attached(b"refs/heads/b".to_vec())
+            ),
+        ],
+    )
+    .is_err());
+    assert!(GitSyncRecord::new_with_workspaces(
+        ObjectFormat::Sha1,
+        HeadState::Attached(b"refs/heads/main".to_vec()),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![(b"ws".to_vec(), HeadState::Detached(sha256_id))],
+    )
+    .is_err());
+
+    // Decoding v2 with empty workspace_heads list is rejected.
+    let mut e = Encoder::new(DomainTag::GIT_SYNC_V2);
+    e.u64(ObjectFormat::Sha1.code());
+    e.u64(1);
+    e.bytes(b"refs/heads/main");
+    e.list::<&(Vec<u8>, GitId)>(&[], |_, _| {});
+    e.list::<&ObjectId>(&[], |_, _| {});
+    e.list::<&ObjectId>(&[], |_, _| {});
+    e.list::<&Vec<u8>>(&[], |_, _| {});
+    assert_eq!(
+        GitSyncRecord::decode(&e.finish().unwrap()),
+        Err(invalid("gitsync v2 empty workspace heads"))
+    );
+
+    // Decoding v2 with unsorted workspace_heads is rejected.
+    let mut e = Encoder::new(DomainTag::GIT_SYNC_V2);
+    e.u64(ObjectFormat::Sha1.code());
+    e.u64(1);
+    e.bytes(b"refs/heads/main");
+    e.list::<&(Vec<u8>, GitId)>(&[], |_, _| {});
+    e.list::<&ObjectId>(&[], |_, _| {});
+    e.list::<&ObjectId>(&[], |_, _| {});
+    let unsorted = [
+        (b"ws-b".as_slice(), sha1_id.bytes()),
+        (b"ws-a".as_slice(), sha1_id.bytes()),
+    ];
+    e.list(&unsorted, |e, (name, id)| {
+        e.bytes(name);
+        e.u64(2);
+        e.bytes(id);
+    });
+    assert_eq!(
+        GitSyncRecord::decode(&e.finish().unwrap()),
+        Err(invalid("workspace head order"))
+    );
+}

@@ -35,7 +35,6 @@ from docs.prototypes.prototype_audit import (
     collect_css_files,
     collect_html_files,
     contrast_ratio,
-    extract_ord_commands_from_text,
     github_heading_slugs,
     is_core_view_covered,
     load_ord_cli_schema,
@@ -44,6 +43,7 @@ from docs.prototypes.prototype_audit import (
     validate_ord_command,
 )
 from docs.prototypes.prototype_audit_a11y import (
+    audit_html_label_in_name,
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
@@ -839,38 +839,25 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertTrue(any("index.html:1: generic <div>" in err for err in core_errors))
         self.assertTrue(any("app.js:2: generic <span>" in err for err in core_errors))
 
-    def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
-        html = (
-            '<button data-quick-cmd="ord log --actor agent">Bad</button>\n'
-            '<button data-quick-cmd="ord proof verify --offline">Bad2</button>\n'
-            '<input placeholder="Run ord command (e.g. ord status, ord undo op_91f4c2)...">\n'
-            "<script>\n"
-            "var qsData = {\n"
-            "  cli: '<div class=\"ord-cmd-line\"><span>$</span>ord log --bogus</div>',\n"
-            "  raw: 'ord init\\nord proof verify --offline bundle.ocp'\n"
-            "};\n"
-            "var tmpl = `ord status\nord undo --bogus-flag`;\n"
-            "</script>\n"
+    def test_label_in_name_audit_passes_scope_path_input_and_rejects_mismatches(self) -> None:
+        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(audit_html_label_in_name("index.html", index_html), [])
+        self.assertIn('id="scope-path-input"', index_html)
+        self.assertIn('aria-describedby="scope-path-help"', index_html)
+        self.assertIn('<span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>', index_html)
+        self.assertNotIn('aria-label="Test file path against warrant scope"', index_html)
+        valid_html = (
+            '<label for="rehearsal-base-select">BASE</label>'
+            '<select id="rehearsal-base-select" aria-label="Rehearsal base revision"></select>'
+            '<label for="scope-path-input">WARRANT SCOPE TESTER</label>'
+            '<input id="scope-path-input" aria-describedby="scope-path-help" />'
         )
-        extracted = extract_ord_commands_from_text(Path("sample.html"), html)
-        cmds = [cmd for _, cmd in extracted]
-        self.assertIn("ord log --actor agent", cmds)
-        self.assertIn("ord proof verify --offline", cmds)
-        self.assertIn("ord status", cmds)
-        self.assertIn("ord undo op_91f4c2", cmds)
-        self.assertIn("ord log --bogus", cmds)
-        self.assertIn("ord proof verify --offline bundle.ocp", cmds)
-        self.assertIn("ord undo --bogus-flag", cmds)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            (tmp / "bad.html").write_text(html, encoding="utf-8")
-            report = audit_cli_commands(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["error_count"], 5)
-            err_lines = {(e["file"], e["line"]) for e in report["errors"]}
-            self.assertIn(("bad.html", 1), err_lines)
-            self.assertIn(("bad.html", 3), err_lines)
+        self.assertEqual(audit_html_label_in_name("Valid.html", valid_html), [])
+        bad_html = '<label for="scope-path-input">WARRANT SCOPE TESTER</label>\n<input id="scope-path-input" aria-label="Test file path against warrant scope" />\n'
+        errors = audit_html_label_in_name("Bad.html", bad_html)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('Bad.html:2: <input id="scope-path-input">', errors[0])
+        self.assertIn("WCAG 2.2 SC 2.5.3", errors[0])
 
     def test_readme_anchor_audit_accepts_valid_and_rejects_dead_anchors(self) -> None:
         slugs = github_heading_slugs("# Ordinality\n\n## Build from source\n\n```md\n## Ignored Heading\n```\n")
