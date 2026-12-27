@@ -1924,20 +1924,10 @@ mod tests {
     use serde_json::json;
 
     use super::super::test_support::{
-        digest_with_byte, empty_runtime, full_refs, request_with_pins,
+        assert_unknown_case_fails_closed, digest_with_byte, empty_runtime, full_refs,
+        request_with_pins, test_case,
     };
     use super::*;
-
-    fn test_case(case_id: &str) -> Value {
-        json!({
-            "caseId": case_id,
-            "suite": "witness",
-            "topologyRefs": REQUIRED_TOPOLOGY_REFS,
-            "assertions": [
-                {"id": "positive-exact-effect", "expect": "exact positive effect"}
-            ]
-        })
-    }
 
     #[test]
     fn wit_001_through_005_dispatch_and_require_runtime_prerequisites() {
@@ -1956,8 +1946,12 @@ mod tests {
             "M8Q-WIT-004",
             "M8Q-WIT-005",
         ] {
-            let err = execute(&test_case(case_id), &req, &empty_runtime())
-                .expect_err("without runtime config, witness case must fail on prerequisites");
+            let err = execute(
+                &test_case("witness", case_id, REQUIRED_TOPOLOGY_REFS),
+                &req,
+                &empty_runtime(),
+            )
+            .expect_err("without runtime config, witness case must fail on prerequisites");
             assert!(
                 err.starts_with("ERR_M8_ADAPTER_PREREQUISITE"),
                 "expected ERR_M8_ADAPTER_PREREQUISITE for {case_id}, got: {err}"
@@ -1968,15 +1962,12 @@ mod tests {
 
     #[test]
     fn unknown_witness_case_fails_closed() {
-        let err = execute(&test_case("M8Q-WIT-999"), &json!({}), &empty_runtime())
-            .expect_err("unknown witness case must fail closed");
-        assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
-        assert!(err.contains("M8Q-WIT-999"));
+        assert_unknown_case_fails_closed(execute, "witness", "M8Q-WIT-999", REQUIRED_TOPOLOGY_REFS);
     }
 
     #[test]
     fn unknown_witness_assertion_fails_closed() {
-        let mut case = test_case("M8Q-WIT-001");
+        let mut case = test_case("witness", "M8Q-WIT-001", REQUIRED_TOPOLOGY_REFS);
         case["assertions"] = json!([{"id": "unknown-assertion-id", "expect": "nope"}]);
         let err = extract_assertion_details(&case, &BTreeMap::new(), "witness")
             .expect_err("unknown assertion must fail closed");
