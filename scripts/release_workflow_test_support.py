@@ -84,6 +84,41 @@ def extract_job_block(workflow_text: str, job_name: str) -> str:
     return match.group(1)
 
 
+def extract_job_needs(job_body: str) -> list[str]:
+    """Return the upstream job names declared under ``needs`` in a job body."""
+    inline_list = re.search(
+        r"^    needs:\s*\[([^\]]*)\]",
+        job_body,
+        flags=re.MULTILINE,
+    )
+    if inline_list:
+        return [
+            item.strip().strip("'\"")
+            for item in inline_list.group(1).split(",")
+            if item.strip()
+        ]
+    inline_scalar = re.search(
+        r"^    needs:\s*([A-Za-z0-9_-]+)\s*(?:#.*)?$",
+        job_body,
+        flags=re.MULTILINE,
+    )
+    if inline_scalar:
+        return [inline_scalar.group(1)]
+    block = re.search(
+        r"^    needs:\s*\n((?:      -\s*[^\n]+\n?)*)",
+        job_body,
+        flags=re.MULTILINE,
+    )
+    if block:
+        items: list[str] = []
+        for raw_line in block.group(1).splitlines():
+            stripped = raw_line.strip()
+            if stripped.startswith("- "):
+                items.append(stripped[2:].split("#", 1)[0].strip().strip("'\""))
+        return items
+    return []
+
+
 def extract_job_permissions(job_body: str) -> set[str] | None:
     """Extract the permission lines declared inside a job body, or None if omitted."""
     match = re.search(
@@ -228,10 +263,32 @@ def assert_preview_workflow_publish_isolation(
     test_case.assertIn("--prerelease", gh_release_step)
 
     container_body = extract_job_block(preview_text, "publish_container")
+    container_needs = extract_job_needs(container_body)
+    test_case.assertIn("resolve", container_needs, "publish_container must depend on resolve")
+    test_case.assertIn(
+        "publish_release",
+        container_needs,
+        "publish_container must depend on publish_release",
+    )
     push_step = extract_step_block(container_body, "Push image to GHCR")
     test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", push_step)
     attest_container = extract_step_block(container_body, "Attest container image provenance")
     test_case.assertIn("needs.resolve.outputs.publish == 'true'", attest_container)
+    test_case.assertIn("actions/attest-build-provenance@", attest_container)
+
+    appliance_body = extract_job_block(preview_text, "publish_appliance_container")
+    appliance_needs = extract_job_needs(appliance_body)
+    test_case.assertIn("resolve", appliance_needs, "publish_appliance_container must depend on resolve")
+    test_case.assertIn(
+        "publish_release",
+        appliance_needs,
+        "publish_appliance_container must depend on publish_release",
+    )
+    appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
+    appliance_attest_step = extract_step_block(appliance_body, "Attest appliance container provenance")
+    test_case.assertIn("needs.resolve.outputs.publish == 'true'", appliance_attest_step)
+    test_case.assertIn("actions/attest-build-provenance@", appliance_attest_step)
 
     test_case.assertNotIn("HOMEBREW_TAP_TOKEN", preview_text)
     test_case.assertNotIn("homebrew-tap", preview_text)
@@ -286,4 +343,31 @@ def assert_release_contract_guards_catch_regressions(
                 "",
             ),
         )
+
+    mutated_container_needs = preview_text.replace(
+        "  publish_container:\n    name: build and publish GHCR evaluation container\n    needs: [resolve, publish_release]\n",
+        "  publish_container:\n    name: build and publish GHCR evaluation container\n    needs: [resolve]\n",
+        1,
+    )
+    test_case.assertNotEqual(mutated_container_needs, preview_text)
+    with test_case.assertRaises(AssertionError):
+        assert_preview_workflow_publish_isolation(test_case, mutated_container_needs)
+
+    mutated_appliance_needs = preview_text.replace(
+        "  publish_appliance_container:\n    name: build and publish GHCR self-hosted appliance container\n    needs: [resolve, publish_release]\n",
+        "  publish_appliance_container:\n    name: build and publish GHCR self-hosted appliance container\n    needs: [resolve]\n",
+        1,
+    )
+    test_case.assertNotEqual(mutated_appliance_needs, preview_text)
+    with test_case.assertRaises(AssertionError):
+        assert_preview_workflow_publish_isolation(test_case, mutated_appliance_needs)
+
+    mutated_appliance_push = preview_text.replace(
+        "      - name: Push appliance image to GHCR\n        id: push\n        if: needs.resolve.outputs.publish == 'true'\n",
+        "      - name: Push appliance image to GHCR\n        id: push\n",
+        1,
+    )
+    test_case.assertNotEqual(mutated_appliance_push, preview_text)
+    with test_case.assertRaises(AssertionError):
+        assert_preview_workflow_publish_isolation(test_case, mutated_appliance_push)
 

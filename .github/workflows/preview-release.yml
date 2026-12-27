@@ -550,7 +550,7 @@ jobs:
 
   publish_container:
     name: build and publish GHCR evaluation container
-    needs: [resolve]
+    needs: [resolve, publish_release]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -604,7 +604,7 @@ jobs:
 
   publish_appliance_container:
     name: build and publish GHCR self-hosted appliance container
-    needs: [resolve]
+    needs: [resolve, publish_release]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
