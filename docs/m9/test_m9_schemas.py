@@ -28,6 +28,7 @@ REHEARSAL_SCHEMA = HERE / "schemas" / "rehearsal-v1.schema.json"
 LOG_SCHEMA = HERE / "schemas" / "log-v1.schema.json"
 RESOLVE_SCHEMA = HERE / "schemas" / "resolve-v1.schema.json"
 REPAIR_PACKAGE_SCHEMA = HERE / "schemas" / "repair-package-v1.schema.json"
+SHELF_SCHEMA = HERE / "schemas" / "shelf-v1.schema.json"
 PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "pairs_types.rs"
 PLAN_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "plan_types.rs"
 PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "paths.rs"
@@ -724,6 +725,30 @@ class ResolveSchema(unittest.TestCase):
             )
             with self.subTest(mode=mode):
                 self.assertEqual(self.errors(mutate_doc), [])
+            dry_run_doc = resolve_envelope(
+                {
+                    "schema": "pqvcs/resolve/v1",
+                    "mode": mode,
+                    "dry_run": True,
+                    "revision": rev,
+                    "is_working_copy": True,
+                    "op_id": None,
+                    "resolved_revision": "sha384:" + "c" * 96,
+                    "created_revisions": ["sha384:" + "c" * 96],
+                    "replayed_descendants": 0,
+                    "replay_conflicts": [],
+                    "resolved": [{"path": "notes.txt", "action": "took ours"}],
+                    "working_copy_changes": [{"action": "revert", "path": "notes.txt"}],
+                    "working_copy_summary": {
+                        "total": 1,
+                        "revert": 1,
+                        "remove": 0,
+                        "restore": 0,
+                    },
+                }
+            )
+            with self.subTest(mode=f"{mode}-dry-run"):
+                self.assertEqual(self.errors(dry_run_doc), [])
         for name, doc in (("list", list_doc), ("show", show_doc), ("extract", extract_doc)):
             with self.subTest(mode=name):
                 self.assertEqual(self.errors(doc), [])
@@ -827,6 +852,103 @@ class ResolveSchema(unittest.TestCase):
             }
         )
         self.assertTrue(self.errors(bad_schema))
+
+
+def shelf(
+    name: str = "wip-refactor",
+    message: str | None = None,
+    paths: list[str] | None = None,
+    base_tree: str | None = None,
+    shelf_tree: str | None = None,
+) -> dict:
+    doc: dict = {
+        "schema": "pqvcs/shelf/v1",
+        "name": name,
+        "created_at": 1700000000,
+        "base_tree": base_tree or ("sha384:" + "a" * 96),
+        "shelf_tree": shelf_tree or ("sha384:" + "b" * 96),
+    }
+    if message is not None:
+        doc["message"] = message
+    if paths is not None:
+        doc["paths"] = paths
+    return doc
+
+
+class ShelfSchema(unittest.TestCase):
+    def setUp(self) -> None:
+        self.schema = load_json_strict(SHELF_SCHEMA)
+
+    def errors(self, instance: dict) -> list[str]:
+        return validate_instance(instance, self.schema)
+
+    def test_schema_is_valid_draft_2020_12(self) -> None:
+        self.assertEqual(validate_metaschema(self.schema, source="shelf"), [])
+        self.assertEqual(
+            self.schema.get("$id"),
+            "https://ordinality.local/docs/m9/schemas/shelf-v1.schema.json",
+        )
+
+    def test_valid_manifests_pass(self) -> None:
+        self.assertEqual(self.errors(shelf()), [])
+        self.assertEqual(
+            self.errors(
+                shelf(
+                    name="_backup.2026-01",
+                    message="checkpoint before rebase",
+                    paths=["src/lib.rs", "docs/m9/design.md"],
+                )
+            ),
+            [],
+        )
+        self.assertEqual(
+            self.errors(
+                {
+                    **shelf(
+                        base_tree="sha512:" + "c" * 128,
+                        shelf_tree="sha512:" + "d" * 128,
+                    ),
+                    "message": None,
+                    "paths": None,
+                }
+            ),
+            [],
+        )
+
+    def test_invalid_fields_are_refused(self) -> None:
+        invalid_cases = [
+            ("wrong schema version", {**shelf(), "schema": "pqvcs/shelf/v2"}),
+            ("empty name", shelf(name="")),
+            ("name starting with dot", shelf(name=".hidden")),
+            ("name starting with dash", shelf(name="-leading-dash")),
+            ("name with whitespace", shelf(name="bad name")),
+            ("name exceeding 128 chars", shelf(name="a" * 129)),
+            ("negative created_at", {**shelf(), "created_at": -1}),
+            ("boolean created_at", {**shelf(), "created_at": True}),
+            ("bad base_tree digest", shelf(base_tree="sha256:" + "a" * 64)),
+            ("uppercase shelf_tree hex", shelf(shelf_tree="sha384:" + "A" * 96)),
+            ("short shelf_tree hex", shelf(shelf_tree="sha384:" + "b" * 95)),
+            ("empty path entry", shelf(paths=[""])),
+            ("non-string path entry", {**shelf(), "paths": [123]}),
+            ("unexpected extra field", {**shelf(), "extra": True}),
+        ]
+        for label, instance in invalid_cases:
+            with self.subTest(case=label):
+                self.assertTrue(
+                    self.errors(instance),
+                    f"expected shelf schema to reject {label}",
+                )
+
+    def test_missing_required_fields_are_refused(self) -> None:
+        for required_key in ("schema", "name", "created_at", "base_tree", "shelf_tree"):
+            with self.subTest(missing=required_key):
+                instance = shelf()
+                del instance[required_key]
+                errors = self.errors(instance)
+                self.assertTrue(
+                    any(f"missing required property {required_key!r}" in e for e in errors),
+                    f"expected missing required property {required_key!r}, got: {errors}",
+                )
 
 
 if __name__ == "__main__":

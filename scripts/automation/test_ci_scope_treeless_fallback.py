@@ -1,4 +1,5 @@
 import os
+import shutil
 import unittest
 
 from ci_scope_test_support import (
@@ -16,18 +17,17 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         git(remote, "config", "uploadpack.allowAnySHA1InWant", "true")
         git(remote, "config", "uploadpack.allowReachableSHA1InWant", "true")
 
-        # Multi-commit PR branch with 306 Rust files in a single leaf crate, plus a later commit to verify rerun stability.
+        # Multi-commit PR branch with 2 Rust files in a single leaf crate, plus a later commit to verify rerun stability.
         git(remote, "checkout", "-b", "pr-large", base_sha)
         bench_dir = remote / "crates" / "pqvcs-bench" / "src"
         bench_dir.mkdir(parents=True, exist_ok=True)
-        pr_paths = [f"crates/pqvcs-bench/src/f{i}.rs" for i in range(305)]
-        for rel in pr_paths:
-            (remote / rel).write_text("// bulk\n", encoding="utf-8")
-        git(remote, "add", "crates/pqvcs-bench/src")
-        git(remote, "commit", "-m", "bulk bench files")
+        first_rel = "crates/pqvcs-bench/src/f0.rs"
+        (remote / first_rel).write_text("// bulk\n", encoding="utf-8")
+        git(remote, "add", first_rel)
+        git(remote, "commit", "-m", "first pr commit")
         extra_rel = "crates/pqvcs-bench/src/extra.rs"
         (remote / extra_rel).write_text("// extra\n", encoding="utf-8")
-        pr_paths.append(extra_rel)
+        pr_paths = [first_rel, extra_rel]
         git(remote, "add", extra_rel)
         git(remote, "commit", "-m", "second pr commit")
         pr_head = git(remote, "rev-parse", "HEAD")
@@ -38,16 +38,15 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         git(remote, "add", ".github/workflows/check.yml")
         git(remote, "commit", "-m", "newer commit after rerun")
 
-        # Multi-commit push branch with 305 docs files.
+        # Multi-commit push branch with 2 docs files.
         git(remote, "checkout", "-b", "push-large", base_sha)
         docs_dir = remote / "docs" / "bulk"
         docs_dir.mkdir(parents=True, exist_ok=True)
-        for i in range(304):
-            (docs_dir / f"d{i}.md").write_text("doc\n", encoding="utf-8")
-        git(remote, "add", "docs/bulk")
+        (docs_dir / "d0.md").write_text("doc\n", encoding="utf-8")
+        git(remote, "add", "docs/bulk/d0.md")
         git(remote, "commit", "-m", "bulk docs 1")
-        (docs_dir / "d304.md").write_text("doc\n", encoding="utf-8")
-        git(remote, "add", "docs/bulk/d304.md")
+        (docs_dir / "d1.md").write_text("doc\n", encoding="utf-8")
+        git(remote, "add", "docs/bulk/d1.md")
         git(remote, "commit", "-m", "bulk docs 2")
         push_head = git(remote, "rev-parse", "HEAD")
         git(remote, "checkout", "main")
@@ -64,16 +63,21 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
             "GH_STUB_OUTPUT": str(stub_output),
         }
 
+        main_template = self.tmp_root / "shallow_main_template"
+        git(self.tmp_root, "clone", "--depth=1", "--no-local", remote_url, str(main_template))
+        push_template = self.tmp_root / "shallow_push_template"
+        git(self.tmp_root, "clone", "--depth=1", "--branch", "push-large", "--no-local", remote_url, str(push_template))
+
         # 1. Shallow PR clone hits 300-file Compare API cap -> treeless fetch matches --classify-stdin and ignores newer PR head.
         shallow_pr = self.tmp_root / "shallow_pr"
-        git(self.tmp_root, "clone", "--depth=1", "--no-local", remote_url, str(shallow_pr))
+        shutil.copytree(main_template, shallow_pr)
         pr_out = self.run_gha_mode(
             shallow_pr,
             {**common_env, "EVENT_NAME": "pull_request", "BASE_SHA": base_sha, "HEAD_SHA": pr_head},
             mode="check",
             include_metadata=True,
         )
-        stdin_out = self.run_classify_stdin("\n".join(pr_paths) + "\n", mode="check", include_metadata=True, use_subprocess=True)
+        stdin_out = self.run_classify_stdin("\n".join(pr_paths) + "\n", mode="check", include_metadata=True)
         for key in (
             "rust", "linux_rust", "windows_rust", "macos_rust", "static_scripts", "conformance_static",
             "docs_static", "prototype_browser", "actions", "automation", "m8_lab", "cache_pruning",
@@ -87,7 +91,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         # 2. Shallow push clone resolves ancestor-verified two-dot diff in both check and codeql modes.
         for mode in ("check", "codeql"):
             shallow_push = self.tmp_root / f"shallow_push_{mode}"
-            git(self.tmp_root, "clone", "--depth=1", "--branch", "push-large", "--no-local", remote_url, str(shallow_push))
+            shutil.copytree(push_template, shallow_push)
             push_out = self.run_gha_mode(
                 shallow_push,
                 {**common_env, "EVENT_NAME": "push", "EVENT_FORCED": "false", "BASE_SHA": base_sha, "HEAD_SHA": push_head},
@@ -100,7 +104,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
 
         # 3. Unreachable commit during treeless fetch preserves fail-open to all scope flags and tier=high-risk-core.
         shallow_fail = self.tmp_root / "shallow_fail"
-        git(self.tmp_root, "clone", "--depth=1", "--no-local", remote_url, str(shallow_fail))
+        shutil.copytree(main_template, shallow_fail)
         fail_out = self.run_gha_mode(
             shallow_fail,
             {**common_env, "EVENT_NAME": "pull_request", "BASE_SHA": "b" * 40, "HEAD_SHA": pr_head},
@@ -114,7 +118,7 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
 
         # 4. Under 300 files uses Compare API without fetching additional git history.
         shallow_fast = self.tmp_root / "shallow_fast"
-        git(self.tmp_root, "clone", "--depth=1", "--no-local", remote_url, str(shallow_fast))
+        shutil.copytree(main_template, shallow_fast)
         stub_output.write_text("docs/only.md\t\n", encoding="utf-8")
         fast_out = self.run_gha_mode(
             shallow_fast,

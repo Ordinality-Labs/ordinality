@@ -173,7 +173,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 license = "MIT OR Apache-2.0"
-features = ["color", "derive", "error-context", "help", "std", "suggestions", "usage"]
+features = ["color", "derive", "error-context", "help", "std", "suggestions", "unstable-ext", "usage"]
 
 [[package]]
 name = "clap_builder"
@@ -181,7 +181,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 license = "MIT OR Apache-2.0"
-features = ["color", "error-context", "help", "std", "suggestions", "usage"]
+features = ["color", "error-context", "help", "std", "suggestions", "unstable-ext", "usage"]
 
 [[package]]
 name = "clap_complete"
@@ -189,7 +189,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
 license = "MIT OR Apache-2.0"
-features = ["default"]
+features = ["default", "unstable-dynamic"]
 
 [[package]]
 name = "clap_derive"
@@ -460,6 +460,14 @@ name = "hybrid-array"
 version = "0.4.16"
 kind = "registry"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
+license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "is_executable"
+version = "1.0.6"
+kind = "registry"
+checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
 license = "MIT OR Apache-2.0"
 features = []
 
