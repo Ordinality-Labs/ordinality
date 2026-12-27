@@ -392,13 +392,11 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             dest_id,
             dest_change,
             &view.working_copy,
@@ -422,7 +420,6 @@ fn compute_rebase(
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &target,
             &target_change,
             &view.working_copy,
@@ -435,7 +432,6 @@ fn compute_rebase(
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 desc_id,
                 desc_change,
                 &view.working_copy,
@@ -508,14 +504,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -578,14 +567,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         replay_set(

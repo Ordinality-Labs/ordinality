@@ -457,6 +457,7 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
         working_copy: wc_change,
         entries: crate::wc::state::FlatEntries::from(entries.clone()),
         cached_trees,
+        attr_summaries: Vec::new(),
     });
 
     let report = scan::SnapshotReport::default();
