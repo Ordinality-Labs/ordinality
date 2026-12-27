@@ -10,6 +10,8 @@ mod create;
 mod lifecycle;
 mod proof;
 mod stack;
+#[cfg(test)]
+mod stack_tests;
 mod sync;
 
 use std::fmt::Write as _;

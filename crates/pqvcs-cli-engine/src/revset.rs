@@ -554,27 +554,11 @@ pub(crate) fn all_reachable_with_remotes_cached(
     let Some(view) = view else {
         return Ok(HashSet::new());
     };
-    let mut roots = Vec::with_capacity(
-        view.branches()
-            .len()
-            .saturating_add(view.tags().len())
-            .saturating_add(view.workspaces().len())
-            .saturating_add(remotes.len())
-            .saturating_add(1),
-    );
-    roots.push(view.working_copy.clone());
-    for (_, rev) in view.workspaces() {
-        roots.push(rev.clone());
-    }
-    for (_, rev) in view.branches() {
-        roots.push(rev.clone());
-    }
-    for (_, rev) in view.tags() {
-        roots.push(rev.clone());
-    }
-    for rev in remotes.values() {
-        roots.push(rev.clone());
-    }
+    let roots = std::iter::once(view.working_copy.clone())
+        .chain(view.workspaces().iter().map(|(_, rev)| rev.clone()))
+        .chain(view.branches().iter().map(|(_, rev)| rev.clone()))
+        .chain(view.tags().iter().map(|(_, rev)| rev.clone()))
+        .chain(remotes.values().cloned());
     ancestors_of_cached(store, roots, cache)
 }
 
@@ -604,15 +588,27 @@ pub fn ancestors_of_cached(
     roots: impl IntoIterator<Item = ObjectId>,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
+    ancestors_of_bounded_cached(store, roots, &HashSet::new(), cache)
+}
+
+/// All Revisions reachable from `roots` (inclusive), stopping whenever a
+/// Revision in `stop_at` is reached, and populating `cache` so each visited
+/// `Change` is decoded once and reused by callers.
+pub fn ancestors_of_bounded_cached(
+    store: &dyn ObjectStore,
+    roots: impl IntoIterator<Item = ObjectId>,
+    stop_at: &HashSet<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let mut seen = HashSet::new();
     let mut stack: Vec<ObjectId> = roots.into_iter().collect();
     while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
+        if stop_at.contains(&id) || !seen.insert(id.clone()) {
             continue;
         }
         let parents = load_change_cached(store, &id, cache)?.parents.clone();
         for parent in parents {
-            if !seen.contains(&parent) {
+            if !stop_at.contains(&parent) && !seen.contains(&parent) {
                 stack.push(parent);
             }
         }
@@ -1975,5 +1971,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
+#[cfg(test)]
+mod ancestors_tests;
 #[cfg(test)]
 mod backend_tests;
