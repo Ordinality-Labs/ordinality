@@ -932,8 +932,8 @@
       "path": "docs/m4/python_trust.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 42904,
-      "sha384": "sha384:b8d98c3bd6692e9305864814ab9ecfcb8cc2567bcad07881dff6c8cbf4e59718f4c5f87824df03c509b53666a9d931fc",
+      "bytes": 42899,
+      "sha384": "sha384:bcf7ead48bb99db8816745a6746ae484fa5932e7d8f034a68ed0e32fbde60ba7dd70a2bab436060fa46ef75601aad666",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
