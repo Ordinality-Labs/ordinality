@@ -952,7 +952,6 @@ pub use progress::{format_elapsed, ProgressReporter};
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
-#[cfg(any(test, debug_assertions))]
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
