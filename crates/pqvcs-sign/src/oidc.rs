@@ -28,8 +28,7 @@ use zeroize::Zeroizing;
 use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
     create_temp, select_signer_with_env_and_mode, sync_dir, ProfileArg, SignerBackendArg,
 };
