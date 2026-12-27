@@ -78,12 +78,11 @@ pub fn open_status_fd(fd: u32) -> io::Result<File> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[cfg(unix)]
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn open_status_fd_rejects_unopened_descriptor() {
         assert!(open_status_fd(99_999).is_err());

@@ -208,6 +208,14 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
+name = "clap_mangen"
+version = "0.3.4"
+kind = "registry"
+checksum = "a3b6a8907b1723f211693e27b9af5899b86a9512ef5b08bd4a15b6bceb30da6d"
+license = "MIT OR Apache-2.0"
+features = ["default"]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 kind = "registry"
@@ -1027,6 +1035,27 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-hosted-lifecycle"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-hosted-ops"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-hosted-runtime"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-hosted-types"
 version = "0.1.0"
 kind = "workspace"
@@ -1048,7 +1077,56 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-ops-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-ops-workflows"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-proofs"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-aux"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-change"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-custody"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-witness"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
@@ -1188,6 +1266,14 @@ kind = "registry"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 license = "MIT OR Apache-2.0"
 features = ["default", "std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"]
+
+[[package]]
+name = "roff"
+version = "1.1.1"
+kind = "registry"
+checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
+license = "MIT OR Apache-2.0"
+features = []
 
 [[package]]
 name = "rustc_version"

@@ -222,6 +222,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clap_mangen"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3b6a8907b1723f211693e27b9af5899b86a9512ef5b08bd4a15b6bceb30da6d"
+dependencies = [
+ "clap",
+ "roff",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -877,6 +887,7 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "clap_complete",
+ "clap_mangen",
  "hex",
  "libc",
  "pqvcs-cli-agent",
@@ -1155,15 +1166,20 @@ dependencies = [
  "pqvcs-proof-verifier",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
- "pqvcs-server-hosted",
+ "pqvcs-server-hosted-ops",
+ "pqvcs-server-hosted-runtime",
  "pqvcs-server-identity",
- "pqvcs-server-ops",
- "pqvcs-server-proofs",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-proofs-change",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-custody",
+ "pqvcs-server-proofs-witness",
  "pqvcs-server-sim",
  "pqvcs-wire",
  "pqvcs-wire-proofs",
  "rcgen",
  "rustix",
+ "rustls",
  "serde_json",
 ]
 
@@ -1341,13 +1357,48 @@ dependencies = [
 name = "pqvcs-server-hosted"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-server-hosted-lifecycle",
+ "pqvcs-server-hosted-runtime",
+ "pqvcs-server-hosted-types",
+]
+
+[[package]]
+name = "pqvcs-server-hosted-lifecycle"
+version = "0.1.0"
+dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-hosted-types",
  "pqvcs-server-identity",
- "pqvcs-server-ops",
- "pqvcs-server-proofs",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-ops-workflows",
+ "pqvcs-server-proofs-aux",
+ "pqvcs-server-proofs-change",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-custody",
+ "pqvcs-server-proofs-witness",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-hosted-ops"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-foundation",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-hosted-runtime"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-proofs-change",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
 ]
@@ -1360,8 +1411,9 @@ dependencies = [
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
- "pqvcs-server-ops",
- "pqvcs-server-proofs",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-ops-workflows",
+ "pqvcs-server-proofs-custody",
 ]
 
 [[package]]
@@ -1381,7 +1433,15 @@ dependencies = [
 name = "pqvcs-server-ops"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
+ "pqvcs-server-hosted-ops",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-ops-workflows",
+]
+
+[[package]]
+name = "pqvcs-server-ops-core"
+version = "0.1.0"
+dependencies = [
  "crc32c",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
@@ -1390,14 +1450,99 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-server-ops-workflows"
+version = "0.1.0"
+dependencies = [
+ "crc32c",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-ops-core",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
 name = "pqvcs-server-proofs"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-proofs-aux",
+ "pqvcs-server-proofs-change",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-custody",
+ "pqvcs-server-proofs-witness",
+]
+
+[[package]]
+name = "pqvcs-server-proofs-aux"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-server-identity",
- "pqvcs-server-ops",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-custody",
+ "pqvcs-server-proofs-witness",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-proofs-change"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-witness",
+ "pqvcs-wire",
+ "pqvcs-wire-proofs",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-proofs-core"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-ops-workflows",
+ "pqvcs-server-proofs-custody",
+ "pqvcs-wire",
+ "pqvcs-wire-proofs",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-proofs-custody"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops-core",
+ "pqvcs-wire",
+ "pqvcs-wire-test-support",
+]
+
+[[package]]
+name = "pqvcs-server-proofs-witness"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops-core",
+ "pqvcs-server-proofs-change",
+ "pqvcs-server-proofs-core",
+ "pqvcs-server-proofs-custody",
  "pqvcs-wire",
  "pqvcs-wire-proofs",
  "pqvcs-wire-test-support",
@@ -1612,6 +1757,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "roff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
 
 [[package]]
 name = "rustc_version"

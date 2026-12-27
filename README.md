@@ -5,14 +5,20 @@
 [![Reproducible build](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development—no server, no daemon, and no production hosted service.
-> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`,
-> Windows `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
+> **Early developer preview.** The default `ord` preview is local-first
+> software under active development with zero hosted network calls, no
+> background daemon, and no multi-tenant hosted SaaS or production service. An
+> opt-in self-hosted single-tenant governance appliance is packaged separately
+> in [`deploy/appliance/README.md`](deploy/appliance/README.md) (Docker Compose)
+> and [`deploy/helm/ordinality-appliance/README.md`](deploy/helm/ordinality-appliance/README.md)
+> (Kubernetes Helm) for use with `--features hosted-client` builds. Checksummed
+> `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`, Windows
+> `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
 > `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
-> notarized) and the GHCR evaluation container are provided for inspecting and
-> evaluating the implementation; this is not a numbered stable release, a
-> production-readiness claim, or a compatibility promise.
+> notarized) and GHCR evaluation and appliance containers are provided for
+> inspecting and evaluating the implementation; this is not a numbered stable
+> release, a production-readiness claim, a compatibility promise, or a
+> cryptographic certification claim.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -131,19 +137,22 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 49 visible local commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord restore`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord resolve` |
-| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
-| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key`, `ord hosted` |
+| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
+
+> **Experimental preview command (hidden from default `ord --help`):**
+> `ord hosted` (offline-only local enrollment pins, signed policies, and sync gates in default builds; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches against the self-hosted single-tenant governance appliance in [`deploy/appliance/README.md`](deploy/appliance/README.md)) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
 
 ## Important limitations
 
-- **Local-first preview only:** No server, background daemon, network sync, multi-user landing service, numbered stable release, crates.io package, or GitHub Marketplace listing is offered. File formats are drafts and not frozen.
+- **Local-first preview only:** The default `ord` preview has no background daemon, no hosted network calls, no multi-user landing service, and no numbered stable release, crates.io package, or GitHub Marketplace listing. An opt-in self-hosted single-tenant governance appliance is packaged separately in [`deploy/appliance/README.md`](deploy/appliance/README.md) (for use with `--features hosted-client` builds); it is an early preview self-hosted deployment, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
 - **Signer backends (`pqvcs-sign`):** Published archives, Homebrew packages, the GHCR container, installers, GitHub Actions, and default source builds compile `pqvcs-sign` with default features only and are offline-only for HTTPS (`--tlog-url`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source with `--features https-transport`; for offline OIDC verification, pass `--oidc-jwks` or `--offline`). It ships no native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS keychain integration: PKCS#11 delegates to `PQVCS_PKCS11_HELPER`, cloud KMS delegates to `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy (requires `--features https-transport`), and native OS keychain lookup works on macOS and Linux only. No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
@@ -154,7 +163,7 @@ The `ord` CLI ships 49 visible local commands across five workflow groups (see t
 Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 
 - **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
-- **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and local hosted-policy guide](docs/guides/proofs-and-hosted.md) · [Signing CLI user guide](docs/onramp/README.md)
+- **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
 - **GitHub Actions & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
@@ -165,6 +174,8 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
 - `actions/` — Source-available composite GitHub Actions (`actions/sign` and `actions/verify-proof`).
 - `scripts/` — Build, validation, installer, and automation scripts.
+
+- `deploy/` — Opt-in self-hosted single-tenant governance appliance packaging ([`deploy/appliance/README.md`](deploy/appliance/README.md)).
 
 ## Community vs. Enterprise licensing
 
