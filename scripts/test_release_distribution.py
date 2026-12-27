@@ -839,6 +839,7 @@ exit 1
     def test_workflow_and_action_contracts(self) -> None:
         release_text = RELEASE_YML.read_text(encoding="utf-8")
         self.assertIn("v*.*.*", release_text)
+        self.assertNotIn("!v*-preview.*", release_text)
         self.assertIn("--locked --profile release-dist", release_text)
         for target in (
             "x86_64-unknown-linux-gnu",

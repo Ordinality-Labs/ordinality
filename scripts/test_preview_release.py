@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +57,36 @@ def build_mock_release_archive(
         bin_path.chmod(0o755)
         with tarfile.open(archive_path, "w:gz") as tf:
             tf.add(bin_path, arcname=binary_name)
+
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    (server_dir / "SHA256SUMS").write_text(
+        f"{digest}  {archive_name}\n", encoding="utf-8"
+    )
+    return archive_name, digest
+
+
+def build_mock_unified_preview_archive(
+    server_dir: Path,
+    tag: str,
+    binary_name: str,
+    target: str = "x86_64-unknown-linux-gnu",
+    ext: str = "tar.gz",
+    exe_ext: str = "",
+    payload: bytes = b"#!/bin/sh\necho mock-unified-preview-binary\n",
+) -> tuple[str, str]:
+    archive_name = f"{binary_name}-{tag}-{target}.{ext}"
+    archive_path = server_dir / archive_name
+
+    with tempfile.TemporaryDirectory() as stage_tmp:
+        bin_path = Path(stage_tmp) / f"{binary_name}{exe_ext}"
+        bin_path.write_bytes(payload)
+        bin_path.chmod(0o755)
+        if ext == "tar.gz":
+            with tarfile.open(archive_path, "w:gz") as tf:
+                tf.add(bin_path, arcname=f"{binary_name}{exe_ext}")
+        else:
+            with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.write(bin_path, arcname=f"{binary_name}{exe_ext}")
 
     digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     (server_dir / "SHA256SUMS").write_text(
@@ -211,6 +242,59 @@ class FetchPreviewBinaryTests(unittest.TestCase):
             self.assertIn("does not contain a valid SHA-256 digest", proc.stderr)
             self.assertFalse((dest / "ord").exists())
 
+    def test_downloads_verifies_and_installs_unified_preview_binary_across_targets(self) -> None:
+        cases = (
+            ("Linux", "X64", "x86_64-unknown-linux-gnu", "tar.gz", ""),
+            ("Linux", "ARM64", "aarch64-unknown-linux-gnu", "tar.gz", ""),
+            ("macOS", "ARM64", "aarch64-apple-darwin", "tar.gz", ""),
+            ("macOS", "X64", "x86_64-apple-darwin", "tar.gz", ""),
+            ("Windows", "X64", "x86_64-pc-windows-msvc", "zip", ".exe"),
+            ("Windows", "ARM64", "aarch64-pc-windows-msvc", "zip", ".exe"),
+        )
+        for runner_os, runner_arch, target, ext, exe_ext in cases:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                server_dir = tmp_path / "server"
+                server_dir.mkdir()
+                build_mock_unified_preview_archive(
+                    server_dir,
+                    "v0.1.0-preview.2",
+                    "ord",
+                    target=target,
+                    ext=ext,
+                    exe_ext=exe_ext,
+                )
+
+                server, base_url = start_file_server(server_dir)
+                try:
+                    dest = tmp_path / "dest"
+                    gh_output = tmp_path / "gh.out"
+                    gh_output.write_text("", encoding="utf-8")
+                    proc = self.run_fetch(
+                        "ord",
+                        dest,
+                        gh_output,
+                        "v0.1.0-preview.2",
+                        {
+                            "RUNNER_OS": runner_os,
+                            "RUNNER_ARCH": runner_arch,
+                            "ORD_RELEASE_BASE_URL": base_url,
+                            "RUNNER_TEMP": str(tmp_path),
+                        },
+                    )
+                finally:
+                    server.shutdown()
+                    server.server_close()
+
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                outputs = parse_github_output(gh_output)
+                self.assertEqual(outputs["used-binary"], "true")
+                self.assertEqual(outputs["release-tag"], "v0.1.0-preview.2")
+                installed = Path(outputs["bin"])
+                self.assertTrue(installed.is_file())
+                self.assertEqual(installed.name, f"ord{exe_ext}")
+                self.assertTrue(bool(installed.stat().st_mode & stat.S_IXUSR))
+
     def test_falls_back_cleanly_on_404_and_unsupported_arch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -250,6 +334,22 @@ class FetchPreviewBinaryTests(unittest.TestCase):
                 )
                 self.assertEqual(proc_arch.returncode, 0, proc_arch.stderr)
                 self.assertEqual(parse_github_output(gh_arch)["used-binary"], "false")
+
+                # 3. Unsupported OS fallback
+                gh_bsd = tmp_path / "gh_bsd.out"
+                gh_bsd.write_text("", encoding="utf-8")
+                proc_bsd = self.run_fetch(
+                    "ord",
+                    tmp_path / "destbsd",
+                    gh_bsd,
+                    "v0.1.0-preview.1",
+                    {
+                        "RUNNER_OS": "FreeBSD",
+                        "RUNNER_TEMP": str(tmp_path),
+                    },
+                )
+                self.assertEqual(proc_bsd.returncode, 0, proc_bsd.stderr)
+                self.assertEqual(parse_github_output(gh_bsd)["used-binary"], "false")
             finally:
                 server.shutdown()
                 server.server_close()
@@ -278,8 +378,27 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertNotIn("SHA256SUMS.txt", text)
         self.assertIn("--prerelease", text)
         self.assertIn("ghcr.io/ordinality-labs/ordinality", text)
+        self.assertIn('rolling_tag="preview"', text)
         self.assertIn("verify_windows_repro:", text)
         self.assertIn("publish_container:", text)
+        for target in (
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+        ):
+            self.assertIn(target, text)
+        for runner in (
+            "ubuntu-latest",
+            "ubuntu-24.04-arm",
+            "macos-15-intel",
+            "macos-15",
+            "windows-latest",
+            "windows-11-arm",
+        ):
+            self.assertIn(runner, text)
         self.assertIn("ord-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("pqvcs-sign-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)
