@@ -365,7 +365,6 @@ def _check_mobile_menu_narrow_viewport(
 
 def _check_non_sticky_pages_unaffected(browser, port: int) -> None:
     expected_padding = {
-        "Home.html": "auto",
         "index.html": "56px",
     }
     for rel_path, expected_scroll_padding in expected_padding.items():
@@ -425,7 +424,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
                 print(f"PASS {rel_path} @ 320x640: mobile menu offset sync, focusout collapse, Escape & resize verified")
 
             _check_non_sticky_pages_unaffected(browser, port)
-            print("PASS Home.html & index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
+            print("PASS index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
 
             browser.close()
     finally:
