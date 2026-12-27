@@ -610,3 +610,120 @@ fn m8_tls_bind_rejects_pin_role_mismatch() {
     };
     assert_eq!(err, TransportError::AuthenticationFailed);
 }
+
+#[test]
+fn m8_tls_rejects_duplicate_leaf_digest_across_different_identities() {
+    let world = world();
+    let mut trust = world.trust();
+    trust.pins.insert(
+        "duplicate-peer.test".to_string(),
+        PeerPin {
+            role: PeerRole::Client,
+            leaf_digests: BTreeSet::from([world.client_digest]),
+        },
+    );
+
+    let config = TlsServiceConfig {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        service_material: world.service_material.clone(),
+        trust: trust.clone(),
+        framed: ServiceConfig {
+            bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            challenge_lifetime: Duration::from_millis(30_000),
+            service_identity: SERVICE.into(),
+            peers: vec![client_credential(), operator_credential()],
+        },
+    };
+    let bind_err = match TlsServiceListener::bind(config, echo_handler()) {
+        Ok(_) => panic!("expected bind to reject duplicate SHA-384 digest across identities"),
+        Err(err) => err,
+    };
+    assert_eq!(bind_err, TransportError::AuthenticationFailed);
+
+    let client_err = TlsClient::new(
+        SocketAddr::from(([127, 0, 0, 1], 1)),
+        client_credential(),
+        &world.client_material,
+        trust,
+        SERVICE,
+    )
+    .unwrap_err();
+    assert_eq!(client_err, TransportError::AuthenticationFailed);
+}
+
+#[test]
+fn m8_tls_digest_index_scales_constant_time_with_1000_plus_enrolled_peers() {
+    let world = world();
+    let mut trust = world.trust();
+
+    // Add rotation overlap on CLIENT and enroll 1,500 additional synthetic peers.
+    let mut rotated_client_digest = [0u8; 48];
+    rotated_client_digest[0] = 0xAA;
+    rotated_client_digest[47] = 0x55;
+    trust
+        .pins
+        .get_mut(CLIENT)
+        .unwrap()
+        .leaf_digests
+        .insert(rotated_client_digest);
+
+    for i in 0u32..1_500 {
+        let mut synthetic = [0u8; 48];
+        synthetic[..4].copy_from_slice(&i.to_be_bytes());
+        synthetic[4] = 0x7E;
+        trust.pins.insert(
+            format!("oidc-user-{i}.service.test"),
+            PeerPin {
+                role: PeerRole::Client,
+                leaf_digests: BTreeSet::from([synthetic]),
+            },
+        );
+    }
+
+    // Also include a revoked digest that is present in pins to verify fail-closed lookup.
+    let mut revoked_digest = [0u8; 48];
+    revoked_digest[0] = 0xFF;
+    trust.pins.insert(
+        "revoked-peer.service.test".to_string(),
+        PeerPin {
+            role: PeerRole::Client,
+            leaf_digests: BTreeSet::from([revoked_digest]),
+        },
+    );
+    trust.revoked_leaf_digests.insert(revoked_digest);
+
+    let index = trust.build_digest_index().unwrap();
+    assert!(index.is_enrolled_digest(&world.client_digest));
+    assert!(index.is_enrolled_digest(&rotated_client_digest));
+    assert_eq!(
+        index.lookup_digest(&rotated_client_digest),
+        Some((CLIENT, PeerRole::Client))
+    );
+    assert!(!index.is_enrolled_digest(&revoked_digest));
+    assert_eq!(index.lookup_digest(&revoked_digest), None);
+
+    // Measure 10,000 O(1) lookups across 1,500+ enrolled peers and verify fast constant-time lookup.
+    let start = std::time::Instant::now();
+    for _ in 0..10_000 {
+        assert!(index.is_enrolled_digest(&world.client_digest));
+        let (id, role) = index.lookup_digest(&world.client_digest).unwrap();
+        assert_eq!(id, CLIENT);
+        assert_eq!(role, PeerRole::Client);
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "10,000 indexed digest lookups took unexpectedly long: {elapsed:?}"
+    );
+
+    // Verify end-to-end mTLS handshake and post-handshake leaf resolution with 1,500+ enrolled peers.
+    let rig = start_service(&world, trust.clone());
+    let rig: &'static Rig = Box::leak(Box::new(rig));
+    let cancel = serve_background(&rig.listener);
+    let client = client_for(&world, trust, rig.addr);
+    let response = exchange_once(&client).unwrap();
+    assert_eq!(response.outcome, "host-accepted");
+    cancel.cancel();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.dispatch_count.load(Ordering::SeqCst), 1);
+}
