@@ -5,7 +5,7 @@ use super::types::{Source, State};
 
 /// What the rehearsal did with one candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CandidateState {
+pub enum CandidateState {
     /// Integrated onto the base without conflict; takes part in pairs.
     Rehearsed,
     /// Its own integration onto the base conflicts; it joins no pair.
@@ -15,7 +15,8 @@ pub(crate) enum CandidateState {
 }
 
 impl CandidateState {
-    pub(crate) fn label(self) -> &'static str {
+    /// Returns the canonical lowercase label for this candidate state.
+    pub fn label(self) -> &'static str {
         match self {
             Self::Rehearsed => "rehearsed",
             Self::ConflictsWithBase => "conflicts-with-base",
@@ -26,7 +27,7 @@ impl CandidateState {
 
 /// One conflicted path and what kind of conflict it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConflictInfo {
+pub struct ConflictInfo {
     /// The path, escaped for display.
     pub path: String,
     /// `add-add`, `modify-delete`, `content`, and so on.
@@ -49,7 +50,7 @@ pub(crate) struct CandidateRow {
 
 /// How a pair came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairClass {
+pub enum PairClass {
     /// No shared path, merged cleanly.
     CleanDisjoint,
     /// Shared paths, merged cleanly: file overlap without a true conflict.
@@ -61,7 +62,8 @@ pub(crate) enum PairClass {
 }
 
 impl PairClass {
-    pub(crate) fn label(self) -> &'static str {
+    /// Returns the canonical lowercase label for this pair classification.
+    pub fn label(self) -> &'static str {
         match self {
             Self::CleanDisjoint => "clean-disjoint",
             Self::CleanOverlap => "clean-overlap",
@@ -89,17 +91,58 @@ pub(crate) struct PairRow {
 
 /// The pinned base.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BasePin {
+pub struct BasePin {
+    /// Resolved base head identifier (ord revision or Git OID).
     pub head: String,
+    /// Canonical tree digest of the base head.
     pub tree: String,
 }
 
 /// Whether every pair was attempted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Completion {
+pub enum Completion {
+    /// All requested merges completed within the overlay budget.
     Complete,
     /// Stopped early; the pairs listed are the ones finished.
     Incomplete(String),
+}
+
+/// Result of rehearsing one sibling candidate against the target branch on a shared base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiblingRehearsalRow {
+    /// Sibling spec supplied via `--against`.
+    pub spec: String,
+    /// Resolved head identifier, if available.
+    pub head: Option<String>,
+    /// Integration state of the sibling onto the base.
+    pub state: CandidateState,
+    /// Pairwise merge classification against the target branch, when both integrated cleanly.
+    pub pair_class: Option<PairClass>,
+    /// Paths changed by both the target branch and this sibling, sorted and escaped.
+    pub shared_paths: Vec<String>,
+    /// Conflicted paths (either against base or in the pairwise merge), sorted.
+    pub conflicts: Vec<ConflictInfo>,
+    /// Reason for unavailability or merge error, if any.
+    pub reason: Option<String>,
+}
+
+/// Read-only in-memory merge rehearsal result for one target branch and optional siblings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRehearsalReport {
+    /// Pinned base head and tree digest, if the base could be resolved.
+    pub base: Option<BasePin>,
+    /// Resolved target head identifier, if available.
+    pub head: Option<String>,
+    /// Whether rehearsal completed or stopped due to missing inputs or overlay cap.
+    pub completion: Completion,
+    /// Integration state of the target branch onto the base.
+    pub head_state: CandidateState,
+    /// Reason when `head_state` is not [`CandidateState::Rehearsed`].
+    pub head_reason: Option<String>,
+    /// Conflicts found when integrating the target branch onto the base.
+    pub base_conflicts: Vec<ConflictInfo>,
+    /// Pairwise rehearsal results against each `--against` sibling candidate.
+    pub siblings: Vec<SiblingRehearsalRow>,
 }
 
 /// The whole result.
