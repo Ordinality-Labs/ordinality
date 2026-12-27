@@ -191,10 +191,12 @@ pwsh scripts/install-hooks.ps1  # Windows
   commit SHAs (`python3 scripts/check-action-pins.py`).
 - Fill out `.github/PULL_REQUEST_TEMPLATE.md` when opening your pull request.
 - All required checks on `main` (`check (linux)`, `check (windows)`,
-  `Gitleaks secret scan`, and `Privacy & hygiene guard`) must pass before merge.
+  `check (macos apple silicon)`, `Gitleaks secret scan`, and
+  `Privacy & hygiene guard`) must pass before merge.
 
 ## Maintainer operations
 
 Repository administration tasks that require admin permissions (GitHub topics,
-Discussions enablement, and dry-run remote branch hygiene) are documented in
+Discussions enablement, dry-run remote branch hygiene, and ruleset `29454572`
+remediation) are documented in
 [docs/github-storefront-and-branch-hygiene.md](docs/github-storefront-and-branch-hygiene.md).

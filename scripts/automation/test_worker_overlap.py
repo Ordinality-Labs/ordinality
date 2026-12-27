@@ -308,6 +308,129 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(env_log.read_text(encoding="utf-8").strip(), "SKIP_NAMING_GUARD=1")
 
+    @unittest.skipUnless(
+        shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
+        "pre-push overlap integration test requires git, sh, and bash",
+    )
+    def test_pre_push_overlaps_py_bg_pids_with_worker_and_propagates_failures(self) -> None:
+        _, _, _, template_hook_repo, _ = get_template_fixture(NOREPLY_EMAIL, PINNED_SHA)
+        repo = self.tmp_root / "hook-overlap-repo"
+        shutil.copytree(template_hook_repo, repo)
+
+        write_text(
+            repo / "crates" / "pqvcs-cli" / "Cargo.toml",
+            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition = "2021"\n',
+        )
+        write_text(repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub fn cli() {}\n")
+        write_text(
+            repo / "scripts" / "doc_honesty_scanner.py",
+            "import sys\n_ = sys.stdin.read()\nprint('doc-honesty-ok')\n",
+        )
+        write_text(
+            repo / "scripts" / "check-cli-docs-coverage.py",
+            "import os, sys\n"
+            "print('cli-docs-ok')\n"
+            "rc = int(os.environ.get('HOOK_TEST_CLI_DOCS_RC', '0'))\n"
+            "if rc:\n"
+            "    print('cli-docs-fail', file=sys.stderr)\n"
+            "sys.exit(rc)\n",
+        )
+        write_text(
+            repo / "docs" / "prototypes" / "prototype_audit.py",
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "if os.environ.get('HOOK_TEST_REQUIRE_WORKER_OVERLAP') == '1':\n"
+            "    marker = Path(os.environ['HOOK_TEST_WORKER_MARKER'])\n"
+            "    deadline = time.monotonic() + 5.0\n"
+            "    while not marker.exists():\n"
+            "        if time.monotonic() >= deadline:\n"
+            "            print('ERROR: worker did not start while prototype_audit was running', file=sys.stderr)\n"
+            "            sys.exit(92)\n"
+            "        time.sleep(0.02)\n"
+            "    print('overlap-verified: worker started concurrently with prototype_audit')\n"
+            "print('proto-args:' + ' '.join(sys.argv[1:]))\n"
+            "rc = int(os.environ.get('HOOK_TEST_PROTO_RC', '0'))\n"
+            "if rc:\n"
+            "    print('proto-fail', file=sys.stderr)\n"
+            "sys.exit(rc)\n",
+        )
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "add cli crate and instrumented python checks")
+        base_sha = git(repo, "rev-parse", "HEAD")
+
+        write_text(repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub fn cli() { let _ = 1; }\n")
+        git(repo, "add", "crates/pqvcs-cli/src/cli.rs")
+        git(repo, "commit", "-m", "edit cli schema")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        worker_marker = self.tmp_root / "worker_started.marker"
+        stub_body = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'if [ -n "${HOOK_TEST_WORKER_MARKER:-}" ]; then printf "started\\n" > "$HOOK_TEST_WORKER_MARKER"; fi\n'
+            'printf "worker-ran\\n"\n'
+            'exit "${HOOK_TEST_WORKER_RC:-0}"\n'
+        )
+        write_executable(repo / "scripts" / "check.sh", stub_body)
+        bin_dir = self.tmp_root / "hook-overlap-bin"
+        bin_dir.mkdir()
+        write_executable(bin_dir / "pwsh", stub_body)
+
+        def run_push(extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+            if worker_marker.exists():
+                worker_marker.unlink()
+            env = os.environ.copy()
+            env.pop("OS", None)
+            env.pop("ORD_FULL_PREPUSH", None)
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["HOOK_TEST_WORKER_MARKER"] = shell_path(worker_marker)
+            if extra_env:
+                env.update(extra_env)
+            return subprocess.run(
+                [shutil.which("sh") or "sh", ".githooks/pre-push", "origin"],
+                cwd=repo,
+                env=env,
+                input=f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
+                capture_output=True,
+                text=True,
+            )
+
+        # 1. Prove worker starts concurrently with prototype_audit (--cli-only) and flushes deterministically after worker.
+        ok = run_push({"HOOK_TEST_REQUIRE_WORKER_OVERLAP": "1"})
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("overlap-verified: worker started concurrently with prototype_audit", ok.stdout)
+        self.assertIn("proto-args:--cli-only", ok.stdout)
+        self.assertLess(ok.stdout.index("worker-ran"), ok.stdout.index("==> [pre-push] documentation honesty check"))
+        self.assertLess(
+            ok.stdout.index("==> [pre-push] documentation honesty check"),
+            ok.stdout.index("==> [pre-push] CLI user-guide documentation coverage"),
+        )
+        self.assertLess(
+            ok.stdout.index("==> [pre-push] CLI user-guide documentation coverage"),
+            ok.stdout.index("==> [pre-push] prototype suite audit"),
+        )
+
+        # 2. Worker passes, Python check fails -> exits with Python failure code after flushing all Python checks.
+        py_fail = run_push({"HOOK_TEST_PROTO_RC": "4"})
+        self.assertEqual(py_fail.returncode, 4, py_fail.stdout + py_fail.stderr)
+        self.assertIn("FAILED [pre-push]: prototype suite audit", py_fail.stderr)
+        self.assertIn("==> [pre-push] CLI user-guide documentation coverage", py_fail.stdout)
+
+        # 3. Worker fails, Python passes -> exits with worker code and still flushes Python checks.
+        worker_fail = run_push({"HOOK_TEST_WORKER_RC": "7"})
+        self.assertEqual(worker_fail.returncode, 7, worker_fail.stdout + worker_fail.stderr)
+        self.assertIn("==> [pre-push] prototype suite audit", worker_fail.stdout)
+
+        # 4. Both fail -> exits non-zero and flushes Python failure diagnostics.
+        both_fail = run_push({"HOOK_TEST_WORKER_RC": "7", "HOOK_TEST_CLI_DOCS_RC": "3"})
+        self.assertEqual(both_fail.returncode, 7, both_fail.stdout + both_fail.stderr)
+        self.assertIn("FAILED [pre-push]: CLI user-guide documentation coverage", both_fail.stderr)
+
+        # 5. ORD_FULL_PREPUSH=1 keeps the pre-worker wait barrier (fails before check.sh runs).
+        full_fail = run_push({"ORD_FULL_PREPUSH": "1", "HOOK_TEST_PROTO_RC": "5"})
+        self.assertEqual(full_fail.returncode, 5, full_fail.stdout + full_fail.stderr)
+        self.assertFalse(worker_marker.exists(), "ORD_FULL_PREPUSH=1 must wait on py_bg_pids before running check.sh")
+
 
 if __name__ == "__main__":
     unittest.main()
