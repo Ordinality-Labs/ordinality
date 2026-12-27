@@ -18,6 +18,7 @@
 )]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[cfg(feature = "pkcs11")]
 pub mod pkcs11;
 pub mod win_cred;
 pub mod win_fd;

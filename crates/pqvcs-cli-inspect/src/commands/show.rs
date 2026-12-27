@@ -28,7 +28,7 @@ use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::{resolve_diff_context, LayeredPreferences};
+use crate::prefs::resolve_diff_context;
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -79,7 +79,7 @@ pub struct ShowArgs {
 /// read lock.
 pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let context = resolve_diff_context(args.context, &prefs)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
@@ -90,8 +90,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         "show needs the init operation first",
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
-    let resolved =
-        revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&persisted_view), rev_expr)?;
+    let resolved = revset::resolve_with_metadata_with_prefs(
+        &repo,
+        &overlay,
+        &idx,
+        Some(&persisted_view),
+        rev_expr,
+        &prefs,
+    )?;
 
     let (effective_view, to_id) = if resolved.targets_working_copy {
         let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
