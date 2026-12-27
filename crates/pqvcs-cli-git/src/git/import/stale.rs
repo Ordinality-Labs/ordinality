@@ -3,15 +3,93 @@
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::{GitSyncRecord, HeadState};
+use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState};
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
 
 use super::fast_files::{
     fast_files_state_with_mapping, resolve_fast_state, state_is_stale, FastFilesRead,
 };
-use super::{print_warning, same_state_for_sync};
+use super::ref_state_cache;
+use super::{head_commit, load, sync_refs};
 use crate::git::colocate;
 use crate::git::config::{self, FoundGitConfig};
 use crate::git::mapping::{self, Mapping};
+use crate::git::refs::GitState;
+
+pub(super) fn sync_head_commit(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<Option<GitId>, CliError> {
+    let refs = sync_refs(sync);
+    if let Some(id) = head_commit(&sync.head, &refs) {
+        return Ok(Some(id));
+    }
+    if sync_override.is_none()
+        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
+        && let Some(op) = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+    {
+        let view: View = load(repo.store(), &op.output_view)?;
+        let wc_id = repo
+            .workspace_working_copy(&view)
+            .unwrap_or(&view.working_copy);
+        let working: Change = load(repo.store(), wc_id)?;
+        return Ok(working
+            .parents
+            .first()
+            .and_then(|rev| mapping.git_for_revision(rev))
+            .cloned());
+    }
+    Ok(None)
+}
+
+pub(super) fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
+    state.head == sync.head
+        && state.refs.len() == sync.refs().len()
+        && state
+            .refs
+            .iter()
+            .zip(sync.refs())
+            .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+pub(super) fn same_state_for_sync(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: Option<&Mapping>,
+    state: &GitState,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+    allow_write: bool,
+) -> Result<bool, CliError> {
+    if !same_state(state, sync) {
+        return Ok(false);
+    }
+    if state.head_commit.is_some() {
+        let loaded;
+        let mapping = match mapping {
+            Some(mapping) => mapping,
+            None => {
+                loaded = if allow_write {
+                    mapping::load(repo, idx)?
+                } else {
+                    mapping::load_read_only(repo, idx)?
+                };
+                &loaded
+            }
+        };
+        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
+        return Ok(old_head == state.head_commit);
+    }
+    Ok(true)
+}
 
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
@@ -66,6 +144,17 @@ fn has_pending_import_inner(
     let effective_sync = mapping_ref
         .and_then(Mapping::sync_point)
         .or(cached_sync.as_ref());
+    if let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+        && ref_state_cache::validate(
+            repo,
+            latest_sync_id,
+            bridge.object_format,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
+        )
+    {
+        return Ok(false);
+    }
     let mut fast_fallback = None;
     match fast_files_state_with_mapping(
         repo,
@@ -110,8 +199,25 @@ const STALE_GIT_WARNING: &str =
 
 /// Returns a warning message when colocated `.git` `HEAD` or managed refs
 /// moved past the last recorded `GitSyncRecord`, without mutating the repo.
-pub(crate) fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+pub fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
     matches!(has_pending_import(repo, idx), Ok(true)).then_some(STALE_GIT_WARNING)
+}
+
+/// Like [`stale_git_warning`], reusing an already-read
+/// [`BridgeConfig`](colocate::BridgeConfig) and an optional already-loaded
+/// [`Mapping`] so callers do not re-read `.ord/git/config` or
+/// `.ord/git/mapping-cache`.
+pub fn stale_git_warning_with_bridge(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: Option<&Mapping>,
+    bridge: colocate::BridgeConfig,
+) -> Option<&'static str> {
+    matches!(
+        has_pending_import_inner(repo, idx, mapping, Some(bridge)),
+        Ok(true)
+    )
+    .then_some(STALE_GIT_WARNING)
 }
 
 /// Like [`stale_git_warning`], reusing an already-loaded [`Mapping`].
@@ -125,39 +231,4 @@ pub fn stale_git_warning_with_mapping(
         Ok(true)
     )
     .then_some(STALE_GIT_WARNING)
-}
-
-/// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
-/// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
-/// or `.git`, and writes a warning to `stderr` when stale.
-pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    if let Some(warning) = stale_git_warning(repo, idx) {
-        print_warning(warning);
-    }
-}
-
-/// Like [`warn_if_git_stale`], reusing an already-read
-/// [`BridgeConfig`](colocate::BridgeConfig) and an optional already-loaded
-/// [`Mapping`] so callers do not re-read `.ord/git/config` or
-/// `.ord/git/mapping-cache`.
-pub fn warn_if_git_stale_with_bridge(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: Option<&Mapping>,
-    bridge: colocate::BridgeConfig,
-) {
-    if matches!(
-        has_pending_import_inner(repo, idx, mapping, Some(bridge)),
-        Ok(true)
-    ) {
-        print_warning(STALE_GIT_WARNING);
-    }
-}
-
-/// Like [`warn_if_git_stale`], but reuses an already-loaded [`Mapping`] so
-/// callers such as `ord git mapping` read `.ord/git/mapping-cache` at most once.
-pub fn warn_if_git_stale_with_mapping(repo: &Repo, idx: &OpIndex, mapping: &Mapping) {
-    if let Some(warning) = stale_git_warning_with_mapping(repo, idx, mapping) {
-        print_warning(warning);
-    }
 }

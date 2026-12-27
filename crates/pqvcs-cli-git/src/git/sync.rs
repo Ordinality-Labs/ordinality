@@ -1351,21 +1351,14 @@ impl Interference {
 #[doc(hidden)]
 pub mod state;
 use state::{
-    copy_state, copy_updates, derive_post_export_state, first_sync_has_unreconciled_commit,
-    head_matches_before_during_recovery, import_interference_if_needed, marker_observed_state,
-    planned_interference, planned_refs, render_head, resolve_git_and_config, same_git_state,
-    state_from_sync, sync_for_state, ApplyRefsError,
+    copy_state, copy_updates, deletion_names, derive_post_export_state,
+    first_sync_has_unreconciled_commit, head_matches_before_during_recovery,
+    import_interference_if_needed, marker_observed_state, planned_interference, planned_refs,
+    render_head, resolve_git_and_config, same_git_state, state_from_sync, sync_for_state,
+    ApplyRefsError,
 };
 #[doc(hidden)]
 pub use state::{detect_interference, head_commit, sync_ref_map};
-
-fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
-    updates
-        .iter()
-        .filter(|update| update.new.is_none())
-        .map(|update| update.name.clone())
-        .collect()
-}
 
 fn apply_carried_deletions(
     repo: &Repo,
@@ -1546,7 +1539,7 @@ pub fn export_with_context_and_policy(
         .as_deref_mut()
         .and_then(BridgeContext::take_desired_head);
     let expected = mapping.sync_point().map(state_from_sync);
-    match export_once(
+    let result = match export_once(
         repo,
         idx,
         signer,
@@ -1570,7 +1563,7 @@ pub fn export_with_context_and_policy(
                     super::colocate::read_config(repo)
                         .ok()
                         .flatten()
-                        .map(|cfg| cfg.object_format)
+                        .map(|c| c.object_format)
                 })
                 .ok_or(CliError::GitData(
                     "Git export needs a colocated object format",
@@ -1601,7 +1594,11 @@ pub fn export_with_context_and_policy(
         Ok(AttemptOutcome::NoWrite { summary, .. } | AttemptOutcome::Written(summary)) => {
             Ok(summary)
         }
+    };
+    if result.as_ref().is_ok_and(|summary| !summary.unavailable) {
+        super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
     }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -144,6 +144,51 @@ pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileI
     query_regular_file_info(&file)
 }
 
+/// Queries [`WindowsFileInfo`] for a non-reparse regular disk file or
+/// directory at `path` without following reparse points and without requesting
+/// read or write data access (`access_mode(0)`). Returns `Ok(None)` if `path`
+/// is a reparse point, device, or non-disk handle.
+#[doc(hidden)]
+pub fn entry_info_for_path(path: &Path) -> io::Result<Option<WindowsFileInfo>> {
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
+    // duration of this call.
+    let file_type = unsafe { GetFileType(handle) };
+    if file_type != FILE_TYPE_DISK {
+        return Ok(None);
+    }
+
+    let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `handle` is a valid open file handle and `info.as_mut_ptr()`
+    // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
+    // `info`.
+    let info = unsafe { info.assume_init() };
+    if (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0 {
+        return Ok(None);
+    }
+
+    let file_index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+    let size = ((info.nFileSizeHigh as u64) << 32) | (info.nFileSizeLow as u64);
+    Ok(Some(WindowsFileInfo {
+        volume_serial: info.dwVolumeSerialNumber,
+        file_index,
+        size,
+        mtime_ns: filetime_to_unix_ns(info.ftLastWriteTime),
+        creation_time_ns: filetime_to_unix_ns(info.ftCreationTime),
+        file_attributes: info.dwFileAttributes,
+    }))
+}
+
 /// Queries `(size, mtime_ns, fingerprint)` from an already-open `File` handle
 /// via `GetFileType` and `GetFileInformationByHandle`.
 ///

@@ -213,7 +213,12 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
                 .collect();
         json_output::print_mapping_json(ctx, &entries, &warnings)
     } else {
-        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
+        if !ctx.presentation().is_quiet()
+            && let Some(warning) =
+                pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
+        {
+            ctx.write_warning(warning);
+        }
         let mut lines = String::new();
         for (git, revision) in entries {
             lines.push_str(&format!("{git} {revision}\n"));
@@ -407,7 +412,12 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    if !ctx.is_json()
+        && !ctx.presentation().is_quiet()
+        && let Some(warning) = crate::git::import::stale_git_warning(&repo, &idx)
+    {
+        ctx.write_warning(warning);
+    }
 
     let plan = resolve_push_plan(&repo, &idx, args)?;
     if ctx.is_json() {

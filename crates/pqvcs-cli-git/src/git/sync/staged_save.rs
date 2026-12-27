@@ -583,6 +583,13 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier)?;
+            super::super::import::ref_state_cache::refresh_after_write(
+                repo,
+                idx,
+                self.git.git_dir(),
+                self.git.common_dir(),
+                self.cfg.object_format,
+            );
         }
         bridge.set_git(self.git);
         bridge.set_config(self.cfg);

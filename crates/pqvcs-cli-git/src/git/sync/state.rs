@@ -411,6 +411,14 @@ pub(super) fn render_head(head: &HeadState) -> String {
     }
 }
 
+pub(super) fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
+    updates
+        .iter()
+        .filter(|update| update.new.is_none())
+        .map(|update| update.name.clone())
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn import_interference_if_needed(
     repo: &Repo,

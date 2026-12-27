@@ -77,6 +77,8 @@ fn print_warning(message: &str) {
 #[doc(hidden)]
 pub mod fast_files;
 mod head;
+#[doc(hidden)]
+pub mod ref_state_cache;
 mod stale;
 use fast_files::{
     copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
@@ -85,9 +87,10 @@ use fast_files::{
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
 pub use stale::{
-    has_pending_import, stale_git_warning_with_mapping, warn_if_git_stale,
-    warn_if_git_stale_with_bridge, warn_if_git_stale_with_mapping,
+    has_pending_import, stale_git_warning, stale_git_warning_with_bridge,
+    stale_git_warning_with_mapping,
 };
+use stale::{same_state, same_state_for_sync, sync_head_commit};
 
 #[doc(hidden)]
 pub fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
@@ -128,80 +131,6 @@ fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitI
 
 fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
-}
-
-fn sync_head_commit(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-    sync: &GitSyncRecord,
-    sync_override: Option<&GitSyncRecord>,
-) -> Result<Option<GitId>, CliError> {
-    let refs = sync_refs(sync);
-    if let Some(id) = head_commit(&sync.head, &refs) {
-        return Ok(Some(id));
-    }
-    if sync_override.is_none()
-        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
-        && let Some(op) = idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-    {
-        let view: View = load(repo.store(), &op.output_view)?;
-        let wc_id = repo
-            .workspace_working_copy(&view)
-            .unwrap_or(&view.working_copy);
-        let working: Change = load(repo.store(), wc_id)?;
-        return Ok(working
-            .parents
-            .first()
-            .and_then(|rev| mapping.git_for_revision(rev))
-            .cloned());
-    }
-    Ok(None)
-}
-
-fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
-    state.head == sync.head
-        && state.refs.len() == sync.refs().len()
-        && state
-            .refs
-            .iter()
-            .zip(sync.refs())
-            .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
-}
-
-fn same_state_for_sync(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: Option<&Mapping>,
-    state: &GitState,
-    sync: &GitSyncRecord,
-    sync_override: Option<&GitSyncRecord>,
-    allow_write: bool,
-) -> Result<bool, CliError> {
-    if !same_state(state, sync) {
-        return Ok(false);
-    }
-    if state.head_commit.is_some() {
-        let loaded;
-        let mapping = match mapping {
-            Some(mapping) => mapping,
-            None => {
-                loaded = if allow_write {
-                    super::mapping::load(repo, idx)?
-                } else {
-                    super::mapping::load_read_only(repo, idx)?
-                };
-                &loaded
-            }
-        };
-        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
-        return Ok(old_head == state.head_commit);
-    }
-    Ok(true)
 }
 
 fn import_limit() -> usize {
@@ -1448,6 +1377,15 @@ fn import_impl(
         ) {
             FastFilesRead::State(state) => {
                 if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                    if publish.is_none() {
+                        ref_state_cache::refresh_if_needed(
+                            repo,
+                            idx,
+                            &git_dirs.git_dir,
+                            &git_dirs.common_dir,
+                            bridge.object_format,
+                        );
+                    }
                     if let Some(ctx) = ctx.as_deref_mut() {
                         set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
                         ctx.set_git_state(state.clone());
@@ -1516,6 +1454,15 @@ fn import_impl(
     if let Some(sync) = effective_sync
         && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)?
     {
+        if baseline.is_none() && publish.is_none() {
+            ref_state_cache::refresh_if_needed(
+                repo,
+                idx,
+                git.git_dir(),
+                git.common_dir(),
+                cfg.object_format,
+            );
+        }
         if let Some(ctx) = ctx.as_deref_mut() {
             set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
             ctx.set_git(git);
@@ -1602,6 +1549,15 @@ fn import_impl(
     }
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
+    }
+    if baseline.is_none() && publish.is_none() {
+        ref_state_cache::refresh_after_write(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.invalidate_mapping();
