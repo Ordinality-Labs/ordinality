@@ -19,8 +19,9 @@ use super::integrate::{
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
+use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -212,10 +213,13 @@ where
         key_store,
         force,
         |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
-        |ctx, repo, plan, _op, ()| {
+        |ctx, repo, plan, op, ()| {
             let Some(plan) = plan else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                return emit_reshape_json(ctx, plan, op);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {
@@ -348,6 +352,9 @@ where
             let Some(plan) = plan else {
                 return Ok(());
             };
+            if ctx.is_json() {
+                return emit_reshape_json(ctx, plan, None);
+            }
             let style = ctx.presentation().style();
             let mut out = plan.summary.render(style);
             if !out.ends_with('\n') {
@@ -392,6 +399,87 @@ where
 /// Builds a short 8-character prefix for a `ChangeId`.
 pub(crate) fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
     id.render().chars().take(8).collect()
+}
+
+fn emit_reshape_json(
+    ctx: &RunContext,
+    plan: &ReshapePlan,
+    op_id: Option<&ObjectId>,
+) -> Result<(), CliError> {
+    let op_str = op_id.map(ObjectId::render);
+    match &plan.summary {
+        ReshapeSummary::Describe {
+            dry_run,
+            change_prefix,
+            rev_prefix,
+            message,
+            replayed_descendants,
+        } => json::print_success_stream(ctx, "describe", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/describe/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_str("change_prefix", change_prefix);
+                obj.field_str("revision_prefix", rev_prefix);
+                obj.field_str("description", message);
+                obj.field_u64("replayed_descendants", *replayed_descendants as u64);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
+        ReshapeSummary::Squash {
+            dry_run,
+            source_change_prefix,
+            dest_change_prefix,
+            new_dest_rev_prefix,
+        } => json::print_success_stream(ctx, "squash", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "pqvcs/squash/v1");
+                obj.field_bool("dry_run", *dry_run);
+                match op_str.as_deref() {
+                    Some(op) => obj.field_str("op_id", op),
+                    None => obj.field_null("op_id"),
+                }
+                obj.field_str("source_change_prefix", source_change_prefix);
+                obj.field_str("dest_change_prefix", dest_change_prefix);
+                obj.field_str("dest_revision_prefix", new_dest_rev_prefix);
+                obj.field_array("conflicts", |arr| {
+                    for (rev_id, paths) in &plan.conflicted_revs {
+                        arr.object(|item| {
+                            if *dry_run {
+                                item.field_null("revision");
+                            } else {
+                                item.field_str("revision", &rev_id.render());
+                            }
+                            item.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&utf8_or_escape(p));
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        }),
+        _ => Err(CliError::JsonUnsupported { command: "reshape" }),
+    }
 }
 
 #[cfg(test)]

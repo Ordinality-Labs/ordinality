@@ -54,6 +54,12 @@ commands, and preview limitations.
   [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
 - [Five-minute proof demo guide](guides/five-minute-demo.md) —
   automated demo walkthrough, offline verification steps, and archive options.
+- [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —
+  opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
+  download, `SHA256SUMS` verification, and quickstart instructions.
+- [VS Code extension (`ordinality-vscode`)](../editors/vscode/README.md) —
+  native multi-root VS Code Source Control provider, inline gutter diffs, and
+  everyday `ord --json` write commands distributed as a release `.vsix`.
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 

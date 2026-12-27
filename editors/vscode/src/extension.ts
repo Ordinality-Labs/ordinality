@@ -14,6 +14,7 @@ import {
   REV_SCHEME,
   StatusTreeProvider,
 } from "./providers";
+import { WorkspaceManager } from "./workspaceManager";
 
 export const DEFAULT_EXECUTABLE_PATH = "ord";
 
@@ -41,16 +42,8 @@ export function resolveExecutablePath(
 
 let warnedWorkspaceExecutablePath = false;
 
-function getWorkspaceRoot(): string | undefined {
-  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-}
-
-function createClient(): OrdClient | undefined {
+function createClientForDir(repoDir: string): OrdClient | undefined {
   if (!vscode.workspace.isTrusted) {
-    return undefined;
-  }
-  const repoDir = getWorkspaceRoot();
-  if (!repoDir) {
     return undefined;
   }
   const config = vscode.workspace.getConfiguration("ordinality");
@@ -76,20 +69,92 @@ function showError(err: unknown): void {
   void vscode.window.showErrorMessage(message);
 }
 
+async function performGuardedSwitch(
+  client: OrdClient,
+  target: string,
+  options: { create?: boolean; detach?: boolean } = {}
+): Promise<boolean> {
+  const preview = await client.switchTarget(target, {
+    create: options.create,
+    detach: options.detach,
+    dryRun: true,
+  });
+
+  const headLabel = preview.head.branch
+    ? `${preview.head.branch} (${preview.head.state})`
+    : preview.head.state;
+  const details: string[] = [
+    `Target: ${headLabel} (change ${preview.change_id.slice(0, 8)}, rev ${preview.revision.slice(0, 8)})`,
+  ];
+  if (preview.created_branch) {
+    details.push("Will create new branch.");
+  }
+  if (typeof preview.updated === "number" || typeof preview.removed === "number") {
+    details.push(
+      `Working copy files: ${preview.updated ?? 0} updated, ${preview.removed ?? 0} removed.`
+    );
+  }
+  if (preview.orphaned_change_id) {
+    details.push(
+      `Orphaned working copy change: ${preview.orphaned_change_id.slice(0, 8)}.`
+    );
+  }
+  if (preview.conflicts > 0) {
+    details.push(`Conflicts: ${preview.conflicts}.`);
+  }
+
+  const choice = await vscode.window.showWarningMessage(
+    `Dry-run preview for 'ord switch ${options.create ? "-c " : ""}${target}':\n${details.join("\n")}`,
+    { modal: true },
+    "Switch",
+    "Switch (Carry Edits)"
+  );
+  if (choice !== "Switch" && choice !== "Switch (Carry Edits)") {
+    return false;
+  }
+
+  const applied = await client.switchTarget(target, {
+    create: options.create,
+    detach: options.detach,
+    carry: choice === "Switch (Carry Edits)",
+  });
+  const appliedHead = applied.head.branch ?? applied.head.state;
+  void vscode.window.showInformationMessage(
+    `Switched to ${appliedHead} (change ${applied.change_id.slice(0, 8)}).`
+  );
+  return true;
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   warnedWorkspaceExecutablePath = false;
-  const contentProvider = new OrdinalityContentProvider(createClient);
-  const statusProvider = new StatusTreeProvider(createClient, getWorkspaceRoot);
-  const logProvider = new LogTreeProvider(createClient);
-  const evologProvider = new EvologTreeProvider(createClient);
-  const conflictsProvider = new ConflictsTreeProvider(
-    createClient,
-    getWorkspaceRoot
-  );
-  const agentsProvider = new AgentsTreeProvider(createClient);
-  const proofProvider = new ProofTreeProvider(createClient);
 
-  const refreshAll = (): void => {
+  let refreshTreeViews = (): void => {};
+  const workspaceManager = new WorkspaceManager(
+    vscode,
+    createClientForDir,
+    () => refreshTreeViews()
+  );
+
+  const getClient = (repoRoot?: string): OrdClient | undefined =>
+    workspaceManager.createClient(repoRoot);
+  const getActiveRoot = (): string | undefined =>
+    workspaceManager.getActiveRepoRoot();
+
+  const contentProvider = new OrdinalityContentProvider(getClient);
+  const statusProvider = new StatusTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
+  const logProvider = new LogTreeProvider(() => getClient());
+  const evologProvider = new EvologTreeProvider(() => getClient());
+  const conflictsProvider = new ConflictsTreeProvider(
+    () => getClient(),
+    getActiveRoot
+  );
+  const agentsProvider = new AgentsTreeProvider(() => getClient());
+  const proofProvider = new ProofTreeProvider(() => getClient());
+
+  refreshTreeViews = (): void => {
     statusProvider.refresh();
     logProvider.refresh();
     evologProvider.refresh();
@@ -98,7 +163,13 @@ export function activate(context: vscode.ExtensionContext): void {
     proofProvider.refresh();
   };
 
+  const refreshAll = (): void => {
+    refreshTreeViews();
+    void workspaceManager.refreshAllScm();
+  };
+
   context.subscriptions.push(
+    workspaceManager,
     vscode.workspace.registerTextDocumentContentProvider(
       REV_SCHEME,
       contentProvider
@@ -121,11 +192,42 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.openDiff",
-      async (absPath: string, relPath: string) => {
+      async (
+        absPathOrState: string | vscode.SourceControlResourceState,
+        relPathArg?: string,
+        repoRootArg?: string
+      ) => {
+        let absPath: string;
+        let relPath: string;
+        let repoRoot = repoRootArg;
+
+        if (typeof absPathOrState === "string") {
+          absPath = absPathOrState;
+          relPath =
+            relPathArg ??
+            (repoRoot
+              ? path.relative(repoRoot, absPath).split(path.sep).join("/")
+              : path.basename(absPath));
+        } else if (absPathOrState?.resourceUri?.fsPath) {
+          absPath = absPathOrState.resourceUri.fsPath;
+          repoRoot =
+            repoRoot ??
+            workspaceManager.getRepoRootForUri(absPathOrState.resourceUri) ??
+            getActiveRoot();
+          relPath = repoRoot
+            ? path.relative(repoRoot, absPath).split(path.sep).join("/")
+            : path.basename(absPath);
+        } else {
+          return;
+        }
+
+        const query = repoRoot
+          ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
+          : "rev=@-";
         const baseUri = vscode.Uri.from({
           scheme: REV_SCHEME,
           path: `/${relPath}`,
-          query: "rev=@-",
+          query,
         });
         const workingUri = vscode.Uri.file(absPath);
         await vscode.commands.executeCommand(
@@ -148,10 +250,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       const editor = vscode.window.activeTextEditor;
-      const root = getWorkspaceRoot();
+      const root = editor
+        ? workspaceManager.getRepoRootForUri(editor.document.uri) ??
+          getActiveRoot()
+        : getActiveRoot();
       if (!editor || !root) {
         void vscode.window.showInformationMessage(
-          "Open a file inside the Ordinality workspace to view blame."
+          "Open a file inside an Ordinality repository to view blame."
         );
         return;
       }
@@ -162,15 +267,378 @@ export function activate(context: vscode.ExtensionContext): void {
       const blameUri = vscode.Uri.from({
         scheme: BLAME_SCHEME,
         path: `/${relPath}`,
+        query: `repo=${encodeURIComponent(root)}`,
       });
       const doc = await vscode.workspace.openTextDocument(blameUri);
       await vscode.window.showTextDocument(doc, { preview: true });
     }),
 
     vscode.commands.registerCommand(
+      "ordinality.save",
+      async (target?: string | vscode.SourceControl) => {
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const scm = workspaceManager.getScmProvider(repoRoot);
+        const inputMsg = scm?.getInputBoxMessage() ?? "";
+        const message =
+          inputMsg.length > 0
+            ? inputMsg
+            : (await vscode.window.showInputBox({
+                prompt: "Enter save message for working copy",
+                placeHolder: "Describe your changes",
+              })) ?? "";
+        if (!message.trim()) {
+          return;
+        }
+        try {
+          const saved = await client.save(message.trim());
+          scm?.clearInputBox();
+          refreshAll();
+          void vscode.window.showInformationMessage(
+            `Saved ${saved.change_id.slice(0, 8)} (+${saved.summary.added} ~${saved.summary.modified} -${saved.summary.deleted}): ${saved.description}`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.describe",
+      async (target?: string | vscode.SourceControl | LogTreeItem) => {
+        const revision =
+          target instanceof LogTreeItem ? target.revision.revision : undefined;
+        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const scm = workspaceManager.getScmProvider(repoRoot);
+        const inputMsg = !revision ? (scm?.getInputBoxMessage() ?? "") : "";
+        const message =
+          inputMsg.length > 0
+            ? inputMsg
+            : (await vscode.window.showInputBox({
+                prompt: revision
+                  ? `Enter new description for revision ${revision.slice(0, 8)}`
+                  : "Enter new description for current working-copy change (@)",
+                placeHolder: "Updated change description",
+              })) ?? "";
+        if (!message.trim()) {
+          return;
+        }
+        try {
+          const described = await client.describe(message.trim(), { revision });
+          if (!revision) {
+            scm?.clearInputBox();
+          }
+          refreshAll();
+          void vscode.window.showInformationMessage(
+            `Updated description for ${described.change_prefix} (rev ${described.revision_prefix}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.branch",
+      async (target?: string | vscode.SourceControl) => {
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const action = await vscode.window.showQuickPick(
+          [
+            { label: "Create Branch", action: "create" as const },
+            { label: "Switch to Branch", action: "switch" as const },
+            { label: "Delete Branch", action: "delete" as const },
+          ],
+          { placeHolder: "Select branch action" }
+        );
+        if (!action) {
+          return;
+        }
+        try {
+          if (action.action === "create") {
+            const name = await vscode.window.showInputBox({
+              prompt: "Enter new branch name",
+              placeHolder: "feature/my-change",
+            });
+            if (!name?.trim()) {
+              return;
+            }
+            const created = await client.branchCreate(name.trim());
+            refreshAll();
+            void vscode.window.showInformationMessage(
+              `Created branch '${created.name}' at ${created.change_id.slice(0, 8)}.`
+            );
+            return;
+          }
+
+          const listed = await client.branchList();
+          if (listed.branches.length === 0) {
+            void vscode.window.showInformationMessage(
+              "No branches exist in this repository."
+            );
+            return;
+          }
+          const picked = await vscode.window.showQuickPick(
+            listed.branches.map((b) => ({
+              label: b.name,
+              description: `${b.active ? "(active) " : ""}${b.change_id.slice(0, 8)}`,
+              branch: b,
+            })),
+            {
+              placeHolder:
+                action.action === "delete"
+                  ? "Select branch to delete"
+                  : "Select branch to switch to",
+            }
+          );
+          if (!picked) {
+            return;
+          }
+
+          if (action.action === "switch") {
+            const switched = await performGuardedSwitch(
+              client,
+              picked.branch.name
+            );
+            if (switched) {
+              refreshAll();
+            }
+            return;
+          }
+
+          const confirm = await vscode.window.showWarningMessage(
+            `Delete branch '${picked.branch.name}' pointing to ${picked.branch.change_id.slice(0, 8)}?`,
+            { modal: true },
+            "Delete Branch"
+          );
+          if (confirm !== "Delete Branch") {
+            return;
+          }
+          const deleted = await client.branchDelete(picked.branch.name);
+          refreshAll();
+          void vscode.window.showInformationMessage(
+            `Deleted branch '${deleted.name}'${deleted.detached_head ? " (HEAD detached)" : ""}.`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.switch",
+      async (target?: string | vscode.SourceControl) => {
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        try {
+          const listed = await client.branchList();
+          const items = [
+            ...listed.branches.map((b) => ({
+              label: b.name,
+              description: `${b.active ? "(active) " : ""}${b.change_id.slice(0, 8)}`,
+              mode: "branch" as const,
+            })),
+            {
+              label: "$(plus) Create and switch to new branch...",
+              description: "ord switch -c <name>",
+              mode: "create" as const,
+            },
+            {
+              label: "$(git-commit) Switch to revision or change ID...",
+              description: "ord switch <rev>",
+              mode: "custom" as const,
+            },
+          ];
+          const picked = await vscode.window.showQuickPick(items, {
+            placeHolder: "Select branch or revision to switch to",
+          });
+          if (!picked) {
+            return;
+          }
+          let switchTarget = picked.label;
+          let create = false;
+          let detach = false;
+          if (picked.mode === "create") {
+            const name = await vscode.window.showInputBox({
+              prompt: "Enter new branch name to create and switch to",
+              placeHolder: "feature/my-branch",
+            });
+            if (!name?.trim()) {
+              return;
+            }
+            switchTarget = name.trim();
+            create = true;
+          } else if (picked.mode === "custom") {
+            const rev = await vscode.window.showInputBox({
+              prompt: "Enter revision, change ID, or branch name to switch to",
+              placeHolder: "@-",
+            });
+            if (!rev?.trim()) {
+              return;
+            }
+            switchTarget = rev.trim();
+            detach = true;
+          }
+          const switched = await performGuardedSwitch(client, switchTarget, {
+            create,
+            detach,
+          });
+          if (switched) {
+            refreshAll();
+          }
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.squash",
+      async (target?: string | vscode.SourceControl | LogTreeItem) => {
+        const defaultRev =
+          target instanceof LogTreeItem ? target.revision.revision : "@";
+        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const revision = await vscode.window.showInputBox({
+          prompt: "Revision to squash into its parent",
+          value: defaultRev,
+        });
+        if (!revision?.trim()) {
+          return;
+        }
+        const message = await vscode.window.showInputBox({
+          prompt: "Optional combined description (leave empty to keep existing)",
+          placeHolder: "Leave empty to keep destination description",
+        });
+        if (message === undefined) {
+          return;
+        }
+        const opts = {
+          revision: revision.trim(),
+          ...(message.trim().length > 0 ? { message: message.trim() } : {}),
+        };
+        try {
+          const preview = await client.squash({ ...opts, dryRun: true });
+          const confirm = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord squash -r ${opts.revision}':\nSource change: ${preview.source_change_prefix}\nDestination change: ${preview.dest_change_prefix} (rev ${preview.dest_revision_prefix})\nConflicts: ${preview.conflicts}`,
+            { modal: true },
+            "Execute Squash"
+          );
+          if (confirm !== "Execute Squash") {
+            return;
+          }
+          const applied = await client.squash(opts);
+          refreshAll();
+          void vscode.window.showInformationMessage(
+            `Squashed ${applied.source_change_prefix} into ${applied.dest_change_prefix} (rev ${applied.dest_revision_prefix}).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
+      "ordinality.rebase",
+      async (target?: string | vscode.SourceControl | LogTreeItem) => {
+        const defaultSource =
+          target instanceof LogTreeItem ? target.revision.revision : "@";
+        const repoHint = target instanceof LogTreeItem ? undefined : target;
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
+        if (!client) {
+          return;
+        }
+        const source = await vscode.window.showInputBox({
+          prompt: "Source revision or subtree root to rebase (-s)",
+          value: defaultSource,
+        });
+        if (!source?.trim()) {
+          return;
+        }
+        const destination = await vscode.window.showInputBox({
+          prompt: "Destination revision or branch (-d)",
+          placeHolder: "main",
+        });
+        if (!destination?.trim()) {
+          return;
+        }
+        try {
+          const preview = await client.rebase(destination.trim(), {
+            source: source.trim(),
+            dryRun: true,
+          });
+          if (preview.noop) {
+            void vscode.window.showInformationMessage(
+              `Rebase is a no-op (${source.trim()} is already based on ${destination.trim()}).`
+            );
+            return;
+          }
+          const confirm = await vscode.window.showWarningMessage(
+            `Dry-run preview for 'ord rebase -s ${source.trim()} -d ${destination.trim()}':\nRevisions to rebase: ${preview.rebased_count}\nConflicts: ${preview.conflicts}`,
+            { modal: true },
+            "Execute Rebase"
+          );
+          if (confirm !== "Execute Rebase") {
+            return;
+          }
+          const applied = await client.rebase(destination.trim(), {
+            source: source.trim(),
+          });
+          refreshAll();
+          void vscode.window.showInformationMessage(
+            `Rebased ${applied.rebased_count} revision(s) onto ${destination.trim()} (${applied.conflicts} conflict(s)).`
+          );
+        } catch (err) {
+          showError(err);
+        }
+      }
+    ),
+
+    vscode.commands.registerCommand(
       "ordinality.undoAgentRun",
       async (item?: AgentRunTreeItem) => {
-        const client = createClient();
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
         if (!client) {
           return;
         }
@@ -213,7 +681,11 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
 
     vscode.commands.registerCommand("ordinality.verifyRepo", async () => {
-      const client = createClient();
+      const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+      if (!repoRoot) {
+        return;
+      }
+      const client = getClient(repoRoot);
       if (!client) {
         return;
       }
@@ -231,7 +703,11 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       "ordinality.inspectProofBundle",
       async () => {
-        const client = createClient();
+        const repoRoot = await workspaceManager.resolveTargetRepoRoot();
+        if (!repoRoot) {
+          return;
+        }
+        const client = getClient(repoRoot);
         if (!client) {
           return;
         }
@@ -254,7 +730,7 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Debounced read-only refresh when workspace files change.
+  // Debounced read-only refresh for sidebar views when workspace files change.
   let timer: NodeJS.Timeout | undefined;
   const watcher = vscode.workspace.createFileSystemWatcher("**/*");
   const scheduleRefresh = (): void => {
@@ -279,5 +755,5 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // No persistent background processes or temporary files to clean up.
+  // All SCM providers and watchers are disposed via context.subscriptions.
 }

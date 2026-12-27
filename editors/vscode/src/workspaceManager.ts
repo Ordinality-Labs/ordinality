@@ -1,0 +1,232 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type * as vscode from "vscode";
+import { OrdClient } from "./ordClient";
+import { OrdinalityScmProvider } from "./scmProvider";
+
+export interface ManagedOrdRepo {
+  readonly root: string;
+  readonly name: string;
+  readonly scm?: OrdinalityScmProvider;
+}
+
+export function findOrdRepoRoot(startDir: string): string | undefined {
+  let current = path.resolve(startDir);
+  while (true) {
+    try {
+      if (fs.existsSync(path.join(current, ".ord"))) {
+        return current;
+      }
+    } catch {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
+export class WorkspaceManager implements vscode.Disposable {
+  private readonly vscodeApi: typeof vscode;
+  private readonly createClientImpl: (repoDir: string) => OrdClient | undefined;
+  private readonly onDidChangeReposCallback: () => void;
+  private readonly repos = new Map<string, ManagedOrdRepo>();
+  private readonly disposables: vscode.Disposable[] = [];
+  private activeRepoRoot?: string;
+
+  constructor(
+    vscodeApi: typeof vscode,
+    createClientImpl: (repoDir: string) => OrdClient | undefined,
+    onDidChangeRepos: () => void
+  ) {
+    this.vscodeApi = vscodeApi;
+    this.createClientImpl = createClientImpl;
+    this.onDidChangeReposCallback = onDidChangeRepos;
+
+    this.syncWorkspaceFolders();
+
+    if (typeof vscodeApi.workspace.onDidChangeWorkspaceFolders === "function") {
+      this.disposables.push(
+        vscodeApi.workspace.onDidChangeWorkspaceFolders(() => {
+          this.syncWorkspaceFolders();
+          this.onDidChangeReposCallback();
+        })
+      );
+    }
+
+    if (typeof vscodeApi.window.onDidChangeActiveTextEditor === "function") {
+      this.disposables.push(
+        vscodeApi.window.onDidChangeActiveTextEditor((editor) => {
+          if (!editor) {
+            return;
+          }
+          const matched = this.getRepoRootForUri(editor.document.uri);
+          if (matched && matched !== this.activeRepoRoot) {
+            this.activeRepoRoot = matched;
+            this.onDidChangeReposCallback();
+          }
+        })
+      );
+    }
+  }
+
+  public syncWorkspaceFolders(): void {
+    const folders = this.vscodeApi.workspace.workspaceFolders ?? [];
+    const discovered = new Map<string, string>();
+    for (const folder of folders) {
+      const folderPath = folder.uri.fsPath;
+      const repoRoot = findOrdRepoRoot(folderPath);
+      if (repoRoot && !discovered.has(repoRoot)) {
+        discovered.set(repoRoot, folder.name || path.basename(repoRoot));
+      }
+    }
+
+    // Dispose providers for removed workspace folders.
+    for (const [root, managed] of this.repos.entries()) {
+      if (!discovered.has(root)) {
+        managed.scm?.dispose();
+        this.repos.delete(root);
+      }
+    }
+
+    // Register providers for newly discovered .ord repositories.
+    const hasScmApi =
+      typeof this.vscodeApi.scm?.createSourceControl === "function";
+    for (const [root, name] of discovered.entries()) {
+      if (!this.repos.has(root)) {
+        const scm = hasScmApi
+          ? new OrdinalityScmProvider(
+              this.vscodeApi,
+              root,
+              name,
+              () => this.createClient(root),
+              this.onDidChangeReposCallback
+            )
+          : undefined;
+        this.repos.set(root, { root, name, scm });
+        void scm?.refresh();
+      }
+    }
+
+    if (this.activeRepoRoot && !this.repos.has(this.activeRepoRoot)) {
+      this.activeRepoRoot = undefined;
+    }
+    if (!this.activeRepoRoot) {
+      const first = this.repos.keys().next();
+      if (!first.done) {
+        this.activeRepoRoot = first.value;
+      }
+    }
+  }
+
+  public getManagedRepos(): ManagedOrdRepo[] {
+    return Array.from(this.repos.values());
+  }
+
+  public getScmProvider(repoRoot: string): OrdinalityScmProvider | undefined {
+    return this.repos.get(path.resolve(repoRoot))?.scm;
+  }
+
+  public getActiveRepoRoot(): string | undefined {
+    const activeEditorUri = this.vscodeApi.window.activeTextEditor?.document.uri;
+    if (activeEditorUri) {
+      const editorRepo = this.getRepoRootForUri(activeEditorUri);
+      if (editorRepo) {
+        this.activeRepoRoot = editorRepo;
+        return editorRepo;
+      }
+    }
+    if (this.activeRepoRoot && this.repos.has(this.activeRepoRoot)) {
+      return this.activeRepoRoot;
+    }
+    const first = this.repos.keys().next();
+    if (!first.done) {
+      return first.value;
+    }
+    return this.vscodeApi.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  }
+
+  public getRepoRootForUri(uri?: vscode.Uri): string | undefined {
+    if (!uri?.fsPath) {
+      return undefined;
+    }
+    const target = path.resolve(uri.fsPath);
+    let best: string | undefined;
+    for (const root of this.repos.keys()) {
+      const rel = path.relative(root, target);
+      if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+        if (!best || root.length > best.length) {
+          best = root;
+        }
+      }
+    }
+    return best;
+  }
+
+  public async resolveTargetRepoRoot(
+    hint?: string | vscode.SourceControl | vscode.Uri
+  ): Promise<string | undefined> {
+    if (typeof hint === "string" && hint.trim().length > 0) {
+      const resolved = path.resolve(hint);
+      return this.repos.has(resolved) ? resolved : hint;
+    }
+    if (hint && typeof hint === "object") {
+      if ("rootUri" in hint && hint.rootUri?.fsPath) {
+        return path.resolve(hint.rootUri.fsPath);
+      }
+      if ("fsPath" in hint && typeof hint.fsPath === "string") {
+        return this.getRepoRootForUri(hint) ?? this.getActiveRepoRoot();
+      }
+    }
+
+    const managed = this.getManagedRepos();
+    if (managed.length === 1) {
+      return managed[0].root;
+    }
+    if (managed.length > 1) {
+      const active = this.getActiveRepoRoot();
+      if (typeof this.vscodeApi.window.showQuickPick === "function") {
+        const picked = await this.vscodeApi.window.showQuickPick(
+          managed.map((r) => ({
+            label: r.name,
+            description: r.root === active ? "(active)" : r.root,
+            detail: r.root,
+            root: r.root,
+          })),
+          { placeHolder: "Select Ordinality repository" }
+        );
+        return picked?.root;
+      }
+      return active;
+    }
+
+    return this.getActiveRepoRoot();
+  }
+
+  public createClient(repoRoot?: string): OrdClient | undefined {
+    const targetRoot = repoRoot ?? this.getActiveRepoRoot();
+    if (!targetRoot) {
+      return undefined;
+    }
+    return this.createClientImpl(targetRoot);
+  }
+
+  public async refreshAllScm(): Promise<void> {
+    await Promise.all(
+      Array.from(this.repos.values()).map((r) => r.scm?.refresh())
+    );
+  }
+
+  public dispose(): void {
+    for (const managed of this.repos.values()) {
+      managed.scm?.dispose();
+    }
+    this.repos.clear();
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+    this.disposables.length = 0;
+  }
+}

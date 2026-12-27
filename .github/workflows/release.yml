@@ -147,6 +147,10 @@ jobs:
             -p pqvcs-cli --bin ord \
             -p pqvcs-sign --bin pqvcs-sign \
             --features pqvcs-cli/hosted-client
+          cargo build --locked --release \
+            --manifest-path sidecars/ord-tui/Cargo.toml \
+            --target "$TARGET" \
+            --bin ord-tui
 
       - name: Smoke-test release binaries
         shell: bash
@@ -168,6 +172,8 @@ jobs:
               ;;
           esac
           "$sign_bin" --version
+          tui_bin="sidecars/ord-tui/target/${TARGET}/release/ord-tui${EXE_EXT}"
+          "$tui_bin" --help >/dev/null
           hosted_help="$("$ord_bin" hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
             if ! grep -Fq "$sub" <<< "$hosted_help"; then
@@ -231,7 +237,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist stage/ord stage/pqvcs-sign
+          mkdir -p dist stage/ord stage/pqvcs-sign stage/ord-tui
           cp "target/${TARGET}/release-dist/ord" LICENSE NOTICE stage/ord/
           chmod 755 stage/ord/ord
           tar -C stage/ord -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
@@ -239,6 +245,10 @@ jobs:
           cp "target/${TARGET}/release-dist/pqvcs-sign" LICENSE NOTICE stage/pqvcs-sign/
           chmod 755 stage/pqvcs-sign/pqvcs-sign
           tar -C stage/pqvcs-sign -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
+
+          cp "sidecars/ord-tui/target/${TARGET}/release/ord-tui" LICENSE NOTICE stage/ord-tui/
+          chmod 755 stage/ord-tui/ord-tui
+          tar -C stage/ord-tui -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui LICENSE NOTICE
 
       - name: Package Windows release archives
         if: matrix.archive_ext == 'zip'
@@ -248,12 +258,15 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path dist, stage/ord, stage/pqvcs-sign | Out-Null
+          New-Item -ItemType Directory -Force -Path dist, stage/ord, stage/pqvcs-sign, stage/ord-tui | Out-Null
           Copy-Item "target/$($env:TARGET)/release-dist/ord.exe", LICENSE, NOTICE -Destination stage/ord/
           Compress-Archive -Path stage/ord/ord.exe, stage/ord/LICENSE, stage/ord/NOTICE -DestinationPath "dist/ord-$($env:TAG)-$($env:TARGET).zip" -Force
 
           Copy-Item "target/$($env:TARGET)/release-dist/pqvcs-sign.exe", LICENSE, NOTICE -Destination stage/pqvcs-sign/
           Compress-Archive -Path stage/pqvcs-sign/pqvcs-sign.exe, stage/pqvcs-sign/LICENSE, stage/pqvcs-sign/NOTICE -DestinationPath "dist/pqvcs-sign-$($env:TAG)-$($env:TARGET).zip" -Force
+
+          Copy-Item "sidecars/ord-tui/target/$($env:TARGET)/release/ord-tui.exe", LICENSE, NOTICE -Destination stage/ord-tui/
+          Compress-Archive -Path stage/ord-tui/ord-tui.exe, stage/ord-tui/LICENSE, stage/ord-tui/NOTICE -DestinationPath "dist/ord-tui-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -262,9 +275,51 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build_vscode:
+    name: build VS Code extension (.vsix)
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Package ordinality-vscode .vsix
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd editors/vscode
+            npm ci
+            npm run package
+          )
+          shopt -s nullglob
+          vsix_files=(editors/vscode/ordinality-vscode-*.vsix)
+          if [[ "${#vsix_files[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one .vsix package, found ${#vsix_files[@]}" >&2
+            exit 1
+          fi
+          mkdir -p dist-vscode
+          cp "${vsix_files[0]}" "dist-vscode/ordinality-vscode-${TAG}.vsix"
+          python3 -m zipfile -t "dist-vscode/ordinality-vscode-${TAG}.vsix"
+      - name: Upload VS Code extension package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-vscode
+          path: dist-vscode/*.vsix
+          if-no-files-found: error
+
   package:
     name: package checksums and Homebrew formula
-    needs: [resolve, build]
+    needs: [resolve, build, build_vscode]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -291,7 +346,7 @@ jobs:
           set -euo pipefail
           cd dist
           LC_ALL=C shopt -s nullglob
-          archives=(ord-* pqvcs-sign-*)
+          archives=(ord-* pqvcs-sign-* ordinality-vscode-*.vsix)
           if [[ "${#archives[@]}" -eq 0 ]]; then
             echo "::error::No release archives found in dist/" >&2
             exit 1

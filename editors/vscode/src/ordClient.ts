@@ -3,14 +3,22 @@ import { promisify } from "node:util";
 import {
   AgentListData,
   BlameData,
+  BranchCreateData,
+  BranchDeleteData,
+  BranchListData,
   CliEnvelope,
+  DescribeData,
   ENVELOPE_SCHEMA,
   EnvelopeError,
   EvologData,
   LogData,
   ProofShowData,
+  RebaseData,
   ResolveListData,
+  SaveData,
+  SquashData,
   StatusData,
+  SwitchData,
   UndoPlanData,
   VerifyData,
 } from "./types";
@@ -242,5 +250,135 @@ export class OrdClient {
 
   public proofShow(bundlePath: string): Promise<ProofShowData> {
     return this.callJson<ProofShowData>(["proof", "show", "--", bundlePath]);
+  }
+
+  public getRepoDir(): string {
+    return this.repoDir;
+  }
+
+  public save(
+    message: string,
+    options?: { dryRun?: boolean }
+  ): Promise<SaveData> {
+    const args = ["save", "-m", message, "--non-interactive"];
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<SaveData>(args);
+  }
+
+  public describe(
+    message: string,
+    options?: { revision?: string; dryRun?: boolean }
+  ): Promise<DescribeData> {
+    const args = ["describe"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("-m", message);
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<DescribeData>(args);
+  }
+
+  public branchList(): Promise<BranchListData> {
+    return this.callJson<BranchListData>(["branch", "list"]);
+  }
+
+  public branchCreate(
+    name: string,
+    options?: { revision?: string }
+  ): Promise<BranchCreateData> {
+    const args = ["branch", "create"];
+    if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("--", name);
+    return this.callJson<BranchCreateData>(args);
+  }
+
+  public branchDelete(name: string): Promise<BranchDeleteData> {
+    return this.callJson<BranchDeleteData>(["branch", "delete", "--", name]);
+  }
+
+  public switchTarget(
+    target: string,
+    options?: {
+      create?: boolean;
+      detach?: boolean;
+      carry?: boolean;
+      discard?: boolean;
+      dryRun?: boolean;
+    }
+  ): Promise<SwitchData> {
+    const args = ["switch", "--non-interactive"];
+    if (options?.create) {
+      args.push("-c");
+    }
+    if (options?.detach) {
+      args.push("--detach");
+    }
+    if (options?.carry) {
+      args.push("--carry");
+    }
+    if (options?.discard) {
+      args.push("--discard");
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    args.push("--", target);
+    return this.callJson<SwitchData>(args);
+  }
+
+  public squash(options?: {
+    revision?: string;
+    from?: string;
+    into?: string;
+    message?: string;
+    dryRun?: boolean;
+  }): Promise<SquashData> {
+    const args = ["squash"];
+    if (options?.from) {
+      args.push("--from", options.from);
+    }
+    if (options?.into) {
+      args.push("--into", options.into);
+    }
+    if (options?.revision && !options.from && !options.into) {
+      args.push("-r", options.revision);
+    }
+    if (options?.message !== undefined) {
+      args.push("-m", options.message);
+    }
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<SquashData>(args);
+  }
+
+  public rebase(
+    destination: string,
+    options?: {
+      revision?: string;
+      source?: string;
+      branch?: string;
+      dryRun?: boolean;
+    }
+  ): Promise<RebaseData> {
+    const args = ["rebase"];
+    if (options?.source) {
+      args.push("-s", options.source);
+    } else if (options?.branch) {
+      args.push("-b", options.branch);
+    } else if (options?.revision) {
+      args.push("-r", options.revision);
+    }
+    args.push("-d", destination);
+    if (options?.dryRun) {
+      args.push("--dry-run");
+    }
+    return this.callJson<RebaseData>(args);
   }
 }

@@ -42,6 +42,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",
     "test_ci_scope_treeless_fallback",
+    "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
     "test_ci_scope_workflows",
 )
@@ -123,6 +124,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_workflow_contracts",
         "test_workflow_cache_keys",
     ),
+    ".github/workflows/release.yml": (
+        "test_ci_scope_visual_tools",
+        "test_ci_scope_workflow_contracts",
+        "test_workflow_cache_keys",
+    ),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
@@ -131,6 +137,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
+        "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
