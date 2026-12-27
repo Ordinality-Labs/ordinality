@@ -641,6 +641,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertIn("check (linux)", joined)
         self.assertIn("check (windows)", joined)
         self.assertIn("integration_id=None", joined)
+        self.assertIn("missing check 'check (macos apple silicon)'", joined)
         self.assertIn("missing check 'Gitleaks secret scan'", joined)
         self.assertIn("missing check 'Privacy & hygiene guard'", joined)
 
