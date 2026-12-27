@@ -235,7 +235,7 @@ fn load_trust_anchor_path_typed(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn load_trust_anchor_path(
     path: &Path,
     keys: &mut Vec<TrustedProofKey>,

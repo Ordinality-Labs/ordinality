@@ -86,7 +86,7 @@ fn describe_with_terminal(
                 "describe requires -m <MESSAGE> when --json is set".to_owned(),
             ));
         }
-        None if is_terminal => {
+        None if ctx.is_interactive(is_terminal) => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
                 super::bisect::refuse_bisect_in_progress(&repo)?;

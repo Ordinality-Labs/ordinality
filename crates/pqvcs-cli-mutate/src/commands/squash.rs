@@ -127,7 +127,7 @@ fn squash_with_terminal_and_input(
             "ord squash -p/--patch cannot be used with --json".to_owned(),
         ));
     }
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord squash -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -174,7 +174,7 @@ fn squash_with_terminal_and_input(
                 &source_parent_tree,
                 &source_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
@@ -222,7 +222,7 @@ fn squash_with_terminal_and_input(
     let message = if args.message.is_none()
         && args.paths.is_empty()
         && !args.patch
-        && is_terminal
+        && ctx.is_interactive(is_terminal)
         && !ctx.is_json()
     {
         let prompt = {
