@@ -936,19 +936,26 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
         for skipped in ("windows_rust", "macos_rust", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action", "fault", "no_default", "e5"):
             self.assertEqual(linux_static_out[skipped], "false", skipped)
 
-        # Only macos failed: enables only macos_rust + rust + docs_static from new push.
-        config_path.write_text(json.dumps({
-            runs_key: {"json": runs_json},
-            jobs_key: {"json": {"total_count": 2, "jobs": [
-                {"name": "check (scope)", "status": "completed", "conclusion": "success"},
-                {"name": "check (macos apple silicon)", "status": "completed", "conclusion": "failure"},
-            ]}},
-        }), encoding="utf-8")
-        macos_out = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
-        for enabled in ("rust", "macos_rust", "docs_static"):
-            self.assertEqual(macos_out[enabled], "true", enabled)
-        for skipped in ("linux_rust", "windows_rust", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action"):
-            self.assertEqual(macos_out[skipped], "false", skipped)
+        # Split macOS leaf failures, Windows NoDefaultTests, and combined macOS+Windows failures.
+        all_lanes = ("rust", "linux_rust", "windows_rust", "macos_rust", "docs_static", "fault", "no_default", "e5", "doctest", "pulumi", "prototype_browser", "sentry_sidecar", "sign_action", "verify_proof_action")
+        scoped_cases = (
+            ("macos_clippy", ["check (macos clippy)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_build", ["check (macos build)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_shard", ["check (macos shard 1)", "check (macos apple silicon)"], {"rust", "macos_rust", "docs_static"}),
+            ("macos_fault", ["check (macos FaultInjection)", "check (macos apple silicon)"], {"rust", "macos_rust", "fault", "docs_static"}),
+            ("macos_no_default", ["check (macos NoDefaultBackend)", "check (macos apple silicon)"], {"rust", "macos_rust", "no_default", "docs_static"}),
+            ("windows_no_default", ["check (windows NoDefaultTests)", "check (windows)"], {"rust", "windows_rust", "no_default", "docs_static"}),
+            ("macos_and_windows", ["check (macos clippy)", "check (macos apple silicon)", "check (windows NoDefaultTests)", "check (windows)"], {"rust", "macos_rust", "windows_rust", "no_default", "docs_static"}),
+        )
+        for label, failed_jobs, expected_true in scoped_cases:
+            with self.subTest(failed_lane=label):
+                jobs = [{"name": "check (scope)", "status": "completed", "conclusion": "success"}] + [
+                    {"name": name, "status": "completed", "conclusion": "failure"} for name in failed_jobs
+                ]
+                config_path.write_text(json.dumps({runs_key: {"json": runs_json}, jobs_key: {"json": {"total_count": len(jobs), "jobs": jobs}}}), encoding="utf-8")
+                out = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
+                for key in all_lanes:
+                    self.assertEqual(out[key], "true" if key in expected_true else "false", f"{label}:{key}")
 
     def test_main_push_job_level_fallback_fail_open_cases(self) -> None:
         repo, green_sha = self.init_repo()
@@ -972,6 +979,7 @@ class CiScopeGhaEventsTest(CiScopeTestBase):
         fail_cases = (
             ("unmapped_job", {runs_key: {"json": runs_with_green}, jobs_key: {"json": {"total_count": 1, "jobs": [{"name": "unknown-lane", "status": "completed", "conclusion": "failure"}]}}}),
             ("unexplained_gate", {runs_key: {"json": runs_with_green}, jobs_key: {"json": {"total_count": 2, "jobs": [{"name": "check (linux static)", "status": "completed", "conclusion": "success"}, {"name": "check (linux)", "status": "completed", "conclusion": "failure"}]}}}),
+            ("unexplained_macos_gate", {runs_key: {"json": runs_with_green}, jobs_key: {"json": {"total_count": 2, "jobs": [{"name": "check (macos clippy)", "status": "completed", "conclusion": "success"}, {"name": "check (macos apple silicon)", "status": "completed", "conclusion": "failure"}]}}}),
             ("truncated_jobs", {runs_key: {"json": runs_with_green}, jobs_key: {"json": {"total_count": 105, "jobs": [{"name": "check (linux static)", "status": "completed", "conclusion": "failure"}]}}}),
             ("jobs_api_error_no_green", {runs_key: {"json": {"workflow_runs": [{"id": 901, "event": "push", "conclusion": "failure", "head_sha": before_sha}]}}, jobs_key: {"exit_code": 1}}),
         )
