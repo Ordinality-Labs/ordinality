@@ -487,3 +487,151 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
         "LazyStatusAttributes must perform zero Tree object reads when reusing current_entries"
     );
 }
+
+#[test]
+fn clean_colocated_status_skips_attribute_loading_without_attribute_files_and_invalidates_on_create(
+) {
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+
+    let oid = "4444444444444444444444444444444444444444444444444444444444444444";
+    let ptr = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 512\n");
+
+    let mut f = fixture();
+    let home = f.repo.dir().join("test-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &home);
+    env.remove("ORD_GIT");
+
+    let mut entries = BTreeMap::new();
+    entries.insert(b"hello.txt".to_vec(), file_entry(&f.repo, b"hello\n"));
+    entries.insert(
+        b"asset.info_bin".to_vec(),
+        file_entry(&f.repo, ptr.as_bytes()),
+    );
+    entries.insert(
+        b"asset.ext_bin".to_vec(),
+        file_entry(&f.repo, ptr.as_bytes()),
+    );
+
+    let mut bridge = setup_colocated_fixture(&mut f, &entries);
+    let report = scan::SnapshotReport::default();
+
+    // Clean colocated status with no .gitattributes, no .git/info/attributes, and
+    // no global attributes file must skip loading disk attributes completely.
+    let _ = pqvcs_cli_git::git::attributes::take_disk_attribute_reads();
+    let status_report = collect_status(&f.repo, &f.idx, &report, &mut bridge, Vec::new()).unwrap();
+    assert!(status_report.lfs_missing.is_empty());
+    assert_eq!(
+        pqvcs_cli_git::git::attributes::take_disk_attribute_reads(),
+        0,
+        "clean colocated status must skip disk attribute probes when no attribute files exist"
+    );
+
+    // Warm config-cache hit on a fresh BridgeContext must also skip disk attribute reads.
+    let mut warm_bridge = BridgeContext::default();
+    warm_bridge.set_wc_state(WcState::new(0));
+    let _ = pqvcs_cli_git::git::attributes::take_disk_attribute_reads();
+    let status_report =
+        collect_status(&f.repo, &f.idx, &report, &mut warm_bridge, Vec::new()).unwrap();
+    assert!(status_report.lfs_missing.is_empty());
+    assert_eq!(
+        pqvcs_cli_git::git::attributes::take_disk_attribute_reads(),
+        0,
+        "warm config-cache colocated status must skip disk attribute probes"
+    );
+
+    // Creating .git/info/attributes must invalidate config-cache immediately and
+    // report LFS missing objects on the next status run.
+    let info_attrs = f.repo.root().join(".git/info/attributes");
+    std::fs::create_dir_all(info_attrs.parent().unwrap()).unwrap();
+    std::fs::write(&info_attrs, b"*.info_bin filter=lfs\n").unwrap();
+
+    let mut info_bridge = BridgeContext::default();
+    info_bridge.set_wc_state(WcState::new(0));
+    let status_report =
+        collect_status(&f.repo, &f.idx, &report, &mut info_bridge, Vec::new()).unwrap();
+    assert_eq!(
+        status_report
+            .lfs_missing
+            .iter()
+            .map(|item| item.path.as_slice())
+            .collect::<Vec<_>>(),
+        vec![&b"asset.info_bin"[..]],
+        "creating .git/info/attributes must invalidate config-cache and detect LFS"
+    );
+
+    // Remove .git/info/attributes and re-warm so both flags return to false.
+    std::fs::remove_file(&info_attrs).unwrap();
+    let mut clean_bridge = BridgeContext::default();
+    clean_bridge.set_wc_state(WcState::new(0));
+    let _ = pqvcs_cli_git::git::attributes::take_disk_attribute_reads();
+    let status_report =
+        collect_status(&f.repo, &f.idx, &report, &mut clean_bridge, Vec::new()).unwrap();
+    assert!(status_report.lfs_missing.is_empty());
+    assert_eq!(
+        pqvcs_cli_git::git::attributes::take_disk_attribute_reads(),
+        0
+    );
+
+    // Creating default ~/.config/git/attributes must also invalidate config-cache
+    // immediately and detect LFS rules from it.
+    let global_attrs = home.join(".config/git/attributes");
+    std::fs::create_dir_all(global_attrs.parent().unwrap()).unwrap();
+    std::fs::write(&global_attrs, b"*.ext_bin filter=lfs\n").unwrap();
+
+    let mut ext_bridge = BridgeContext::default();
+    ext_bridge.set_wc_state(WcState::new(0));
+    let status_report =
+        collect_status(&f.repo, &f.idx, &report, &mut ext_bridge, Vec::new()).unwrap();
+    assert_eq!(
+        status_report
+            .lfs_missing
+            .iter()
+            .map(|item| item.path.as_slice())
+            .collect::<Vec<_>>(),
+        vec![&b"asset.ext_bin"[..]],
+        "creating default global attributes file must invalidate config-cache and detect LFS"
+    );
+}
+
+#[test]
+fn clean_colocated_status_skips_attribute_loading_without_regular_or_executable_files() {
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+
+    let mut f = fixture();
+    let home = f.repo.dir().join("test-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &home);
+    env.remove("ORD_GIT");
+
+    let mut entries = BTreeMap::new();
+    let link_blob = Blob {
+        content: b"target.txt".to_vec(),
+    };
+    entries.insert(
+        b"link".to_vec(),
+        Entry {
+            kind: EntryKind::Symlink,
+            target: f.repo.store().put(&link_blob.encode().unwrap()).unwrap(),
+        },
+    );
+
+    let mut bridge = setup_colocated_fixture(&mut f, &entries);
+    // Even with .git/info/attributes present, a tree with no regular/executable
+    // files must skip loading attributes for the LFS check.
+    let info_attrs = f.repo.root().join(".git/info/attributes");
+    std::fs::create_dir_all(info_attrs.parent().unwrap()).unwrap();
+    std::fs::write(&info_attrs, b"*.bin filter=lfs\n").unwrap();
+
+    let report = scan::SnapshotReport::default();
+    let _ = pqvcs_cli_git::git::attributes::take_disk_attribute_reads();
+    let status_report = collect_status(&f.repo, &f.idx, &report, &mut bridge, Vec::new()).unwrap();
+    assert!(status_report.lfs_missing.is_empty());
+    assert_eq!(
+        pqvcs_cli_git::git::attributes::take_disk_attribute_reads(),
+        0,
+        "status with no regular or executable files must skip disk attribute reads"
+    );
+}
