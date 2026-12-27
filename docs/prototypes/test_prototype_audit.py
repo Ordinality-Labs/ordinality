@@ -26,6 +26,7 @@ from docs.prototypes.prototype_audit import (
     audit_html_text,
     audit_page_structural_a11y,
     audit_prototype_html_a11y,
+    audit_readme_anchors,
     audit_target_size_rules,
     audit_token_contrast,
     audit_walkthrough_chrome_css,
@@ -34,6 +35,8 @@ from docs.prototypes.prototype_audit import (
     collect_css_files,
     collect_html_files,
     contrast_ratio,
+    extract_ord_commands_from_text,
+    github_heading_slugs,
     is_core_view_covered,
     load_ord_cli_schema,
     main,
@@ -856,6 +859,65 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn('Bad.html:2: <input id="scope-path-input">', errors[0])
         self.assertIn("WCAG 2.2 SC 2.5.3", errors[0])
+
+    def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
+        html = (
+            '<button data-quick-cmd="ord log --actor agent">Bad</button>\n'
+            '<button data-quick-cmd="ord proof verify --offline">Bad2</button>\n'
+            '<input placeholder="Run ord command (e.g. ord status, ord undo op_91f4c2)...">\n'
+            "<script>\n"
+            "var qsData = {\n"
+            "  cli: '<div class=\"ord-cmd-line\"><span>$</span>ord log --bogus</div>',\n"
+            "  raw: 'ord init\\nord proof verify --offline bundle.ocp'\n"
+            "};\n"
+            "var tmpl = `ord status\nord undo --bogus-flag`;\n"
+            "</script>\n"
+        )
+        extracted = extract_ord_commands_from_text(Path("sample.html"), html)
+        cmds = [cmd for _, cmd in extracted]
+        self.assertIn("ord log --actor agent", cmds)
+        self.assertIn("ord proof verify --offline", cmds)
+        self.assertIn("ord status", cmds)
+        self.assertIn("ord undo op_91f4c2", cmds)
+        self.assertIn("ord log --bogus", cmds)
+        self.assertIn("ord proof verify --offline bundle.ocp", cmds)
+        self.assertIn("ord undo --bogus-flag", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "bad.html").write_text(html, encoding="utf-8")
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["error_count"], 5)
+            err_lines = {(e["file"], e["line"]) for e in report["errors"]}
+            self.assertIn(("bad.html", 1), err_lines)
+            self.assertIn(("bad.html", 3), err_lines)
+
+    def test_readme_anchor_audit_accepts_valid_and_rejects_dead_anchors(self) -> None:
+        slugs = github_heading_slugs("# Ordinality\n\n## Build from source\n\n```md\n## Ignored Heading\n```\n")
+        self.assertIn("build-from-source", slugs)
+        self.assertNotIn("ignored-heading", slugs)
+
+        shipped = audit_readme_anchors()
+        self.assertTrue(shipped["passed"], shipped)
+        self.assertGreaterEqual(shipped["checked_anchor_count"], 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            readme = tmp / "README.md"
+            readme.write_text("# Ordinality\n\n## Build from source\n", encoding="utf-8")
+            (tmp / "TryIt.html").write_text(
+                '<a href="https://github.com/Ordinality-Labs/ordinality#build-from-source">OK</a>\n'
+                '<a href="https://github.com/Ordinality-Labs/ordinality#building-from-source">Dead</a>\n',
+                encoding="utf-8",
+            )
+            report = audit_readme_anchors(tmp, readme)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["checked_anchor_count"], 2)
+            self.assertEqual(report["error_count"], 1)
+            self.assertEqual(report["errors"][0]["file"], "TryIt.html")
+            self.assertEqual(report["errors"][0]["line"], 2)
+            self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
 
 try:
