@@ -4,7 +4,7 @@ description = "Production TLS hosted-service entrypoint for the local synthetic 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-license.workspace = true
+license-file = "../../LICENSE-COMMERCIAL"
 
 [lib]
 doctest = false

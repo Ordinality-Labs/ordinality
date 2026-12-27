@@ -119,6 +119,7 @@ fn oidc_jwks_discovery_refreshes_on_kid_miss_and_enforces_rate_limit() {
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap");
@@ -219,6 +220,7 @@ fn concurrent_iam_writes_produce_valid_json_without_corruption() {
     let _out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap");

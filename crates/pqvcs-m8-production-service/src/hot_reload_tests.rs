@@ -82,6 +82,7 @@ impl RunningHotReloadStack {
             output_dir: dir.clone(),
             skip_db: true,
             service_bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+            local_evaluation_pilot: true,
             ..BootstrapOptions::default()
         };
         let out = bootstrap_appliance(&opts).expect("bootstrap_appliance");

@@ -57,8 +57,8 @@
         "path": "deny.toml",
         "role": "security-policy",
         "required": true,
-        "bytes": 4612,
-        "sha384": "sha384:6ee6a683575f8a2f6af8148493d31d123f54d82aa9dcc4922d0436d23fa9158fcfb88eb8e79c949154bec810472a2b23",
+        "bytes": 5181,
+        "sha384": "sha384:98a536b04c0fa5a89a5eec70d1368a2ffefcd49a72c1a2afd2d233d5406d6c3c04d553b53253079927a27116be69dbd8",
         "notes": "cargo-deny license, source, advisory and secondary-crypto policy"
       },
       {
@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 49505,
-        "sha384": "sha384:397f78bcaf765beb4ccc388c3d1b9bcca74e652641d92af7b50569dab8a935f4c13c0964bfe1d6c9c0a6024097175c8b",
+        "bytes": 49549,
+        "sha384": "sha384:398497f00e498619d9142e2b641e389da2d5b8d5c60761ef2d4d94aabfb91759044c4f50b53a9559856eb26b3be71dbb",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -269,8 +269,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1901,
-        "sha384": "sha384:c911657c670dbf301becd102f8115788dfb42a170c53a8c314fad22c61c9af9a60565153167ed388ca7f3e9e24f3fcea",
+        "bytes": 1918,
+        "sha384": "sha384:b9657108edec76bc457de08d8963640faaa334eb3cfcaafd55e53630fa6cbe8562e00d5e31eaf46e7e004f3c1efe9a5e",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -314,8 +314,8 @@
         "path": "crates/pqvcs-m8-production-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 2003,
-        "sha384": "sha384:df1da237212148a41179e41302f1036623ec9068f5fec537363461d0f2ff6ac1b6e75f833fedb31b07b60eb38ea43495",
+        "bytes": 2020,
+        "sha384": "sha384:97bba0cd69fe3f4f96f154a1598523c47a536712c582406d8bd6931ccc2c55401fa589b50fa68a54f32fb18e45e2a5b7",
         "notes": "integrator-owned manifest for pqvcs-m8-production-service"
       },
       {
@@ -642,8 +642,8 @@
       "packageCount": 245,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 49505,
-        "sha384": "sha384:397f78bcaf765beb4ccc388c3d1b9bcca74e652641d92af7b50569dab8a935f4c13c0964bfe1d6c9c0a6024097175c8b"
+        "bytes": 49549,
+        "sha384": "sha384:398497f00e498619d9142e2b641e389da2d5b8d5c60761ef2d4d94aabfb91759044c4f50b53a9559856eb26b3be71dbb"
       }
     },
     "lockfile": {
@@ -669,8 +669,8 @@
       "path": "deny.toml",
       "pin": {
         "path": "deny.toml",
-        "bytes": 4612,
-        "sha384": "sha384:6ee6a683575f8a2f6af8148493d31d123f54d82aa9dcc4922d0436d23fa9158fcfb88eb8e79c949154bec810472a2b23"
+        "bytes": 5181,
+        "sha384": "sha384:98a536b04c0fa5a89a5eec70d1368a2ffefcd49a72c1a2afd2d233d5406d6c3c04d553b53253079927a27116be69dbd8"
       }
     },
     "cryptoProviders": [
