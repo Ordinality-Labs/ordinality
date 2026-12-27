@@ -290,7 +290,6 @@
     "crates/pqvcs-kernel/src/store/pack/frame.rs": 51,
     "crates/pqvcs-kernel/src/store/pack/writer.rs": 138,
     "crates/pqvcs-keystore/src/file.rs": 24,
-    "crates/pqvcs-keystore/src/signer.rs": 69,
     "crates/pqvcs-m8-production-adapter/src/lib.rs": 190,
     "crates/pqvcs-m8-production-adapter/src/m8_adapter/backup.rs": 72,
     "crates/pqvcs-m8-production-adapter/src/m8_adapter/case_execution.rs": 223,

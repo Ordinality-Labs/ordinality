@@ -20,7 +20,7 @@ use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHan
 use cryptoki::session::{Session, UserType};
 use cryptoki::slot::Slot;
 use cryptoki::types::AuthPin;
-use pqvcs_kernel::crypto::{KeyPair, PublicKey, SecretKey, SigAlgorithm, Signature};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, PublicKey, SecretKey, SigAlgorithm, Signature};
 use pqvcs_kernel::{KernelError, SigError};
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -183,8 +183,7 @@ fn select_slot(
     )))
 }
 
-/// Opens a native PKCS#11 signing handle using `cryptoki`.
-pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Handle, Pkcs11Error> {
+fn open_ro_session(opts: &Pkcs11OpenOptions<'_>) -> Result<(Pkcs11, Session), Pkcs11Error> {
     let ctx = Pkcs11::new(opts.module_path).map_err(|e| Pkcs11Error::ModuleLoad {
         path: opts.module_path.display().to_string(),
         reason: e.to_string(),
@@ -206,6 +205,13 @@ pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Ha
             .login(UserType::User, Some(&auth_pin))
             .map_err(|e| Pkcs11Error::Session(format!("user PIN login failed: {e}")))?;
     }
+
+    Ok((ctx, session))
+}
+
+/// Opens a native PKCS#11 signing handle using `cryptoki`.
+pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Handle, Pkcs11Error> {
+    let (ctx, session) = open_ro_session(opts)?;
 
     let label_bytes = opts.object.as_bytes().to_vec();
 
@@ -301,6 +307,87 @@ pub fn open_native_pkcs11(opts: &Pkcs11OpenOptions<'_>) -> Result<NativePkcs11Ha
                         public,
                     },
                 });
+            }
+        }
+    }
+
+    Err(Pkcs11Error::Object {
+        object: opts.object.to_owned(),
+        reason: "no matching pqvcs key object found on PKCS#11 token".to_owned(),
+    })
+}
+
+/// Loads only `(KeyId, SigAlgorithm)` metadata from a native PKCS#11 token
+/// without expanding `CKO_DATA` keypairs or keeping a signing session open.
+pub fn load_native_pkcs11_metadata(
+    opts: &Pkcs11OpenOptions<'_>,
+) -> Result<(KeyId, SigAlgorithm), Pkcs11Error> {
+    let (_ctx, session) = open_ro_session(opts)?;
+
+    let label_bytes = opts.object.as_bytes().to_vec();
+
+    // 1. Check for a token-stored `CKO_DATA` object carrying a `pqvcs-sk-v1:` key.
+    let data_template = [
+        Attribute::Class(ObjectClass::DATA),
+        Attribute::Label(label_bytes.clone()),
+    ];
+    let data_handles = session
+        .find_objects(&data_template)
+        .map_err(|e| Pkcs11Error::Object {
+            object: opts.object.to_owned(),
+            reason: format!("find_objects(DATA) failed: {e}"),
+        })?;
+    if let Some(&handle) = data_handles.first() {
+        let attrs = session
+            .get_attributes(handle, &[AttributeType::Value])
+            .map_err(|e| Pkcs11Error::Object {
+                object: opts.object.to_owned(),
+                reason: format!("get_attributes(Value) failed: {e}"),
+            })?;
+        for attr in attrs {
+            if let Attribute::Value(raw) = attr {
+                let raw = Zeroizing::new(raw);
+                let text = std::str::from_utf8(&raw).map_err(|_| Pkcs11Error::Object {
+                    object: opts.object.to_owned(),
+                    reason: "token DATA object is not valid UTF-8".to_owned(),
+                })?;
+                return SecretKey::metadata_from_text(text).map_err(|e| Pkcs11Error::Object {
+                    object: opts.object.to_owned(),
+                    reason: format!("invalid pqvcs secret key in token DATA object: {e}"),
+                });
+            }
+        }
+    }
+
+    // 2. Check for a native PKCS#11 v3.2 ML-DSA public key object.
+    let pub_template = [
+        Attribute::Class(ObjectClass::PUBLIC_KEY),
+        Attribute::KeyType(KeyType::ML_DSA),
+        Attribute::Label(label_bytes),
+    ];
+    let pub_handles = session
+        .find_objects(&pub_template)
+        .map_err(|e| Pkcs11Error::Object {
+            object: opts.object.to_owned(),
+            reason: format!("find_objects(PUBLIC_KEY) failed: {e}"),
+        })?;
+    if let Some(&pub_handle) = pub_handles.first() {
+        let pub_attrs = session
+            .get_attributes(pub_handle, &[AttributeType::Value])
+            .map_err(|e| Pkcs11Error::Object {
+                object: opts.object.to_owned(),
+                reason: format!("get_attributes(PUBLIC_KEY Value) failed: {e}"),
+            })?;
+        for attr in pub_attrs {
+            if let Attribute::Value(pk_bytes) = attr {
+                let public =
+                    PublicKey::from_encoded(SigAlgorithm::MlDsa87, &pk_bytes).map_err(|e| {
+                        Pkcs11Error::Object {
+                            object: opts.object.to_owned(),
+                            reason: format!("invalid ML-DSA-87 public key on token: {e}"),
+                        }
+                    })?;
+                return Ok((public.key_id(), public.alg()));
             }
         }
     }
