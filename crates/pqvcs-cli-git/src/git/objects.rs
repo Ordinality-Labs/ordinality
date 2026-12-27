@@ -602,16 +602,17 @@ fn append_message_with_trailers(
         return;
     }
 
-    // Find the last paragraph (lines after the last blank line).
-    let last_para_start = trimmed
-        .windows(2)
-        .rposition(|w| w == b"\n\n")
-        .map_or(0, |pos| pos.saturating_add(2));
-    let last_para = trimmed.get(last_para_start..).unwrap_or(trimmed);
-    let para_lines: Vec<&[u8]> = last_para
+    // Find the last paragraph (lines after the last blank line, supporting LF,
+    // CRLF, and mixed line endings).
+    let lines: Vec<&[u8]> = trimmed
         .split(|&b| b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .collect();
+    let last_para_start = lines
+        .iter()
+        .rposition(|line| line.is_empty())
+        .map_or(0, |pos| pos.saturating_add(1));
+    let para_lines = lines.get(last_para_start..).unwrap_or(&[]);
     let ends_with_trailers =
         !para_lines.is_empty() && para_lines.iter().all(|line| is_git_trailer_line(line));
 
