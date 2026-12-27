@@ -638,3 +638,142 @@ fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
         );
     }
 }
+
+#[test]
+fn revset_trunk_and_immutable_heads_keys_parse_and_layer() {
+    for raw in ["revset.trunk", "revset.immutable_heads"] {
+        let key = PrefKey::parse(raw).expect(raw);
+        assert_eq!(key.as_key_string(), raw);
+        assert_eq!(key.builtin_default(), None);
+    }
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::RevsetTrunk, "origin/main".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::RevsetImmutableHeads, "trunk()".to_owned())
+        .unwrap();
+
+    let mut local = Preferences::new();
+    local.set(PrefKey::RevsetTrunk, "main".to_owned()).unwrap();
+
+    let rendered = global.render();
+    assert_eq!(Preferences::parse(rendered.as_bytes()).unwrap(), global);
+
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(layered.revset_trunk(), Some("main"));
+    assert_eq!(layered.revset_immutable_heads(), Some("trunk()"));
+}
+
+#[test]
+fn log_template_parses_new_placeholders_and_hybrid_combinators() {
+    let tpl = LogTemplate::parse(
+        "{conflict} {empty} {immutable} {parents} {workspaces} {description_first_line}",
+    )
+    .unwrap();
+    assert_eq!(
+        tpl.segments(),
+        &[
+            TemplateSegment::Placeholder(LogPlaceholder::Conflict),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Empty),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Immutable),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Parents),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::Workspaces),
+            TemplateSegment::Literal(" ".to_owned()),
+            TemplateSegment::Placeholder(LogPlaceholder::DescriptionFirstLine),
+        ]
+    );
+    assert!(tpl.uses_placeholder(LogPlaceholder::Immutable));
+    assert!(tpl.uses_placeholder(LogPlaceholder::Workspaces));
+
+    // Top-level combinator expressions.
+    let if_tpl = LogTemplate::parse_cli(r#"if(empty, "(empty)", description_first_line)"#).unwrap();
+    assert!(if_tpl.uses_placeholder(LogPlaceholder::Empty));
+    assert!(if_tpl.uses_placeholder(LogPlaceholder::DescriptionFirstLine));
+    assert_eq!(
+        if_tpl.segments(),
+        &[TemplateSegment::Expr(TemplateExpr::If {
+            cond: Box::new(TemplateExpr::Placeholder(LogPlaceholder::Empty)),
+            then_branch: Box::new(TemplateExpr::Literal("(empty)".to_owned())),
+            else_branch: Some(Box::new(TemplateExpr::Placeholder(
+                LogPlaceholder::DescriptionFirstLine
+            ))),
+        })]
+    );
+
+    let sep_tpl = LogTemplate::parse_cli(
+        r#"separate(" ", change_id_short, label("warning", conflict), truncate_end(40, description_first_line))"#,
+    )
+    .unwrap();
+    assert!(sep_tpl.uses_placeholder(LogPlaceholder::Conflict));
+    assert_eq!(
+        sep_tpl.segments(),
+        &[TemplateSegment::Expr(TemplateExpr::Separate {
+            sep: Box::new(TemplateExpr::Literal(" ".to_owned())),
+            items: vec![
+                TemplateExpr::Placeholder(LogPlaceholder::ChangeIdShort),
+                TemplateExpr::Label {
+                    style: TemplateStyle::Warning,
+                    expr: Box::new(TemplateExpr::Placeholder(LogPlaceholder::Conflict)),
+                },
+                TemplateExpr::TruncateEnd {
+                    width: 40,
+                    expr: Box::new(TemplateExpr::Placeholder(
+                        LogPlaceholder::DescriptionFirstLine
+                    )),
+                },
+            ],
+        })]
+    );
+
+    // Hybrid template mixing `{placeholder}` and `{combinator(...)}`.
+    let hybrid = LogTemplate::parse_cli(
+        r#"{change_id_short} {if(!empty, description_first_line, "(empty)")}"#,
+    )
+    .unwrap();
+    assert_eq!(hybrid.segments().len(), 3);
+    assert!(matches!(
+        hybrid.segments().get(2),
+        Some(TemplateSegment::Expr(TemplateExpr::If { .. }))
+    ));
+
+    // Structured caret diagnostics for invalid combinators, styles, widths, and arity.
+    let bad_comb = LogTemplate::parse_cli(r#"{seprate(" ", desc)}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_comb.contains("did you mean 'separate'?"), "{bad_comb}");
+    assert!(bad_comb.contains('^'), "{bad_comb}");
+
+    let bad_style = LogTemplate::parse_cli(r#"label("warnng", conflict)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_style.contains("did you mean 'warning'?"), "{bad_style}");
+    assert!(bad_style.contains('^'), "{bad_style}");
+
+    let bad_width = LogTemplate::parse_cli(r#"truncate_end(abc, desc)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_width.contains("non-negative integer width"),
+        "{bad_width}"
+    );
+    assert!(bad_width.contains('^'), "{bad_width}");
+
+    let bad_if = LogTemplate::parse_cli(r#"if(empty)"#)
+        .unwrap_err()
+        .to_string();
+    assert!(bad_if.contains("expects 2 or 3 arguments"), "{bad_if}");
+
+    let bad_sep = LogTemplate::parse_cli(r#"separate(" ")"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        bad_sep.contains("requires a separator and at least one item"),
+        "{bad_sep}"
+    );
+}

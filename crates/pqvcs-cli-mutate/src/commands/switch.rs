@@ -16,21 +16,21 @@ use pqvcs_kernel::KernelError;
 
 use super::branch::{find_branch_conflict, validate_branch_name};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::integrate::{after_snapshot, load_change};
+use super::integrate::load_change;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::head::{self, LocalHead};
+use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
+use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
@@ -93,74 +93,122 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         return switch_dry_run(args, ctx);
     }
 
-    if !args.carry && !args.discard {
-        refuse_dirty_before_prepare(args, ctx)?;
-    }
-
     let repo = ctx.open_repo(LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
 
-    let (plan, before_head, next_wc_id, next_view) = (|| -> Result<_, CliError> {
-        let view_id = idx
-            .current_view()
-            .cloned()
-            .ok_or(KernelError::InvalidParams(
-                "switch requires the init operation first",
-            ))?;
-        let view = load_view(repo.store(), &view_id)?;
-        let plan = plan_switch(&repo, repo.store(), &idx, &view, args)?;
-        let before_head = head::read(&repo)?;
+    // Single working-copy scan: when neither `--carry` nor `--discard` is
+    // passed, scan into an ephemeral overlay so a refused dirty switch exits
+    // without writing objects, appending a snapshot, or mutating `.ord/`.
+    let batch = repo.store().batch();
+    let scan = if !args.carry && !args.discard {
+        let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+        let scan =
+            scan_revision_with_store_and_context(&repo, &idx, &[], &overlay, Some(&mut bridge))?;
+        if let Some(view_id) = idx.current_view() {
+            let effective_view = match &scan.changed {
+                Some((view, _)) => view.clone(),
+                None => load_view(&overlay, view_id)?,
+            };
+            let active_wc = repo.workspace_working_copy(&effective_view)?;
+            let current = load_change(&overlay, active_wc)?;
+            let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
+            if current.tree != parent_tree {
+                return Err(dirty_switch_error(args));
+            }
+        }
+        if scan.changed.is_some() {
+            overlay.persist_into(&batch)?;
+        }
+        scan
+    } else {
+        scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?
+    };
+    print_snapshot_warnings(ctx, &scan.report);
 
-        let next_wc = Change {
-            id: ChangeId::random()?,
-            parents: vec![plan.target_rev.clone()],
-            predecessors: Vec::new(),
-            tree: plan.next_tree.clone(),
-            description: if plan.carried_edits {
-                plan.current.description.clone()
-            } else {
-                Vec::new()
-            },
-            time: SystemClock.now(),
-        };
-        let next_wc_id = repo.store().put(&next_wc.encode()?)?;
-        let next_view = view.with_branches(plan.next_branches.clone())?;
-        let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
-        checkout::begin(&repo, &plan.current.tree, &plan.next_tree)?;
-        Ok((plan, before_head, next_wc_id, next_view))
-    })()
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+    let view = match &scan.changed {
+        Some((snap_view, _)) => snap_view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "switch requires the init operation first",
+                ))?;
+            load_view(&batch, &view_id)?
+        }
+    };
+    let plan = plan_switch(&repo, &batch, &idx, &view, args)?;
+    let before_head = head::read(&repo)?;
 
-    let op = record(
+    let next_wc = Change {
+        id: ChangeId::random()?,
+        parents: vec![plan.target_rev.clone()],
+        predecessors: Vec::new(),
+        tree: plan.next_tree.clone(),
+        description: if plan.carried_edits {
+            plan.current.description.clone()
+        } else {
+            Vec::new()
+        },
+        time: SystemClock.now(),
+    };
+    let next_wc_id = batch.put(&next_wc.encode()?)?;
+    if let Some((ref snap_view, _)) = scan.changed {
+        let _ = batch.put(&snap_view.encode()?)?;
+    }
+    let next_view = view.with_branches(plan.next_branches.clone())?;
+    let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
+    let _ = batch.put(&next_view.encode()?)?;
+
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_type::SWITCH,
+        view: &next_view,
+        created: std::slice::from_ref(&next_wc_id),
+        second_input: None,
+    });
+
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::SWITCH,
-        &next_view,
-        std::slice::from_ref(&next_wc_id),
-        None,
+        &signer,
+        CheckoutTx {
+            from: &plan.current.tree,
+            to: &plan.next_tree,
+            ops: &pending_ops,
+            batch: Some(batch),
+            wc_state: Some(scan.state),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: Some(HeadTransition {
+                before: before_head,
+                next: plan.next_head.clone(),
+            }),
+            skip_checkout: false,
+        },
     )?;
-
-    let post = (|| -> Result<(), CliError> {
-        let (checkout_report, wc_state, cached_trees) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &plan.current.tree,
-            &plan.next_tree,
-            bridge.take_wc_state(),
-            bridge.take_cached_trees(),
-        )?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
-        head::write_transition(&repo, &op, before_head, &plan.next_head)?;
+    }
+
+    let op = tx_res.op;
+    let post = (|| -> Result<(), CliError> {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        let output = render_switch_output(&plan, &op, &checkout_report, ctx.is_json());
+        let output = render_switch_output(&plan, &op, &tx_res.report, ctx.is_json());
         write_stdout(ctx, &output)
     })();
 
@@ -168,29 +216,6 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         op: id_prefix(&op),
         source: Box::new(source),
     })
-}
-
-fn refuse_dirty_before_prepare(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = ctx.open_repo(LockMode::Read)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
-    super::undo::refuse_git_in_progress(&repo, args.force)?;
-    let idx = super::open_index_read_only(&repo)?;
-    let Some(view_id) = idx.current_view() else {
-        return Ok(());
-    };
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-    let effective_view = match scan.changed {
-        Some((view, _)) => view,
-        None => load_view(&overlay, view_id)?,
-    };
-    let active_wc = repo.workspace_working_copy(&effective_view)?;
-    let current = load_change(&overlay, active_wc)?;
-    let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
-    if current.tree != parent_tree {
-        return Err(dirty_switch_error(args));
-    }
-    Ok(())
 }
 
 fn parent_tree_of(

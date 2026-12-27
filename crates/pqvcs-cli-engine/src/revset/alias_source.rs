@@ -150,7 +150,11 @@ pub(super) fn resolve_with_aliases_cached(
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
         if let Some(base) = resolve_exact_base(workspace_name, view, remotes, remaining) {
-            let targets_working_copy = remaining == "@" && steps.is_empty();
+            let targets_working_copy = (remaining == "@"
+                || remaining
+                    .strip_suffix('@')
+                    .is_some_and(|ws| ws.as_bytes() == workspace_name))
+                && steps.is_empty();
             let id = walk_parents(store, base, &steps, expr, cache)?;
             return Ok(ResolvedRevision {
                 id,

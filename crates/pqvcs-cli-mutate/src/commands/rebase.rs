@@ -26,7 +26,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
@@ -217,43 +217,42 @@ pub(super) fn record_and_emit_rebase_plan(
     plan: RebasePlan,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(repo, &plan.old_wc_tree, &plan.new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op, e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op, e))?;
-    let op = record(
+    let batch = repo.store().batch();
+    let _ = batch
+        .put(&plan.next_view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op, e.into()))?;
+    let pending_op = PendingOp {
+        op_type: op_type::REBASE,
+        view: &plan.next_view,
+        created: &plan.created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         repo,
         idx,
-        resolved_signer,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
+        signer,
+        checkout::CheckoutTx {
+            from: &plan.old_wc_tree,
+            to: &plan.new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
+            head_transition: None,
+            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
+        },
     )
-    .map_err(|e| after_snapshot(snapshot_op, e))?;
-
-    if needs_checkout {
-        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
-            repo,
-            idx,
-            signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-            bridge.take_cached_trees(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op, other),
+    })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
+    }
+    if let Some(cached_trees) = tx_res.cached_trees {
         bridge.set_cached_trees(cached_trees);
     }
+    let op = tx_res.op;
 
     let next_wc = repo
         .workspace_working_copy(&plan.next_view)

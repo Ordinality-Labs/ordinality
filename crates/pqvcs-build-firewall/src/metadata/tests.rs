@@ -182,6 +182,12 @@ fn parse_metadata_dom(input: &str) -> Result<Metadata, FirewallError> {
                 dom_field(pkg, "license", &format!("packages[{index}].license"))?,
                 &format!("packages[{index}].license"),
             )?,
+            license_file: match pkg.get("license_file") {
+                Some(value) => {
+                    dom_nullable_string(value, &format!("packages[{index}].license_file"))?
+                }
+                None => None,
+            },
             dependencies,
             features,
         };
