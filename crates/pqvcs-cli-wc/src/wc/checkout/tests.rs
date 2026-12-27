@@ -1966,11 +1966,9 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
 fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     let mut f = setup();
     let mut map = current_flat(&f);
-    // 64 same-depth files across 4 subdirectories (>= WRITE_BATCH_SIZE and
-    // >= LINUX_SYNCFS_WRITE_THRESHOLD, with 5 surviving dirty dirs >=
-    // LINUX_SYNCFS_DIR_THRESHOLD) should stage in a single byte-bounded wave
-    // and require only 2 syncfs calls: one pre-rename barrier and one
-    // dirty-directory barrier.
+    // 64 same-depth files across 4 subdirs (>= WRITE_BATCH_SIZE and
+    // >= LINUX_SYNCFS_WRITE_THRESHOLD; 5 dirty dirs >= LINUX_SYNCFS_DIR_THRESHOLD)
+    // stage in one wave and need 2 syncfs barriers: pre-rename + dirty dirs.
     let dirs = super::sync::LINUX_SYNCFS_DIR_THRESHOLD;
     let files_per_dir = super::sync::WRITE_BATCH_SIZE.div_ceil(dirs).max(5);
     let mut paths = Vec::new();
