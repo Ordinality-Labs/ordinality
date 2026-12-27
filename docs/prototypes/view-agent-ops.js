@@ -14,6 +14,7 @@
     var preserveFocus = ctx.preserveFocus;
     var renderKeyTrustBlame = ctx.renderKeyTrustBlame;
     var switchView = ctx.switchView;
+    var syncSelectOptions = ctx.syncSelectOptions || function () {};
 
     /* ── View 6: Agent Guardrails Rendering ───────────────────────────────── */
 
@@ -335,7 +336,13 @@
 
       /* Layered Policy Inspector */
       var policy = ag.policies[state.selectedAgentProfile] || ag.policies.default;
-      document.getElementById('agent-profile-select').value = state.selectedAgentProfile;
+      syncSelectOptions(
+        document.getElementById('agent-profile-select'),
+        Object.keys(ag.policies).map(function (p) {
+          return { value: p, label: p === 'default' ? '(default)' : p };
+        }),
+        state.selectedAgentProfile
+      );
       var ttlSteps = [2, 4, 8, 24];
       var ttlIdx = ttlSteps.indexOf(policy.hours);
       if (ttlIdx === -1) ttlIdx = 2;
@@ -634,12 +641,23 @@
       });
 
       /* Center Op Diff */
-      var diff = data.diffs[state.selectedOpDiffRange] || data.diffs['op_91f1d0..op_91f4c2'];
+      var diffKeys = Object.keys(data.diffs);
+      var diff = data.diffs[state.selectedOpDiffRange] || data.diffs[diffKeys[0]];
       var displayFrom = state.opDiffReversed ? diff.to : diff.from;
       var displayTo = state.opDiffReversed ? diff.from : diff.to;
       var displayBeforeWc = state.opDiffReversed ? diff.after_wc : diff.before_wc;
       var displayAfterWc = state.opDiffReversed ? diff.before_wc : diff.after_wc;
-      document.getElementById('opdiff-range-select').value = state.selectedOpDiffRange;
+      syncSelectOptions(
+        document.getElementById('opdiff-range-select'),
+        diffKeys.map(function (k) {
+          return { value: k, label: k.replace('..', ' .. ') };
+        }),
+        state.selectedOpDiffRange
+      );
+      var rangeCmdEl = document.getElementById('opdiff-range-cmd');
+      if (rangeCmdEl && diff) {
+        rangeCmdEl.textContent = 'ord op diff --from ' + displayFrom + ' --to ' + displayTo + ' --stat';
+      }
 
       var summaryMetaEl = document.getElementById('opdiff-summary-meta');
       preserveFocus(summaryMetaEl, function () {
@@ -811,14 +829,21 @@
       });
 
       /* Right Evolog */
-      var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'];
+      var evoKeys = Object.keys(data.evologByRev);
+      var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'] || data.evologByRev[evoKeys[0]];
       var evoEntries = state.evologWcFilter
         ? evo.entries.filter(function (entry) {
             return entry.change_id === state.evologWcFilter;
           })
         : evo.entries;
       if (evoEntries.length === 0) evoEntries = evo.entries;
-      document.getElementById('evolog-rev-select').value = state.selectedEvologRev;
+      syncSelectOptions(
+        document.getElementById('evolog-rev-select'),
+        evoKeys.map(function (k) {
+          return { value: k, label: k === '@' ? '@ (working copy)' : k };
+        }),
+        state.selectedEvologRev
+      );
       document.getElementById('evolog-count-label').textContent =
         evoEntries.length +
         (evoEntries.length === 1 ? ' predecessor snapshot' : ' predecessor snapshots');
