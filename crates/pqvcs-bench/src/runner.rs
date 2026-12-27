@@ -62,6 +62,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::verify::Verifier;
 
 use crate::stats::Summary;
+use crate::suites::Suite;
 use crate::workload::{generate, WorkloadConfig};
 
 /// Bytes the file log adds around each stored entry: a 4-byte length prefix
@@ -170,6 +171,8 @@ pub struct BenchConfig {
     pub batch_size: usize,
     /// The chunking report's file size in MiB.
     pub chunking_file_mib: usize,
+    /// Enabled benchmark suites for this run.
+    pub suites: Vec<Suite>,
     /// Where the results go. Log files live in a scratch directory inside it
     /// for the length of the run.
     pub out: PathBuf,

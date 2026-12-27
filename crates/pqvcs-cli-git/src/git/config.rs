@@ -82,6 +82,12 @@ pub struct GitConfig {
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
     pub attributes_file: Option<PathBuf>,
+    /// Whether `attributes_file` (resolved against the repository work tree)
+    /// existed on disk when Git configuration was probed.
+    pub attributes_file_exists: bool,
+    /// Whether `.git/info/attributes` (under the Git common directory) existed
+    /// on disk when Git configuration was probed.
+    pub info_attributes_exists: bool,
     /// The repository's Git object ID format.
     pub object_format: ObjectFormat,
     /// The ref storage backend.
@@ -116,6 +122,13 @@ impl GitConfig {
     /// promisor repository (`extensions.partialclone` or `remote.<name>.promisor`).
     pub fn is_partial_clone(&self) -> bool {
         self.partial_clone_remote.is_some()
+    }
+
+    /// Returns `true` when either the configured global attributes file
+    /// (`core.attributesFile` or default `~/.config/git/attributes`) or
+    /// `.git/info/attributes` existed on disk when Git configuration was probed.
+    pub fn has_external_attributes(&self) -> bool {
+        self.attributes_file_exists || self.info_attributes_exists
     }
 }
 
@@ -303,8 +316,17 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let candidates = config_candidates(git.exe(), git.git_dir(), &files);
-    let config = effective_config(&entries)?;
+    let mut config = effective_config(&entries)?;
+    let (candidates, attributes_file_exists, info_attributes_exists) = config_candidates(
+        git.exe(),
+        git.git_dir(),
+        git.common_dir(),
+        git.work_tree(),
+        &config,
+        &files,
+    );
+    config.attributes_file_exists = attributes_file_exists;
+    config.info_attributes_exists = info_attributes_exists;
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
@@ -407,7 +429,13 @@ pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
         ],
         b"",
     )?;
-    let config = effective_config(&parse_config_output(&output)?)?;
+    let mut config = effective_config(&parse_config_output(&output)?)?;
+    config.attributes_file_exists = config
+        .attributes_file
+        .as_ref()
+        .is_some_and(|file| stat_key(&git.work_tree().join(file)).is_ok());
+    config.info_attributes_exists =
+        stat_key(&git.common_dir().join("info").join("attributes")).is_ok();
     super::colocate::validate_supported_layout(&config)?;
     Ok(config)
 }
@@ -540,6 +568,8 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         editor: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
+        attributes_file_exists: true,
+        info_attributes_exists: true,
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
@@ -662,11 +692,21 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
     Ok(files)
 }
 
-/// The files Git would read configuration from if they existed, each with
-/// its stat key or an absent marker. `--show-origin` names only files that
-/// supplied an entry, so a file missing or empty at the reading is invisible
+/// The files Git would read configuration from if they existed, plus external
+/// Git attribute files (`core.attributesFile` and `<common-dir>/info/attributes`),
+/// each with its stat key or an absent marker. `--show-origin` names only files
+/// that supplied an entry, so a file missing or empty at the reading is invisible
 /// there; keying the candidates makes one appearing later a cache mismatch.
-fn config_candidates(exe: &Path, git_dir: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
+///
+/// Returns `(candidates, attributes_file_exists, info_attributes_exists)`.
+fn config_candidates(
+    exe: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    work_tree: &Path,
+    config: &GitConfig,
+    existing_files: &[FileKey],
+) -> (Vec<CandidateFile>, bool, bool) {
     let mut raw: Vec<PathBuf> = Vec::new();
     raw.push(git_dir.join("config.worktree"));
     if let Some(home) = home_dir() {
@@ -679,16 +719,27 @@ fn config_candidates(exe: &Path, git_dir: &Path, existing_files: &[FileKey]) -> 
         raw.extend(system_config_paths(exe));
     }
     let mut candidates = Vec::new();
-    for path in raw {
-        if existing_files.iter().any(|f| f.path == path)
-            || candidates.iter().any(|c: &CandidateFile| c.path == path)
-        {
-            continue;
+    let mut push_candidate = |path: PathBuf| -> bool {
+        if existing_files.iter().any(|f| f.path == path) {
+            return true;
+        }
+        if let Some(existing) = candidates.iter().find(|c: &&CandidateFile| c.path == path) {
+            return existing.key.is_some();
         }
         let key = stat_key(&path).ok();
+        let exists = key.is_some();
         candidates.push(CandidateFile { path, key });
+        exists
+    };
+    for path in raw {
+        let _ = push_candidate(path);
     }
-    candidates
+    let attributes_file_exists = config
+        .attributes_file
+        .as_ref()
+        .is_some_and(|file| push_candidate(work_tree.join(file)));
+    let info_attributes_exists = push_candidate(common_dir.join("info").join("attributes"));
+    (candidates, attributes_file_exists, info_attributes_exists)
 }
 
 /// Whether Git skips the system-wide configuration file. An unparseable
