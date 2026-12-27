@@ -147,7 +147,12 @@ pub(super) fn apply_resolution_dry_run(
             load_target_revision_in(state.repo, state.overlay, state.idx, &post_scan_view, None)?
         } else {
             let effective_view = state.effective_view()?;
-            load_revision_by_id_in(state.overlay, effective_view, &pre_target.rev_id)?
+            load_revision_by_id_in(
+                state.repo,
+                state.overlay,
+                effective_view,
+                &pre_target.rev_id,
+            )?
         };
 
         let conflicts = conflict_entries(&target.flat);

@@ -12,7 +12,7 @@ use pqvcs_cli_git::git::remotes::{
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, Tree};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -567,7 +567,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         let new_wc_change = Change {
             id: ChangeId::random()?,
             parents: vec![upstream_rev.clone()],
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: upstream_change.tree.clone(),
             description: Vec::new(),
             time: now,
@@ -578,13 +578,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         let before_head = head::read(&repo)?;
         let (new_wc_rev, next_view) = repo.with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                branches,
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view =
+                repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
             Ok((new_wc_rev, next_view))
         })?;
 
@@ -900,7 +895,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 );
                 return super::super::save::write_stdout(ctx, &out);
             }
-            let current_wc = load_change(state.overlay, &view.working_copy)?;
+            let current_wc = load_change(state.overlay, state.repo.workspace_working_copy(&view)?)?;
             let upstream_change = load_change(state.overlay, &upstream_rev)?;
             let header = format!(
                 "would fast-forward {} to {} ({})",

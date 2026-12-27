@@ -212,7 +212,7 @@ where
         key_store,
         force,
         |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
-        |ctx, plan, _op, ()| {
+        |ctx, repo, plan, _op, ()| {
             let Some(plan) = plan else {
                 return Ok(());
             };
@@ -222,9 +222,10 @@ where
                 out.push('\n');
             }
             if !plan.conflicted_revs.is_empty() {
+                let next_wc = repo.workspace_working_copy(&plan.next_view)?;
                 out.push_str(&format_conflict_summary(
                     &plan.conflicted_revs,
-                    &plan.next_view.working_copy,
+                    next_wc,
                     style,
                 ));
             }
@@ -250,7 +251,13 @@ where
         &OpIndex,
         &View,
     ) -> Result<(Option<ReshapePlan>, R), CliError>,
-    Emit: FnOnce(&RunContext, Option<&ReshapePlan>, Option<&ObjectId>, R) -> Result<(), CliError>,
+    Emit: FnOnce(
+        &RunContext,
+        &Repo,
+        Option<&ReshapePlan>,
+        Option<&ObjectId>,
+        R,
+    ) -> Result<(), CliError>,
 {
     let repo = ctx.open_repo(LockMode::Write)?;
     super::bisect::refuse_bisect_in_progress(&repo)?;
@@ -272,7 +279,8 @@ where
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let Some(plan) = maybe_plan else {
-        return emit(ctx, None, None, extra).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return emit(ctx, &repo, None, None, extra)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
@@ -311,7 +319,7 @@ where
         bridge.set_wc_state(wc_state);
     }
 
-    emit(ctx, Some(&plan), Some(&op), extra)
+    emit(ctx, &repo, Some(&plan), Some(&op), extra)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),

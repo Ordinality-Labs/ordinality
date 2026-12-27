@@ -357,8 +357,13 @@ fn seed_colliding_tag_export_pending(ord: &OrdHarness, existing_tag: &str, colli
         .clone();
     let mut tags = view.tags().to_vec();
     tags.push((colliding_tag.as_bytes().to_vec(), target));
-    let next_view =
-        View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags).unwrap();
+    let next_view = View::new_with_workspaces(
+        view.working_copy.clone(),
+        view.branches().to_vec(),
+        tags,
+        Vec::new(),
+    )
+    .unwrap();
     record(
         &repo,
         &mut idx,
