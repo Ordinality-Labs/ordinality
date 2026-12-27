@@ -723,7 +723,7 @@ def validate_snapshot(
 def build_snapshot(
     repo_root: Path, *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
-    compact: bool = False, recent_commits: int | None = None,
+    compact: bool = False, recent_commits: int | None = None, check_doc_drift: bool = True,
 ) -> dict[str, Any]:
     """Assemble and validate an `ordinality.stitch.snapshot.v1` payload."""
     if recent_commits is None:
@@ -748,7 +748,11 @@ def build_snapshot(
         crates = parse_workspace_crates(repo_root)
         doc_hashes = collect_doc_hashes(repo_root)
         top_docs = _collect_top_docs(repo_root)
-        doc_drift_errors = check_context_doc_drift(repo_root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes)
+        doc_drift_errors = (
+            check_context_doc_drift(repo_root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes)
+            if check_doc_drift
+            else []
+        )
         ord_cli = collect_ord_cli(repo_root, ord_bin=ord_bin)
         git = _assemble_git_state(status_proc, log_proc, log_args) if status_proc is not None else collect_git_state(repo_root, recent_commits=commit_limit)
         if isinstance(git, dict) and isinstance(git.get("recent_commits"), list):
