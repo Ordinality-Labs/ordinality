@@ -224,6 +224,38 @@ fn verify_error_includes_actionable_recovery_hint() {
 }
 
 #[test]
+fn verify_unrepairable_error_omits_circular_dry_run_hint() {
+    let err = CliError::VerifyUnrepairable {
+        position: 0,
+        reason: "cannot safely repair: missing object (.ord was not modified)".to_owned(),
+    };
+    let shown = err.to_string();
+    assert!(
+        shown.starts_with(
+            "verification failed at operation 0: cannot safely repair: missing object (.ord was not modified)"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains("keep .ord intact"), "{shown}");
+    assert!(shown.contains("restore from a backup"), "{shown}");
+    assert!(shown.contains("ord bugreport"), "{shown}");
+    assert!(
+        !shown.contains("ord verify --repair --dry-run"),
+        "unrepairable error must not emit circular dry-run hint: {shown}"
+    );
+    assert_eq!(err.stable_kind(), "verification_failed");
+
+    let diag = err.diagnostic();
+    let hint = diag.hint.expect("expected recovery hint");
+    assert!(hint.contains("keep .ord intact"), "{hint}");
+    assert!(hint.contains("ord bugreport"), "{hint}");
+    assert!(
+        !hint.contains("ord verify --repair --dry-run"),
+        "unrepairable diagnostic hint must not repeat dry-run: {hint}"
+    );
+}
+
+#[test]
 fn typed_user_input_errors_escape_controls_and_have_non_kernel_stable_kinds() {
     let usage = CliError::InvalidUsage("bad flag\x1b[31m\n".to_owned());
     assert_eq!(usage.stable_kind(), "invalid_usage");

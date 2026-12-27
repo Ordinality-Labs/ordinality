@@ -1,0 +1,440 @@
+//! Integration tests for unified local metadata validation across `ord doctor`,
+//! `ord verify`, and `ord verify --repair`, plus non-circular hints for
+//! unrepairable operation logs.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pqvcs_cli_test_support::OrdHarness;
+
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let ft = entry.file_type().unwrap();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() {
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn assert_ok(out: &std::process::Output, label: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{label} failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+fn find_first_object_file(dir: &Path) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_first_object_file(&path) {
+                return Some(found);
+            }
+        } else if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[test]
+fn corrupt_export_pending_marker_detected_and_repaired_in_colocated_repo() {
+    let ord = OrdHarness::shared("corrupt-export-pending-colocated");
+    assert_ok(&ord.run_in_process(["init", "--git"]), "init --git");
+    fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let marker = ord_dir.join("git").join("export-pending");
+    fs::write(&marker, b"corrupt-marker-contents\n").unwrap();
+
+    // 1. `ord doctor` (human & --json) exits 1, reports working_copy_cache error,
+    //    points to `ord verify --repair` (not `ord git sync`), and never mutates `.ord`.
+    let before = snapshot_tree(&ord_dir);
+    let doc_human = ord.run_in_process(["doctor"]);
+    assert_eq!(doc_human.status.code(), Some(1), "doctor must exit 1");
+    assert!(doc_human.stderr.is_empty());
+    let doc_stdout = String::from_utf8(doc_human.stdout).unwrap();
+    assert!(doc_stdout.contains("working_copy_cache"), "{doc_stdout}");
+    assert!(doc_stdout.contains("[error]"), "{doc_stdout}");
+    assert!(doc_stdout.contains("export-pending"), "{doc_stdout}");
+    assert!(doc_stdout.contains("ord verify --repair"), "{doc_stdout}");
+    assert!(
+        !doc_stdout.contains("next: run 'ord git sync'"),
+        "corrupt export-pending must not recommend ord git sync: {doc_stdout}"
+    );
+
+    let doc_json = ord.run_in_process(["doctor", "--json"]);
+    assert_eq!(doc_json.status.code(), Some(1), "doctor --json must exit 1");
+    assert!(doc_json.stderr.is_empty());
+    let doc_json_stdout = String::from_utf8(doc_json.stdout).unwrap();
+    assert!(
+        doc_json_stdout.contains("\"healthy\":false"),
+        "{doc_json_stdout}"
+    );
+    assert!(
+        doc_json_stdout.contains("\"name\":\"working_copy_cache\",\"status\":\"error\""),
+        "{doc_json_stdout}"
+    );
+    assert!(
+        doc_json_stdout.contains("\"recovery_command\":\"ord verify --repair\""),
+        "{doc_json_stdout}"
+    );
+    assert_eq!(
+        before,
+        snapshot_tree(&ord_dir),
+        "doctor must not mutate .ord"
+    );
+
+    // 2. Read-only `ord verify` (human & --json) exits 1, names `.ord/git/export-pending`,
+    //    hints `ord verify --repair`, and never mutates `.ord`.
+    let verify_human = ord.run_in_process(["verify"]);
+    assert_eq!(verify_human.status.code(), Some(1), "verify must exit 1");
+    let verify_stderr = String::from_utf8(verify_human.stderr).unwrap();
+    assert!(verify_stderr.contains("export-pending"), "{verify_stderr}");
+    assert!(
+        verify_stderr.contains("ord verify --repair"),
+        "{verify_stderr}"
+    );
+
+    let verify_json = ord.run_in_process(["verify", "--json"]);
+    assert_eq!(
+        verify_json.status.code(),
+        Some(1),
+        "verify --json must exit 1"
+    );
+    let verify_json_stderr = String::from_utf8(verify_json.stderr).unwrap();
+    assert!(
+        verify_json_stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+        "{verify_json_stderr}"
+    );
+    assert!(
+        verify_json_stderr.contains("\"kind\":\"corrupt_local_metadata\""),
+        "{verify_json_stderr}"
+    );
+    assert!(
+        verify_json_stderr.contains("export-pending"),
+        "{verify_json_stderr}"
+    );
+    assert_eq!(
+        before,
+        snapshot_tree(&ord_dir),
+        "verify must not mutate .ord"
+    );
+
+    // 3. `ord verify --repair --dry-run` (human & --json) reports `.ord/git/export-pending`,
+    //    warns to run `ord git sync`, and never mutates `.ord`.
+    let dry = ord.run_in_process(["verify", "--repair", "--dry-run"]);
+    assert_ok(&dry, "verify --repair --dry-run");
+    let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+    assert!(
+        dry_stdout.contains(".ord/git/export-pending"),
+        "{dry_stdout}"
+    );
+    assert!(dry_stdout.contains("ord git sync"), "{dry_stdout}");
+
+    let dry_json = ord.run_in_process(["verify", "--repair", "--dry-run", "--json"]);
+    assert_ok(&dry_json, "verify --repair --dry-run --json");
+    let dry_json_stdout = String::from_utf8(dry_json.stdout).unwrap();
+    assert!(
+        dry_json_stdout.contains("\"status\":\"repairable_local_metadata\""),
+        "{dry_json_stdout}"
+    );
+    assert!(
+        dry_json_stdout.contains(".ord/git/export-pending"),
+        "{dry_json_stdout}"
+    );
+    assert_eq!(
+        before,
+        snapshot_tree(&ord_dir),
+        "verify --repair --dry-run must not mutate .ord"
+    );
+
+    // 4. `ord verify --repair --yes` backs up `.ord`, removes the corrupt marker,
+    //    warns to run `ord git sync`, and restores `ord status`, `ord git sync`, `ord verify`, and `ord doctor`.
+    let rep = ord.run_in_process(["verify", "--repair", "--yes"]);
+    assert_ok(&rep, "verify --repair --yes");
+    let rep_stdout = String::from_utf8(rep.stdout).unwrap();
+    let rep_stderr = String::from_utf8(rep.stderr).unwrap();
+    assert!(rep_stdout.contains("backed up .ord to"), "{rep_stdout}");
+    assert!(
+        rep_stdout.contains(".ord/git/export-pending"),
+        "{rep_stdout}"
+    );
+    assert!(
+        rep_stderr.contains("ord git sync"),
+        "expected warning to run ord git sync on stderr, got: {rep_stderr}"
+    );
+    assert!(!marker.exists(), "corrupt export-pending must be removed");
+    let has_backup = fs::read_dir(ord.work())
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(".ord-backup-"));
+    assert!(has_backup, "expected timestamped .ord-backup-* directory");
+
+    assert_ok(&ord.run_in_process(["status"]), "status after repair");
+    assert_ok(
+        &ord.run_in_process(["git", "sync"]),
+        "git sync after repair",
+    );
+    assert_ok(&ord.run_in_process(["verify"]), "verify after repair");
+    assert_ok(&ord.run_in_process(["doctor"]), "doctor after repair");
+}
+
+#[test]
+fn valid_export_pending_triggers_doctor_git_sync_and_passes_verify() {
+    let ord = OrdHarness::shared("valid-export-pending-marker");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"v1\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    fs::create_dir_all(ord_dir.join("git")).unwrap();
+    let marker = ord_dir.join("git").join("export-pending");
+    let valid_id = "sha384:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    fs::write(&marker, format!("sync = {valid_id}\nfrom = none\n")).unwrap();
+
+    // `ord doctor` exits 0 (non-strict) and emits `interrupted_git_export` with `ord git sync`.
+    let doc_human = ord.run_in_process(["doctor"]);
+    assert_ok(&doc_human, "doctor with valid export-pending");
+    let doc_stdout = String::from_utf8(doc_human.stdout).unwrap();
+    assert!(doc_stdout.contains("ord git sync"), "{doc_stdout}");
+
+    let doc_json = ord.run_in_process(["doctor", "--json"]);
+    assert_ok(&doc_json, "doctor --json with valid export-pending");
+    let doc_json_stdout = String::from_utf8(doc_json.stdout).unwrap();
+    assert!(
+        doc_json_stdout.contains("\"class\":\"interrupted_git_export\""),
+        "{doc_json_stdout}"
+    );
+    assert!(
+        doc_json_stdout.contains("\"recovery_command\":\"ord git sync\""),
+        "{doc_json_stdout}"
+    );
+
+    // Read-only `ord verify` (human & --json) passes because the marker is valid, not corrupt.
+    assert_ok(
+        &ord.run_in_process(["verify"]),
+        "verify with valid export-pending",
+    );
+    assert_ok(
+        &ord.run_in_process(["verify", "--json"]),
+        "verify --json with valid export-pending",
+    );
+}
+
+#[test]
+fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file() {
+    let ord = OrdHarness::shared("unified-local-metadata-agreement");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    for i in 0..40 {
+        fs::write(
+            ord.work().join(format!("f_{i:02}.txt")),
+            format!("content {i}\n"),
+        )
+        .unwrap();
+    }
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+    fs::write(ord.work().join("f_00.txt"), b"v2\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "v2"]), "save v2");
+
+    let ord_dir = ord.work().join(".ord");
+    let journal_path = ord_dir.join("wc-state.journal");
+    assert!(journal_path.exists());
+    let orig_journal = fs::read(&journal_path).unwrap();
+
+    // Truncated `.ord/wc-state.journal` tail -> read-only `ord verify` exits 0 and warns.
+    fs::write(&journal_path, &orig_journal[..orig_journal.len() - 5]).unwrap();
+    let before = snapshot_tree(&ord_dir);
+    let verify_torn = ord.run_in_process(["verify"]);
+    assert_ok(&verify_torn, "verify on truncated journal tail");
+    let torn_stderr = String::from_utf8(verify_torn.stderr).unwrap();
+    assert!(
+        torn_stderr.contains("wc-state.journal"),
+        "expected truncated journal warning on stderr: {torn_stderr}"
+    );
+    let verify_torn_json = ord.run_in_process(["verify", "--json"]);
+    assert_ok(&verify_torn_json, "verify --json on truncated journal tail");
+    assert_eq!(
+        before,
+        snapshot_tree(&ord_dir),
+        "verify must not mutate .ord on truncated journal"
+    );
+    fs::write(&journal_path, &orig_journal).unwrap();
+
+    // Every corrupt local metadata file must be reported consistently by `doctor`, `verify`,
+    // and `verify --repair --dry-run` in both human and `--json` modes without mutating `.ord`.
+    let cases: &[(&str, &[u8])] = &[
+        ("wc-rev", b"not-a-valid-rev\n"),
+        ("checkout-pending", b""),
+        ("head", b"corrupt-head\n"),
+        ("bisect-state.json", b"{truncated"),
+        ("wc-state", b"corrupt-wc-state"),
+        ("git/export-pending", b"corrupt-export-marker\n"),
+    ];
+
+    for (rel, bad_bytes) in cases {
+        let target = ord_dir.join(rel);
+        let original = fs::read(&target).ok();
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&target, bad_bytes).unwrap();
+        let before = snapshot_tree(&ord_dir);
+
+        // 1. `ord doctor` and `ord doctor --json` exit 1 and name the damaged file.
+        let doc = ord.run_in_process(["doctor"]);
+        assert_eq!(doc.status.code(), Some(1), "{rel}: doctor must exit 1");
+        let doc_stdout = String::from_utf8(doc.stdout).unwrap();
+        assert!(
+            doc_stdout.contains(rel),
+            "{rel}: doctor stdout: {doc_stdout}"
+        );
+
+        let doc_json = ord.run_in_process(["doctor", "--json"]);
+        assert_eq!(
+            doc_json.status.code(),
+            Some(1),
+            "{rel}: doctor --json must exit 1"
+        );
+        let doc_json_stdout = String::from_utf8(doc_json.stdout).unwrap();
+        assert!(
+            doc_json_stdout.contains("\"name\":\"working_copy_cache\",\"status\":\"error\""),
+            "{rel}: doctor --json: {doc_json_stdout}"
+        );
+        assert!(
+            doc_json_stdout.contains(rel),
+            "{rel}: doctor --json missing file name: {doc_json_stdout}"
+        );
+
+        // 2. `ord verify` and `ord verify --json` exit 1, name the damaged file,
+        //    and point to `ord verify --repair`.
+        let ver = ord.run_in_process(["verify"]);
+        assert_eq!(ver.status.code(), Some(1), "{rel}: verify must exit 1");
+        let ver_stderr = String::from_utf8(ver.stderr).unwrap();
+        assert!(
+            ver_stderr.contains(rel),
+            "{rel}: verify stderr: {ver_stderr}"
+        );
+        assert!(
+            ver_stderr.contains("ord verify --repair"),
+            "{rel}: verify stderr missing repair hint: {ver_stderr}"
+        );
+
+        let ver_json = ord.run_in_process(["verify", "--json"]);
+        assert_eq!(
+            ver_json.status.code(),
+            Some(1),
+            "{rel}: verify --json must exit 1"
+        );
+        let ver_json_stderr = String::from_utf8(ver_json.stderr).unwrap();
+        assert!(
+            ver_json_stderr.contains("\"kind\":\"corrupt_local_metadata\""),
+            "{rel}: verify --json: {ver_json_stderr}"
+        );
+        assert!(
+            ver_json_stderr.contains(rel),
+            "{rel}: verify --json missing file name: {ver_json_stderr}"
+        );
+
+        // 3. `ord verify --repair --dry-run` (human & --json) reports the same damaged file.
+        let dry = ord.run_in_process(["verify", "--repair", "--dry-run"]);
+        assert_ok(&dry, &format!("{rel}: verify --repair --dry-run"));
+        let dry_stdout = String::from_utf8(dry.stdout).unwrap();
+        assert!(
+            dry_stdout.contains(rel),
+            "{rel}: dry-run stdout: {dry_stdout}"
+        );
+
+        let dry_json = ord.run_in_process(["verify", "--repair", "--dry-run", "--json"]);
+        assert_ok(
+            &dry_json,
+            &format!("{rel}: verify --repair --dry-run --json"),
+        );
+        let dry_json_stdout = String::from_utf8(dry_json.stdout).unwrap();
+        assert!(
+            dry_json_stdout.contains("\"status\":\"repairable_local_metadata\""),
+            "{rel}: dry-run --json: {dry_json_stdout}"
+        );
+        assert!(
+            dry_json_stdout.contains(rel),
+            "{rel}: dry-run --json missing file name: {dry_json_stdout}"
+        );
+
+        assert_eq!(
+            before,
+            snapshot_tree(&ord_dir),
+            "{rel}: read-only commands must not mutate .ord"
+        );
+
+        // Restore original file state before next case.
+        match original {
+            Some(bytes) => fs::write(&target, bytes).unwrap(),
+            None => fs::remove_file(&target).unwrap(),
+        }
+    }
+}
+
+#[test]
+fn unrepairable_verify_repair_and_dry_run_omit_circular_dry_run_hint() {
+    let ord = OrdHarness::shared("unrepairable-oplog-non-circular-hint");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("a.txt"), b"data\n").unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "add a"]), "save a");
+
+    // Delete a reachable object so safe oplog prefix salvage is impossible.
+    let obj = find_first_object_file(&ord.work().join(".ord/objects")).unwrap();
+    fs::remove_file(&obj).unwrap();
+    let ord_dir = ord.work().join(".ord");
+    let before = snapshot_tree(&ord_dir);
+
+    for (label, args) in [
+        ("dry-run human", &["verify", "--repair", "--dry-run"][..]),
+        (
+            "dry-run json",
+            &["verify", "--repair", "--dry-run", "--json"][..],
+        ),
+        ("yes human", &["verify", "--repair", "--yes"][..]),
+        ("yes json", &["verify", "--repair", "--yes", "--json"][..]),
+    ] {
+        let out = ord.run_in_process(args.iter().copied());
+        assert_eq!(out.status.code(), Some(1), "{label}: must exit 1");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("cannot safely repair"), "{label}: {stderr}");
+        assert!(stderr.contains("keep .ord intact"), "{label}: {stderr}");
+        assert!(stderr.contains("ord bugreport"), "{label}: {stderr}");
+        assert!(
+            !stderr.contains("ord verify --repair --dry-run"),
+            "{label}: unrepairable run must not repeat dry-run hint: {stderr}"
+        );
+        if args.contains(&"--json") {
+            assert!(
+                stderr.contains("\"schema\":\"ordinality.cli.v1\""),
+                "{label}: {stderr}"
+            );
+            assert!(
+                stderr.contains("\"kind\":\"verification_failed\""),
+                "{label}: {stderr}"
+            );
+        }
+        assert_eq!(
+            before,
+            snapshot_tree(&ord_dir),
+            "{label}: unrepairable run must not mutate .ord"
+        );
+    }
+}

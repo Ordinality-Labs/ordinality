@@ -390,6 +390,16 @@ pub enum CliError {
         /// Why it failed.
         reason: String,
     },
+    /// `ord verify --repair` determined the repository cannot be safely repaired automatically.
+    #[error(
+        "verification failed at operation {position}: {reason}\nhint: keep .ord intact; restore from a backup or remote clone, or run 'ord bugreport' to collect sanitized diagnostics"
+    )]
+    VerifyUnrepairable {
+        /// The Operation's position in the Operation_Log.
+        position: u64,
+        /// Why safe repair is not possible.
+        reason: String,
+    },
     /// A proof bundle could not be decoded for diagnostic display.
     #[error("invalid proof bundle: {0}")]
     ProofShowInvalid(String),
@@ -611,7 +621,7 @@ impl CliError {
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::NeedsYes => "confirmation_required",
-            Self::Verify { .. } => "verification_failed",
+            Self::Verify { .. } | Self::VerifyUnrepairable { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",
             Self::RecordedThenFailed { .. } => "recorded_then_failed",
             Self::Git { .. } => "git_command_failed",

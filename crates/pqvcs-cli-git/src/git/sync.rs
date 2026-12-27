@@ -412,11 +412,6 @@ pub fn parse_marker(
     })
 }
 
-#[doc(hidden)]
-pub fn marker_exists(repo: &Repo) -> bool {
-    marker_path(repo).is_file()
-}
-
 fn print_warning(message: &str) {
     pqvcs_cli_core::helpers::write_warning(message);
 }
@@ -1859,7 +1854,8 @@ pub fn import_before_snapshot_with_context_and_policy(
 
 mod resume;
 pub use resume::{
-    has_pending_export, resume_export, resume_export_for_recovery,
+    has_pending_export, marker_exists, resume_export, resume_export_for_recovery,
     resume_export_for_recovery_with_context, resume_export_with_context,
     resume_export_with_context_and_unavailable_policy, resume_export_with_unavailable_policy,
+    validate_marker,
 };

@@ -12,16 +12,50 @@ use pqvcs_cli_core::CliError;
 use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
     copy_state, detect_interference_for_workspace, export_operation_sync, finish_interrupted_refs,
-    head_commit, import_interference_if_needed, load, marker_exists, marker_observed_state,
+    head_commit, import_interference_if_needed, load, marker_observed_state, marker_path,
     parse_marker, perform_index_update_with_barrier, planned_interference, print_warning,
     record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
     state_from_sync, sync_ref_map, write_marker, Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
 
+#[doc(hidden)]
+pub fn marker_exists(repo: &Repo) -> bool {
+    marker_path(repo).is_file()
+}
+
 /// Whether `.ord/git/export-pending` is currently present on disk.
 pub fn has_pending_export(repo: &Repo) -> bool {
     marker_exists(repo)
+}
+
+/// Validates `.ord/git/export-pending` strictly read-only (`Ok(false)` absent,
+/// `Ok(true)` valid, `Err(CliError::CorruptLocalMetadata)` malformed).
+///
+/// Works in non-colocated repositories and environments without Git by reading
+/// `.ord/git/config` when present and falling back to trying both Git object
+/// formats (`Sha1`, then `Sha256`) without invoking Git.
+pub fn validate_marker(repo: &Repo) -> Result<bool, CliError> {
+    let parsed = match super::super::colocate::read_config(repo) {
+        Ok(Some(bridge)) => parse_marker(repo, bridge.object_format),
+        Ok(None) | Err(_) => match parse_marker(repo, pqvcs_kernel::git::ObjectFormat::Sha1) {
+            Err(CliError::GitData(_)) => {
+                parse_marker(repo, pqvcs_kernel::git::ObjectFormat::Sha256)
+            }
+            other => other,
+        },
+    };
+    match parsed {
+        Ok(_) => Ok(true),
+        Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(false)
+        }
+        Err(CliError::GitData(reason)) => Err(CliError::corrupt_local_metadata(
+            super::marker_path(repo),
+            reason,
+        )),
+        Err(err) => Err(err),
+    }
 }
 
 fn is_supersedeable_ref_conflict(error: &CliError) -> bool {

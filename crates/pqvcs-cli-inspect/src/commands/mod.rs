@@ -9,6 +9,7 @@ pub mod evolog;
 pub mod file;
 pub mod gc;
 pub mod key;
+pub(crate) mod local_metadata;
 pub mod log;
 pub mod log_export;
 pub(crate) mod log_export_html;

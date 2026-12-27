@@ -28,6 +28,7 @@ use pqvcs_kernel::history::{Change, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::local_metadata::{inspect_local_metadata, LocalMetadataReport, WcStateIssue};
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
 use super::verify::{diagnose_repo_with_len, verify_repo_with_progress, Summary, VerifyArgs};
@@ -35,6 +36,7 @@ use super::verify_output::{render_styled, summary_json};
 use super::{open_index_read_only, open_index_write, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::sync as git_sync;
 use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
@@ -122,87 +124,6 @@ fn diagnose_repo(repo: &Repo, local_trust_only: bool) -> Result<RepairDiagnosis,
     diagnose_repo_with_len(repo, oplog_len, local_trust_only)
 }
 
-#[derive(Debug)]
-enum WcStateIssue {
-    Corrupt(String),
-    TruncatedJournalTail,
-}
-
-#[derive(Debug, Default)]
-struct LocalMetadataIssues {
-    wc_state_issue: Option<WcStateIssue>,
-    wc_rev_corrupt: Option<String>,
-    checkout_pending_corrupt: Option<String>,
-    head_corrupt: Option<String>,
-    bisect_state_corrupt: Option<String>,
-}
-
-impl LocalMetadataIssues {
-    fn is_empty(&self) -> bool {
-        self.wc_state_issue.is_none()
-            && self.wc_rev_corrupt.is_none()
-            && self.checkout_pending_corrupt.is_none()
-            && self.head_corrupt.is_none()
-            && self.bisect_state_corrupt.is_none()
-    }
-
-    fn rebuilds_wc_state_from_scratch(&self) -> bool {
-        matches!(self.wc_state_issue, Some(WcStateIssue::Corrupt(_)))
-    }
-
-    fn describe_items(&self) -> Vec<String> {
-        let mut items = Vec::new();
-        if let Some(ref reason) = self.wc_rev_corrupt {
-            items.push(format!(".ord/wc-rev ({reason})"));
-        }
-        if let Some(ref reason) = self.checkout_pending_corrupt {
-            items.push(format!(".ord/checkout-pending ({reason})"));
-        }
-        if let Some(ref reason) = self.head_corrupt {
-            items.push(format!(".ord/head ({reason})"));
-        }
-        if let Some(ref reason) = self.bisect_state_corrupt {
-            items.push(format!(".ord/bisect-state.json ({reason})"));
-        }
-        match &self.wc_state_issue {
-            Some(WcStateIssue::TruncatedJournalTail) => {
-                items.push(".ord/wc-state.journal (truncated or damaged tail frame)".to_owned());
-            }
-            Some(WcStateIssue::Corrupt(reason)) => {
-                items.push(format!(".ord/wc-state ({reason})"));
-            }
-            None => {}
-        }
-        items
-    }
-}
-
-fn inspect_local_metadata(repo: &Repo) -> LocalMetadataIssues {
-    let mut issues = LocalMetadataIssues::default();
-    match WcState::load_optional(repo) {
-        Ok(Some(state)) if state.journal_had_truncated_tail() => {
-            issues.wc_state_issue = Some(WcStateIssue::TruncatedJournalTail);
-        }
-        Ok(_) => {}
-        Err(err) => {
-            issues.wc_state_issue = Some(WcStateIssue::Corrupt(err.to_string()));
-        }
-    }
-    if let Err(err) = repo.read_wc_rev() {
-        issues.wc_rev_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = checkout::validate_marker(repo) {
-        issues.checkout_pending_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = pqvcs_cli_core::head::read(repo) {
-        issues.head_corrupt = Some(err.to_string());
-    }
-    if let Err(err) = super::bisect::state::BisectState::load(repo) {
-        issues.bisect_state_corrupt = Some(err.to_string());
-    }
-    issues
-}
-
 /// Entry point for `ord verify --repair [--dry-run] [--yes]`.
 pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
@@ -216,7 +137,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
             progress.finish();
-            if !issues.is_empty() {
+            if issues.has_repairable_issues() {
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
             if ctx.is_json() {
@@ -237,7 +158,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         }
         RepairDiagnosis::Unrepairable { position, reason } => {
             progress.finish();
-            Err(CliError::Verify {
+            Err(CliError::VerifyUnrepairable {
                 position,
                 reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
             })
@@ -326,7 +247,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             let issues = inspect_local_metadata(&repo);
-            if !issues.is_empty() {
+            if issues.has_repairable_issues() {
                 return report_local_metadata_dry_run(ctx, &summary, &issues);
             }
             if ctx.is_json() {
@@ -346,7 +267,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
-        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
+        RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::VerifyUnrepairable {
             position,
             reason: format!("cannot safely repair: {reason} (.ord was not modified)"),
         }),
@@ -595,7 +516,7 @@ fn sync_working_copy_to_view(
 fn report_local_metadata_dry_run(
     ctx: &RunContext,
     summary: &Summary,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<(), CliError> {
     let items = issues.describe_items();
     if ctx.is_json() {
@@ -641,6 +562,11 @@ fn report_local_metadata_dry_run(
             "warning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' after repair; .ord will be backed up before any changes\n",
         );
     }
+    if issues.git_export_pending_corrupt().is_some() {
+        out.push_str(
+            "warning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' after repair to reconcile Git refs; .ord will be backed up before any changes\n",
+        );
+    }
     out.push_str(
         "dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord and repair local working-copy metadata\n",
     );
@@ -650,7 +576,7 @@ fn report_local_metadata_dry_run(
 fn confirm_local_metadata_repair(
     ctx: &RunContext,
     yes: bool,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<bool, CliError> {
     let items = issues.describe_items().join(", ");
     let mut warning = String::new();
@@ -667,6 +593,11 @@ fn confirm_local_metadata_repair(
     if issues.bisect_state_corrupt.is_some() {
         warning.push_str(
             "\nWarning: removing corrupt .ord/bisect-state.json cannot restore the pre-bisect tree automatically; verify working-copy files with 'ord status' afterward.",
+        );
+    }
+    if issues.git_export_pending_corrupt().is_some() {
+        warning.push_str(
+            "\nWarning: removing corrupt .ord/git/export-pending cannot replay the interrupted Git export automatically; run 'ord git sync' afterward to reconcile Git refs.",
         );
     }
     let prompt = format!(
@@ -689,7 +620,7 @@ fn apply_local_metadata_repair(
     repo: &Repo,
     args: &VerifyArgs,
     ctx: &RunContext,
-    issues: &LocalMetadataIssues,
+    issues: &LocalMetadataReport,
 ) -> Result<(), CliError> {
     if !confirm_local_metadata_repair(ctx, args.yes, issues)? {
         return Ok(());
@@ -714,7 +645,7 @@ fn apply_local_metadata_repair(
         repaired_items.push("rebuilt .ord/wc-rev from current view".to_owned());
     }
 
-    if issues.checkout_pending_corrupt.is_some() {
+    if issues.checkout_pending.corrupt().is_some() {
         let marker = checkout::marker_path(repo);
         match fs::remove_file(&marker) {
             Ok(()) => {}
@@ -757,6 +688,38 @@ fn apply_local_metadata_repair(
         }
         super::bisect::state::BisectState::remove_force(repo)?;
         repaired_items.push("removed corrupt .ord/bisect-state.json".to_owned());
+    }
+
+    if issues.git_export_pending_corrupt().is_some() {
+        if !ctx.is_json() {
+            ctx.write_warning(&format!(
+                "removed corrupt .ord/git/export-pending (backup saved at {backup_display}); run 'ord git sync' to reconcile Git refs"
+            ));
+        }
+        let marker = git_sync::marker_path(repo);
+        match fs::symlink_metadata(&marker) {
+            Ok(meta) if meta.is_dir() => {
+                fs::remove_dir_all(&marker).map_err(|source| CliError::Io {
+                    path: marker.clone(),
+                    source,
+                })?
+            }
+            Ok(_) => fs::remove_file(&marker).map_err(|source| CliError::Io {
+                path: marker.clone(),
+                source,
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    path: marker,
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = marker.parent() {
+            flush_dir(parent)?;
+        }
+        repaired_items.push("removed corrupt .ord/git/export-pending".to_owned());
     }
 
     match &issues.wc_state_issue {
