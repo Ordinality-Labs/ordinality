@@ -85,6 +85,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
+use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
@@ -264,6 +265,9 @@ enum Command {
     Merge(MergeArgs),
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
+    /// Replay revisions linearly onto the active branch or working copy.
+    #[command(name = "cherry-pick", visible_alias = "pick")]
+    CherryPick(CherryPickArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
     /// Take files back from another revision.
@@ -377,6 +381,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
@@ -674,6 +679,7 @@ fn run_with_sinks(
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
+        Command::CherryPick(a) => cherry_pick::cherry_pick(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Shelve(command) => shelve::shelve(command, &ctx),
@@ -734,6 +740,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
+        Command::CherryPick(_) => "cherry-pick",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Apply(_) => "apply",
@@ -884,6 +891,9 @@ pub fn run_binary() -> ExitCode {
         if let Some(topic_text) = help_topic_text(rest) {
             let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
+        }
+        if let Some(code) = help::try_run_top_level_help_binary(&raw_args) {
+            return code;
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);
