@@ -1,7 +1,7 @@
 use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_archive::{ArchivePreviewItem, ProofSetInput};
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_archive::{ArchivePreviewItem, ProofSetInput};
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
@@ -132,8 +132,9 @@ pub fn decode_archive_payload(
             "object name",
         )?;
         let kind_code = reader_u64(&mut reader, "object kind")?;
-        let kind = pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::from_code(kind_code)
-            .ok_or(malformed("object kind"))?;
+        let kind =
+            pqvcs_server_hosted_runtime::hosted_archive::ArchiveObjectKind::from_code(kind_code)
+                .ok_or(malformed("object kind"))?;
         let class_at = reader.pos();
         let class = pqvcs_wire::hosted_enrollment::EvidenceClass::from_code(
             reader_u64(&mut reader, "object class")?,
@@ -149,14 +150,16 @@ pub fn decode_archive_payload(
             1 => true,
             _ => return Err(malformed("object closure flag")),
         };
-        objects.push(pqvcs_server_hosted::hosted_archive::ArchiveObjectInput {
-            name,
-            kind,
-            class,
-            object_id,
-            bytes,
-            in_declared_closure: closure,
-        });
+        objects.push(
+            pqvcs_server_hosted_runtime::hosted_archive::ArchiveObjectInput {
+                name,
+                kind,
+                class,
+                object_id,
+                bytes,
+                in_declared_closure: closure,
+            },
+        );
     }
     let evaluation_time_ms = match reader_u64(&mut reader, "evaluation time flag")? {
         0 => None,
@@ -184,10 +187,9 @@ pub fn decode_archive_payload(
             reader_bytes(&mut reader, 1024, "inventory name")?,
             "inventory name",
         )?;
-        let kind = pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::from_code(reader_u64(
-            &mut reader,
-            "inventory kind",
-        )?)
+        let kind = pqvcs_server_hosted_runtime::hosted_archive::ArchiveObjectKind::from_code(
+            reader_u64(&mut reader, "inventory kind")?,
+        )
         .ok_or(malformed("inventory kind"))?;
         let class_at = reader.pos();
         let class = pqvcs_wire::hosted_enrollment::EvidenceClass::from_code(
@@ -314,7 +316,10 @@ impl<S> LifecycleTransportHandler<S> {
 
 impl<S> pqvcs_hosted_net::ServiceHandler for LifecycleTransportHandler<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Send + 'static,
+    S: HostedStateStore
+        + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore
+        + Send
+        + 'static,
 {
     fn handle(
         &self,

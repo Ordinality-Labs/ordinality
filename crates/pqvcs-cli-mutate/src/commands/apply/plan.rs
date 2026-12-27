@@ -9,7 +9,7 @@ use pqvcs_cli_engine::commands::apply_core::hunk::{
 };
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{ConflictOrigin, EntryKind, View};
+use pqvcs_kernel::history::{ConflictOrigin, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::commands::integrate::load_change;
@@ -49,12 +49,12 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
 pub(super) fn plan_apply(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
-    view: &View,
+    active_wc: &ObjectId,
     patches: &[FilePatch],
     three_way: bool,
     cached_trees: Option<CachedTrees>,
 ) -> Result<ApplyPlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
+    let current = load_change(store, active_wc)?;
     let mut cache = match cached_trees {
         Some(cached) => TreeCache::with_cached_trees(store, cached),
         None => TreeCache::new(store),

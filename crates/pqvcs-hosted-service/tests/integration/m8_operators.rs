@@ -9,27 +9,27 @@ use pqvcs_server_foundation::storage::StoragePath;
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
 use pqvcs_server_identity::identity_replay::KeyIdDerivation;
-use pqvcs_server_ops::envelope_v2::NativeHash;
-use pqvcs_server_ops::strict_witness::{self, StrictWitnessV1};
-use pqvcs_server_proofs::hosted_witness::{
+use pqvcs_server_ops_core::envelope_v2::NativeHash;
+use pqvcs_server_ops_core::strict_witness::{self, StrictWitnessV1};
+use pqvcs_server_proofs_core::note_time::{parse_publication_note, NoteSignatureVerifier};
+use pqvcs_server_proofs_core::proof_preimage::NativeHasher;
+use pqvcs_server_proofs_core::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs_witness::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessOutcome, HostedWitnessPaths,
     HostedWitnessRequest, WitnessChainLink, WitnessPolicyPin, WitnessPublicationPin,
     WitnessRosterPin,
 };
-use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_proofs::proof_preimage::NativeHasher;
-use pqvcs_server_proofs::publication_pair::PublicationCut;
-use pqvcs_server_proofs::publication_pair::{
+use pqvcs_server_proofs_witness::publication_pair::PublicationCut;
+use pqvcs_server_proofs_witness::publication_pair::{
     PublicationCadence, PublicationCause, PublicationOutcome, PublicationPairInput,
     PublicationPairPublisher, PublicationPaths, PublicationPins,
 };
-use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_proofs::witness_intake_reconciliation::{
+use pqvcs_server_proofs_witness::witness_intake_reconciliation::{
     IntakeObligation, ProtectedWriteRefusal, ReconciliationMutationOutcome, ReconciliationPaths,
     WitnessIntakeReconciliation, WitnessIntakeReconciliationPin,
 };
-use pqvcs_server_proofs::witness_quorum::WitnessQuorumVerifiers;
-use pqvcs_server_proofs::witness_quorum_v2::{
+use pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumVerifiers;
+use pqvcs_server_proofs_witness::witness_quorum_v2::{
     WitnessQuorumV2Outcome, WitnessQuorumV2Paths, WitnessQuorumV2Pins,
 };
 use pqvcs_server_sim::SimFs;
@@ -308,7 +308,7 @@ fn transition_for(
     next_epoch: u64,
     prior_policy: RosterPolicyPin,
     successor_policy: RosterPolicyPin,
-    head: &pqvcs_server_proofs::publication_pair::PublicationHead,
+    head: &pqvcs_server_proofs_witness::publication_pair::PublicationHead,
     receipt: &[u8],
 ) -> (VerifiedRosterEpoch, Vec<u8>) {
     let next_roster = roster(next_epoch).encode().expect("next roster");
@@ -473,7 +473,7 @@ fn cut() -> PublicationCut {
 }
 #[derive(Clone)]
 struct Frame {
-    head: pqvcs_server_proofs::publication_pair::PublicationHead,
+    head: pqvcs_server_proofs_witness::publication_pair::PublicationHead,
     anchor: Vec<u8>,
     dependent: Vec<u8>,
 }
@@ -647,7 +647,7 @@ fn roster_pin(epoch: &VerifiedRosterEpoch) -> WitnessRosterPin {
     }
 }
 fn publication_pin(
-    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumReport,
 ) -> WitnessPublicationPin {
     let mut strict_heads: Vec<TypedId> = report
         .strict_heads
@@ -665,7 +665,7 @@ fn publication_pin(
 }
 fn witness_request(
     id: &[u8],
-    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
 ) -> HostedWitnessRequest {
     let policy = epoch.policy();
@@ -846,7 +846,7 @@ fn publish_operated(
 fn complete_hosted(
     fs: &mut SimFs,
     id: &[u8],
-    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
     chain_links: &[WitnessChainLink],
 ) -> HostedWitnessOutcome {
@@ -878,7 +878,7 @@ fn complete_hosted(
 fn hosted_retry(
     fs: &mut SimFs,
     id: &[u8],
-    report: &pqvcs_server_proofs::witness_quorum::WitnessQuorumReport,
+    report: &pqvcs_server_proofs_witness::witness_quorum::WitnessQuorumReport,
     epoch: &VerifiedRosterEpoch,
 ) -> HostedWitnessOutcome {
     let request = witness_request(id, report, epoch);

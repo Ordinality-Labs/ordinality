@@ -93,10 +93,11 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
     let rev1 = scratch.revision(1, &tree1, &[]);
     let empty = store(repo, &Tree::empty()).unwrap();
     let wc1 = scratch.revision(91, &empty, std::slice::from_ref(&rev1));
-    let view1 = View::new_with_tags(
+    let view1 = View::new_with_workspaces(
         wc1.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![(b"V1".to_vec(), rev1.clone())],
+        Vec::new(),
     )
     .unwrap();
     record(
@@ -125,10 +126,11 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
     scratch.record_sync(op_type::GIT_EXPORT, &view1, &sync1);
 
     let wc2 = scratch.revision(92, &empty, std::slice::from_ref(&rev1));
-    let view2 = View::new_with_tags(
+    let view2 = View::new_with_workspaces(
         wc2.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![(b"v1".to_vec(), rev1.clone())],
+        Vec::new(),
     )
     .unwrap();
     record(
@@ -442,13 +444,14 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
     let rev1 = scratch.revision(1, &tree1, &[]);
     let empty = store(repo, &Tree::empty()).unwrap();
     let wc1 = scratch.revision(91, &empty, std::slice::from_ref(&rev1));
-    let view = View::new_with_tags(
+    let view = View::new_with_workspaces(
         wc1.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![
             (b"v1".to_vec(), rev1.clone()),
             (b"v1/rc1".to_vec(), rev1.clone()),
         ],
+        Vec::new(),
     )
     .unwrap();
     record(

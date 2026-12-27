@@ -13,13 +13,15 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_review::{
+use pqvcs_server_hosted_ops::hosted_operations::{
+    verify_audit_checkpoint, AuditChain, AuditCheckpoint,
+};
+use pqvcs_server_hosted_runtime::hosted_review::{
     FailureProjection, IngestOutcome, QueueItem, RefusalReportSubmission, ReviewPolicyPin,
     ServiceProjection,
 };
-use pqvcs_server_hosted::hosted_scope::{HostedScopeService, ScopedPolicyRelease};
-use pqvcs_server_ops::hosted_operations::{verify_audit_checkpoint, AuditChain, AuditCheckpoint};
-use pqvcs_server_proofs::change_proof::{self, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostedScopeService, ScopedPolicyRelease};
+use pqvcs_server_proofs_change::change_proof::{self, RecordKind};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;
@@ -28,7 +30,8 @@ use crate::control_plane::{
     ReadStateDelta, SUBJECT,
 };
 use crate::control_plane_audit::{
-    replay_control_plane_audit_chains, ControlPlaneAuditState, ControlPlaneOperationsAudit,
+    replay_subject_audit_rows, AuditReplayError, ControlPlaneAuditState,
+    ControlPlaneOperationsAudit,
 };
 use crate::payload;
 
@@ -96,18 +99,24 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         if plane.transaction_executor.is_some() {
             return Err(rej("control-plane transaction executor already installed"));
         }
-        let audit_payloads = transaction_store
-            .read_audit_payloads(SUBJECT)
+        let audit_rows = transaction_store
+            .read_audit_payloads_after(SUBJECT, 0)
             .map_err(store_err)?;
-        let chains =
-            replay_control_plane_audit_chains(operations_audit, &audit_payloads, plane.revision)?;
+        let replayed =
+            replay_subject_audit_rows(SUBJECT, operations_audit, &audit_rows, plane.revision)
+                .map_err(|err| match err {
+                    AuditReplayError::Store(e) => store_err(e),
+                    AuditReplayError::Validation(msg) => rej(format!("control-plane {msg}")),
+                })?;
         plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
             transaction_store,
             coverage,
         )));
         plane.operations_audit = Some(ControlPlaneAuditState {
             binding: operations_audit,
-            chains,
+            chains: replayed.chains,
+            last_audit_id: replayed.last_audit_id,
+            applied_revision: replayed.applied_revision,
         });
         plane.pending_read_delta = ReadStateDelta::ScopesOnly;
         self.sync_read_state(&mut plane)?;

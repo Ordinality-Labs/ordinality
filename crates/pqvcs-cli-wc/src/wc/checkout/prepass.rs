@@ -1,18 +1,19 @@
 //! Settled Step 3 prepass and Step 4 fingerprint reuse helpers for checkout.
 
+use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
+use std::io;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
 
+use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::store::ObjectStore;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
-
-use std::collections::{HashMap, HashSet};
-
-use pqvcs_kernel::hash::ObjectId;
-#[cfg(any(unix, windows))]
-use pqvcs_kernel::store::{ObjectStore, PackIndexSnapshot};
 
 #[cfg(any(unix, windows))]
 use super::dir_cache::{note_recheck_hit, note_settled_prepass_hit, FileFingerprint, PrepassFile};
@@ -23,14 +24,69 @@ use super::os_name;
 #[cfg(windows)]
 use super::{abs_path, Stat};
 #[cfg(any(unix, windows))]
-use super::{split_last, EntryKind, PathState, Repo, WcFingerprint, WcState};
-use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode};
+use super::{split_last, EntryKind, PathState, Repo, WcFingerprint};
+use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode, WcState};
 #[cfg(unix)]
 use crate::wc::state::unix_fingerprint_settled_threshold_ns;
 #[cfg(windows)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
 
+/// Buffered reader wrapper that records file read I/O errors so checkout
+/// inspection can distinguish unreadable working-copy files (which fall back
+/// to recorded metadata) from object store failures (which must propagate).
+struct FallibleReader<R> {
+    inner: io::BufReader<R>,
+    read_err: Option<io::Error>,
+}
+
+impl<R: io::Read> FallibleReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner: io::BufReader::with_capacity(64 * 1024, inner),
+            read_err: None,
+        }
+    }
+}
+
+impl<R: io::Read> io::Read for FallibleReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.inner.read(buf) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                let kind = err.kind();
+                self.read_err = Some(err);
+                Err(io::Error::new(kind, "checkout file read failed"))
+            }
+        }
+    }
+}
+
 impl<'a> Ctx<'a> {
+    /// Streams a regular file from `file` into `store` via `store_file_reader`,
+    /// falling back to `recorded_content_in` only when reading `file` fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn store_regular_file_reader<R: io::Read>(
+        store: &dyn ObjectStore,
+        alg: HashAlgorithm,
+        params: &ChunkerParams,
+        old: &WcState,
+        path: &[u8],
+        len: u64,
+        mtime: u64,
+        file: R,
+    ) -> Result<Option<ObjectId>, CliError> {
+        let mut reader = FallibleReader::new(file);
+        match store_file_reader(store, alg, &mut reader, params) {
+            Ok((id, _)) => Ok(Some(id)),
+            Err(err) => {
+                if reader.read_err.is_some() {
+                    Ok(Self::recorded_content_in(old, path, len, mtime, false))
+                } else {
+                    Err(err.into())
+                }
+            }
+        }
+    }
     /// Attempts to satisfy Step 3 regular-file inspection via a single
     /// `statat(SYMLINK_NOFOLLOW)` when `.ord/wc-state` recorded a settled
     /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
@@ -435,5 +491,126 @@ impl<'a> Ctx<'a> {
         }
         self.rescue_with_batch(rescue_batch, rescue)?;
         Ok(actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::EntryKind;
+    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
+    use pqvcs_kernel::KernelError;
+
+    use super::Ctx;
+    use crate::wc::state::{Entry, PathState, WcRecord, WcState};
+
+    struct FailingReader;
+
+    impl io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "busy"))
+        }
+    }
+
+    struct FailingStore;
+
+    impl ObjectStore for FailingStore {
+        fn put(&self, _encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            Err(KernelError::Io(io::Error::other("disk full")))
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            Err(KernelError::NotFound(id.clone()))
+        }
+
+        fn contains(&self, _id: &ObjectId) -> Result<bool, KernelError> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn store_regular_file_reader_matches_store_file_for_small_and_chunked_files() {
+        let alg = HashAlgorithm::Sha384;
+        let params = ChunkerParams::default();
+        let old = WcState::default();
+
+        // Small blob (< 1 MiB) and multi-chunk file (> 1 MiB).
+        let small = b"hello streamed checkout inspection\n".to_vec();
+        let mut large = vec![0u8; 2 * 1024 * 1024 + 123];
+        for (i, b) in large.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(73) & 0xff) as u8;
+        }
+
+        for payload in [&small, &large] {
+            let expected_store = MemoryStore::new(alg);
+            let expected_id = store_file(&expected_store, alg, payload, &params).unwrap();
+
+            let streamed_store = MemoryStore::new(alg);
+            let got = Ctx::store_regular_file_reader(
+                &streamed_store,
+                alg,
+                &params,
+                &old,
+                b"asset.bin",
+                payload.len() as u64,
+                1234,
+                io::Cursor::new(payload.as_slice()),
+            )
+            .unwrap();
+            assert_eq!(got, Some(expected_id));
+        }
+    }
+
+    #[test]
+    fn store_regular_file_reader_distinguishes_read_fallback_from_store_error() {
+        let alg = HashAlgorithm::Sha384;
+        let params = ChunkerParams::default();
+        let store = MemoryStore::new(alg);
+        let recorded_id = store_file(&store, alg, b"recorded-bytes", &params).unwrap();
+
+        let mut old = WcState::default();
+        old.records.insert(
+            b"locked.bin".to_vec(),
+            WcRecord {
+                size: 14,
+                mtime_ns: 999,
+                fingerprint: None,
+                state: PathState::Normal(Entry {
+                    kind: EntryKind::File,
+                    target: recorded_id.clone(),
+                }),
+            },
+        );
+
+        // File read failure falls back to recorded content when size+mtime match.
+        let fallback = Ctx::store_regular_file_reader(
+            &store,
+            alg,
+            &params,
+            &old,
+            b"locked.bin",
+            14,
+            999,
+            FailingReader,
+        )
+        .unwrap();
+        assert_eq!(fallback, Some(recorded_id));
+
+        // Object store failure must propagate as Err instead of falling back.
+        let err = Ctx::store_regular_file_reader(
+            &FailingStore,
+            alg,
+            &params,
+            &old,
+            b"locked.bin",
+            14,
+            999,
+            io::Cursor::new(b"fresh-bytes".as_slice()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("disk full"), "got {err}");
     }
 }

@@ -153,6 +153,7 @@ threads-required = 2
 [test-groups]
 windows-subprocess-heavy = { max-threads = 3 }
 windows-ord-property = { max-threads = 3 }
+windows-git-integration = { max-threads = 3 }
 
 # Dedicated CI profile for Windows heavy property shards. Bounds Git subprocess
 # property suites to three concurrent slots (`windows-subprocess-heavy`) and
@@ -168,6 +169,31 @@ inherits = "ci"
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
 priority = 80
+
+# Prioritize the heaviest non-property PR-core suites so long-running modules
+# start at the beginning of each shard rather than creating tail spikes.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_sync|git_import|git_export)::/)'
+priority = 80
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|reshape|status_log|sync|verify)|cli_submodule|git_(commands|common|windows)|unit_git_(binary|import|objects|sync))::/)'
+priority = 75
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_daily_vcs|cli_gc)::/)'
+priority = 75
+
+# Bound concurrent subprocess-heavy non-property Git integration tests to three
+# slots on 4-vCPU Windows runners to avoid NTFS contention spikes while leaving
+# one runner slot open for fast unit tests.
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli-git) & test(/^(git_sync|git_import|git_export)::/)'
+test-group = "windows-git-integration"
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(cli_git_(colocate|export|import|push|reshape|status_log|sync|verify)|cli_submodule|git_(commands|common|windows)|unit_git_(binary|import|objects|sync))::/)'
+test-group = "windows-git-integration"
 
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|clean|drift|export|ignore|import|index|no_panic|objects|smudge|undo|verify|wc))::/)'

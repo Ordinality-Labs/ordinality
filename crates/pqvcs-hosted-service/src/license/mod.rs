@@ -21,7 +21,7 @@ use std::path::Path;
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, PublicKey, SigAlgorithm, Signature};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::HostedOperation;
+use pqvcs_server_hosted_runtime::hosted_scope::HostedOperation;
 
 use self::io::format_utc_ms;
 pub use self::io::{

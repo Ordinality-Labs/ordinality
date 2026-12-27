@@ -208,8 +208,13 @@ fn reachable_children_cached_reused_by_topo_sort_and_replay() {
         chain.push(prev.clone());
     }
     let tip = chain.last().unwrap().clone();
-    let view =
-        View::new_with_tags(tip, vec![(b"main".to_vec(), chain[25].clone())], vec![]).unwrap();
+    let view = View::new_with_workspaces(
+        tip,
+        vec![(b"main".to_vec(), chain[25].clone())],
+        vec![],
+        vec![],
+    )
+    .unwrap();
 
     store.reset_gets();
     let mut cache = HashMap::new();
@@ -322,15 +327,17 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
     }
     let linear_tip = linear_chain.last().unwrap().clone();
     let linear_target = linear_chain[H - 20].clone();
-    let linear_leaf_view = View::new_with_tags(
+    let linear_leaf_view = View::new_with_workspaces(
         linear_tip.clone(),
         vec![(b"main".to_vec(), linear_tip.clone())],
         vec![],
+        vec![],
     )
     .unwrap();
-    let linear_non_leaf_view = View::new_with_tags(
+    let linear_non_leaf_view = View::new_with_workspaces(
         linear_target.clone(),
         vec![(b"main".to_vec(), linear_tip.clone())],
+        vec![],
         vec![],
     )
     .unwrap();
@@ -413,7 +420,8 @@ fn benchmark_reachable_children_5000_commits_linear_and_branched() {
         }
         branches.push((format!("feat-{b}").into_bytes(), tip));
     }
-    let branched_view = View::new_with_tags(trunk[3_999].clone(), branches, vec![]).unwrap();
+    let branched_view =
+        View::new_with_workspaces(trunk[3_999].clone(), branches, vec![], vec![]).unwrap();
     let branched_target = trunk[3_500].clone();
 
     branched_store.reset_gets();
