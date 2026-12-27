@@ -94,7 +94,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
     assert_eq!(v_text.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&v_text.stdout),
-        format!("ord {} (Ordinality)\n", env!("CARGO_PKG_VERSION"))
+        format!("{}\n", pqvcs_cli::commands::version::VERSION_BANNER)
     );
     assert!(v_text.stderr.is_empty());
 
