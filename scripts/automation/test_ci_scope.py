@@ -640,6 +640,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
             ("scripts/install-hooks.sh", "false", "false", "false", "false"),
             ("scripts/guard_git.py", "false", "false", "true", "false"),
+            ("scripts/rust_lexer.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
