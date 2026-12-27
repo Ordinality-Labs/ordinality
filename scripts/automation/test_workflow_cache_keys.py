@@ -333,7 +333,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
     test_case.assertEqual(
         build_env_counts,
         {
-            ".github/workflows/check.yml": 8,
+            ".github/workflows/check.yml": 9,
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             ".github/workflows/release.yml": 1,
@@ -350,6 +350,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         "linux_sign_action",
         "linux_verify_proof_action",
         "macos_clippy",
+        "macos_extra_checks",
         "macos_secondary",
     }
     for job_name in sorted(save_producers | readonly_consumers):
@@ -798,22 +799,17 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             for dep in ws_deps.get(cur, ()):
                 if dep in ws_deps:
                     stack.append(dep)
-        self.assertEqual(
-            sorted(closure),
-            ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-sign"],
-        )
+        self.assertEqual(sorted(closure), ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-sign"])
         self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
+        self.assertNotIn("restore-keys:", text)
         for crate_name in sorted(closure):
             self.assertIn(f"crates/{crate_name}", text)
-        self.assertIn("local-bin-hit=", text)
-        self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
-        self.assertIn("pqvcs-sign.cache-stamp", text)
-        self.assertIn("-path 'crates/*/tests'", text)
-        self.assertIn("-path 'crates/*/benches'", text)
-        self.assertIn("-path 'crates/*/examples'", text)
-        self.assertIn("-prune -o", text)
-        self.assertIn("key: pqvcs-sign-build-", text)
-        self.assertIn("restore-keys: |\n          pqvcs-sign-build-", text)
+        for token in (
+            "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
+            "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
+            "key: pqvcs-sign-build-",
+        ):
+            self.assertIn(token, text)
 
     def test_verify_proof_action_resolves_windows_ord_exe_cache_path(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
@@ -823,11 +819,11 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         cache_keys_step = steps.get("Resolve cache keys and toolchain path")
         self.assertIsNotNone(cache_keys_step)
         assert cache_keys_step is not None and cache_keys_step.run is not None
-        self.assertIn('bin_name="ord"', cache_keys_step.run)
-        self.assertIn('if [[ "${RUNNER_OS:-}" == "Windows" ]]; then', cache_keys_step.run)
-        self.assertIn('bin_name="ord.exe"', cache_keys_step.run)
-        self.assertIn('bin="$target/${cargo_profile}/$bin_name"', cache_keys_step.run)
-        self.assertIn('echo "bin-name=$bin_name"', cache_keys_step.run)
+        for token in (
+            'bin_name="ord"', 'if [[ "${RUNNER_OS:-}" == "Windows" ]]; then',
+            'bin_name="ord.exe"', 'bin="$target/${cargo_profile}/$bin_name"', 'echo "bin-name=$bin_name"',
+        ):
+            self.assertIn(token, cache_keys_step.run)
 
         expected_target = "${{ runner.temp }}/ord-verify-proof-target"
         for step_name in ("Restore pqvcs-cli build cache", "Save pqvcs-cli build cache"):
@@ -915,6 +911,14 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
             sign_save_step.group(1),
         )
+        for token in (
+            "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.cargo-profile }}/pqvcs-sign",
+            "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
+        ):
+            self.assertIn(token, sign_action_text)
+        for forbidden in ("find Cargo.toml crates ", "~/.cargo/registry/", "restore-keys:"):
+            self.assertNotIn(forbidden, sign_action_text)
 
     def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:
         assert_mtime_restore_contract(self)

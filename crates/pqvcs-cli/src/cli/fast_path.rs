@@ -184,6 +184,7 @@ pub(super) fn run_fast_path(
     caller_cwd: Option<&Path>,
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
+    pager_cmd: Option<String>,
 ) -> Result<(), CliError> {
     let resolved = match caller_cwd {
         Some(cwd) => RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?,
@@ -192,7 +193,8 @@ pub(super) fn run_fast_path(
     let base = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
-    };
+    }
+    .with_pager_cmd(pager_cmd);
     match fast.command {
         FastPathCommand::Version => {
             let version_presentation = if fast.json {

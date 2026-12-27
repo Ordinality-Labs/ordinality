@@ -70,7 +70,7 @@ inputs:
     description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
     default: "true"
   cache:
-    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
+    description: "Opt-in caching of the compiled `pqvcs-sign` release binary via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
   cargo-profile:
     description: "Cargo build profile used when building `pqvcs-sign` from source (`release-dist` or `release`). Defaults to `release-dist`."
@@ -229,14 +229,8 @@ runs:
       if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ${{ runner.temp }}/pqvcs-sign-target
+        path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.cargo-profile }}/pqvcs-sign
         key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.cargo-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
-        restore-keys: |
-          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.cargo-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
@@ -301,11 +295,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ${{ runner.temp }}/pqvcs-sign-target
+        path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.cargo-profile }}/pqvcs-sign
         key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Sign, verify and attach

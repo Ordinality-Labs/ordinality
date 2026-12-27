@@ -318,7 +318,7 @@ cat "{caches_file.as_posix()}"
         direct_export_count = text.count("uses: ./actions/export-gha-cache-env")
         shared_env_count = text.count("uses: ./actions/setup-rust-build-env")
         total_sccache_jobs = direct_export_count + shared_env_count
-        self.assertEqual(shared_env_count, 8)
+        self.assertEqual(shared_env_count, 9)
         self.assertGreaterEqual(total_sccache_jobs, 14)
         self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), direct_export_count)
         self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), direct_export_count)
@@ -448,6 +448,7 @@ cat "{caches_file.as_posix()}"
             ("linux_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("windows_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("macos_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
+            ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
             ("linux_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("windows_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("linux_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
