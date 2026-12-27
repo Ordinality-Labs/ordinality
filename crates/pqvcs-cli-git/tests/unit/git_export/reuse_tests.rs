@@ -495,3 +495,319 @@ fn export_reads_packed_parent_trees_with_zero_loose_opens() {
         b"v2\n"
     );
 }
+
+#[test]
+fn pack_object_type_caches_delta_chains_and_avoids_repeat_seeks() {
+    use pqvcs_cli_git::git::objects::pack::{take_pack_read_stats, PackStore};
+
+    for use_ref_delta in [false, true] {
+        let scratch = Scratch::new();
+        let root = scratch.fixture.repo.root().to_owned();
+        if use_ref_delta {
+            scratch.git(&["config", "pack.useRefDelta", "true"]);
+        } else {
+            scratch.git(&["config", "pack.useRefDelta", "false"]);
+        }
+
+        let mut base: Vec<u8> = (0..4096usize)
+            .map(|i| b'a' + ((i.wrapping_mul(13).wrapping_add(7)) % 26) as u8)
+            .collect();
+        let mut blob_ids = Vec::new();
+        for step in 0..16usize {
+            let pos = (step * 97) % base.len();
+            base[pos] = b'A' + (step % 26) as u8;
+            let name = format!("delta_{step:02}.txt");
+            fs::write(root.join(&name), &base).unwrap();
+            scratch.git(&["add", &name]);
+            let oid_hex = scratch.git(&["rev-parse", &format!(":{name}")]);
+            let raw = hex::decode(std::str::from_utf8(&oid_hex).unwrap().trim()).unwrap();
+            blob_ids.push(GitId::new(FORMAT, &raw).unwrap());
+        }
+        scratch.git(&["commit", "-m", "delta chain"]);
+        scratch.git(&["repack", "-a", "-d", "-q", "--depth=20", "--window=20"]);
+
+        let objects_dir = scratch.git.common_dir().join("objects");
+        let mut store = PackStore::open(&objects_dir, FORMAT).unwrap();
+
+        let _ = take_pack_read_stats();
+        for id in &blob_ids {
+            assert_eq!(store.object_type(id), Some(GitObjectType::Blob));
+        }
+        let first_pass = take_pack_read_stats();
+        assert!(
+            first_pass.pack_seeks > 0,
+            "first object_type pass must read pack headers (ref_delta={use_ref_delta})"
+        );
+        assert!(
+            first_pass.pack_seeks <= blob_ids.len(),
+            "shared delta bases must not be re-sought: got {} seeks for {} blobs (ref_delta={use_ref_delta})",
+            first_pass.pack_seeks,
+            blob_ids.len()
+        );
+        assert_eq!(
+            first_pass.entry_inflations, 0,
+            "object_type must resolve types without inflating payloads"
+        );
+
+        let _ = take_pack_read_stats();
+        for id in &blob_ids {
+            assert_eq!(store.object_type(id), Some(GitObjectType::Blob));
+        }
+        let second_pass = take_pack_read_stats();
+        assert_eq!(
+            second_pass.pack_seeks, 0,
+            "repeat object_type lookups in the same PackStore must repeat zero seeks (ref_delta={use_ref_delta})"
+        );
+        assert_eq!(
+            second_pass.pack_reads, 0,
+            "repeat object_type lookups in the same PackStore must repeat zero reads (ref_delta={use_ref_delta})"
+        );
+    }
+}
+
+#[test]
+fn packed_sibling_export_checks_packs_first_and_caches_verified_types() {
+    use pqvcs_cli_git::git::objects::pack::take_pack_read_stats;
+    use pqvcs_cli_git::git::objects::{take_cat_file_check_starts, take_cat_file_starts};
+
+    // Part 1: Multi-commit export in a single Objects session probes each
+    // unchanged packed sibling at most once and populates verified_types.
+    let mut scratch = Scratch::new();
+    let sibling_count = 20_usize;
+    let (rev1, sibling_entries) = {
+        let repo = &scratch.fixture.repo;
+        let mut siblings = Vec::with_capacity(sibling_count);
+        for i in 0..sibling_count {
+            siblings.push(entry(
+                format!("sib_{i:02}.txt").as_bytes(),
+                EntryKind::File,
+                blob(repo, format!("unchanged sibling payload {i}\n").as_bytes()),
+            ));
+        }
+        let mut root_entries = siblings.clone();
+        root_entries.push(entry(b"edit.txt", EntryKind::File, blob(repo, b"v1\n")));
+        let root_tree = tree(repo, root_entries);
+        (scratch.revision(1, &root_tree, &[]), siblings)
+    };
+    let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+    let report1 = scratch.plan();
+    scratch.remember_export(&view1, &report1);
+    let head1_hex = git_hex(&report1.commits[0].git);
+    scratch.git(&["update-ref", "refs/heads/main", &head1_hex]);
+    scratch.git(&["gc", "--prune=now", "--quiet"]);
+
+    let rev2 = {
+        let repo = &scratch.fixture.repo;
+        let mut root_entries = sibling_entries.clone();
+        root_entries.push(entry(b"edit.txt", EntryKind::File, blob(repo, b"v2\n")));
+        let root_tree = tree(repo, root_entries);
+        scratch.revision(2, &root_tree, std::slice::from_ref(&rev1))
+    };
+    let rev3 = {
+        let repo = &scratch.fixture.repo;
+        let mut root_entries = sibling_entries;
+        root_entries.push(entry(b"edit.txt", EntryKind::File, blob(repo, b"v3\n")));
+        let root_tree = tree(repo, root_entries);
+        scratch.revision(3, &root_tree, std::slice::from_ref(&rev2))
+    };
+    scratch.save(&rev3, &[(b"main", &rev3)]);
+
+    let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+    let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+    let wc = load::<View>(
+        &scratch.fixture.repo,
+        scratch.fixture.idx.current_view().unwrap(),
+    )
+    .unwrap()
+    .working_copy;
+    let batch = scratch.fixture.repo.store().batch();
+    let mut exporter = Exporter {
+        objects: Objects {
+            repo: &scratch.fixture.repo,
+            store: &batch,
+            tree_cache: pqvcs_cli_core::wc::tree::TreeCache::new(&batch),
+            git: &scratch.git,
+            cfg: &cfg,
+            writer: scratch.writer(),
+            reader: None,
+            checker: None,
+            verified_types: HashMap::new(),
+        },
+        attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
+        scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+        filter_state: FilterState::load(&scratch.fixture.repo),
+        driver_fingerprints: convert::compute_driver_fingerprints(
+            scratch.fixture.repo.root(),
+            &cfg,
+        ),
+        idx: &scratch.fixture.idx,
+        signer: &scratch.fixture.device,
+        mapping: &mapping,
+        resolved: HashMap::new(),
+        written: HashMap::new(),
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let _ = take_pack_read_stats();
+    let _ = take_cat_file_starts();
+    let _ = take_cat_file_check_starts();
+    let _ = pqvcs_cli_git::git::objects::zlib::take_loose_object_opens();
+    exporter.resolve(&rev3, &wc).unwrap();
+    let stats = take_pack_read_stats();
+    assert_eq!(exporter.commits.len(), 2);
+    assert_eq!(take_cat_file_starts(), 0);
+    assert_eq!(take_cat_file_check_starts(), 0);
+    assert_eq!(
+        pqvcs_cli_git::git::objects::zlib::take_loose_object_opens(),
+        0
+    );
+    assert!(
+        stats.pack_seeks > 0 && stats.pack_seeks <= sibling_count + 4,
+        "multi-commit export must probe each unchanged packed sibling at most once, got {} seeks for {} siblings",
+        stats.pack_seeks,
+        sibling_count
+    );
+    assert!(
+        exporter.objects.verified_types.len() >= sibling_count,
+        "Objects::verified_types must cache verified sibling object types, got {} entries",
+        exporter.objects.verified_types.len()
+    );
+    drop(exporter);
+    drop(batch);
+
+    // Part 2: Packfiles are checked before loose object paths. Even if a loose
+    // file exists at the object's path, a packed non-blob entry must be
+    // rejected via its packed type rather than accepted by loose_object_exists.
+    let mut corrupt = Scratch::new();
+    let old_wc = init_view(&corrupt);
+    let keep = blob(&corrupt.fixture.repo, b"keep\n");
+    let edit_a = blob(&corrupt.fixture.repo, b"a\n");
+    let edit_b = blob(&corrupt.fixture.repo, b"b\n");
+    let parent_tree_ord = tree(
+        &corrupt.fixture.repo,
+        vec![
+            entry(b"keep", EntryKind::File, keep.clone()),
+            entry(b"edit", EntryKind::File, edit_a),
+        ],
+    );
+    let parent_rev = corrupt.revision(10, &parent_tree_ord, &[]);
+    let writer = corrupt.writer();
+    let wrong_type_id = writer.write(GitObjectType::Tree, b"").unwrap();
+    let edit_git_id = writer.write(GitObjectType::Blob, b"a\n").unwrap();
+    let bad_root = writer
+        .write(
+            GitObjectType::Tree,
+            &tree_body(&[
+                GitTreeEntry {
+                    mode: 0o100644,
+                    name: b"keep".to_vec(),
+                    id: wrong_type_id.clone(),
+                },
+                GitTreeEntry {
+                    mode: 0o100644,
+                    name: b"edit".to_vec(),
+                    id: edit_git_id,
+                },
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+    writer.flush().unwrap();
+    let bad_commit = observe(&mut corrupt, &old_wc, &parent_rev, bad_root, vec![], vec![]);
+    corrupt.git(&["update-ref", "refs/heads/main", &git_hex(&bad_commit)]);
+    corrupt.git(&["gc", "--prune=now", "--quiet"]);
+
+    // Plant a loose file at wrong_type_id's path alongside the packed tree object.
+    let wrong_hex = git_hex(&wrong_type_id);
+    let loose_dir = corrupt
+        .git
+        .common_dir()
+        .join("objects")
+        .join(&wrong_hex[..2]);
+    fs::create_dir_all(&loose_dir).unwrap();
+    fs::write(loose_dir.join(&wrong_hex[2..]), b"placeholder").unwrap();
+    assert!(loose_object_exists(&corrupt.git, &wrong_type_id));
+
+    let child_tree_ord = tree(
+        &corrupt.fixture.repo,
+        vec![
+            entry(b"keep", EntryKind::File, keep),
+            entry(b"edit", EntryKind::File, edit_b),
+        ],
+    );
+    let child_rev = corrupt.revision(11, &child_tree_ord, std::slice::from_ref(&parent_rev));
+    corrupt.save(&child_rev, &[(b"main", &child_rev)]);
+    let f = &mut corrupt.fixture;
+    let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+    let err = export(&f.repo, &mut f.idx, &f.device, &mapping, &corrupt.git).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::GitData("unexpected Git object type during export")
+        ),
+        "expected pack-first type check to reject non-blob even when loose path exists, got {err:?}"
+    );
+}
+
+#[test]
+fn replacement_refs_skip_in_process_pack_and_loose_exists_shortcuts() {
+    use pqvcs_cli_git::git::objects::take_cat_file_check_starts;
+
+    let mut scratch = Scratch::new();
+    let repo = &scratch.fixture.repo;
+    let keep = blob(repo, b"keep\n");
+    let edit_v1 = blob(repo, b"v1\n");
+    let edit_v2 = blob(repo, b"v2\n");
+    let tree_v1 = tree(
+        repo,
+        vec![
+            entry(b"keep", EntryKind::File, keep.clone()),
+            entry(b"edit", EntryKind::File, edit_v1),
+        ],
+    );
+    let rev1 = scratch.revision(1, &tree_v1, &[]);
+    let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+    let report1 = scratch.plan();
+    scratch.remember_export(&view1, &report1);
+    let rec1 = scratch.record_of(&report1.commits[0]);
+    let parsed1 = parse_commit_body(FORMAT, &rec1.body).unwrap();
+    let keep_git_id = get(&scratch.tree_of(&parsed1.tree), b"keep").id.clone();
+
+    // Pack the repository, then replace `keep_git_id` (a blob) with a tree via
+    // `refs/replace/<oid>`. Objects::exists must skip in-process pack and loose
+    // shortcuts and delegate to CatFileCheck, which observes the replacement.
+    scratch.git(&["update-ref", "refs/heads/main", &git_hex(&rec1.id)]);
+    scratch.git(&["gc", "--prune=now", "--quiet"]);
+    scratch.git(&[
+        "update-ref",
+        &format!("refs/replace/{}", git_hex(&keep_git_id)),
+        &git_hex(&parsed1.tree),
+    ]);
+
+    let tree_v2 = tree(
+        &scratch.fixture.repo,
+        vec![
+            entry(b"keep", EntryKind::File, keep),
+            entry(b"edit", EntryKind::File, edit_v2),
+        ],
+    );
+    let rev2 = scratch.revision(2, &tree_v2, std::slice::from_ref(&rev1));
+    scratch.save(&rev2, &[(b"main", &rev2)]);
+
+    let _ = take_cat_file_check_starts();
+    let f = &mut scratch.fixture;
+    let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+    let err = export(&f.repo, &mut f.idx, &f.device, &mapping, &scratch.git).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::GitData("unexpected Git object type during export")
+        ),
+        "expected CatFileCheck to observe replacement ref type mismatch, got {err:?}"
+    );
+    assert!(
+        take_cat_file_check_starts() >= 1,
+        "replacement refs must delegate existence checks to CatFileCheck"
+    );
+}
