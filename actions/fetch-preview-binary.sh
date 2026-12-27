@@ -3,12 +3,15 @@
 # (`ord` or `pqvcs-sign`) from the matching `v0.1.0-preview.N` GitHub Prerelease.
 #
 # Security rules:
-# - INPUT_KEY and PQVCS_SIGNING_KEY are immediately unset and never used here.
-# - Checksum mismatches or missing SHA256SUMS.txt entries abort immediately
-#   (exit 1, fail closed) and NEVER silently fall back to a source build.
+# - INPUT_KEY, PQVCS_SIGNING_KEY, and ACTIONS_ID_TOKEN_REQUEST_TOKEN are
+#   immediately unset and never used here.
+# - Checksum mismatches, missing SHA256SUMS / SHA256SUMS.txt entries, missing
+#   `gh` CLI (when attestation verification is enabled), or failed build
+#   provenance attestation verification abort immediately (exit 1, fail closed)
+#   and NEVER silently fall back to a source build.
 # - Clean fallback (`used-binary=false`, exit 0) happens only when:
 #     * `INPUT_BUILD_FROM_SOURCE=true`,
-#     * the runner OS/arch is not Linux x86_64,
+#     * the runner OS/arch is not one of the 6 supported release targets,
 #     * no `v0.1.0-preview.N` tag matches the action ref/commit, or
 #     * the prerelease asset returns HTTP 404 (not yet published).
 #
@@ -16,7 +19,7 @@
 #   actions/fetch-preview-binary.sh --binary <ord|pqvcs-sign> --dest <dir>
 set -euo pipefail
 
-unset INPUT_KEY PQVCS_SIGNING_KEY
+unset INPUT_KEY PQVCS_SIGNING_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
 
 fail() {
     echo "::error::$*" >&2
@@ -33,6 +36,17 @@ emit_output() {
             echo "bin=$bin_path"
             echo "release-tag=$tag_val"
         } >> "$GITHUB_OUTPUT"
+    fi
+}
+
+sha256_file() {
+    local file="$1"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$file" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 -- "$file" | awk '{print tolower($1)}'
+    else
+        fail "neither sha256sum nor shasum is installed"
     fi
 }
 
@@ -68,31 +82,74 @@ true | false) ;;
 *) fail "build-from-source must be true or false, not '$build_from_source'" ;;
 esac
 
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
+case "$verify_attestation" in
+true | false) ;;
+*) fail "verify-attestation must be true or false, not '$verify_attestation'" ;;
+esac
+
 if [ "$build_from_source" = "true" ]; then
     echo "build-from-source=true requested; falling back to pinned Rust source build."
     emit_output "false" "" ""
     exit 0
 fi
 
-# Only Linux x86_64 prebuilt binaries are supported by the composite actions.
+# Map runner OS/arch to the 6 unified release targets.
 os_name="${RUNNER_OS:-$(uname -s)}"
 arch_name="${RUNNER_ARCH:-$(uname -m)}"
+target=""
+archive_ext=""
+exe_ext=""
 case "$os_name" in
-Linux | linux) ;;
-*)
-    echo "Prebuilt preview binaries in GitHub Actions are only supported on Linux x86_64 (got OS='$os_name'); falling back to source build."
-    emit_output "false" "" ""
-    exit 0
+Linux | linux)
+    case "$arch_name" in
+    X64 | x86_64 | amd64)
+        target="x86_64-unknown-linux-gnu"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    ARM64 | aarch64 | arm64)
+        target="aarch64-unknown-linux-gnu"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    esac
+    ;;
+Darwin | macOS | macos)
+    case "$arch_name" in
+    X64 | x86_64 | amd64)
+        target="x86_64-apple-darwin"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    ARM64 | arm64 | aarch64)
+        target="aarch64-apple-darwin"
+        archive_ext="tar.gz"
+        exe_ext=""
+        ;;
+    esac
+    ;;
+Windows | windows | MINGW* | MSYS* | CYGWIN*)
+    case "$arch_name" in
+    X64 | x86_64 | amd64)
+        target="x86_64-pc-windows-msvc"
+        archive_ext="zip"
+        exe_ext=".exe"
+        ;;
+    ARM64 | aarch64 | arm64)
+        target="aarch64-pc-windows-msvc"
+        archive_ext="zip"
+        exe_ext=".exe"
+        ;;
+    esac
     ;;
 esac
-case "$arch_name" in
-X64 | x86_64 | amd64) ;;
-*)
-    echo "Prebuilt preview binaries in GitHub Actions are only supported on Linux x86_64 (got arch='$arch_name'); falling back to source build."
+
+if [ -z "$target" ]; then
+    echo "No prebuilt preview binary target for OS='$os_name' arch='$arch_name'; falling back to source build."
     emit_output "false" "" ""
     exit 0
-    ;;
-esac
+fi
 
 action_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 action_repo_slug="${GITHUB_ACTION_REPOSITORY:-Ordinality-Labs/ordinality}"
@@ -106,13 +163,16 @@ tag=""
 
 if [ -n "${ORDINALITY_RELEASE_TAG-}" ]; then
     tag="$ORDINALITY_RELEASE_TAG"
+elif [[ "${INPUT_VERSION-}" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
+    tag="$INPUT_VERSION"
 elif [[ "${GITHUB_ACTION_REF-}" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
     tag="$GITHUB_ACTION_REF"
 elif [[ "${GITHUB_ACTION_REF-}" =~ ^[0-9a-f]{40}$ ]]; then
     # Resolve a pinned 40-char commit SHA to its matching v0.1.0-preview.N tag.
     curl_args=(-fsSL --connect-timeout 15 --max-time 30 -H "Accept: application/vnd.github+json")
-    if [ -n "${GITHUB_TOKEN-}" ]; then
-        curl_args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    api_token="${GITHUB_TOKEN:-${GH_TOKEN-}}"
+    if [ -n "$api_token" ]; then
+        curl_args+=(-H "Authorization: Bearer $api_token")
     fi
     tags_json="$(curl "${curl_args[@]}" "${api_url}/repos/${action_repo_slug}/tags?per_page=100" 2>/dev/null || true)"
     if [ -n "$tags_json" ]; then
@@ -135,7 +195,6 @@ if [[ ! "$tag" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
     fail "resolved preview release tag '$tag' does not match v0.1.0-preview.<N>"
 fi
 
-archive_name="ordinality-${tag}-x86_64-unknown-linux-gnu.tar.gz"
 base_url="${ORDINALITY_RELEASE_BASE_URL:-${server_url}/${action_repo_slug}/releases/download/${tag}}"
 base_url="${base_url%/}"
 
@@ -145,9 +204,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sums_file="$tmp_dir/SHA256SUMS.txt"
-archive_file="$tmp_dir/$archive_name"
-
 fetch_file() {
     local url="$1"
     local out_path="$2"
@@ -156,15 +212,34 @@ fetch_file() {
     printf '%s' "$http_code"
 }
 
-sums_code="$(fetch_file "${base_url}/SHA256SUMS.txt" "$sums_file")"
+# Prefer the unified SHA256SUMS manifest and per-binary archive layout, falling
+# back to legacy SHA256SUMS.txt + combined ordinality-* archives for already
+# published v0.1.0-preview.N tags.
+sums_name="SHA256SUMS"
+sums_file="$tmp_dir/SHA256SUMS"
+layout="unified"
+sums_code="$(fetch_file "${base_url}/SHA256SUMS" "$sums_file")"
 if [ "$sums_code" = "404" ]; then
-    echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS.txt (HTTP 404); falling back to source build."
-    emit_output "false" "" ""
-    exit 0
+    sums_name="SHA256SUMS.txt"
+    sums_file="$tmp_dir/SHA256SUMS.txt"
+    layout="legacy"
+    sums_code="$(fetch_file "${base_url}/SHA256SUMS.txt" "$sums_file")"
+    if [ "$sums_code" = "404" ]; then
+        echo "Preview release checksums not published yet at ${base_url}/SHA256SUMS or ${base_url}/SHA256SUMS.txt (HTTP 404); falling back to source build."
+        emit_output "false" "" ""
+        exit 0
+    fi
 fi
 if [ "$sums_code" != "200" ]; then
-    fail "failed to download ${base_url}/SHA256SUMS.txt (HTTP $sums_code)"
+    fail "failed to download ${base_url}/${sums_name} (HTTP $sums_code)"
 fi
+
+if [ "$layout" = "unified" ]; then
+    archive_name="${binary_name}-${tag}-${target}.${archive_ext}"
+else
+    archive_name="ordinality-${tag}-${target}.${archive_ext}"
+fi
+archive_file="$tmp_dir/$archive_name"
 
 archive_code="$(fetch_file "${base_url}/${archive_name}" "$archive_file")"
 if [ "$archive_code" = "404" ]; then
@@ -176,7 +251,7 @@ if [ "$archive_code" != "200" ]; then
     fail "failed to download ${base_url}/${archive_name} (HTTP $archive_code)"
 fi
 
-# Strictly parse SHA256SUMS.txt for the exact archive filename.
+# Strictly parse the checksum manifest for the exact archive filename.
 expected_sha="$(awk -v target="$archive_name" '
     {
         line = $0
@@ -195,27 +270,49 @@ expected_sha="$(awk -v target="$archive_name" '
 ' "$sums_file" || true)"
 
 if [ -z "$expected_sha" ]; then
-    fail "SHA256SUMS.txt for $tag does not contain a valid SHA-256 entry for $archive_name"
+    fail "${sums_name} for $tag does not contain a valid SHA-256 entry for $archive_name"
 fi
 
-actual_sha="$(sha256sum -- "$archive_file" | awk '{print tolower($1)}')"
+actual_sha="$(sha256_file "$archive_file")"
 if [ "$actual_sha" != "$expected_sha" ]; then
     rm -f -- "$archive_file"
     fail "SHA-256 checksum mismatch for $archive_name (expected $expected_sha, got $actual_sha); refusing to execute or fall back"
 fi
 
+if [ "$verify_attestation" = "true" ]; then
+    if ! command -v gh >/dev/null 2>&1; then
+        rm -f -- "$archive_file"
+        fail "gh CLI is required for build provenance attestation verification; refusing to execute or fall back"
+    fi
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+        gh attestation verify "$archive_file" --repo "$action_repo_slug" >&2; then
+        rm -f -- "$archive_file"
+        fail "GitHub build provenance attestation verification failed for $archive_name; refusing to execute or fall back"
+    fi
+fi
+
 extract_dir="$tmp_dir/extract"
 mkdir -p -- "$extract_dir"
-tar -xzf "$archive_file" -C "$extract_dir"
+if [ "$archive_ext" = "tar.gz" ]; then
+    tar -xzf "$archive_file" -C "$extract_dir"
+else
+    command -v unzip >/dev/null 2>&1 || fail "unzip is required to extract ${archive_name}"
+    unzip -q "$archive_file" -d "$extract_dir"
+fi
 
-extracted_bin="$extract_dir/ordinality-${tag}-x86_64-unknown-linux-gnu/${binary_name}"
+if [ "$layout" = "unified" ]; then
+    extracted_rel="${binary_name}${exe_ext}"
+else
+    extracted_rel="ordinality-${tag}-${target}/${binary_name}${exe_ext}"
+fi
+extracted_bin="$extract_dir/$extracted_rel"
 if [ -L "$extracted_bin" ] || [ ! -f "$extracted_bin" ]; then
-    fail "verified archive $archive_name did not contain expected regular file ordinality-${tag}-x86_64-unknown-linux-gnu/${binary_name}"
+    fail "verified archive $archive_name did not contain expected regular file ${extracted_rel}"
 fi
 
 mkdir -p -- "$dest_dir"
-dest_bin="${dest_dir%/}/${binary_name}"
+dest_bin="${dest_dir%/}/${binary_name}${exe_ext}"
 install -m 0755 "$extracted_bin" "$dest_bin"
 
-echo "Verified and installed preview binary ${binary_name} (${tag}, sha256:${actual_sha}) to ${dest_bin}"
+echo "Verified and installed preview binary ${binary_name} (${tag}, ${target}, sha256:${actual_sha}) to ${dest_bin}"
 emit_output "true" "$dest_bin" "$tag"

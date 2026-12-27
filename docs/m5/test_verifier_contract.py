@@ -645,7 +645,7 @@ class VerifierContractTest(unittest.TestCase):
             mutant = root / "missing-witness.json"
             write_projection(mutant, data)
             code, result, _ = self.verify(mutant)
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 3)
             self.assertEqual(result["schema"], "pqvcs/proof-incomplete/v1")
             self.assertEqual(result["status"], "incomplete")
             self.assertIs(result["accepted"], False)
@@ -655,6 +655,15 @@ class VerifierContractTest(unittest.TestCase):
                 [{"category": "witness-evidence", "field": "publication.witnessResults"}],
             )
             self.assertEqual(result["evidence"]["publication"], {"status": "not_checked"})
+
+    def test_exit_and_schema_constants_match_cli_contract(self) -> None:
+        self.assertEqual(verifier_contract.CLI_ENVELOPE_SCHEMA, "ordinality.cli.v1")
+        self.assertEqual(verifier_contract.LEGACY_PROOF_JSON_ENV, "ORD_LEGACY_PROOF_JSON")
+        self.assertEqual(verifier_contract.EXIT_ACCEPTED, 0)
+        self.assertEqual(verifier_contract.EXIT_REFUSED, 1)
+        self.assertEqual(verifier_contract.EXIT_INCOMPLETE, 3)
+        self.assertEqual(verifier_contract.EXIT_USAGE, 64)
+        self.assertEqual(verifier_contract.EXIT_INPUT, 74)
 
     def test_negative_evaluation_time_is_usage_error(self) -> None:
         process = run_verifier_in_process(
