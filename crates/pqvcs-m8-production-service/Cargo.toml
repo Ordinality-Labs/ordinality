@@ -19,6 +19,7 @@ default = [
 mldsa-context = ["pqvcs-hosted-service?/mldsa-context", "pqvcs-kernel?/mldsa-context"]
 postgres = [
     "dep:aws-lc-rs",
+    "dep:libc",
     "dep:pqvcs-hosted-net",
     "dep:pqvcs-hosted-service",
     "dep:pqvcs-hosted-store",
@@ -46,6 +47,9 @@ pqvcs-server-ops = { workspace = true, optional = true }
 pqvcs-server-proofs = { workspace = true, optional = true }
 pqvcs-wire = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
