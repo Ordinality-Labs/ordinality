@@ -54,6 +54,7 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
         amend: false,
         verbose: false,
         patch: false,
+        dry_run: false,
         paths: Vec::new(),
     };
     let draft_path = ord.work().join(".ord/LAST_EDITMSG");
@@ -139,6 +140,7 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
         amend: false,
         verbose: true,
         patch: false,
+        dry_run: false,
         paths: Vec::new(),
     };
 
