@@ -55,6 +55,7 @@ try:
         HOME_STAGING_PATTERNS,
         README_MD,
         audit_cli_commands,
+        audit_distribution_honesty,
         audit_forbidden_crypto,
         audit_live_prototype_execution,
         audit_readme_anchors,
@@ -85,6 +86,7 @@ except ModuleNotFoundError:
         HOME_STAGING_PATTERNS,
         README_MD,
         audit_cli_commands,
+        audit_distribution_honesty,
         audit_forbidden_crypto,
         audit_live_prototype_execution,
         audit_readme_anchors,
@@ -838,6 +840,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     )
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
     walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
+    honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     passed = (
         len(legacy_hits) == 0
