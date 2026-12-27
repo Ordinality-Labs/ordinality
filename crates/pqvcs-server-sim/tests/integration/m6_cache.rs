@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::m6_export::{
     executable_on_path, hex_bytes, ord_binary, workspace_root, ProducedProof,
-    LINUX_READ_ONLY_BOOTSTRAP,
+    LINUX_READ_ONLY_BOOTSTRAP, LINUX_SHELL_EXECUTABLE,
 };
 use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
 use pqvcs_server_proofs::change_proof::{
@@ -14,7 +14,6 @@ use pqvcs_server_proofs::change_proof::{
 use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
-use pqvcs_server_sim_test_support::hosted::python_executable;
 use pqvcs_server_sim_test_support::m6_signed_proof::trust_anchors_from_signer_keys;
 use pqvcs_server_sim_test_support::m6_signed_proof_cache::{
     atomic_write_file, unhex_bytes, unhex_digest,
@@ -747,16 +746,16 @@ fn resolve_executable_path(program: &str) -> String {
 pub(crate) fn linux_unshare_cache_key_for(
     unshare: Option<&Path>,
     mount: Option<&Path>,
-    python: &str,
-    python_resolved: &str,
+    shell: &str,
+    shell_resolved: &str,
     bootstrap_sha384_hex: &str,
 ) -> String {
     let key_payload = serde_json::to_vec(&serde_json::json!({
         "version": LINUX_UNSHARE_CACHE_VERSION,
         "unshare": unshare.map(|path| path.to_string_lossy().into_owned()),
         "mount": mount.map(|path| path.to_string_lossy().into_owned()),
-        "python": python,
-        "python_resolved": python_resolved,
+        "shell": shell,
+        "shell_resolved": shell_resolved,
         "bootstrap_sha384": bootstrap_sha384_hex,
     }))
     .unwrap();
@@ -766,14 +765,14 @@ pub(crate) fn linux_unshare_cache_key_for(
 pub(crate) fn current_linux_unshare_cache_key() -> String {
     let unshare = executable_on_path("unshare");
     let mount = executable_on_path("mount");
-    let python = python_executable();
-    let python_resolved = resolve_executable_path(&python);
+    let shell = LINUX_SHELL_EXECUTABLE;
+    let shell_resolved = resolve_executable_path(shell);
     let bootstrap_sha384_hex = hex_bytes(&sha384(LINUX_READ_ONLY_BOOTSTRAP.as_bytes()));
     linux_unshare_cache_key_for(
         unshare.as_deref(),
         mount.as_deref(),
-        &python,
-        &python_resolved,
+        shell,
+        &shell_resolved,
         &bootstrap_sha384_hex,
     )
 }
