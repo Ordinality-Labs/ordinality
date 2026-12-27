@@ -6,9 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Early developer preview:** Ordinality is a local-first early developer
-        preview with no server, daemon, or multi-user landing service. File
-        formats are drafts and are not frozen.
+        **Early developer preview:** Ordinality is offline-first by default (zero
+        network access when unenrolled), with an optional customer-operated
+        [self-hosted single-tenant appliance](https://github.com/Ordinality-Labs/ordinality/blob/main/deploy/appliance/README.md).
+        File formats are drafts and are not frozen.
 
         **Security vulnerabilities:** Do **not** open a public issue for a
         security vulnerability. Report it privately through
@@ -22,6 +23,7 @@ body:
       description: Which part of Ordinality is affected?
       options:
         - ord CLI (local history / commands)
+        - Self-hosted appliance / ord hosted / OIDC IAM / Helm
         - Git colocation / bridge
         - pqvcs-sign / actions/sign
         - pqvcs-kernel / pqvcs-keystore

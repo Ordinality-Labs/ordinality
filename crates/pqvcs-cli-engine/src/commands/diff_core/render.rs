@@ -743,18 +743,18 @@ fn path_matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
     if prefix.is_empty() {
         return true;
     }
-    tree_path::path_matches_prefix(path, prefix, false)
+    tree_path::path_matches_prefix(path, prefix, crate::wc::portable::NameFolding::default())
 }
 
 /// Resolves a user-supplied filter path against `changed`, preferring exact
-/// matches and falling back to unambiguous case-folded matches when
-/// `case_insensitive` is enabled.
+/// matches and falling back to unambiguous folded matches when `folding.any()`
+/// is enabled.
 pub fn resolve_changed_filter(
     changed: &BTreeSet<Vec<u8>>,
     filter: &[u8],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Option<Vec<u8>>, CliError> {
-    tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, case_insensitive)
+    tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, folding)
 }
 
 #[cfg(test)]

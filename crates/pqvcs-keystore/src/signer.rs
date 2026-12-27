@@ -35,6 +35,10 @@ const KEYCHAIN_STORE_DIR_VAR: &str = "PQVCS_KEYCHAIN_STORE_DIR";
 const KEYCHAIN_HELPER_VAR: &str = "PQVCS_KEYCHAIN_HELPER";
 /// Environment variable for an external PKCS#11 signing helper executable.
 const PKCS11_HELPER_VAR: &str = "PQVCS_PKCS11_HELPER";
+/// Environment variable for a default PKCS#11 shared library path when `module-path` is omitted from the URI.
+const PKCS11_MODULE_VAR: &str = "PQVCS_PKCS11_MODULE";
+/// Environment variable for the PKCS#11 user PIN.
+const PKCS11_PIN_VAR: &str = "PQVCS_PKCS11_PIN";
 /// Environment variable for a local PKCS#11 token store directory (testing/mock HSM).
 const PKCS11_TOKEN_DIR_VAR: &str = "PQVCS_PKCS11_TOKEN_DIR";
 /// Environment variable for an external cloud KMS signing helper executable.
@@ -406,6 +410,8 @@ enum BackendImpl {
     },
     /// Local vault / token / mock-KMS key pair loaded from a private backend directory.
     LocalVault { pair: KeyPair },
+    /// Native PKCS#11 HSM / smart-card handle backed by `pqvcs-platform-signers`.
+    NativePkcs11(pqvcs_platform_signers::pkcs11::NativePkcs11Handle),
 }
 
 impl fmt::Debug for BackendImpl {
@@ -425,6 +431,7 @@ impl fmt::Debug for BackendImpl {
                 .debug_struct("LocalVault")
                 .field("key_id", &pair.key_id())
                 .finish(),
+            Self::NativePkcs11(handle) => fmt::Debug::fmt(handle, f),
         }
     }
 }
@@ -434,12 +441,14 @@ impl BackendImpl {
         match self {
             Self::Helper { public, .. } => public,
             Self::LocalVault { pair } => pair.public(),
+            Self::NativePkcs11(handle) => handle.public_key(),
         }
     }
 
     fn sign(&self, message: &[u8]) -> Result<Signature, KernelError> {
         match self {
             Self::LocalVault { pair } => pair.sign(message),
+            Self::NativePkcs11(handle) => handle.sign(message),
             Self::Helper {
                 program,
                 uri,
@@ -637,48 +646,74 @@ fn lookup_native_os_keychain(
     service: &str,
     account: &str,
 ) -> Result<Zeroizing<String>, KeyStoreError> {
-    #[cfg(target_os = "macos")]
-    let output = Command::new("security")
-        .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let output = Command::new("secret-tool")
-        .args(["lookup", "service", service, "account", account])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-
-    #[cfg(not(unix))]
-    let output: Result<std::process::Output, std::io::Error> = Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "set PQVCS_KEYCHAIN_HELPER or PQVCS_KEYCHAIN_STORE_DIR on this platform",
-    ));
-
-    let output = output.map_err(|e| KeyStoreError::Backend {
-        backend: "os-keychain",
-        reason: format!(
-            "OS keychain lookup failed for '{service}/{account}' ({e}); configure OS keychain or set {KEYCHAIN_HELPER_VAR} / {KEYCHAIN_STORE_DIR_VAR}"
-        ),
-    })?;
-    if !output.status.success() {
-        return Err(KeyStoreError::Backend {
-            backend: "os-keychain",
-            reason: format!("keychain entry '{service}/{account}' not found"),
-        });
+    #[cfg(windows)]
+    {
+        pqvcs_platform_signers::win_cred::read_generic_credential(service, account)
+            .map_err(|e| KeyStoreError::Backend {
+                backend: "os-keychain",
+                reason: format!(
+                    "Windows Credential Manager lookup failed for '{service}/{account}' ({e}); store the key under target '{service}/{account}' or set {KEYCHAIN_HELPER_VAR} / {KEYCHAIN_STORE_DIR_VAR}"
+                ),
+            })
     }
-    let text =
-        Zeroizing::new(
-            String::from_utf8(output.stdout).map_err(|_| KeyStoreError::Backend {
+
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let output = Command::new("security")
+            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output();
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let output = Command::new("secret-tool")
+            .args(["lookup", "service", service, "account", account])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output();
+
+        #[cfg(not(unix))]
+        let output: Result<std::process::Output, std::io::Error> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "set PQVCS_KEYCHAIN_HELPER or PQVCS_KEYCHAIN_STORE_DIR on this platform",
+        ));
+
+        let output = output.map_err(|e| KeyStoreError::Backend {
+            backend: "os-keychain",
+            reason: format!(
+                "OS keychain lookup failed for '{service}/{account}' ({e}); configure OS keychain or set {KEYCHAIN_HELPER_VAR} / {KEYCHAIN_STORE_DIR_VAR}"
+            ),
+        })?;
+        if !output.status.success() {
+            return Err(KeyStoreError::Backend {
+                backend: "os-keychain",
+                reason: format!("keychain entry '{service}/{account}' not found"),
+            });
+        }
+        let text = Zeroizing::new(String::from_utf8(output.stdout).map_err(|_| {
+            KeyStoreError::Backend {
                 backend: "os-keychain",
                 reason: "OS keychain entry is not valid UTF-8".to_owned(),
-            })?,
-        );
-    Ok(Zeroizing::new(text.trim().to_owned()))
+            }
+        })?);
+        Ok(Zeroizing::new(text.trim().to_owned()))
+    }
+}
+
+fn extract_pkcs11_pin_from_uri(uri: &str) -> Option<Zeroizing<String>> {
+    let (_, query) = uri.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.trim() == "pin-value"
+            && !v.is_empty()
+        {
+            return Some(Zeroizing::new(v.to_owned()));
+        }
+    }
+    None
 }
 
 /// PKCS#11 HSM / smart-card [`SignerBackend`].
@@ -693,6 +728,21 @@ impl Pkcs11Signer {
     pub fn open(
         token: Option<&str>,
         object: &str,
+        uri: &str,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, KeyStoreError> {
+        Self::open_with_options(token, object, None, None, uri, env)
+    }
+
+    /// Opens a PKCS#11 signer with explicit `slot_id` and `module_path` attributes
+    /// from [`KeyUri::Pkcs11`], loading the PKCS#11 shared library natively via
+    /// `pqvcs-platform-signers` when neither `PQVCS_PKCS11_HELPER` nor
+    /// `PQVCS_PKCS11_TOKEN_DIR` is configured.
+    pub fn open_with_options(
+        token: Option<&str>,
+        object: &str,
+        slot_id: Option<&str>,
+        module_path: Option<&str>,
         uri: &str,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, KeyStoreError> {
@@ -712,11 +762,41 @@ impl Pkcs11Signer {
                 inner: BackendImpl::LocalVault { pair },
             });
         }
-        Err(KeyStoreError::Backend {
-            backend: "pkcs11",
-            reason: format!(
-                "no PKCS#11 bridge configured for '{uri}'; set {PKCS11_HELPER_VAR} (or {PKCS11_TOKEN_DIR_VAR} for local testing)"
-            ),
+        let resolved_module = module_path.map(PathBuf::from).or_else(|| {
+            env(PKCS11_MODULE_VAR)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+        let Some(module) = resolved_module else {
+            return Err(KeyStoreError::Backend {
+                backend: "pkcs11",
+                reason: format!(
+                    "no PKCS#11 module configured for '{uri}'; pass module-path=<PATH> in the pkcs11: URI or set {PKCS11_MODULE_VAR} (or {PKCS11_HELPER_VAR} / {PKCS11_TOKEN_DIR_VAR})"
+                ),
+            });
+        };
+        let env_pin = env(PKCS11_PIN_VAR)
+            .filter(|v| !v.is_empty())
+            .and_then(|v| v.into_string().ok())
+            .map(Zeroizing::new);
+        let uri_pin = extract_pkcs11_pin_from_uri(uri);
+        let pin = env_pin.or(uri_pin);
+        let opts = pqvcs_platform_signers::pkcs11::Pkcs11OpenOptions {
+            module_path: &module,
+            slot_id,
+            token,
+            object,
+            pin: pin.as_deref().map(String::as_str),
+        };
+        let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
+            |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
+                backend: "pkcs11",
+                reason: e.to_string(),
+            },
+        )?;
+        Ok(Self {
+            uri: uri.to_owned(),
+            inner: BackendImpl::NativePkcs11(handle),
         })
     }
 }
