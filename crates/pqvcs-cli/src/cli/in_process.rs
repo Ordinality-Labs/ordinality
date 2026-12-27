@@ -4,11 +4,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use clap::error::ErrorKind;
-use clap::CommandFactory;
 
 use super::{
     color, dispatch, expand_cli_aliases_from, help_topic_text, json_command, load_ui_preferences,
-    match_fast_path, run_fast_path, run_with_sinks, Cli, Command, FastPath,
+    match_fast_path, run_fast_path, run_with_sinks, Command, FastPath,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -235,7 +234,7 @@ where
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = Cli::command();
+        let mut cmd = dispatch::build_root_error_command(clap::ColorChoice::Never);
         let err = cmd.error(
             ErrorKind::ArgumentConflict,
             "--json can't be combined with --quiet",
