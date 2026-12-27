@@ -1,6 +1,5 @@
 //! AT-C12/AT-09 Windows/Linux real-process history-matrix evidence (task 6.14).
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -33,13 +32,7 @@ fn history_matrix_dir(label: &str) -> RealOsTestDir {
 }
 
 fn helper_binary() -> PathBuf {
-    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_os_sim_helper") {
-        return PathBuf::from(path);
-    }
-    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_os_sim_helper") {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(env!("CARGO_BIN_EXE_real_os_sim_helper"))
+    super::real_os_helper::real_os_sim_helper_binary()
 }
 
 fn run_helper(

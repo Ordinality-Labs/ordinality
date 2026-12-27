@@ -16,10 +16,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{
-    CreateExclusiveOutcome, FenceToken, PublishMode, PublishReceipt, StorageFs,
+    CreateExclusiveOutcome, FenceToken, FloorStorageFs, PublishMode, PublishReceipt, StorageFs,
     StorageObjectMetadata, StoragePath,
 };
-use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
 const HEADER_LEN: usize = 32;

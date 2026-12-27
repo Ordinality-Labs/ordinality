@@ -11,14 +11,14 @@ use pqvcs_server_admission::real_process_recorder::{
 };
 use pqvcs_server_admission::windows_history_matrix::WindowsHistoryMatrixCase;
 use pqvcs_server_foundation::storage::StorageFs;
-use pqvcs_server_sim::real_os_scenario::{
+use pqvcs_server_sim_helper::real_os_scenario::{
     capture_scenario_step, scenario_metadata, scenario_paths, REAL_OS_SCENARIO_EVENTS,
 };
-use pqvcs_server_sim::real_process_matrix::{
+use pqvcs_server_sim_helper::real_process_matrix::{
     capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
     capture_restart_fault_writer_suffix, matrix_limits, matrix_metadata, matrix_paths,
 };
-use pqvcs_server_sim::RealFs;
+use pqvcs_server_sim_helper::RealFs;
 
 fn usage() {
     eprintln!(
