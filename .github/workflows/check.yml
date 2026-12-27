@@ -384,44 +384,10 @@ jobs:
         uses: ./actions/setup-rust-toolchain
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -432,40 +398,6 @@ jobs:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -513,33 +445,12 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Restore cargo-nextest cache
-        id: nextest_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Save cargo-nextest cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
       - name: Build Linux nextest archive
         run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+      - name: Stage cargo-nextest for archive artifact
+        run: |
+          nextest_bin="$(command -v cargo-nextest)"
+          cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -548,6 +459,7 @@ jobs:
             ${{ runner.temp }}/linux-nextest-archive.tar.zst
             ${{ runner.temp }}/linux-nextest-list.json
             ${{ runner.temp }}/linux-firewall-graph.json
+            ${{ runner.temp }}/cargo-nextest
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -655,44 +567,9 @@ jobs:
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust == 'true'
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
         continue-on-error: true
@@ -704,40 +581,6 @@ jobs:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
       - name: Cache Cargo registry and tools
         if: needs.scope.outputs.linux_rust == 'true'
         uses: ./actions/cargo-registry-cache
@@ -788,32 +631,6 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Check preinstalled cargo-deny
-        id: preinstalled
-        if: needs.scope.outputs.linux_rust == 'true'
-        run: |
-          if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
-            echo "deny=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Restore cargo-deny cache
-        id: cargo_deny_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
-      - name: Install cargo-deny
-        if: needs.scope.outputs.linux_rust == 'true' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: cargo-deny@0.22.3
-      - name: Save cargo-deny cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: ${{ steps.cargo_deny_cache.outputs.cache-primary-key }}
       - name: Restore cargo-deny advisory-db cache
         id: cargo_deny_advisory_db_cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
@@ -880,44 +697,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -928,40 +709,6 @@ jobs:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -1015,23 +762,6 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
         run: scripts/check.sh --ci-lane "${{ matrix.lane }}" --evidence-dir "${RUNNER_TEMP}/qualification-evidence" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Upload Linux qualification evidence (${{ matrix.lane }})
@@ -1079,28 +809,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Linux nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-nextest-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
       - name: Download Linux qualification adapter
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1137,28 +857,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Linux nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-nextest-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
       - name: Download Linux qualification adapter
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1193,28 +903,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Linux nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-nextest-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
       - name: Download Linux E5 test adapter
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1274,40 +974,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -1319,44 +987,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -1676,40 +1306,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
       - name: Configure mold
@@ -1721,44 +1319,6 @@ jobs:
           else
             echo "mold unavailable; using the default linker"
           fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -2231,31 +1791,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: bash
         run: python3 scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "${RUNNER_TEMP}/sidecar-target-cache-marker.json"
-      - name: Restore cargo-nextest cache
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Save cargo-nextest cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Validate Sentry telemetry sidecar
         shell: bash
         run: |
@@ -2837,51 +2374,10 @@ jobs:
         uses: ./actions/setup-rust-toolchain
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -2949,35 +2445,14 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Restore cargo-nextest cache
-        id: nextest_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Save cargo-nextest cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
       - name: Build Windows nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+      - name: Stage cargo-nextest for archive artifact
+        shell: pwsh
+        run: |
+          $nextestBin = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop).Source
+          Copy-Item -LiteralPath $nextestBin -Destination (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Force
       - name: Upload Windows nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2987,6 +2462,7 @@ jobs:
             ${{ runner.temp }}/windows-nextest-archive.tar.zst
             ${{ runner.temp }}/windows-nextest-list.json
             ${{ runner.temp }}/windows-firewall-graph.json
+            ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -3119,51 +2595,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -3329,51 +2762,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -3448,24 +2838,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Run Windows E5 checks
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -3538,51 +2910,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -3657,33 +2986,22 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Build Windows FaultTests nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -CiLane FaultTests -ArchiveFile "$env:RUNNER_TEMP\windows-FaultTests-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+      - name: Stage cargo-nextest for archive artifact
+        shell: pwsh
+        run: |
+          $nextestBin = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop).Source
+          Copy-Item -LiteralPath $nextestBin -Destination (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Force
       - name: Upload Windows FaultTests nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-FaultTests-archive
-          path: ${{ runner.temp }}/windows-FaultTests-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/windows-FaultTests-archive.tar.zst
+            ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -3816,29 +3134,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Windows FaultTests nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-FaultTests-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        shell: pwsh
+        run: |
+          $ciBin = Join-Path $env:RUNNER_TEMP "ci-bin"
+          New-Item -ItemType Directory -Path $ciBin -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Destination (Join-Path $ciBin "cargo-nextest.exe") -Force
+          $ciBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $ciBin "cargo-nextest.exe") nextest --version
       - name: Run scripts/check.ps1 (-CiLane FaultTests shard ${{ matrix.shard }}/2)
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane FaultTests -CiShard ${{ matrix.shard }} -CiShardCount 2 -ArchiveFile "$env:RUNNER_TEMP\windows-FaultTests-archive.tar.zst"
@@ -3889,51 +3197,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -4008,24 +3273,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane NoDefaultTests)
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane NoDefaultTests -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
@@ -4160,29 +3407,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Windows nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-nextest-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        shell: pwsh
+        run: |
+          $ciBin = Join-Path $env:RUNNER_TEMP "ci-bin"
+          New-Item -ItemType Directory -Path $ciBin -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Destination (Join-Path $ciBin "cargo-nextest.exe") -Force
+          $ciBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $ciBin "cargo-nextest.exe") nextest --version
       - name: Run scripts/check.ps1
         shell: pwsh
         env:
@@ -4243,31 +3480,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sidecar_target_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: python scripts/prune-target-cache.py --prepare --target sidecars/sentry-telemetry/target --marker "$env:RUNNER_TEMP\sidecar-target-cache-marker.json"
-      - name: Restore cargo-nextest cache
-        id: nextest_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Save cargo-nextest cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Validate Sentry telemetry sidecar
         shell: bash
         run: |
@@ -4345,51 +3559,8 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-          foreach ($candidateDir in @(
-            (Join-Path $homeDir ".cargo\bin"),
-            (Join-Path $homeDir ".install-action\bin")
-          )) {
-            if (Test-Path -LiteralPath (Join-Path $candidateDir "sccache.exe") -PathType Leaf) {
-              $env:PATH = "$candidateDir;$env:PATH"
-              $candidateDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-              break
-            }
-          }
-          $sccacheCmd = @(Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue)[0]
-          $ver = if ($sccacheCmd) { (& { $PSNativeCommandUseErrorActionPreference = $false; & $sccacheCmd.Source --version 2>$null } | Out-String).Trim() } else { "" }
-          if ($ver -like "sccache 0.21.0*") {
-            "sccache=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          }
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -4455,27 +3626,14 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Build Windows PR core nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+      - name: Stage cargo-nextest for archive artifact
+        shell: pwsh
+        run: |
+          $nextestBin = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop).Source
+          Copy-Item -LiteralPath $nextestBin -Destination (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Force
       - name: Upload Windows PR core nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -4483,6 +3641,7 @@ jobs:
           path: |
             ${{ runner.temp }}/windows-pr-core-archive.tar.zst
             ${{ runner.temp }}/windows-pr-core-list.json
+            ${{ runner.temp }}/cargo-nextest.exe
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -4545,29 +3704,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download Windows PR core nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-pr-core-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        shell: pwsh
+        run: |
+          $ciBin = Join-Path $env:RUNNER_TEMP "ci-bin"
+          New-Item -ItemType Directory -Path $ciBin -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Destination (Join-Path $ciBin "cargo-nextest.exe") -Force
+          $ciBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & (Join-Path $ciBin "cargo-nextest.exe") nextest --version
       - name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/3)
         shell: pwsh
         run: ./scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json"
@@ -4935,44 +4084,10 @@ jobs:
         uses: ./actions/cargo-registry-cache
         with:
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -5019,42 +4134,6 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Restore cargo-nextest cache
-        id: nextest_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-nextest*
-            ~/.install-action/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/cargo-nextest" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
-      - name: Save cargo-nextest cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/cargo-nextest*
-            ~/.install-action/bin/cargo-nextest*
-          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
       - name: Build tested crates on Apple Silicon macOS
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
@@ -5084,6 +4163,8 @@ jobs:
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" "${macos_archive_target_args[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
+          nextest_bin="$(command -v cargo-nextest)"
+          cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
       - name: Upload macOS nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -5092,6 +4173,7 @@ jobs:
           path: |
             ${{ runner.temp }}/macos-nextest-archive.tar.zst
             ${{ runner.temp }}/macos-nextest-list.json
+            ${{ runner.temp }}/cargo-nextest
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -5165,44 +4247,8 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -5303,44 +4349,8 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -5393,32 +4403,6 @@ jobs:
           rm -f "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-nextest*
-            ~/.install-action/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/cargo-nextest" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Test interim backend (--no-default-features)
         if: matrix.lane == 'NoDefaultBackend'
         run: |
@@ -5471,37 +4455,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-nextest*
-            ~/.install-action/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/cargo-nextest" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Download macOS nextest archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-nextest-archive
           path: ${{ runner.temp }}
+      - name: Activate bundled cargo-nextest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ci-bin"
+          cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          chmod +x "${RUNNER_TEMP}/ci-bin/cargo-nextest"
+          echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
       - name: Compute weighted macOS shard filter (shard ${{ matrix.shard }}/4)
         run: |
           python3 scripts/automation/macos_weighted_shard.py \
@@ -5537,44 +4502,8 @@ jobs:
         uses: ./actions/setup-rust-toolchain
       - name: Cache Cargo registry and tools
         uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
+      - name: Setup CI tools
+        uses: ./actions/setup-ci-tools
       - name: Export GitHub Actions cache env
         if: runner.environment == 'github-hosted'
         continue-on-error: true
@@ -5600,32 +4529,6 @@ jobs:
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Restore cargo-nextest cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-nextest*
-            ~/.install-action/bin/cargo-nextest*
-          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152
-      - name: Check preinstalled cargo-nextest
-        id: preinstalled
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/cargo-nextest" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then
-            echo "nextest=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cargo-nextest
-        if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: nextest@0.9.152
       - name: Restore Homebrew Bash 4+ cache
         id: homebrew_bash_cache
         if: runner.environment == 'github-hosted'
