@@ -577,6 +577,59 @@ fn non_tty_fallback_prints_conflict_list_without_reading_stdin() {
     assert!(text.contains("a.txt [text, merge]"), "{text}");
     assert!(text.contains("hunks:   1 conflicting hunk"), "{text}");
     assert!(text.contains("ours:"), "{text}");
+
+    // Even when is_tty = true, --non-interactive, ORD_NON_INTERACTIVE=1, and active
+    // agent runs must print the conflict list and never read stdin.
+    struct PanicReader;
+    impl std::io::Read for PanicReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            panic!("resolve wizard must not read stdin when non-interactive");
+        }
+    }
+    impl std::io::BufRead for PanicReader {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            panic!("resolve wizard must not read stdin when non-interactive");
+        }
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    let mut out_flag = Vec::new();
+    resolve_interactive_in(
+        &ctx.clone().with_non_interactive(true),
+        false,
+        &[],
+        &mut PanicReader,
+        &mut out_flag,
+        true,
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(out_flag).unwrap(), text);
+
+    {
+        let mut guard = crate::env::EnvGuard::new();
+        guard.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
+        let mut out_env = Vec::new();
+        resolve_interactive_in(&ctx, false, &[], &mut PanicReader, &mut out_env, true).unwrap();
+        assert_eq!(String::from_utf8(out_env).unwrap(), text);
+    }
+
+    let agent_ctx =
+        ctx.clone()
+            .with_agent_credentials(pqvcs_cli_core::keys::AgentCredentials::from_str_pair(
+                "00112233",
+                "secret-key",
+            ));
+    let mut out_agent = Vec::new();
+    resolve_interactive_in(
+        &agent_ctx,
+        false,
+        &[],
+        &mut PanicReader,
+        &mut out_agent,
+        true,
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(out_agent).unwrap(), text);
 }
 
 #[test]
@@ -933,4 +986,5 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 
 mod hfs_alias;
 mod multi_and_mode;
+mod unicode_folding;
 mod wizard;

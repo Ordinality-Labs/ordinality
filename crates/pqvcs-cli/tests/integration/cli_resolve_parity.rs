@@ -14,6 +14,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_resolve::create_two_text_conflicts;
+use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::{init_repo, text, with_write_repo, OrdHarness};
 
 #[test]
@@ -61,6 +62,29 @@ fn resolve_all_without_mergetool_and_revision_notice_flag_parity() {
             && rev_stdout.contains("--tool"),
         "{rev_stdout}"
     );
+
+    // Cross-platform live schema validation for `--list --json` and `--show --json`.
+    let list_json_out = ord.run_in_process(["resolve", "--list", "--json"]);
+    assert_eq!(
+        list_json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&list_json_out.stderr)
+    );
+    let list_json = text(&list_json_out.stdout);
+    assert!(list_json.contains("\"kind\":\"text\""), "{list_json}");
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &list_json);
+
+    let show_json_out = ord.run_in_process(["resolve", "--show", "a.txt", "--json"]);
+    assert_eq!(
+        show_json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&show_json_out.stderr)
+    );
+    let show_json = text(&show_json_out.stdout);
+    assert!(show_json.contains("\"kind\":\"text\""), "{show_json}");
+    assert_valid_against_schema("docs/m9/schemas/resolve-v1.schema.json", &show_json);
 }
 
 #[test]

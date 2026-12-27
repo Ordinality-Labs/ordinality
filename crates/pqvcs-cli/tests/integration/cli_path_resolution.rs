@@ -5,6 +5,7 @@ use std::path::Path;
 
 use pqvcs_cli_core::error::InvalidPathReason;
 use pqvcs_cli_core::tree_path::repo_names;
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, write_work, OrdHarness,
@@ -144,21 +145,36 @@ fn out_of_repo_and_invalid_paths_emit_user_diagnostic_without_bug_hint() {
     // Direct API check confirms structured InvalidPathReason variants.
     let work = ord.work();
     assert!(matches!(
-        repo_names(&work, &work, Path::new("../outside.rs"), false),
+        repo_names(
+            &work,
+            &work,
+            Path::new("../outside.rs"),
+            NameFolding::default()
+        ),
         Err(CliError::InvalidPath {
             reason: InvalidPathReason::OutsideRepository,
             ..
         })
     ));
     assert!(matches!(
-        repo_names(&work, &work, Path::new(".ord/config"), false),
+        repo_names(
+            &work,
+            &work,
+            Path::new(".ord/config"),
+            NameFolding::default()
+        ),
         Err(CliError::InvalidPath {
             reason: InvalidPathReason::InvalidTreeEntryName,
             ..
         })
     ));
     assert!(matches!(
-        repo_names(&work, &work, Path::new(".g\u{200c}it/config"), false),
+        repo_names(
+            &work,
+            &work,
+            Path::new(".g\u{200c}it/config"),
+            NameFolding::default()
+        ),
         Err(CliError::InvalidPath {
             reason: InvalidPathReason::RepositoryAlias,
             ..

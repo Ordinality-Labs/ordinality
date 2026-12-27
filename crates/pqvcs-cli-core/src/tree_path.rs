@@ -15,7 +15,7 @@ use pqvcs_kernel::KernelError;
 use crate::error::{CliError, InvalidPathReason};
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
-use crate::wc::portable::{fold_key, is_hfs_repository_alias};
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::tree::TreeCache;
 
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
@@ -26,7 +26,7 @@ pub type TreeEntry = Option<(EntryKind, ObjectId)>;
 /// itself, as a directory. A name that isn't there, or that sits below
 /// something that isn't a directory, is `None`.
 pub fn lookup(repo: &Repo, root: &ObjectId, names: &[Vec<u8>]) -> Result<TreeEntry, CliError> {
-    lookup_in_store(repo.store(), root, names, repo.config().case_insensitive)
+    lookup_in_store(repo.store(), root, names, repo.config().name_folding())
 }
 
 /// Store-aware variant of [`lookup`] that reads trees from `store`.
@@ -34,7 +34,7 @@ pub fn lookup_in_store(
     store: &dyn ObjectStore,
     root: &ObjectId,
     names: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
@@ -54,7 +54,7 @@ pub fn lookup_in_store(
             Err(e) => return Err(KernelError::from(e).into()),
         };
         is_root = false;
-        let Some(entry) = lookup_tree_entry(&tree, name, case_insensitive)? else {
+        let Some(entry) = lookup_tree_entry(&tree, name, folding)? else {
             return Ok(None);
         };
         if names.len() == 0 {
@@ -74,7 +74,7 @@ pub fn lookup_cached(
     cache: &mut TreeCache<'_>,
     root: &ObjectId,
     names: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
@@ -92,7 +92,7 @@ pub fn lookup_cached(
             tree
         };
         is_root = false;
-        let Some(entry) = lookup_tree_entry(&tree, name, case_insensitive)? else {
+        let Some(entry) = lookup_tree_entry(&tree, name, folding)? else {
             return Ok(None);
         };
         if names.len() == 0 {
@@ -106,24 +106,24 @@ pub fn lookup_cached(
 }
 
 /// Looks up `name` in `tree`, preferring an exact byte match. When
-/// `case_insensitive` is `true` and exact lookup misses, scans `tree.entries()`
-/// with [`fold_key`], returning `Err(CliError::AmbiguousPath)` if two or
-/// more siblings share the folded key.
+/// `folding.any()` is `true` and exact lookup misses, scans `tree.entries()`
+/// with [`NameFolding::key`], returning `Err(CliError::AmbiguousPath)` if
+/// two or more siblings share the folded key.
 fn lookup_tree_entry<'a>(
     tree: &'a Tree,
     name: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Option<&'a KernelTreeEntry>, CliError> {
     if let Some(entry) = tree.get(name) {
         return Ok(Some(entry));
     }
-    if !case_insensitive {
+    if !folding.any() {
         return Ok(None);
     }
-    let key = fold_key(name);
+    let key = folding.key(name);
     let mut matched = None;
     for entry in tree.entries() {
-        if fold_key(&entry.name) == key {
+        if folding.key(&entry.name) == key {
             if matched.is_some() {
                 return Err(CliError::AmbiguousPath(name.to_vec()));
             }
@@ -136,10 +136,10 @@ fn lookup_tree_entry<'a>(
 /// Returns `true` if `path` equals `prefix` or lies beneath `prefix` on a
 /// slash-separated component boundary.
 ///
-/// When `case_insensitive` is `false`, uses exact byte comparison with zero
-/// allocations. When `case_insensitive` is `true`, compares slash-separated
-/// components with exact equality first and [`fold_key`] as a fallback.
-pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -> bool {
+/// When `folding.any()` is `false`, uses exact byte comparison with zero
+/// allocations. When `folding.any()` is `true`, compares slash-separated
+/// components with exact equality first and [`NameFolding::key`] as a fallback.
+pub fn path_matches_prefix(path: &[u8], prefix: &[u8], folding: NameFolding) -> bool {
     if prefix.is_empty() {
         return true;
     }
@@ -150,7 +150,7 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
     {
         return true;
     }
-    if !case_insensitive {
+    if !folding.any() {
         return false;
     }
     let mut path_comps = path.split(|&b| b == b'/');
@@ -158,7 +158,7 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
         let Some(comp) = path_comps.next() else {
             return false;
         };
-        if comp != want && fold_key(comp) != fold_key(want) {
+        if comp != want && folding.key(comp) != folding.key(want) {
             return false;
         }
     }
@@ -170,12 +170,12 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
 pub fn path_matches_prefix_components(
     path: &[u8],
     filter: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> bool {
     if filter.is_empty() {
         return true;
     }
-    if !case_insensitive {
+    if !folding.any() {
         let mut rest = path;
         for (idx, comp) in filter.iter().enumerate() {
             if idx > 0 {
@@ -196,7 +196,7 @@ pub fn path_matches_prefix_components(
         let Some(comp) = path_comps.next() else {
             return false;
         };
-        if comp != want.as_slice() && fold_key(comp) != fold_key(want) {
+        if comp != want.as_slice() && folding.key(comp) != folding.key(want) {
             return false;
         }
     }
@@ -209,25 +209,25 @@ enum PathComponentMatcher {
 }
 
 impl PathComponentMatcher {
-    fn matches(&self, comp: &[u8]) -> bool {
+    fn matches(&self, comp: &[u8], folding: NameFolding) -> bool {
         match self {
             Self::Exact(exact) => comp == exact.as_slice(),
-            Self::Folded(key) => fold_key(comp) == *key,
+            Self::Folded(key) => folding.key(comp) == *key,
         }
     }
 }
 
 /// Resolves a user-supplied slash-separated `filter` path against `paths`,
 /// preferring an exact prefix match and falling back to an unambiguous
-/// case-folded prefix match when `case_insensitive` is `true`.
+/// folded prefix match when `folding.any()` is `true`.
 ///
 /// Returns `Ok(None)` when no path matches, `Ok(Some(resolved))` with the
 /// canonical spelling in `paths` when a unique prefix matches, or
-/// `Err(CliError::AmbiguousPath)` when multiple case-variant spellings match.
+/// `Err(CliError::AmbiguousPath)` when multiple folded-variant spellings match.
 pub fn resolve_path_filter<'a, I>(
     paths: I,
     filter: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Option<Vec<u8>>, CliError>
 where
     I: IntoIterator<Item = &'a [u8]> + Clone,
@@ -238,18 +238,18 @@ where
     if paths
         .clone()
         .into_iter()
-        .any(|path| path_matches_prefix(path, filter, false))
+        .any(|path| path_matches_prefix(path, filter, NameFolding::default()))
     {
         return Ok(Some(filter.to_vec()));
     }
-    if !case_insensitive {
+    if !folding.any() {
         return Ok(None);
     }
 
-    let wanted = build_path_matchers(paths.clone(), filter);
+    let wanted = build_path_matchers(paths.clone(), filter, folding);
     let mut spellings = BTreeSet::new();
     for path in paths {
-        if let Some(spelling) = folded_path_prefix(path, &wanted) {
+        if let Some(spelling) = folded_path_prefix(path, &wanted, folding) {
             spellings.insert(spelling.to_vec());
         }
     }
@@ -260,14 +260,18 @@ where
     }
 }
 
-fn build_path_matchers<'a, I>(paths: I, filter: &[u8]) -> Vec<PathComponentMatcher>
+fn build_path_matchers<'a, I>(
+    paths: I,
+    filter: &[u8],
+    folding: NameFolding,
+) -> Vec<PathComponentMatcher>
 where
     I: IntoIterator<Item = &'a [u8]> + Clone,
 {
     let mut out = Vec::new();
     for comp in filter.split(|&b| b == b'/') {
-        let key = fold_key(comp);
-        let pinned = has_sibling_case_variant(paths.clone(), &out, comp, &key);
+        let key = folding.key(comp);
+        let pinned = has_sibling_folded_variant(paths.clone(), &out, comp, &key, folding);
         out.push(if pinned {
             PathComponentMatcher::Exact(comp.to_vec())
         } else {
@@ -277,22 +281,23 @@ where
     out
 }
 
-fn has_sibling_case_variant<'a, I>(
+fn has_sibling_folded_variant<'a, I>(
     paths: I,
     parents: &[PathComponentMatcher],
     comp: &[u8],
     key: &[u8],
+    folding: NameFolding,
 ) -> bool
 where
     I: IntoIterator<Item = &'a [u8]>,
 {
     let mut seen: BTreeMap<&'a [u8], (bool, bool)> = BTreeMap::new();
     for path in paths {
-        let Some((prefix, found)) = path_component_after(path, parents) else {
+        let Some((prefix, found)) = path_component_after(path, parents, folding) else {
             continue;
         };
         let is_exact = found == comp;
-        if !is_exact && fold_key(found).as_slice() != key {
+        if !is_exact && folding.key(found).as_slice() != key {
             continue;
         }
         let flags = seen.entry(prefix).or_insert((false, false));
@@ -311,13 +316,14 @@ where
 fn path_component_after<'a>(
     path: &'a [u8],
     parents: &[PathComponentMatcher],
+    folding: NameFolding,
 ) -> Option<(&'a [u8], &'a [u8])> {
     let mut start = 0usize;
     for parent in parents {
         let rest = path.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/')?;
         let end = start.saturating_add(sep);
-        if !parent.matches(path.get(start..end)?) {
+        if !parent.matches(path.get(start..end)?, folding) {
             return None;
         }
         start = end.saturating_add(1);
@@ -328,14 +334,18 @@ fn path_component_after<'a>(
     Some((prefix, rest.get(..len)?))
 }
 
-fn folded_path_prefix<'a>(path: &'a [u8], wanted: &[PathComponentMatcher]) -> Option<&'a [u8]> {
+fn folded_path_prefix<'a>(
+    path: &'a [u8],
+    wanted: &[PathComponentMatcher],
+    folding: NameFolding,
+) -> Option<&'a [u8]> {
     let mut start = 0usize;
     for (i, want) in wanted.iter().enumerate() {
         let rest = path.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/');
         let end = start.saturating_add(sep.unwrap_or(rest.len()));
         let comp = path.get(start..end)?;
-        if !want.matches(comp) {
+        if !want.matches(comp, folding) {
             return None;
         }
         if i.saturating_add(1) == wanted.len() {
@@ -364,10 +374,10 @@ pub fn paths_for_repo(
     cwd: &Path,
     paths: &[PathBuf],
 ) -> Result<Vec<Vec<u8>>, CliError> {
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     paths
         .iter()
-        .map(|path| repo_path(repo.root(), cwd, path, case_insensitive))
+        .map(|path| repo_path(repo.root(), cwd, path, folding))
         .collect()
 }
 
@@ -377,9 +387,9 @@ fn repo_path(
     root: &Path,
     cwd: &Path,
     path: &Path,
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<u8>, CliError> {
-    let parts = repo_names(root, cwd, path, case_insensitive)?;
+    let parts = repo_names(root, cwd, path, folding)?;
     let mut out = Vec::new();
     for part in parts {
         if !out.is_empty() {
@@ -402,7 +412,7 @@ pub fn repo_names(
     root: &Path,
     cwd: &Path,
     path: &Path,
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     let outside = || CliError::invalid_path(path, InvalidPathReason::OutsideRepository);
     let target = resolve_target_path(cwd, path)
@@ -410,7 +420,7 @@ pub fn repo_names(
         .ok_or_else(outside)?;
     let abs_root = std::path::absolute(root).map_err(|e| CliError::io(root, e))?;
     let norm_root = normalize(&abs_root).ok_or_else(outside)?;
-    let relative = strip_repo_prefix(&target, &norm_root, case_insensitive).ok_or_else(outside)?;
+    let relative = strip_repo_prefix(&target, &norm_root, folding).ok_or_else(outside)?;
     let mut parts = Vec::new();
     for component in relative.components() {
         match component {

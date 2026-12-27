@@ -26,7 +26,9 @@ use super::integrate::{
     rev_prefix, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -120,7 +122,7 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord squash -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -129,6 +131,7 @@ fn squash_with_terminal_and_input(
     let interactive = if args.patch {
         let (candidates, expected_source_tree) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -166,7 +169,7 @@ fn squash_with_terminal_and_input(
                 &source_parent_tree,
                 &source_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
@@ -211,9 +214,14 @@ fn squash_with_terminal_and_input(
         });
     }
 
-    let message = if args.message.is_none() && args.paths.is_empty() && !args.patch && is_terminal {
+    let message = if args.message.is_none()
+        && args.paths.is_empty()
+        && !args.patch
+        && ctx.is_interactive(is_terminal)
+    {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -713,13 +721,12 @@ fn compute_squash(
     let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(store, &next_wc)?;
 
-    let verb = if dry_run { "would squash" } else { "squashed" };
-    let summary = format!(
-        "{verb} {} into {} ({})",
-        change_prefix(&source_change.id),
-        change_prefix(&dest_change.id),
-        rev_prefix(&new_dest_id),
-    );
+    let summary = ReshapeSummary::Squash {
+        dry_run,
+        source_change_prefix: change_prefix(&source_change.id),
+        dest_change_prefix: change_prefix(&dest_change.id),
+        new_dest_rev_prefix: rev_prefix(&new_dest_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

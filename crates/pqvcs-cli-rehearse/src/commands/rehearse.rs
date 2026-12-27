@@ -32,6 +32,7 @@ use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
 use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::LockMode;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
@@ -476,6 +477,10 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    let mut progress = ProgressReporter::new(ctx);
+    if args.github.is_some() || args.forge {
+        progress.phase("fetching forge candidates...");
+    }
     let forge_candidates = prefetch_forge_candidates(
         ctx,
         args.github.as_deref(),
@@ -483,6 +488,7 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         args.remote.as_deref(),
         args.repo.as_deref(),
     )?;
+    progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
     let request = PairsRequest {
         candidates: Request {
@@ -494,7 +500,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         base: args.base.clone(),
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
+    progress.phase("rehearsing pairwise merges...");
     let result = pairs::rehearse(&repo, &request)?;
+    progress.finish();
     if ctx.is_json() {
         crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
             w.object(|obj| pairs_render::write_json(obj, &result));
@@ -525,6 +533,10 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    let mut progress = ProgressReporter::new(ctx);
+    if args.github.is_some() || args.forge {
+        progress.phase("fetching forge candidates...");
+    }
     let forge_candidates = prefetch_forge_candidates(
         ctx,
         args.github.as_deref(),
@@ -532,6 +544,7 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
         args.remote.as_deref(),
         args.repo.as_deref(),
     )?;
+    progress.phase("opening repository...");
     let repo = ctx.open_repo(LockMode::Read)?;
     let request = PlanRequest {
         pairs: PairsRequest {
@@ -550,7 +563,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
             max_groups: args.max_groups,
         },
     };
+    progress.phase("rehearsing merge plan...");
     let result = plan::rehearse(&repo, &request)?;
+    progress.finish();
     if ctx.is_json() {
         ctx.print_stdout(&plan_render::json(&result))?;
     } else {

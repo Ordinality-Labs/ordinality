@@ -260,6 +260,9 @@ pub enum CliError {
     /// `ord resolve` was given invalid arguments or an unsupported side operation.
     #[error("{0}")]
     Resolve(String),
+    /// `ord diff --tool` failed due to an invalid diff tool selector, launch failure, or non-zero exit.
+    #[error("{0}")]
+    DiffTool(String),
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
@@ -581,6 +584,7 @@ impl CliError {
             Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
+            Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
