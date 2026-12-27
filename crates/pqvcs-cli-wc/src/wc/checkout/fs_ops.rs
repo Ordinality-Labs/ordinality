@@ -97,21 +97,21 @@ impl<'a> Ctx<'a> {
             if self.is_alias(path)? {
                 return Ok(Disk::Alias);
             }
+            if allow_settled
+                && let Some(disk) = Self::try_settled_prepass_windows(
+                    self.repo,
+                    self.prepass_pack_snapshot.as_ref(),
+                    &self.old,
+                    self.observed_ns,
+                    &mut self.prepass_files,
+                    &abs,
+                    path,
+                )?
+            {
+                return Ok(disk);
+            }
             match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs) {
                 Ok(Some((file, info))) => {
-                    if allow_settled
-                        && let Some(disk) = Self::try_settled_prepass_windows(
-                            self.repo,
-                            self.prepass_pack_snapshot.as_ref(),
-                            &self.old,
-                            self.observed_ns,
-                            &mut self.prepass_files,
-                            &info,
-                            path,
-                        )?
-                    {
-                        return Ok(disk);
-                    }
                     let stat = Stat {
                         kind: 1,
                         len: info.size,

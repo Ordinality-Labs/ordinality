@@ -898,13 +898,10 @@ fn windows_cmd_command_construction_uses_d_flag_outer_quoting_and_wrapper_cleanu
             .collect()
     };
 
-    let shell_cmd =
-        build_windows_shell_command("echo %ORD_HOOK_STAGE% > out.txt", "pre-save", "cfg").unwrap();
+    let raw = r#""C:\My Tools\check.exe" "arg with space" > out.txt"#;
+    let shell_cmd = build_windows_shell_command(raw, "pre-save", "cfg").unwrap();
     assert_eq!(shell_cmd.get_program(), OsStr::new("cmd"));
-    assert_eq!(
-        args_of(&shell_cmd),
-        ["/D", "/C", "echo %ORD_HOOK_STAGE% > out.txt"]
-    );
+    assert_eq!(args_of(&shell_cmd), ["/D", "/C", &format!("\"{raw}\"")]);
     for bad in ["echo hi\0", "echo a\necho b", "echo a\recho b"] {
         assert!(matches!(
             build_windows_shell_command(bad, "pre-save", "cfg"),
@@ -979,6 +976,16 @@ fn windows_batch_and_shell_hooks_handle_spaced_paths_and_clean_up_wrappers() {
     cfg.commit_msg_hook = Some("echo [CFG]>> \"%~1\"".to_owned());
     let updated = run_commit_msg(&root, &cfg, false, SignerKind::Device, "spaced").unwrap();
     assert!(updated.contains("[BATCH] spaced") && updated.contains("[CFG]"));
+
+    let direct_out = spaced_tmp.join("direct shell out.txt");
+    cfg.pre_save_hook = Some(format!(
+        r#"echo "quoted hook" > "{}""#,
+        direct_out.display()
+    ));
+    run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+    assert!(fs::read_to_string(&direct_out)
+        .unwrap()
+        .contains("quoted hook"));
 
     cfg.commit_msg_hook = Some("exit /b 1".to_owned());
     let fail = run_commit_msg(&root, &cfg, false, SignerKind::Device, "fail");
