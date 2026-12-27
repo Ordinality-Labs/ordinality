@@ -1620,6 +1620,7 @@ jobs:
           done
           if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
              ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
              bash actions/fetch-preview-binary.sh --binary pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist"; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
             echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
@@ -1641,6 +1642,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/binary-path.bin
           key: ${{ steps.prepare.outputs.key }}
           upload: none
+          verify-attestation: "false"
       - name: Verify prebuilt binary path and stop local server
         shell: bash
         env:
@@ -2131,6 +2133,7 @@ jobs:
           done
           if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
              ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
              bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
             echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
@@ -2151,6 +2154,7 @@ jobs:
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/valid.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
       - name: Run actions/verify-proof (cold runner prebuilt binary path - refused)
         id: verify_binary_refuse
         continue-on-error: true
@@ -2161,6 +2165,7 @@ jobs:
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/refused.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
       - name: Verify prebuilt binary outcomes and stop local server
         shell: bash
         env:
