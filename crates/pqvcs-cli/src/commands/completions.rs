@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
+use clap_complete::env::{Bash, EnvCompleter, Fish, Powershell, Zsh};
 use clap_complete::{generate, Shell};
 
 use super::RunContext;
@@ -41,6 +42,15 @@ impl CompletionShell {
             Self::Powershell => "powershell",
         }
     }
+
+    fn write_dynamic_registration(self, buf: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Bash => Bash.write_registration("COMPLETE", "ord", "ord", "ord", buf),
+            Self::Zsh => Zsh.write_registration("COMPLETE", "ord", "ord", "ord", buf),
+            Self::Fish => Fish.write_registration("COMPLETE", "ord", "ord", "ord", buf),
+            Self::Powershell => Powershell.write_registration("COMPLETE", "ord", "ord", "ord", buf),
+        }
+    }
 }
 
 /// Arguments of `ord completions`.
@@ -49,17 +59,34 @@ pub struct CompletionsArgs {
     /// Target shell to generate completions for.
     #[arg(value_enum, value_name = "SHELL")]
     pub shell: CompletionShell,
+    /// Emit a static-only completion script without dynamic repository queries.
+    #[arg(long = "static")]
+    pub static_script: bool,
 }
 
 /// Generates shell completions for `ord` to standard output.
 pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mode = if args.static_script {
+        "static"
+    } else {
+        "dynamic"
+    };
     ctx.presentation().verbose(&format!(
-        "generating {} shell completions for ord",
+        "generating {mode} {} shell completions for ord",
         args.shell.as_str()
     ));
-    let mut cmd = crate::cli::build_cli_command();
     let mut buf = Vec::new();
-    generate(args.shell.to_clap_shell(), &mut cmd, "ord", &mut buf);
+    if args.static_script {
+        let mut cmd = crate::cli::build_cli_command();
+        generate(args.shell.to_clap_shell(), &mut cmd, "ord", &mut buf);
+    } else {
+        args.shell
+            .write_dynamic_registration(&mut buf)
+            .map_err(|e| CliError::Io {
+                path: PathBuf::from("standard output"),
+                source: e,
+            })?;
+    }
 
     let mut out = ctx.stdout_writer();
     match out.write_all(&buf).and_then(|()| out.flush()) {
