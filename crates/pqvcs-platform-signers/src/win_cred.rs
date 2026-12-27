@@ -7,12 +7,14 @@ use std::io;
 use zeroize::Zeroizing;
 
 /// Formats the Windows Credential Manager target name for `(service, account)`.
-pub fn credential_target_name(service: &str, account: &str) -> String {
+#[cfg_attr(not(windows), allow(dead_code))]
+fn credential_target_name(service: &str, account: &str) -> String {
     format!("{service}/{account}")
 }
 
 /// Encodes a Rust string into a NUL-terminated UTF-16 buffer for Win32 `*W` APIs.
-pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+#[cfg_attr(not(windows), allow(dead_code))]
+fn encode_utf16_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -20,7 +22,8 @@ pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
 ///
 /// Windows generic credentials may be stored either as UTF-8 bytes or as
 /// UTF-16LE bytes (e.g. when created by PowerShell or Credential Manager UI).
-pub fn decode_credential_blob(blob: &[u8]) -> Result<Zeroizing<String>, io::Error> {
+#[cfg_attr(not(windows), allow(dead_code))]
+fn decode_credential_blob(blob: &[u8]) -> Result<Zeroizing<String>, io::Error> {
     if let Ok(s) = std::str::from_utf8(blob) {
         let trimmed = s.trim_matches('\0').trim();
         if !trimmed.is_empty() && !trimmed.contains('\0') {

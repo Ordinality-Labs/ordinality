@@ -22,7 +22,7 @@ mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
-pub use setup_signing::{SetupSigningArgs, SetupSigningFormat};
+pub use setup_signing::SetupSigningArgs;
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]

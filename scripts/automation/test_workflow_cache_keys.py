@@ -698,7 +698,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
             "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
             "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
+            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
             "crates/pqvcs-server-error",
         ):
             self.assertIn(crate_dir, text)
@@ -771,7 +771,13 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     stack.append(dep)
         self.assertEqual(
             sorted(closure),
-            ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-sign"],
+            [
+                "pqvcs-kernel",
+                "pqvcs-keystore",
+                "pqvcs-path-guard",
+                "pqvcs-platform-signers",
+                "pqvcs-sign",
+            ],
         )
         self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
         for crate_name in sorted(closure):

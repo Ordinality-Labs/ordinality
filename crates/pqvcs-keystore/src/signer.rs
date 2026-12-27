@@ -788,12 +788,12 @@ impl Pkcs11Signer {
             object,
             pin: pin.as_deref().map(String::as_str),
         };
-        let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(|e| {
-            KeyStoreError::Backend {
+        let handle = pqvcs_platform_signers::pkcs11::open_native_pkcs11(&opts).map_err(
+            |e: pqvcs_platform_signers::pkcs11::Pkcs11Error| KeyStoreError::Backend {
                 backend: "pkcs11",
                 reason: e.to_string(),
-            }
-        })?;
+            },
+        )?;
         Ok(Self {
             uri: uri.to_owned(),
             inner: BackendImpl::NativePkcs11(handle),

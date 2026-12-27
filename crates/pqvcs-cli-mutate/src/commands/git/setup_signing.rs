@@ -20,7 +20,7 @@ const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 
 /// Git signing mode configured by `ord git setup-signing`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum SetupSigningFormat {
+pub(crate) enum SetupSigningFormat {
     /// Forge-compatible OpenSSH `SSHSIG` commit/tag signatures via `gpg.ssh.program`.
     #[default]
     Ssh,
@@ -60,7 +60,7 @@ pub struct SetupSigningArgs {
     pub program: Option<PathBuf>,
     /// Signing format (`ssh` for forge-verified SSHSIG, or `dual` to also emit companion `.pqsig` files).
     #[arg(long, value_enum, default_value_t = SetupSigningFormat::Ssh, value_name = "FMT")]
-    pub format: SetupSigningFormat,
+    pub(crate) format: SetupSigningFormat,
 }
 
 fn encode_base64(input: &[u8]) -> String {
