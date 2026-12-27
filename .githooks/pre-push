@@ -625,24 +625,145 @@ run_naming_guard_cmd() {
     without_hook_git_environment "$python_bin" scripts/naming-guard.py "$@"
 }
 
+run_doc_honesty_changed_cmd() {
+    printf '%s\n' "$pushed_changed_files" | without_hook_git_environment "$python_bin" scripts/doc_honesty_scanner.py --paths-stdin
+}
+
+classify_docs_static_modes() {
+    doc_honesty_mode="none"
+    run_cli_docs="false"
+    prototype_audit_mode="none"
+    if [ "$needs_docs_static" != "true" ]; then
+        return 0
+    fi
+
+    docs_static_full=false
+    if [ "${ORD_FULL_PREPUSH:-0}" = "1" ] \
+        || [ "$privacy_fail_open" = "true" ] \
+        || [ "$rust_fail_open" = "true" ] \
+        || [ -z "$pushed_changed_files" ]; then
+        docs_static_full=true
+    fi
+
+    if [ "$docs_static_full" = "false" ]; then
+        while IFS= read -r _path; do
+            [ -z "$_path" ] && continue
+            case "$_path" in
+                .github/workflows/*|scripts/doc_honesty_scanner.py|scripts/doc_honesty_appliance.py|scripts/test_doc_honesty.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|docs/prototypes/prototype_*.py|packaging/homebrew/ordinality.rb.tmpl)
+                    docs_static_full=true
+                    break
+                    ;;
+            esac
+            case "$_path" in
+                docs/prototypes/*|crates/pqvcs-build-firewall/src/firewall.rs|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*)
+                    prototype_audit_mode="full"
+                    ;;
+                README.md)
+                    if [ "$prototype_audit_mode" = "none" ]; then
+                        prototype_audit_mode="readme_anchors"
+                    fi
+                    ;;
+            esac
+            case "$_path" in
+                README.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
+                    run_cli_docs="true"
+                    ;;
+            esac
+        done <<EOF
+$pushed_changed_files
+EOF
+    fi
+
+    if [ "$docs_static_full" = "true" ]; then
+        doc_honesty_mode="full"
+        run_cli_docs="true"
+        prototype_audit_mode="full"
+    elif [ -f scripts/doc_honesty_scanner.py ]; then
+        doc_honesty_mode="changed"
+    else
+        doc_honesty_mode="full"
+    fi
+}
+
 unset ORD_WORKER_SKIP_NAMING_GUARD
+pid_doc_honesty=""
+pid_cli_docs=""
+pid_prototype_audit=""
+pid_action_pins=""
+pid_automation=""
+pid_m8_lab=""
+py_bg_pids=""
+
 if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
+    classify_docs_static_modes
     ensure_pre_push_tmp
+
     run_bg_step "$pre_push_tmp/privacy" run_privacy_guard_cmd &
     pid_privacy=$!
     run_bg_step "$pre_push_tmp/naming" run_naming_guard_cmd &
     pid_naming=$!
     pre_push_bg_pids="$pid_privacy $pid_naming"
 
+    if [ "$doc_honesty_mode" = "changed" ]; then
+        run_bg_step "$pre_push_tmp/doc_honesty" run_doc_honesty_changed_cmd &
+        pid_doc_honesty=$!
+        py_bg_pids="$py_bg_pids $pid_doc_honesty"
+    elif [ "$doc_honesty_mode" = "full" ]; then
+        run_bg_step "$pre_push_tmp/doc_honesty" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py' &
+        pid_doc_honesty=$!
+        py_bg_pids="$py_bg_pids $pid_doc_honesty"
+    fi
+    if [ "$run_cli_docs" = "true" ]; then
+        run_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py &
+        pid_cli_docs=$!
+        py_bg_pids="$py_bg_pids $pid_cli_docs"
+    fi
+    if [ "$prototype_audit_mode" = "readme_anchors" ]; then
+        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --readme-anchors-only &
+        pid_prototype_audit=$!
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    elif [ "$prototype_audit_mode" = "full" ]; then
+        run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py &
+        pid_prototype_audit=$!
+        py_bg_pids="$py_bg_pids $pid_prototype_audit"
+    fi
+    if [ "$needs_action_pins" = "true" ]; then
+        run_bg_step "$pre_push_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py &
+        pid_action_pins=$!
+        py_bg_pids="$py_bg_pids $pid_action_pins"
+    fi
+    if [ "$needs_automation" = "true" ]; then
+        if [ -f scripts/automation/run_tests.py ]; then
+            if [ "$privacy_fail_open" = "false" ] \
+                && [ "$rust_fail_open" = "false" ] \
+                && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
+                && [ -n "$pushed_changed_files" ]; then
+                run_bg_step "$pre_push_tmp/automation" run_automation_tests_for_pushed_paths &
+            else
+                run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py &
+            fi
+        else
+            run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation &
+        fi
+        pid_automation=$!
+        py_bg_pids="$py_bg_pids $pid_automation"
+    fi
+    if [ "$needs_m8_lab" = "true" ]; then
+        run_bg_step "$pre_push_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py' &
+        pid_m8_lab=$!
+        py_bg_pids="$py_bg_pids $pid_m8_lab"
+    fi
+    pre_push_bg_pids="$pid_privacy $pid_naming$py_bg_pids"
+
     rc_privacy=0
     wait "$pid_privacy" || rc_privacy=$?
     rc_naming=0
     wait "$pid_naming" || rc_naming=$?
-    pre_push_bg_pids=""
+    pre_push_bg_pids="$py_bg_pids"
 
     hygiene_rc=0
     flush_bg_step "privacy and hygiene guard" "$pre_push_tmp/privacy" "$rc_privacy" || hygiene_rc=$?
@@ -672,164 +793,78 @@ if [ -z "${python_bin:-}" ]; then
     fi
 fi
 
-if [ "$needs_docs_static" = "true" ] || [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then
-    py_guard_count=0
-    if [ "$needs_docs_static" = "true" ]; then
-        py_guard_count=$((py_guard_count + 3))
+if [ -n "$py_bg_pids" ]; then
+    rc_doc_honesty=0
+    if [ -n "$pid_doc_honesty" ]; then
+        wait "$pid_doc_honesty" || rc_doc_honesty=$?
     fi
-    if [ "$needs_action_pins" = "true" ]; then
-        py_guard_count=$((py_guard_count + 1))
+    rc_cli_docs=0
+    if [ -n "$pid_cli_docs" ]; then
+        wait "$pid_cli_docs" || rc_cli_docs=$?
     fi
-    if [ "$needs_automation" = "true" ]; then
-        py_guard_count=$((py_guard_count + 1))
+    rc_prototype_audit=0
+    if [ -n "$pid_prototype_audit" ]; then
+        wait "$pid_prototype_audit" || rc_prototype_audit=$?
     fi
-    if [ "$needs_m8_lab" = "true" ]; then
-        py_guard_count=$((py_guard_count + 1))
+    rc_action_pins=0
+    if [ -n "$pid_action_pins" ]; then
+        wait "$pid_action_pins" || rc_action_pins=$?
     fi
+    rc_automation=0
+    if [ -n "$pid_automation" ]; then
+        wait "$pid_automation" || rc_automation=$?
+    fi
+    rc_m8_lab=0
+    if [ -n "$pid_m8_lab" ]; then
+        wait "$pid_m8_lab" || rc_m8_lab=$?
+    fi
+    pre_push_bg_pids=""
 
-    if [ "$py_guard_count" -gt 1 ]; then
-        ensure_pre_push_tmp
-        pid_doc_honesty=""
-        pid_cli_docs=""
-        pid_prototype_audit=""
-        pid_action_pins=""
-        pid_automation=""
-        pid_m8_lab=""
-        pre_push_bg_pids=""
-
-        if [ "$needs_docs_static" = "true" ]; then
-            run_bg_step "$pre_push_tmp/doc_honesty" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py' &
-            pid_doc_honesty=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_doc_honesty"
-
-            run_bg_step "$pre_push_tmp/cli_docs" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py &
-            pid_cli_docs=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_cli_docs"
-
-            run_bg_step "$pre_push_tmp/prototype_audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py &
-            pid_prototype_audit=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_prototype_audit"
+    py_batch_rc=0
+    if [ -n "$pid_doc_honesty" ]; then
+        _step_rc=0
+        flush_bg_step "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-        if [ "$needs_action_pins" = "true" ]; then
-            run_bg_step "$pre_push_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py &
-            pid_action_pins=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_action_pins"
+    fi
+    if [ -n "$pid_cli_docs" ]; then
+        _step_rc=0
+        flush_bg_step "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-        if [ "$needs_automation" = "true" ]; then
-            if [ -f scripts/automation/run_tests.py ]; then
-                if [ "$privacy_fail_open" = "false" ] \
-                    && [ "$rust_fail_open" = "false" ] \
-                    && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
-                    && [ -n "$pushed_changed_files" ]; then
-                    run_bg_step "$pre_push_tmp/automation" run_automation_tests_for_pushed_paths &
-                else
-                    run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py &
-                fi
-            else
-                run_bg_step "$pre_push_tmp/automation" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation &
-            fi
-            pid_automation=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_automation"
+    fi
+    if [ -n "$pid_prototype_audit" ]; then
+        _step_rc=0
+        flush_bg_step "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-        if [ "$needs_m8_lab" = "true" ]; then
-            run_bg_step "$pre_push_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py' &
-            pid_m8_lab=$!
-            pre_push_bg_pids="$pre_push_bg_pids $pid_m8_lab"
+    fi
+    if [ -n "$pid_action_pins" ]; then
+        _step_rc=0
+        flush_bg_step "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-
-        rc_doc_honesty=0
-        if [ -n "$pid_doc_honesty" ]; then
-            wait "$pid_doc_honesty" || rc_doc_honesty=$?
+    fi
+    if [ -n "$pid_automation" ]; then
+        _step_rc=0
+        flush_bg_step "automation unit tests" "$pre_push_tmp/automation" "$rc_automation" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-        rc_cli_docs=0
-        if [ -n "$pid_cli_docs" ]; then
-            wait "$pid_cli_docs" || rc_cli_docs=$?
+    fi
+    if [ -n "$pid_m8_lab" ]; then
+        _step_rc=0
+        flush_bg_step "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab" || _step_rc=$?
+        if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+            py_batch_rc="$_step_rc"
         fi
-        rc_prototype_audit=0
-        if [ -n "$pid_prototype_audit" ]; then
-            wait "$pid_prototype_audit" || rc_prototype_audit=$?
-        fi
-        rc_action_pins=0
-        if [ -n "$pid_action_pins" ]; then
-            wait "$pid_action_pins" || rc_action_pins=$?
-        fi
-        rc_automation=0
-        if [ -n "$pid_automation" ]; then
-            wait "$pid_automation" || rc_automation=$?
-        fi
-        rc_m8_lab=0
-        if [ -n "$pid_m8_lab" ]; then
-            wait "$pid_m8_lab" || rc_m8_lab=$?
-        fi
-        pre_push_bg_pids=""
-
-        py_batch_rc=0
-        if [ -n "$pid_doc_honesty" ]; then
-            _step_rc=0
-            flush_bg_step "documentation honesty check" "$pre_push_tmp/doc_honesty" "$rc_doc_honesty" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ -n "$pid_cli_docs" ]; then
-            _step_rc=0
-            flush_bg_step "CLI user-guide documentation coverage" "$pre_push_tmp/cli_docs" "$rc_cli_docs" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ -n "$pid_prototype_audit" ]; then
-            _step_rc=0
-            flush_bg_step "prototype suite audit" "$pre_push_tmp/prototype_audit" "$rc_prototype_audit" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ -n "$pid_action_pins" ]; then
-            _step_rc=0
-            flush_bg_step "GitHub Actions SHA pinning" "$pre_push_tmp/action_pins" "$rc_action_pins" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ -n "$pid_automation" ]; then
-            _step_rc=0
-            flush_bg_step "automation unit tests" "$pre_push_tmp/automation" "$rc_automation" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ -n "$pid_m8_lab" ]; then
-            _step_rc=0
-            flush_bg_step "M8 lab unit tests" "$pre_push_tmp/m8_lab" "$rc_m8_lab" || _step_rc=$?
-            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
-                py_batch_rc="$_step_rc"
-            fi
-        fi
-        if [ "$py_batch_rc" -ne 0 ]; then
-            exit "$py_batch_rc"
-        fi
-    else
-        if [ "$needs_action_pins" = "true" ]; then
-            step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
-        fi
-        if [ "$needs_automation" = "true" ]; then
-            if [ -f scripts/automation/run_tests.py ]; then
-                if [ "$privacy_fail_open" = "false" ] \
-                    && [ "$rust_fail_open" = "false" ] \
-                    && [ "${ORD_FULL_PREPUSH:-0}" != "1" ] \
-                    && [ -n "$pushed_changed_files" ]; then
-                    step "automation unit tests" run_automation_tests_for_pushed_paths
-                else
-                    step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
-                fi
-            else
-                step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
-            fi
-        fi
-        if [ "$needs_m8_lab" = "true" ]; then
-            step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8_lab -p 'test_*.py'
-        fi
+    fi
+    if [ "$py_batch_rc" -ne 0 ]; then
+        exit "$py_batch_rc"
     fi
 fi
 
