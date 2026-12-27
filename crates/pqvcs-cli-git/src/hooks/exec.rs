@@ -234,14 +234,31 @@ pub(super) fn run_shell_command(
         cmd
     };
     #[cfg(windows)]
-    let mut command = {
-        let _ = extra_args;
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(shell_command);
-        cmd
-    };
+    let (_temp_script, mut command) =
+        build_windows_shell_command(shell_command, stage, label, extra_args)?;
     prepare_hook_command(&mut command, repo_root, stage, signer_kind, extra_env);
     run_prepared_command(&mut command, stage, label, timeout)
+}
+
+#[cfg(windows)]
+fn build_windows_shell_command(
+    shell_command: &str,
+    stage: &str,
+    label: &str,
+    extra_args: &[OsString],
+) -> Result<(Option<TempHookScriptFile>, Command), CliError> {
+    if extra_args.is_empty() {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(shell_command);
+        return Ok((None, cmd));
+    }
+    let script = TempHookScriptFile::write(shell_command, stage, label)?;
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/C")
+        .arg("call")
+        .arg(script.path())
+        .args(extra_args);
+    Ok((Some(script), cmd))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -338,6 +355,69 @@ impl TempHookMessageFile {
 }
 
 impl Drop for TempHookMessageFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Private temporary `.cmd` wrapper script for Windows shell hooks that
+/// receive positional arguments (`%1`, `%2`, ...), cleaned up on drop.
+#[cfg(windows)]
+struct TempHookScriptFile {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+#[cfg(windows)]
+impl TempHookScriptFile {
+    fn write(shell_command: &str, stage: &str, label: &str) -> Result<Self, CliError> {
+        let base_tmp = std::env::temp_dir();
+        let mut dir = None;
+        for _ in 0..16u8 {
+            let nonce = ChangeId::random()?.render();
+            let candidate = base_tmp.join(format!("ord-hookcmd-{}-{nonce}", std::process::id()));
+            match create_private_dir(&candidate) {
+                Ok(()) => {
+                    dir = Some(candidate);
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(hook_failed(
+                        stage,
+                        label,
+                        format!("cannot create temporary hook script dir: {err}"),
+                    ));
+                }
+            }
+        }
+        let dir = dir.ok_or_else(|| {
+            hook_failed(
+                stage,
+                label,
+                "could not create a unique temporary directory for hook script".to_owned(),
+            )
+        })?;
+        let file = dir.join("hook.cmd");
+        let content = format!("@echo off\r\n{shell_command}\r\n");
+        if let Err(err) = write_private_file(&file, content.as_bytes()) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("cannot write temporary hook script: {err}"),
+            ));
+        }
+        Ok(Self { dir, file })
+    }
+
+    fn path(&self) -> &Path {
+        &self.file
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TempHookScriptFile {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }

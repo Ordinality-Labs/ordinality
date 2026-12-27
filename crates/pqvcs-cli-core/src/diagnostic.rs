@@ -256,6 +256,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord resolve --list' to inspect current conflicts",
         ),
+        CliError::DiffTool(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "pass '--tool <preset>', set ORD_DIFFTOOL, or run 'ord diff' without '--tool' for inline diff output",
+        ),
         CliError::Integrate(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord status' or 'ord log' to inspect repository state before retrying",

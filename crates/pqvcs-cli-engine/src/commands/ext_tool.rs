@@ -190,42 +190,10 @@ pub fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> Stri
 
 /// Searches `PATH` in order for the first installed preset from [`PRESET_NAMES`].
 pub fn detect_installed_preset() -> Option<&'static str> {
-    let path_var = crate::env::var_os("PATH")?;
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
     PRESET_NAMES
         .iter()
         .copied()
-        .find(|&preset| dirs.iter().any(|dir| is_executable_in_dir(dir, preset)))
-}
-
-#[cfg(unix)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let candidate = dir.join(program);
-    fs::metadata(&candidate)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
-}
-
-#[cfg(windows)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let direct = dir.join(program);
-    if fs::metadata(&direct).is_ok_and(|meta| meta.is_file()) {
-        return true;
-    }
-    let pathext = crate::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
-    for ext in pathext.split(';').filter(|e| !e.is_empty()) {
-        let candidate = dir.join(format!("{program}{ext}"));
-        if fs::metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(not(any(unix, windows)))]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let candidate = dir.join(program);
-    fs::metadata(&candidate).is_ok_and(|meta| meta.is_file())
+        .find(|&preset| crate::executable::find_on_path(OsStr::new(preset)).is_some())
 }
 
 /// Splits a command template into tokens without invoking a shell.
@@ -336,4 +304,51 @@ pub fn substitute_placeholders(token: &str, replacements: &[(&str, &OsStr)]) -> 
     }
 
     (out, substituted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_installed_preset_finds_executable_preset_on_path() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let empty = TempToolDir::create("ord-preset-empty").unwrap();
+        env.set("PATH", empty.path());
+        assert_eq!(detect_installed_preset(), None);
+
+        let bin = TempToolDir::create("ord-preset-bin").unwrap();
+        #[cfg(windows)]
+        let fake_code = bin.path().join("code.cmd");
+        #[cfg(not(windows))]
+        let fake_code = bin.path().join("code");
+        write_private_file(&fake_code, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_code, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        env.set("PATHEXT", ".CMD;.EXE;.BAT");
+        env.set("PATH", bin.path());
+
+        assert_eq!(detect_installed_preset(), Some("code"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detect_installed_preset_skips_extensionless_posix_shim_and_finds_cmd_on_windows() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let bin = TempToolDir::create("ord-preset-win").unwrap();
+        // Extensionless POSIX shim (like VS Code's `bin/code`) must be ignored on Windows.
+        write_private_file(&bin.path().join("code"), b"#!/bin/sh\nexit 0\n").unwrap();
+
+        env.set("PATH", bin.path());
+        env.set("PATHEXT", ".CMD;.EXE;.BAT");
+        assert_eq!(detect_installed_preset(), None);
+
+        // Once `code.cmd` is present, preset detection finds `"code"`.
+        write_private_file(&bin.path().join("code.cmd"), b"@echo off\r\n").unwrap();
+        assert_eq!(detect_installed_preset(), Some("code"));
+    }
 }

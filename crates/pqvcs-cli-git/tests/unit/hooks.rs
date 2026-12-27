@@ -206,15 +206,14 @@ fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
     }
     #[cfg(windows)]
     {
+        cfg.commit_msg_hook =
+            Some("set /p msg=<\"%~1\"& call echo %%msg%% [CFG]> \"%~1\"".to_owned());
         cfg.post_save_hook = Some("echo cfg-post>> post-save.txt".to_owned());
         cfg.pre_push_hook = Some("echo cfg-push>> pre-push.txt".to_owned());
     }
 
     let updated = run_commit_msg(&root, &cfg, false, SignerKind::Device, "hello").unwrap();
-    #[cfg(not(windows))]
     assert_eq!(updated, "[NATIVE] hello [CFG]");
-    #[cfg(windows)]
-    assert!(updated.contains("[NATIVE]"), "{updated}");
 
     run_post_save(&root, &cfg, SignerKind::Device).unwrap();
     let post_text = fs::read_to_string(root.join("post-save.txt")).unwrap();

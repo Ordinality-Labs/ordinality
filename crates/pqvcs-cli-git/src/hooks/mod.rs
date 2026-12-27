@@ -358,9 +358,10 @@ pub fn run_prepare_commit_msg(
 /// 3. Colocated Git `commit-msg` hook (when `config.git_commit_msg_enabled()`
 ///    and `colocated` are both `true`).
 ///
-/// Writes `message` to a private temporary file, passes its path as `$1` (and
-/// via `ORD_COMMIT_MSG_FILE`), and returns the resulting message text (or
-/// aborts if any hook exits non-zero or times out).
+/// Writes `message` to a private temporary file, passes its path as `$1` on
+/// Unix, `%1` on Windows, and via `ORD_COMMIT_MSG_FILE` on all platforms, and
+/// returns the resulting message text (or aborts if any hook exits non-zero or
+/// times out).
 pub fn run_commit_msg(
     repo_root: &Path,
     config: &Config,
