@@ -547,9 +547,9 @@ class InstallOrdPowerShellTests(unittest.TestCase):
                 base_env = {
                     "HOME": str(root),
                     "ORD_RELEASE_BASE_URL": base_url,
-                    "PQVCS_SIGNING_KEY": "secret-ps1-signing-key",
-                    "INPUT_KEY": "secret-ps1-input-key",
-                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "secret-ps1-oidc-token",
+                    "PQVCS_SIGNING_KEY": "dummy-signing-value",
+                    "INPUT_KEY": "dummy-input-value",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "dummy-oidc-value",
                 }
                 prefix_ok = root / "prefix-ok"
                 res_ok = subprocess.run(
