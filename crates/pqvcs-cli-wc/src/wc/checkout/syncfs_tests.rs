@@ -521,6 +521,7 @@ fn coalesced_transaction_commits_change_view_head_and_wc_cleanly() {
             }],
             batch: Some(batch),
             wc_state: None,
+            cached_trees: None,
             head_transition: Some(HeadTransition {
                 before: head::read(&f.repo).unwrap(),
                 next: LocalHead::Attached(b"feature".to_vec()),
@@ -598,6 +599,7 @@ fn coalesced_transaction_falls_back_on_enosys_and_eperm() {
                 }],
                 batch: Some(batch),
                 wc_state: None,
+                cached_trees: None,
                 head_transition: Some(HeadTransition {
                     before: head::read(&f.repo).unwrap(),
                     next: LocalHead::Attached(b"fallback".to_vec()),
@@ -672,6 +674,7 @@ fn coalesced_transaction_skip_checkout_commits_head_and_oplog() {
             }],
             batch: Some(batch),
             wc_state: None,
+            cached_trees: None,
             head_transition: Some(HeadTransition {
                 before: Some(LocalHead::Attached(b"main".to_vec())),
                 next: LocalHead::Detached,
@@ -852,6 +855,7 @@ fn coalesced_transaction_mixed_non_prestageable_and_regular_writes_avoid_temp_co
             }],
             batch: Some(batch),
             wc_state: None,
+            cached_trees: None,
             head_transition: None,
             skip_checkout: false,
         },
