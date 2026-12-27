@@ -21,9 +21,12 @@ the target ref whose `last_accessed_at` (falling back to `created_at`) exceeds
 `--main-max-age-days` (default: 5; 0 to disable). Also prunes all cache keys
 (including tool/toolchain caches) on `refs/pull/*/merge` when their pull
 request is closed or exceeds the configurable inactivity threshold
-(`--pr-max-age-days`, default: 3), and deduplicates active managed non-age-only
-cache families on open pull requests to the newest `--keep` entry/entries per
-`(pr_number, family, group_key)`.
+(`--pr-max-age-days`, default: 3), immediately purges PR-scoped `sccache/*`,
+`ord-verify-proof-build-*`, and `pqvcs-sign-build-*` entries, deduplicates
+active managed non-age-only cache families on open pull requests to the newest
+`--keep` entry/entries per `(pr_number, family, group_key)`, and enforces a
+configurable LRU cap (`--pr-max-mib`, default: 512; 0 to disable) across
+remaining open-PR caches.
 
 Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 `rust-toolchain-*`, `playwright-chromium-*`, `sccache-*`, `mold-*`,
@@ -31,7 +34,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -73,6 +76,18 @@ PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 # Cache families that store many distinct compilation-unit entries under one prefix
 # and must be expired by inactivity age rather than `--keep N`.
 AGE_ONLY_FAMILIES = frozenset({"sccache-gha"})
+
+# PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
+# of whether the pull request is open or closed.
+PR_IMMEDIATE_PURGE_PREFIXES = (
+    "sccache/",
+    "ord-verify-proof-build-",
+    "pqvcs-sign-build-",
+)
+
+
+def _is_immediate_pr_purge_key(key: Any) -> bool:
+    return isinstance(key, str) and key.startswith(PR_IMMEDIATE_PURGE_PREFIXES)
 
 FAMILY_ORDER = (
     "rust-target",
@@ -226,6 +241,7 @@ def plan_cache_pruning(
     sccache_max_mib: int = 2560,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
+    pr_max_mib: int = 512,
     prune_stale_prs: bool = True,
     now: datetime | None = None,
 ) -> PrunePlan:
@@ -330,12 +346,15 @@ def plan_cache_pruning(
     if prune_stale_prs:
         pr_entries.sort(key=lambda item: (item[0], _entry_sort_key(item[1])))
         open_pr_managed_groups: dict[tuple[int, str, str], list[dict[str, Any]]] = defaultdict(list)
+        retained_open_pr: list[tuple[int, dict[str, Any]]] = []
         for pr_number, entry in pr_entries:
             key = entry.get("key")
             state = states.get(pr_number)
             reason: str | None = None
             if isinstance(key, str) and key.startswith("sccache/"):
                 reason = f"PR sccache entry on PR #{pr_number}"
+            elif isinstance(key, str) and key.startswith(("ord-verify-proof-build-", "pqvcs-sign-build-")):
+                reason = f"PR action-build entry on PR #{pr_number}"
             elif state == "closed":
                 reason = f"closed PR #{pr_number}"
             else:
@@ -358,9 +377,7 @@ def plan_cache_pruning(
                 family, group_key = classified
                 open_pr_managed_groups[(pr_number, family, group_key)].append(entry)
             else:
-                kept.append(entry)
-                stats_accum["stale-pr"][0] += 1
-                stats_accum["stale-pr"][1] += size_bytes
+                retained_open_pr.append((pr_number, entry))
 
         for pr_number, family, group_key in sorted(open_pr_managed_groups):
             entries = sorted(
@@ -371,9 +388,7 @@ def plan_cache_pruning(
             group_kept = entries[:keep]
             group_delete = entries[keep:]
             for entry in group_kept:
-                kept.append(entry)
-                stats_accum["stale-pr"][0] += 1
-                stats_accum["stale-pr"][1] += int(entry.get("size_in_bytes") or 0)
+                retained_open_pr.append((pr_number, entry))
             for entry in group_delete:
                 to_delete.append(
                     PruneAction(
@@ -384,6 +399,34 @@ def plan_cache_pruning(
                 )
                 stats_accum["stale-pr"][2] += 1
                 stats_accum["stale-pr"][3] += int(entry.get("size_in_bytes") or 0)
+
+        if retained_open_pr:
+            pr_budget_bytes = pr_max_mib * 1024 * 1024 if pr_max_mib > 0 else None
+            total_pr_bytes = sum(int(entry.get("size_in_bytes") or 0) for _, entry in retained_open_pr)
+            evicted_pr_objs: set[int] = set()
+            if pr_budget_bytes is not None and total_pr_bytes > pr_budget_bytes:
+                for pr_number, entry in sorted(retained_open_pr, key=lambda item: _lru_sort_key(item[1])):
+                    if total_pr_bytes <= pr_budget_bytes:
+                        break
+                    size_bytes = int(entry.get("size_in_bytes") or 0)
+                    total_pr_bytes -= size_bytes
+                    evicted_pr_objs.add(id(entry))
+                    to_delete.append(
+                        PruneAction(
+                            entry=entry,
+                            family="stale-pr",
+                            reason=f"PR cache budget exceeded on PR #{pr_number} (> {pr_max_mib} MiB)",
+                        )
+                    )
+                    stats_accum["stale-pr"][2] += 1
+                    stats_accum["stale-pr"][3] += size_bytes
+            for _, entry in retained_open_pr:
+                if id(entry) in evicted_pr_objs:
+                    continue
+                size_bytes = int(entry.get("size_in_bytes") or 0)
+                kept.append(entry)
+                stats_accum["stale-pr"][0] += 1
+                stats_accum["stale-pr"][1] += size_bytes
 
     family_stats = {
         family: FamilyStats(
@@ -407,6 +450,7 @@ def select_superseded_caches(
     sccache_max_mib: int = 2560,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
+    pr_max_mib: int = 512,
     prune_stale_prs: bool = True,
     now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -419,6 +463,7 @@ def select_superseded_caches(
         sccache_max_mib=sccache_max_mib,
         pr_states=pr_states,
         pr_max_age_days=pr_max_age_days,
+        pr_max_mib=pr_max_mib,
         prune_stale_prs=prune_stale_prs,
         now=now,
     )
@@ -608,6 +653,12 @@ def main(argv: list[str]) -> int:
         help="Delete open PR caches inactive longer than this many days (default: 3).",
     )
     parser.add_argument(
+        "--pr-max-mib",
+        type=int,
+        default=512,
+        help="Maximum retained MiB across remaining open-PR caches after age/dedupe pruning (0 to disable; default: 512).",
+    )
+    parser.add_argument(
         "--max-workers",
         type=int,
         default=4,
@@ -648,6 +699,9 @@ def main(argv: list[str]) -> int:
     if args.pr_max_age_days < 0:
         print("prune-gha-target-caches: error: --pr-max-age-days must be >= 0.", file=sys.stderr)
         return 2
+    if args.pr_max_mib < 0:
+        print("prune-gha-target-caches: error: --pr-max-mib must be >= 0.", file=sys.stderr)
+        return 2
     if args.max_workers < 1:
         print("prune-gha-target-caches: error: --max-workers must be >= 1.", file=sys.stderr)
         return 2
@@ -673,7 +727,7 @@ def main(argv: list[str]) -> int:
                 pr_num
                 for entry in caches
                 if isinstance(entry.get("key"), str)
-                and not entry["key"].startswith("sccache/")
+                and not _is_immediate_pr_purge_key(entry["key"])
                 and entry.get("ref") != args.ref
                 and (pr_num := extract_pr_number(entry.get("ref"))) is not None
             }
@@ -688,6 +742,7 @@ def main(argv: list[str]) -> int:
         sccache_max_mib=args.sccache_max_mib,
         pr_states=pr_states,
         pr_max_age_days=args.pr_max_age_days,
+        pr_max_mib=args.pr_max_mib,
         prune_stale_prs=prune_stale_prs,
         now=now_dt,
     )
