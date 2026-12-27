@@ -500,6 +500,14 @@ pub(super) fn render_head(head: &HeadState) -> String {
     }
 }
 
+pub(super) fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
+    updates
+        .iter()
+        .filter(|update| update.new.is_none())
+        .map(|update| update.name.clone())
+        .collect()
+}
+
 pub(super) fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
     idx.operation(position)
         .ok()

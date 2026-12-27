@@ -1,8 +1,9 @@
-//! Shared Git remote and stack-branch discovery helpers used by `ord git`,
-//! `ord pr`, and multi-forge remote detection.
+//! Shared Git remote, upstream-tracking, and stack-branch discovery helpers
+//! used by `ord git`, `ord branch`, `ord status`, `ord pr`, and multi-forge
+//! remote detection.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
@@ -23,6 +24,134 @@ use crate::git::config::{self, FoundGitConfig, GitConfig, RefStorage};
 use crate::git::mapping::Mapping;
 use crate::git::objects::CatFile;
 use crate::git::refs::{self, GitState, HeadLink};
+
+/// Upstream tracking status for a local Git branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchUpstream {
+    /// Upstream ref name with `refs/remotes/` or `refs/heads/` stripped.
+    pub name: Vec<u8>,
+    /// Full upstream ref name as reported by Git (e.g. `refs/remotes/origin/main`).
+    pub full_ref: Vec<u8>,
+    /// Commits reachable from the local branch but not upstream.
+    pub ahead: u64,
+    /// Commits reachable from upstream but not the local branch.
+    pub behind: u64,
+    /// Whether the configured upstream remote-tracking ref no longer exists locally (`[gone]`).
+    pub gone: bool,
+}
+
+/// Returns `true` when `<git_dir>/config` may contain branch upstream tracking
+/// configuration (`[branch ...]` and `merge`).
+///
+/// When `<git_dir>/config` is readable and lacks either marker, returns `false`
+/// so callers (`ord status`, `ord branch list`) can preserve their
+/// zero-child-process fast path. Returns `true` when the config file is absent
+/// or unreadable so linked worktrees and unusual layouts fall through to Git.
+pub fn has_configured_branch_upstream(git_dir: &Path) -> bool {
+    if let Ok(BoundedFile::Bytes(cfg)) =
+        read_bounded(&git_dir.join("config"), crate::git::MAX_GIT_CONFIG_BYTES)
+    {
+        let lower = cfg.to_ascii_lowercase();
+        let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
+        let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
+        if !has_branch_section || !has_merge_key {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parses Git's `%(upstream:track,nobracket)` field (under `LC_ALL=C`) into
+/// `(ahead, behind, gone)`.
+pub fn parse_upstream_track(track: &str) -> (u64, u64, bool) {
+    let trimmed = track.trim();
+    if trimmed.is_empty() {
+        return (0, 0, false);
+    }
+    if trimmed == "gone" {
+        return (0, 0, true);
+    }
+    let mut ahead = 0u64;
+    let mut behind = 0u64;
+    for part in trimmed.split(',') {
+        let part = part.trim();
+        if let Some(rest) = part.strip_prefix("ahead ") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                ahead = n;
+            }
+        } else if let Some(rest) = part.strip_prefix("behind ")
+            && let Ok(n) = rest.trim().parse::<u64>()
+        {
+            behind = n;
+        }
+    }
+    (ahead, behind, false)
+}
+
+/// Queries upstream tracking information for all local Git branches in a single
+/// `git for-each-ref` call.
+///
+/// Preserves the zero-child-process fast path when `.git/config` has no
+/// `[branch ...]` tracking sections configured.
+///
+/// Returns a map keyed by local branch name (`refs/heads/` stripped).
+pub fn observe_all_upstreams(git: &Git) -> HashMap<Vec<u8>, BranchUpstream> {
+    if !has_configured_branch_upstream(git.common_dir()) {
+        return HashMap::new();
+    }
+    let Ok(out) = git.run(
+        &[
+            OsStr::new("for-each-ref"),
+            OsStr::new("--format=%(refname)%00%(upstream)%00%(upstream:track,nobracket)"),
+            OsStr::new("refs/heads"),
+        ],
+        b"",
+    ) else {
+        return HashMap::new();
+    };
+    let mut result = HashMap::new();
+    for line in out.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut fields = line.splitn(3, |&b| b == 0);
+        let Some(full_local) = fields.next() else {
+            continue;
+        };
+        let Some(upstream_ref) = fields.next() else {
+            continue;
+        };
+        let track_bytes = fields.next().unwrap_or_default();
+        if upstream_ref.is_empty() {
+            continue;
+        }
+        let Some(branch_name) = full_local.strip_prefix(b"refs/heads/") else {
+            continue;
+        };
+        if branch_name.is_empty() {
+            continue;
+        }
+        let display_name = upstream_ref
+            .strip_prefix(b"refs/remotes/")
+            .or_else(|| upstream_ref.strip_prefix(b"refs/heads/"))
+            .unwrap_or(upstream_ref)
+            .to_vec();
+        let track_str = std::str::from_utf8(track_bytes).unwrap_or("");
+        let (ahead, behind, gone) = parse_upstream_track(track_str);
+        result.insert(
+            branch_name.to_vec(),
+            BranchUpstream {
+                name: display_name,
+                full_ref: upstream_ref.to_vec(),
+                ahead,
+                behind,
+                gone,
+            },
+        );
+    }
+    result
+}
 
 /// Maximum number of commits visited during an in-process ancestry walk before
 /// falling back to `git merge-base --is-ancestor`.
@@ -217,6 +346,13 @@ impl RemoteContext {
             .map(|id| hex::encode(id.bytes())))
     }
 
+    /// Returns `true` when `ref_name` exists in the cached managed Git ref
+    /// snapshot.
+    pub fn has_ref(&self, ref_name: &str) -> bool {
+        self.git_state(None)
+            .is_ok_and(|state| state.refs.contains_key(ref_name.as_bytes()))
+    }
+
     fn is_ancestor(
         &self,
         ancestor: &GitId,
@@ -364,48 +500,94 @@ fn ancestors_of_parents(repo: &Repo, roots: Vec<ObjectId>) -> Result<HashSet<Obj
     Ok(visited)
 }
 
-/// Returns `true` when `branch` is the excluded trunk branch (`remote_trunk`, or `main`/`master`).
-pub fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
-    match remote_trunk {
-        Some(trunk) => branch == trunk,
-        None => matches!(branch, "main" | "master"),
+fn reachable_children_from_view(
+    repo: &Repo,
+    view: &View,
+) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
+    let mut seeds: Vec<ObjectId> = Vec::new();
+    seeds.push(view.working_copy.clone());
+    seeds.extend(view.branches().iter().map(|(_, id)| id.clone()));
+    seeds.extend(view.tags().iter().map(|(_, id)| id.clone()));
+    seeds.extend(view.workspaces().iter().map(|(_, id)| id.clone()));
+    let all = ancestors_of_parents(repo, seeds)?;
+    let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    for rev in &all {
+        let change = Change::decode(&repo.store().get(rev)?).map_err(KernelError::from)?;
+        for parent in change.parents {
+            children.entry(parent).or_default().push(rev.clone());
+        }
     }
+    for list in children.values_mut() {
+        list.sort_by(|a, b| a.digest().cmp(b.digest()));
+        list.dedup();
+    }
+    Ok(children)
 }
 
-/// Collects local stack branches reachable from the working copy that need export or push.
-pub fn collect_stack_branches(
+fn descendants_from_children(
+    seeds: impl IntoIterator<Item = ObjectId>,
+    children: &HashMap<ObjectId, Vec<ObjectId>>,
+) -> HashSet<ObjectId> {
+    let mut out = HashSet::new();
+    let mut queue: VecDeque<ObjectId> = seeds.into_iter().collect();
+    while let Some(cur) = queue.pop_front() {
+        if let Some(kids) = children.get(&cur) {
+            for kid in kids {
+                if out.insert(kid.clone()) {
+                    queue.push_back(kid.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Collects trunk revision IDs (both local trunk branches and remote-tracking
+/// trunk refs) so stack discovery can stop cleanly at trunk.
+pub fn collect_trunk_revs(
+    view: &View,
+    mapping: &Mapping,
+    remote: &str,
+    remote_trunk: Option<&str>,
+) -> Vec<ObjectId> {
+    let mut revs = Vec::new();
+    for (name_bytes, rev) in view.branches() {
+        if let Ok(name) = std::str::from_utf8(name_bytes)
+            && is_excluded_trunk(name, remote_trunk)
+            && !revs.contains(rev)
+        {
+            revs.push(rev.clone());
+        }
+    }
+    let trunk_candidates: Vec<&str> = match remote_trunk {
+        Some(trunk) => vec![trunk],
+        None => vec!["main", "master"],
+    };
+    for trunk in trunk_candidates {
+        let remote_ref = format!("{remote}/{trunk}");
+        if let Some(rev) = mapping.remote_branches().get(remote_ref.as_bytes())
+            && !revs.contains(rev)
+        {
+            revs.push(rev.clone());
+        }
+    }
+    revs
+}
+
+/// Filters an already bottom-up-ordered list of `(branch_name, revision)` stack
+/// entries down to those that need export or push to `remote`, preserving the
+/// input topological order.
+pub fn filter_pushable_stack_branches(
     repo: &Repo,
     idx: &OpIndex,
     remote_ctx: &RemoteContext,
     remote: &str,
-    include_trunk: bool,
+    ordered_branches: &[(String, ObjectId)],
 ) -> Result<Vec<String>, CliError> {
-    let Some(view_id) = idx.current_view() else {
-        return Ok(Vec::new());
-    };
-    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let reachable = ancestors_of_parents(repo, wc.parents)?;
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
-    let remote_trunk = (!include_trunk)
-        .then(|| remote_ctx.resolve_remote_trunk(remote))
-        .flatten();
     let git_state = remote_ctx.git_state(Some(&mapping))?;
-
     let mut branches = Vec::new();
-    for (name_bytes, rev) in view.branches() {
-        if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-            continue;
-        }
-        if !reachable.contains(rev) {
-            continue;
-        }
-        let Ok(branch) = std::str::from_utf8(name_bytes) else {
-            continue;
-        };
-        if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
-            continue;
-        }
+    for (branch, rev) in ordered_branches {
         let local_ref = format!("refs/heads/{branch}");
         let exported_id = mapping.git_for_revision(rev);
         let local_head_id = git_state.refs.get(local_ref.as_bytes());
@@ -422,7 +604,166 @@ pub fn collect_stack_branches(
                 continue;
             }
         }
-        branches.push(branch.to_owned());
+        branches.push(branch.clone());
     }
     Ok(branches)
+}
+
+/// Returns `true` when `branch` is the excluded trunk branch (`remote_trunk`, or `main`/`master`).
+pub fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
+    match remote_trunk {
+        Some(trunk) => branch == trunk,
+        None => matches!(branch, "main" | "master"),
+    }
+}
+
+/// Collects local stack branches reachable from the working copy (both
+/// ancestors above trunk and descendants of the working-copy parents) that
+/// need export or push, ordered bottom-up from trunk to tips.
+pub fn collect_stack_branches(
+    repo: &Repo,
+    idx: &OpIndex,
+    remote_ctx: &RemoteContext,
+    remote: &str,
+    include_trunk: bool,
+) -> Result<Vec<String>, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(Vec::new());
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let wc = Change::decode(&repo.store().get(active_wc)?).map_err(KernelError::from)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let remote_trunk = remote_ctx.resolve_remote_trunk(remote);
+    let trunk_revs = collect_trunk_revs(&view, &mapping, remote, remote_trunk.as_deref());
+
+    let wc_ancestors = ancestors_of_parents(repo, wc.parents.clone())?;
+    let trunk_ancestors = if trunk_revs.is_empty() {
+        HashSet::new()
+    } else {
+        ancestors_of_parents(repo, trunk_revs.clone())?
+    };
+    let children = reachable_children_from_view(repo, &view)?;
+    let descendants = descendants_from_children(wc.parents.iter().cloned(), &children);
+
+    let excluded_revs: HashSet<ObjectId> = if include_trunk {
+        let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
+        trunk_ancestors
+            .into_iter()
+            .filter(|id| !trunk_tips.contains(id))
+            .collect()
+    } else {
+        trunk_ancestors
+    };
+
+    let mut stack_revs: HashSet<ObjectId> = wc_ancestors
+        .into_iter()
+        .chain(descendants)
+        .filter(|id| !excluded_revs.contains(id))
+        .collect();
+    stack_revs.remove(active_wc);
+
+    let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
+    for (name_bytes, rev) in view.branches() {
+        if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
+            continue;
+        }
+        if !stack_revs.contains(rev) {
+            continue;
+        }
+        let Ok(branch) = std::str::from_utf8(name_bytes) else {
+            continue;
+        };
+        if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
+            continue;
+        }
+        raw_branches.push((branch.to_owned(), rev.clone()));
+    }
+    if raw_branches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Order bottom-up from trunk to tips by counting strict ancestor stack
+    // branches for each candidate, with alphabetical tie-breaking.
+    let mut ancestors_by_branch: Vec<(String, ObjectId, HashSet<ObjectId>)> =
+        Vec::with_capacity(raw_branches.len());
+    for (name, rev) in raw_branches {
+        let anc = ancestors_of_parents(repo, vec![rev.clone()])?;
+        ancestors_by_branch.push((name, rev, anc));
+    }
+    let mut scored: Vec<(usize, usize)> = ancestors_by_branch
+        .iter()
+        .enumerate()
+        .map(|(i, (_, rev, anc))| {
+            let depth = ancestors_by_branch
+                .iter()
+                .enumerate()
+                .filter(|(j, (_, other_rev, _))| {
+                    *j != i && other_rev != rev && anc.contains(other_rev)
+                })
+                .count();
+            (depth, i)
+        })
+        .collect();
+    scored.sort_by(|(d1, i1), (d2, i2)| {
+        let n1 = ancestors_by_branch
+            .get(*i1)
+            .map(|(n, _, _)| n.as_str())
+            .unwrap_or_default();
+        let n2 = ancestors_by_branch
+            .get(*i2)
+            .map(|(n, _, _)| n.as_str())
+            .unwrap_or_default();
+        d1.cmp(d2).then_with(|| n1.cmp(n2))
+    });
+    let ordered: Vec<(String, ObjectId)> = scored
+        .into_iter()
+        .filter_map(|(_, i)| {
+            ancestors_by_branch
+                .get(i)
+                .map(|(name, rev, _)| (name.clone(), rev.clone()))
+        })
+        .collect();
+
+    filter_pushable_stack_branches(repo, idx, remote_ctx, remote, &ordered)
+}
+
+fn branch_needs_export(
+    mapping: &crate::git::mapping::Mapping,
+    git_state: &GitState,
+    branch: &str,
+    rev: &ObjectId,
+) -> bool {
+    let local_ref = format!("refs/heads/{branch}");
+    let exported_id = mapping.git_for_revision(rev);
+    let local_head_id = git_state.refs.get(local_ref.as_bytes());
+    match (exported_id, local_head_id) {
+        (Some(expected), Some(actual)) => expected != actual,
+        _ => true,
+    }
+}
+
+/// Returns the subset of `branches` whose Ordinality `View` revision has not
+/// yet been exported to the corresponding local Git `refs/heads/<branch>`.
+pub fn branches_needing_export(
+    repo: &Repo,
+    idx: &OpIndex,
+    remote_ctx: &RemoteContext,
+    branches: &[String],
+) -> Result<Vec<String>, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(Vec::new());
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let git_state = remote_ctx.git_state(Some(&mapping))?;
+    let mut stale = Vec::new();
+    for branch in branches {
+        if let Some(rev) = view.branch(branch.as_bytes())
+            && branch_needs_export(&mapping, git_state, branch, rev)
+        {
+            stale.push(branch.clone());
+        }
+    }
+    Ok(stale)
 }

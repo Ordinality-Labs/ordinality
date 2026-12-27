@@ -1,6 +1,7 @@
 //! Stack topology ordering and Git/Ordinality branch metadata helpers for `ord pr`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -11,7 +12,8 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use pqvcs_cli_git::git::remotes::{is_excluded_trunk, RemoteContext};
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
+use pqvcs_cli_git::git::remotes::{collect_trunk_revs, is_excluded_trunk, RemoteContext};
 
 /// One branch in a topologically ordered local branch stack.
 #[derive(Debug, Clone)]
@@ -28,9 +30,10 @@ pub struct StackEntry {
     pub git_head: Option<String>,
 }
 
-/// Collects all local stack branches reachable from the working copy and orders
-/// them topologically from bottom (targeting `trunk`) to top (each targeting its
-/// immediate parent branch in the stack).
+/// Collects all local stack branches reachable from the working copy (both
+/// ancestors above trunk and descendants of the working-copy parents) and
+/// orders them topologically from bottom (targeting `trunk`) to top (each
+/// targeting its immediate parent branch in the stack).
 pub fn collect_ordered_stack(
     repo: &Repo,
     idx: &OpIndex,
@@ -39,7 +42,14 @@ pub fn collect_ordered_stack(
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
     let remote_trunk = remote_ctx.resolve_remote_trunk(remote);
-    collect_ordered_stack_inner(repo, idx, Some(remote_ctx), remote_trunk.as_deref(), trunk)
+    collect_ordered_stack_inner(
+        repo,
+        idx,
+        Some(remote_ctx),
+        Some(remote),
+        remote_trunk.as_deref(),
+        trunk,
+    )
 }
 
 /// Collects all local stack branches reachable from the working copy without
@@ -49,13 +59,14 @@ pub fn collect_ordered_stack_without_git(
     idx: &OpIndex,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
-    collect_ordered_stack_inner(repo, idx, None, None, trunk)
+    collect_ordered_stack_inner(repo, idx, None, None, None, trunk)
 }
 
 fn collect_ordered_stack_inner(
     repo: &Repo,
     idx: &OpIndex,
     remote_ctx: Option<&RemoteContext>,
+    remote: Option<&str>,
     remote_trunk: Option<&str>,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
@@ -63,27 +74,42 @@ fn collect_ordered_stack_inner(
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let mut roots = wc.parents;
-    roots.push(view.working_copy.clone());
-    let reachable = crate::revset::ancestors_of(repo, roots)?;
-
-    let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
-    for (name_bytes, rev) in view.branches() {
-        if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-            continue;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let mut trunk_revs = if let Some(remote) = remote {
+        let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+        let mut revs = collect_trunk_revs(&view, &mapping, remote, remote_trunk);
+        let remote_trunk_ref = format!("{remote}/{trunk}");
+        if let Some(rev) = mapping.remote_branches().get(remote_trunk_ref.as_bytes())
+            && !revs.contains(rev)
+        {
+            revs.push(rev.clone());
         }
-        if !reachable.contains(rev) {
-            continue;
-        }
-        let Ok(branch) = std::str::from_utf8(name_bytes) else {
-            continue;
-        };
-        if branch == trunk || is_excluded_trunk(branch, remote_trunk) {
-            continue;
-        }
-        raw_branches.push((branch.to_owned(), rev.clone()));
+        revs
+    } else {
+        Vec::new()
+    };
+    if let Some(rev) = view.branch(trunk.as_bytes())
+        && !trunk_revs.contains(rev)
+    {
+        trunk_revs.push(rev.clone());
     }
+
+    let raw_branches = discover_stack_branches(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        false,
+        |name_bytes| {
+            if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
+                return true;
+            }
+            let Ok(branch) = std::str::from_utf8(name_bytes) else {
+                return true;
+            };
+            branch == trunk || is_excluded_trunk(branch, remote_trunk)
+        },
+    )?;
 
     if raw_branches.is_empty() {
         return Ok(Vec::new());
@@ -216,6 +242,130 @@ pub(super) fn split_description(description: &str, fallback_title: &str) -> (Str
     (title, body)
 }
 
+const STACK_BEGIN_MARKER: &str = "<!-- ord-stack:begin -->";
+const STACK_END_MARKER: &str = "<!-- ord-stack:end -->";
+
+/// One entry in a rendered PR/MR stack navigation section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackLink {
+    pub(super) number: u64,
+    pub(super) head_ref: String,
+    pub(super) base_ref: String,
+    pub(super) url: String,
+}
+
+/// Renders a deterministic Markdown stack navigation block delimited by HTML comments.
+pub(super) fn format_stack_section(links: &[StackLink], current_head: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{STACK_BEGIN_MARKER}");
+    let _ = writeln!(out, "### Stack");
+    for (idx, link) in links.iter().enumerate() {
+        let pos = idx.saturating_add(1);
+        let label = if link.number > 0 && !link.url.is_empty() {
+            format!("[#{}]({})", link.number, link.url)
+        } else if link.number > 0 {
+            format!("#{}", link.number)
+        } else {
+            format!("`{}`", link.head_ref)
+        };
+        if link.head_ref == current_head {
+            let _ = writeln!(
+                out,
+                "{pos}. **{label} `{}`** <- `{}` (this PR)",
+                link.head_ref, link.base_ref
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{pos}. {label} `{}` <- `{}`",
+                link.head_ref, link.base_ref
+            );
+        }
+    }
+    let _ = write!(out, "{STACK_END_MARKER}");
+    out
+}
+
+/// Idempotently inserts or replaces the `<!-- ord-stack:begin -->` ... `<!-- ord-stack:end -->`
+/// section inside `body`.
+pub(super) fn upsert_stack_section(body: &mut String, links: &[StackLink], current_head: &str) {
+    let section = format_stack_section(links, current_head);
+    if let Some(start) = body.find(STACK_BEGIN_MARKER)
+        && let Some(end_rel) = body.get(start..).and_then(|s| s.find(STACK_END_MARKER))
+    {
+        let end = start
+            .saturating_add(end_rel)
+            .saturating_add(STACK_END_MARKER.len());
+        body.replace_range(start..end, &section);
+        return;
+    }
+    if !body.trim().is_empty() {
+        let trimmed = body.trim_end().to_owned();
+        *body = trimmed;
+        body.push_str("\n\n");
+    }
+    body.push_str(&section);
+}
+
+/// Planned sync disposition for one branch in a local stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SyncBranchPlan {
+    pub(super) head_ref: String,
+    pub(super) old_base_ref: String,
+    pub(super) new_base_ref: String,
+    pub(super) merged: bool,
+    pub(super) pr_number: Option<u64>,
+    pub(super) pr_base_ref: Option<String>,
+}
+
+/// Computes merged/surviving classification and reparented base branches for
+/// each branch in a bottom-to-top `stack`.
+pub(super) fn compute_sync_plan(
+    stack: &[(String, String)],
+    forge_state_by_head: &BTreeMap<String, (u64, String, String)>,
+    trunk: &str,
+) -> Vec<SyncBranchPlan> {
+    let mut merged_branches: HashSet<&str> = HashSet::new();
+    let mut parent_by_head: BTreeMap<&str, &str> = BTreeMap::new();
+    for (head, base) in stack {
+        parent_by_head.insert(head.as_str(), base.as_str());
+        if let Some((_, state, _)) = forge_state_by_head.get(head)
+            && state.eq_ignore_ascii_case("MERGED")
+        {
+            merged_branches.insert(head.as_str());
+        }
+    }
+
+    let mut plans = Vec::with_capacity(stack.len());
+    for (head, old_base) in stack {
+        let merged = merged_branches.contains(head.as_str());
+        let mut cursor = old_base.as_str();
+        let mut hops = 0usize;
+        while merged_branches.contains(cursor) && hops <= stack.len() {
+            hops = hops.saturating_add(1);
+            cursor = parent_by_head.get(cursor).copied().unwrap_or(trunk);
+        }
+        let new_base = if merged_branches.contains(cursor) {
+            trunk.to_owned()
+        } else {
+            cursor.to_owned()
+        };
+        let (pr_number, pr_base_ref) = match forge_state_by_head.get(head) {
+            Some((num, _, pr_base)) => (Some(*num), Some(pr_base.clone())),
+            None => (None, None),
+        };
+        plans.push(SyncBranchPlan {
+            head_ref: head.clone(),
+            old_base_ref: old_base.clone(),
+            new_base_ref: new_base,
+            merged,
+            pr_number,
+            pr_base_ref,
+        });
+    }
+    plans
+}
+
 #[cfg(test)]
 mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
@@ -266,5 +416,59 @@ mod tests {
             split_description("   ", "feat/x"),
             ("feat/x".to_owned(), String::new())
         );
+    }
+
+    #[test]
+    fn upserts_stack_navigation_section_idempotently() {
+        let links = vec![
+            StackLink {
+                number: 10,
+                head_ref: "feat/base".to_owned(),
+                base_ref: "main".to_owned(),
+                url: "https://github.com/acme/widgets/pull/10".to_owned(),
+            },
+            StackLink {
+                number: 11,
+                head_ref: "feat/top".to_owned(),
+                base_ref: "feat/base".to_owned(),
+                url: "https://github.com/acme/widgets/pull/11".to_owned(),
+            },
+        ];
+        let mut body = "User description".to_owned();
+        upsert_stack_section(&mut body, &links, "feat/top");
+        assert!(body.contains("User description"));
+        assert!(body.contains("[#10](https://github.com/acme/widgets/pull/10)"));
+        assert!(body.contains("**[#11](https://github.com/acme/widgets/pull/11) `feat/top`**"));
+        let once = body.clone();
+        upsert_stack_section(&mut body, &links, "feat/top");
+        assert_eq!(body, once, "second upsert must be idempotent");
+    }
+
+    #[test]
+    fn computes_sync_plan_reparenting_children_past_merged_ancestors() {
+        let stack = vec![
+            ("feat/one".to_owned(), "main".to_owned()),
+            ("feat/two".to_owned(), "feat/one".to_owned()),
+            ("feat/three".to_owned(), "feat/two".to_owned()),
+        ];
+        let mut states = BTreeMap::new();
+        states.insert(
+            "feat/one".to_owned(),
+            (10, "MERGED".to_owned(), "main".to_owned()),
+        );
+        states.insert(
+            "feat/two".to_owned(),
+            (11, "OPEN".to_owned(), "feat/one".to_owned()),
+        );
+        states.insert(
+            "feat/three".to_owned(),
+            (12, "OPEN".to_owned(), "feat/two".to_owned()),
+        );
+        let plan = compute_sync_plan(&stack, &states, "main");
+        assert!(plan[0].merged);
+        assert!(!plan[1].merged);
+        assert_eq!(plan[1].new_base_ref, "main");
+        assert!(!plan[2].merged);
+        assert_eq!(plan[2].new_base_ref, "feat/two");
     }
 }

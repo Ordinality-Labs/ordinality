@@ -16,8 +16,12 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+mod path_helpers;
 mod remote_keys;
 
+use self::path_helpers::{
+    default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
+};
 use self::remote_keys::{filter_bool_driver, is_filter_command_key};
 
 #[doc(hidden)]
@@ -81,6 +85,9 @@ pub struct GitConfig {
     pub ref_storage: RefStorage,
     /// Whether sparse checkout is enabled in Git config.
     pub sparse_checkout: bool,
+    /// Configured partial-clone promisor remote (`extensions.partialclone` or
+    /// `remote.<name>.promisor = true`), if this repository is a partial clone.
+    pub partial_clone_remote: Option<Vec<u8>>,
     /// The explicit work tree setting, if present.
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
@@ -107,6 +114,14 @@ pub struct GitConfig {
     pub branch_merges: BTreeMap<Vec<u8>, Vec<u8>>,
     /// Whether any non-empty `url.<base>.insteadOf` rule is configured.
     pub has_url_instead_of: bool,
+}
+
+impl GitConfig {
+    /// Returns `true` when this Git repository is configured as a partial-clone
+    /// promisor repository (`extensions.partialclone` or `remote.<name>.promisor`).
+    pub fn is_partial_clone(&self) -> bool {
+        self.partial_clone_remote.is_some()
+    }
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -631,6 +646,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        partial_clone_remote: None,
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
@@ -703,6 +719,17 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
             config.ref_storage = parse_ref_storage(&entry.value)?;
         } else if key == b"core.sparsecheckout" {
             config.sparse_checkout = parse_entry_bool(entry)?;
+        } else if key == b"extensions.partialclone" {
+            if entry.has_value && !entry.value.is_empty() {
+                config.partial_clone_remote = Some(entry.value.clone());
+            }
+        } else if let Some(rest) = key.strip_prefix(b"remote.")
+            && let Some(remote_name) = rest.strip_suffix(b".promisor")
+            && !remote_name.is_empty()
+            && parse_entry_bool(entry)?
+            && config.partial_clone_remote.is_none()
+        {
+            config.partial_clone_remote = Some(remote_name.to_vec());
         } else if key == b"core.worktree" {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {
@@ -901,69 +928,6 @@ fn parse_ref_storage(value: &[u8]) -> Result<RefStorage, CliError> {
 /// ASCII-lowercases a key or enum value.
 fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().map(|b| b.to_ascii_lowercase()).collect()
-}
-
-/// The default global config-data file named by git-config(1).
-fn default_config_file(name: &str) -> Option<PathBuf> {
-    if let Some(xdg) =
-        pqvcs_cli_core::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty())
-    {
-        return Some(PathBuf::from(xdg).join("git").join(name));
-    }
-    home_dir().map(|home| home.join(".config").join("git").join(name))
-}
-
-/// Parses a pathname-valued setting. As in Git, an empty value disables the
-/// setting rather than naming the current directory.
-fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError> {
-    if entry.value.is_empty() {
-        Ok(None)
-    } else {
-        expand_tilde_path(&entry.value).map(Some)
-    }
-}
-
-/// Expands a leading `~/` in a configured path and converts it to a host path.
-fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~"
-        && let Some(home) = home_dir()
-    {
-        return Ok(home);
-    }
-    let rest = bytes
-        .strip_prefix(b"~/")
-        .or_else(|| bytes.strip_prefix(b"~\\"));
-    if let (Some(rest), Some(mut home)) = (rest, home_dir()) {
-        if !rest.is_empty() {
-            home.push(path_from_bytes(rest)?);
-        }
-        return Ok(home);
-    }
-    path_from_bytes(bytes)
-}
-
-/// The user's home directory for Git's default config paths.
-fn home_dir() -> Option<PathBuf> {
-    pqvcs_cli_core::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| pqvcs_cli_core::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
-}
-
-/// Converts Git's bytes to a path. Unix paths are byte-exact; Windows paths
-/// must be valid UTF-8 because Windows OS strings are Unicode.
-fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
-    }
 }
 
 /// Verifies that `common_dir` is a real local directory and `common_dir/config`

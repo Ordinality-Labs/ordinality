@@ -103,6 +103,8 @@ pub struct CatFile {
     git: Git,
     no_replace: bool,
     allow_in_process: bool,
+    no_lazy_fetch: bool,
+    promisor_remote: Option<Vec<u8>>,
     packs: Option<PackStore>,
     packs_loaded: bool,
     batch: Option<Batch>,
@@ -131,6 +133,8 @@ impl CatFile {
             git: git.clone(),
             no_replace: false,
             allow_in_process,
+            no_lazy_fetch: false,
+            promisor_remote: None,
             packs: None,
             packs_loaded: false,
             batch: None,
@@ -152,6 +156,28 @@ impl CatFile {
             git: git.clone(),
             no_replace: true,
             allow_in_process: true,
+            no_lazy_fetch: false,
+            promisor_remote: None,
+            packs: None,
+            packs_loaded: false,
+            batch: None,
+        })
+    }
+
+    /// Creates a replacement-ignoring reader that sets `GIT_NO_LAZY_FETCH=1`
+    /// when `cfg` indicates a partial-clone promisor repository, preventing
+    /// unguarded per-blob network fetches and failing fast with recovery
+    /// guidance if a promisor object is missing locally.
+    pub(crate) fn start_without_replacements_guarded(
+        git: &Git,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        Ok(Self {
+            git: git.clone(),
+            no_replace: true,
+            allow_in_process: true,
+            no_lazy_fetch: cfg.is_partial_clone(),
+            promisor_remote: cfg.partial_clone_remote.clone(),
             packs: None,
             packs_loaded: false,
             batch: None,
@@ -214,15 +240,19 @@ impl CatFile {
         if self.batch.is_none() {
             #[cfg(debug_assertions)]
             record_cat_file_start();
-            let batch = if self.no_replace {
-                self.git.batch(&[
+            let args: &[&OsStr] = if self.no_replace {
+                &[
                     OsStr::new("--no-replace-objects"),
                     OsStr::new("cat-file"),
                     OsStr::new("--batch"),
-                ])?
+                ]
             } else {
-                self.git
-                    .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])?
+                &[OsStr::new("cat-file"), OsStr::new("--batch")]
+            };
+            let batch = if self.no_lazy_fetch {
+                self.git.batch_no_lazy_fetch(args)?
+            } else {
+                self.git.batch(args)?
             };
             self.batch = Some(batch);
         }
@@ -232,11 +262,27 @@ impl CatFile {
     }
 
     fn read_via_batch(&mut self, hex: &str) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
+        let no_lazy = self.no_lazy_fetch;
+        let promisor_remote = self.promisor_remote.clone();
         let batch = self.ensure_batch()?;
         writeln!(batch, "{hex}")
             .and_then(|()| batch.flush())
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
         let response = read_cat_file_response(batch, hex.as_bytes())?;
+        if response.is_none() && no_lazy {
+            let remote = promisor_remote
+                .as_deref()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .unwrap_or_else(|| "origin".to_owned());
+            return Err(CliError::Git {
+                command: "cat-file".to_owned(),
+                status: None,
+                stderr: format!(
+                    "missing promisor object {hex} in partial-clone repository (remote '{remote}'); \
+                     reconnect and run 'git fetch --refetch {remote}' or 'ord git fetch' to materialize missing objects"
+                ),
+            });
+        }
         #[cfg(debug_assertions)]
         if let Some((kind, _)) = &response {
             record_cat_file_read(*kind);
