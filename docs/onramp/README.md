@@ -296,7 +296,7 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 | `PQVCS_OIDC_TOKEN` | `key attest-oidc` | Raw compact OIDC JWT bound to `pqvcs-sign:<ephemeral_key_id>`. |
 | `PQVCS_OIDC_JWKS_FILE` | `verify` | Default offline OIDC JWKS JSON snapshot path when `--oidc-jwks` is not passed. |
 | `PQVCS_TSA_CERT_FILE` | `verify` | Default trusted RFC 3161 TSA certificate path (PEM or DER) when `--tsa-cert` is not passed. |
-| `PQVCS_CA_BUNDLE` | `sign`, `verify`, `key` | Default PEM CA bundle for HTTPS transparency log, OIDC discovery, or cloud KMS bridge endpoints when `--ca-bundle` is not passed. |
+| `PQVCS_CA_BUNDLE` | `sign`, `verify`, `key` | Default PEM CA bundle for HTTPS transparency log, OIDC discovery, or custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints when `--ca-bundle` is not passed. |
 
 ### Flag-conflict and single-input rules
 
