@@ -25,7 +25,8 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree::TreeCache;
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 /// What to rehearse.
 #[derive(Debug, Clone)]
@@ -168,6 +169,7 @@ pub fn rehearse_branch_against(
         tree: render_id(&base_tree),
     };
 
+    let mut cache = TreeCache::new(&store);
     let mut stopped: Option<String> = None;
     let head_probe = inventory::probe_explicit(head_spec, repo, idx, &git);
     let head_id = head_probe.head.clone();
@@ -178,7 +180,7 @@ pub fn rehearse_branch_against(
 
     if head_probe.state == State::Available {
         if let Some(ref head) = head_probe.head {
-            match loader.integrate(head) {
+            match loader.integrate(&mut cache, head) {
                 Ok(integrated) if integrated.conflicts.is_empty() => {
                     match changed_paths(&store, &base_tree, &integrated.tree) {
                         Ok(changed) => {
@@ -261,7 +263,7 @@ pub fn rehearse_branch_against(
             siblings.push(row);
             continue;
         };
-        match loader.integrate(sib_head) {
+        match loader.integrate(&mut cache, sib_head) {
             Ok(integrated) if integrated.conflicts.is_empty() => {
                 match changed_paths(&store, &base_tree, &integrated.tree) {
                     Ok(changed) => {
@@ -273,7 +275,14 @@ pub fn rehearse_branch_against(
                                 tree: integrated.tree,
                                 changed,
                             };
-                            match rehearse_pair(&store, repo, &base_tree, target, &sib_rehearsed) {
+                            match rehearse_pair(
+                                &store,
+                                &mut cache,
+                                repo,
+                                &base_tree,
+                                target,
+                                &sib_rehearsed,
+                            ) {
                                 Ok(pair) => {
                                     row.pair_class = Some(pair.class);
                                     row.shared_paths = pair.shared_paths;
@@ -339,7 +348,8 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
     let git = GitAccess::open(repo);
     let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let store = CappedStore::new(&backing, request.cap_bytes);
-    let session = run_pairs_in_session(repo, &idx, &git, &store, request)?;
+    let mut cache = TreeCache::new(&store);
+    let session = run_pairs_in_session(repo, &idx, &git, &store, &mut cache, request)?;
     Ok(session.rehearsal)
 }
 
@@ -352,6 +362,7 @@ pub(super) fn run_pairs_in_session(
     idx: &OpIndex,
     git: &GitAccess,
     store: &CappedStore<'_>,
+    cache: &mut TreeCache<'_>,
     request: &PairsRequest,
 ) -> Result<PairsSession, CliError> {
     let listing = inventory::collect_with(repo, idx, git, &request.candidates)?;
@@ -381,7 +392,7 @@ pub(super) fn run_pairs_in_session(
             .as_deref()
             .filter(|_| probe.state == State::Available);
         if let (Some(head), None) = (head, &stopped) {
-            match loader.integrate(head) {
+            match loader.integrate(cache, head) {
                 Ok(integrated) if integrated.conflicts.is_empty() => {
                     match changed_paths(store, &base_tree, &integrated.tree) {
                         Ok(changed) => {
@@ -428,7 +439,7 @@ pub(super) fn run_pairs_in_session(
                 }
                 break 'pairs;
             }
-            match rehearse_pair(store, repo, &base_tree, first, second) {
+            match rehearse_pair(store, cache, repo, &base_tree, first, second) {
                 Ok(pair) => pairs.push(pair),
                 Err(_) if store.cap_reached() => {
                     stopped = Some(cap_message(request.cap_bytes));
@@ -470,6 +481,7 @@ pub(super) fn cap_message(cap: u64) -> String {
 
 fn rehearse_pair(
     store: &CappedStore<'_>,
+    cache: &mut TreeCache<'_>,
     repo: &Repo,
     base_tree: &pqvcs_kernel::hash::ObjectId,
     first: &Rehearsed,
@@ -480,8 +492,8 @@ fn rehearse_pair(
         .intersection(&second.changed)
         .map(|path| escape(path))
         .collect();
-    let merged = merge_trees(
-        store,
+    let merged = merge_trees_with_cache(
+        cache,
         repo.config().hash,
         base_tree,
         &first.tree,

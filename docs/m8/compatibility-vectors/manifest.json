@@ -3582,11 +3582,11 @@
   "scrum": "SCRUM-293",
   "sources": {
     "compatibilityManifest": {
-      "bytes": 154907,
+      "bytes": 156919,
       "path": "docs/m8/compatibility-manifest.json",
       "role": "M8-0.1 compatibility inventory",
-      "sha256": "47339301719bcc9605f20220bd44d741b3da5abfa3c1dfa11d3298dccfe89372",
-      "sha384": "c53684e0cc4108330e519441e809d7e999aa89568090c2b70f2bd321a350978b0180f3636f2682ee1996cfcef478f659"
+      "sha256": "de883610fe59c5201045878e7a20b7aa693cdc0fbddee00d8492a0d36fa36084",
+      "sha384": "a1f99518f1bcf0ce5c1cdf6b858f18830f9b318fbc58fffe922fd49533482e0ddcc1cc299c265b73e69a8797902890c2"
     },
     "rosterTransitionVectors": {
       "bytes": 118870,

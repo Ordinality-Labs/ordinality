@@ -4,8 +4,11 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use clap::Command as ClapCommand;
+
+use super::dispatch::{skip_global_flags, TopCommand};
 
 pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification";
 
@@ -99,6 +102,84 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     },
 ];
 
+const CATEGORIZED_HELP_TEMPLATE: &str = "\
+{about-with-newline}\n\
+{usage-heading} {usage}\n\n\
+{before-help}\
+Options:\n\
+{options}{after-help}";
+
+fn format_static_command_list(out: &mut String, commands: &[&str], name_width: usize) {
+    for &name in commands {
+        let Some(top) = TopCommand::from_name(name) else {
+            continue;
+        };
+        if top.is_hidden() {
+            continue;
+        }
+        let about = top.about();
+        let aliases = top.visible_aliases();
+        if aliases.is_empty() {
+            let _ = writeln!(out, "  {name:<name_width$}  {about}");
+        } else {
+            let _ = writeln!(
+                out,
+                "  {name:<name_width$}  {about} [aliases: {}]",
+                aliases.join(", ")
+            );
+        }
+    }
+}
+
+pub(super) fn cached_categorized_help_sections() -> (&'static str, &'static str) {
+    static SECTIONS: OnceLock<(String, String)> = OnceLock::new();
+    let (compact, full) = SECTIONS.get_or_init(|| {
+        let core_name_width = CORE_COMMANDS
+            .iter()
+            .filter(|&&name| TopCommand::from_name(name).is_some_and(|t| !t.is_hidden()))
+            .map(|name| name.len())
+            .max()
+            .unwrap_or(0);
+        let mut compact_sections = String::with_capacity(1280);
+        compact_sections.push_str("Core commands:\n");
+        format_static_command_list(&mut compact_sections, CORE_COMMANDS, core_name_width);
+        let compact_sections = compact_sections.trim_end_matches('\n').to_owned();
+
+        let full_name_width = COMMAND_CATEGORIES
+            .iter()
+            .flat_map(|cat| cat.commands.iter())
+            .filter(|&&name| TopCommand::from_name(name).is_some_and(|t| !t.is_hidden()))
+            .map(|name| name.len())
+            .max()
+            .unwrap_or(0);
+        let mut full_sections = String::with_capacity(4096);
+        for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
+            if idx > 0 {
+                full_sections.push('\n');
+            }
+            let _ = writeln!(full_sections, "{}:", category.heading);
+            format_static_command_list(&mut full_sections, category.commands, full_name_width);
+        }
+        let full_sections = full_sections.trim_end_matches('\n').to_owned();
+
+        (compact_sections, full_sections)
+    });
+    (compact.as_str(), full.as_str())
+}
+
+/// Applies the cached compact core-command short help (`-h` / bare `ord`) and
+/// five-category full top-level command listing (`--help` / `help` /
+/// `help --all`) to a minimal root command without constructing 48 subcommands
+/// or a runtime `BTreeMap`.
+pub(super) fn with_cached_categorized_help(cmd: ClapCommand) -> ClapCommand {
+    let (compact_sections, full_sections) = cached_categorized_help_sections();
+    cmd.before_help(compact_sections)
+        .before_long_help(full_sections)
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(CLI_AFTER_HELP)
+        .help_template(CATEGORIZED_HELP_TEMPLATE)
+}
+
 fn format_command_list(
     out: &mut String,
     commands: &[&str],
@@ -178,13 +259,7 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
         .before_long_help(full_sections)
         .after_help(CLI_SHORT_AFTER_HELP)
         .after_long_help(CLI_AFTER_HELP)
-        .help_template(
-            "{about-with-newline}\n\
-             {usage-heading} {usage}\n\n\
-             {before-help}\
-             Options:\n\
-             {options}{after-help}",
-        )
+        .help_template(CATEGORIZED_HELP_TEMPLATE)
 }
 
 pub(super) const CLI_AFTER_HELP: &str = "\
@@ -290,9 +365,10 @@ EXAMPLES
 ";
 
 /// Returns the built-in topic text when `args` (excluding argv[0]) invoke
-/// `ord help revsets` or `ord help templates`.
+/// `[global_flags...] help revsets` or `[global_flags...] help templates`.
 pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
-    let [cmd, topic] = args else {
+    let cmd_idx = skip_global_flags(args, 0)?;
+    let [cmd, topic] = args.get(cmd_idx..)? else {
         return None;
     };
     if cmd.as_os_str() != OsStr::new("help") {
@@ -313,25 +389,6 @@ pub(super) use top_level::{
     TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
 };
 pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
-
-/// Resolves and writes pre-rendered top-level help when `raw_args` match the
-/// fast path, returning the process exit code to emit.
-pub(super) fn try_write_top_level_help(raw_args: &[OsString]) -> Option<std::process::ExitCode> {
-    let top_help = resolve_top_level_help(
-        raw_args,
-        || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-        || std::io::IsTerminal::is_terminal(&std::io::stderr()),
-    )?;
-    match top_help.stream {
-        TopLevelHelpStream::Stdout => {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-        }
-        TopLevelHelpStream::Stderr => {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-        }
-    }
-    Some(std::process::ExitCode::from(top_help.exit_code))
-}
 
 #[cfg(test)]
 pub(super) mod tests;
