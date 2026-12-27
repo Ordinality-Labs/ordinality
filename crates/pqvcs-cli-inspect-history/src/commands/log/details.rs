@@ -25,19 +25,7 @@ use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_
 use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
-/// Ensures `id` is decoded and stored in `changes` using at most one store read.
-pub(super) fn ensure_change_cached(
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    changes: &mut HashMap<ObjectId, Change>,
-) -> Result<(), CliError> {
-    if !changes.contains_key(id) {
-        let bytes = store.get(id)?;
-        let change = Change::decode(&bytes).map_err(KernelError::from)?;
-        changes.insert(id.clone(), change);
-    }
-    Ok(())
-}
+use pqvcs_cli_engine::commands::rev_order::ensure_change_cached;
 
 /// Whether `id` changed at least one path in `paths` relative to every parent.
 pub(super) fn matches_paths(

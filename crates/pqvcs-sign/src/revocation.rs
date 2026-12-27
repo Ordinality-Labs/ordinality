@@ -6,7 +6,7 @@
 //! being revoked or rotated) and carries its typed public key so any verifier
 //! can check the manifest offline before trusting it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,14 +14,14 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
-    verify_signature, KeyId, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
+    verify_signature, KeyId, KeyPair, ParsedVerifyKey, Profile, PublicKey, SigAlgorithm, Signature,
+    VerifyTask, VerifyWorkerPool,
 };
 use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
     create_private, create_temp, profile_name, select_signer_with_env_and_mode, sync_dir,
     write_key, ProfileArg, SignerBackendArg, SIGNING_KEY_VAR,
@@ -63,7 +63,7 @@ pub struct KeyRevokeArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have.
@@ -92,7 +92,7 @@ pub struct KeyRotateArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Profile for the new replacement key (defaults to the existing key's profile).
@@ -304,12 +304,10 @@ pub fn sign_entry_with_backend(
     })
 }
 
-fn verify_entry(entry: &RevocationEntry, trusted_authorities: &[KeyId]) -> Result<(), String> {
-    let pk = PublicKey::from_encoded(entry.signer_algorithm, &entry.signer_public_key)
-        .map_err(|_| "invalid signer public key in revocation entry".to_owned())?;
-    if pk.key_id() != entry.signer_key_id {
-        return Err("signer_key_id does not match signer_public_key".to_owned());
-    }
+fn check_signer_authorized(
+    entry: &RevocationEntry,
+    trusted_authorities: &[KeyId],
+) -> Result<(), String> {
     let is_authorized = entry.signer_key_id == entry.revoked_key_id
         || trusted_authorities.contains(&entry.signer_key_id);
     if !is_authorized {
@@ -319,6 +317,16 @@ fn verify_entry(entry: &RevocationEntry, trusted_authorities: &[KeyId]) -> Resul
             hex::encode(entry.revoked_key_id.as_bytes()),
         ));
     }
+    Ok(())
+}
+
+fn verify_entry(entry: &RevocationEntry, trusted_authorities: &[KeyId]) -> Result<(), String> {
+    let pk = PublicKey::from_encoded(entry.signer_algorithm, &entry.signer_public_key)
+        .map_err(|_| "invalid signer public key in revocation entry".to_owned())?;
+    if pk.key_id() != entry.signer_key_id {
+        return Err("signer_key_id does not match signer_public_key".to_owned());
+    }
+    check_signer_authorized(entry, trusted_authorities)?;
     let payload = signing_payload(
         entry.kind,
         &entry.revoked_key_id,
@@ -379,7 +387,16 @@ pub fn parse_and_verify_manifest(
         .and_then(JsonValue::as_array)
         .ok_or_else(|| "manifest missing entries array".to_owned())?;
 
-    let mut manifest = RevocationManifest::default();
+    struct PendingEntry {
+        entry: RevocationEntry,
+        payload: Vec<u8>,
+        key_idx: usize,
+    }
+
+    let mut key_indices: HashMap<SigAlgorithm, HashMap<Vec<u8>, usize>> = HashMap::new();
+    let mut cached_keys: Vec<(KeyId, ParsedVerifyKey)> = Vec::new();
+    let mut pending: Vec<PendingEntry> = Vec::with_capacity(entries_val.len());
+
     for (idx, item) in entries_val.iter().enumerate() {
         let entry_obj = item
             .as_object()
@@ -450,8 +467,91 @@ pub fn parse_and_verify_manifest(
             signer_public_key,
             signature,
         };
-        verify_entry(&entry, trusted_authorities).map_err(|e| format!("entry {idx}: {e}"))?;
-        manifest.push_verified(entry);
+
+        let existing_idx = key_indices
+            .get(&entry.signer_algorithm)
+            .and_then(|by_pk| by_pk.get(entry.signer_public_key.as_slice()))
+            .copied();
+        let key_idx = if let Some(cached_idx) = existing_idx {
+            let Some((cached_key_id, _)) = cached_keys.get(cached_idx) else {
+                return Err(format!(
+                    "entry {idx}: internal revocation signer key cache index out of bounds"
+                ));
+            };
+            if *cached_key_id != entry.signer_key_id {
+                return Err(format!(
+                    "entry {idx}: signer_key_id does not match signer_public_key"
+                ));
+            }
+            cached_idx
+        } else {
+            let pk = PublicKey::from_encoded(entry.signer_algorithm, &entry.signer_public_key)
+                .map_err(|_| {
+                    format!("entry {idx}: invalid signer public key in revocation entry")
+                })?;
+            let key_id = pk.key_id();
+            if key_id != entry.signer_key_id {
+                return Err(format!(
+                    "entry {idx}: signer_key_id does not match signer_public_key"
+                ));
+            }
+            let parsed_key = ParsedVerifyKey::from_public_key(&pk);
+            let new_idx = cached_keys.len();
+            cached_keys.push((key_id, parsed_key));
+            key_indices
+                .entry(entry.signer_algorithm)
+                .or_default()
+                .insert(entry.signer_public_key.clone(), new_idx);
+            new_idx
+        };
+
+        check_signer_authorized(&entry, trusted_authorities)
+            .map_err(|e| format!("entry {idx}: {e}"))?;
+
+        let payload = signing_payload(
+            entry.kind,
+            &entry.revoked_key_id,
+            entry.replacement_key_id.as_ref(),
+            &entry.reason,
+            entry.effective_at_ms,
+        );
+        pending.push(PendingEntry {
+            entry,
+            payload,
+            key_idx,
+        });
+    }
+
+    let mut tasks = Vec::with_capacity(pending.len());
+    for (idx, item) in pending.iter().enumerate() {
+        let Some((_, key)) = cached_keys.get(item.key_idx) else {
+            return Err(format!(
+                "entry {idx}: internal revocation signer key cache index out of bounds"
+            ));
+        };
+        tasks.push(VerifyTask::new(
+            key,
+            &item.payload,
+            item.entry.signer_algorithm,
+            &item.entry.signature,
+        ));
+    }
+
+    let results = VerifyWorkerPool::global().verify_batch(&tasks);
+    if results.len() != pending.len() {
+        return Err("revocation batch verification returned mismatched result count".to_owned());
+    }
+    for (idx, result) in results.into_iter().enumerate() {
+        if let Err(e) = result {
+            return Err(format!(
+                "entry {idx}: revocation entry signature invalid: {e}"
+            ));
+        }
+    }
+
+    let mut manifest = RevocationManifest::default();
+    for item in pending {
+        manifest.push_verified(item.entry);
     }
     Ok(manifest)
 }
@@ -675,125 +775,4 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signed_manifest_round_trip_and_tamper_detection() {
-        let old = KeyPair::generate(Profile::Default).unwrap();
-        let new = KeyPair::generate(Profile::Strict).unwrap();
-        let entry = sign_entry(
-            &old,
-            EntryKind::Rotate,
-            old.key_id(),
-            Some(new.key_id()),
-            "superseded".to_owned(),
-            1_750_000_000_000,
-        )
-        .unwrap();
-        let mut manifest = RevocationManifest::default();
-        manifest.push_verified(entry);
-        let rendered = manifest.to_json().render();
-
-        let parsed = parse_and_verify_manifest(&rendered, &[]).unwrap();
-        assert!(parsed.check_not_revoked(&old.key_id()).is_err());
-        assert!(parsed.check_not_revoked(&new.key_id()).is_ok());
-
-        let tampered = rendered.replace("superseded", "tampered!!");
-        assert!(parse_and_verify_manifest(&tampered, &[]).is_err());
-    }
-
-    #[test]
-    fn self_revocation_is_accepted_without_pinned_authorities() {
-        let key = KeyPair::generate(Profile::Default).unwrap();
-        let entry = sign_entry(
-            &key,
-            EntryKind::Revoke,
-            key.key_id(),
-            None,
-            "key_compromise".to_owned(),
-            1_750_000_000_000,
-        )
-        .unwrap();
-        let mut manifest = RevocationManifest::default();
-        manifest.push_verified(entry);
-        let rendered = manifest.to_json().render();
-
-        let parsed = parse_and_verify_manifest(&rendered, &[]).unwrap();
-        assert!(parsed.check_not_revoked(&key.key_id()).is_err());
-    }
-
-    #[test]
-    fn unauthorized_third_party_revocation_is_rejected_until_authority_is_pinned() {
-        let victim = KeyPair::generate(Profile::Default).unwrap();
-        let attacker = KeyPair::generate(Profile::Default).unwrap();
-        let other_authority = KeyPair::generate(Profile::Default).unwrap();
-        let entry = sign_entry(
-            &attacker,
-            EntryKind::Revoke,
-            victim.key_id(),
-            Some(attacker.key_id()),
-            "forged_revocation".to_owned(),
-            1_750_000_000_000,
-        )
-        .unwrap();
-        let mut manifest = RevocationManifest::default();
-        manifest.push_verified(entry);
-        let rendered = manifest.to_json().render();
-
-        // Rejected when no authorities are pinned.
-        let err = parse_and_verify_manifest(&rendered, &[]).unwrap_err();
-        assert!(err.contains("unauthorized revocation signer"), "err={err}");
-
-        // Rejected when a different authority is pinned.
-        let wrong_err =
-            parse_and_verify_manifest(&rendered, &[other_authority.key_id()]).unwrap_err();
-        assert!(
-            wrong_err.contains("unauthorized revocation signer"),
-            "err={wrong_err}"
-        );
-
-        // Accepted only when the entry signer is explicitly pinned as an authority.
-        let parsed = parse_and_verify_manifest(&rendered, &[attacker.key_id()]).unwrap();
-        assert!(parsed.check_not_revoked(&victim.key_id()).is_err());
-    }
-
-    #[test]
-    fn mixed_manifest_rejects_entire_manifest_if_any_entry_is_unauthorized() {
-        let self_key = KeyPair::generate(Profile::Default).unwrap();
-        let victim = KeyPair::generate(Profile::Default).unwrap();
-        let admin = KeyPair::generate(Profile::Default).unwrap();
-
-        let self_entry = sign_entry(
-            &self_key,
-            EntryKind::Revoke,
-            self_key.key_id(),
-            None,
-            "self_revoked".to_owned(),
-            1_750_000_000_000,
-        )
-        .unwrap();
-        let admin_entry = sign_entry(
-            &admin,
-            EntryKind::Revoke,
-            victim.key_id(),
-            None,
-            "admin_revoked".to_owned(),
-            1_750_000_000_001,
-        )
-        .unwrap();
-
-        let mut manifest = RevocationManifest::default();
-        manifest.push_verified(self_entry);
-        manifest.push_verified(admin_entry);
-        let rendered = manifest.to_json().render();
-
-        let err = parse_and_verify_manifest(&rendered, &[]).unwrap_err();
-        assert!(err.contains("entry 1"), "err={err}");
-        assert!(err.contains("unauthorized revocation signer"), "err={err}");
-
-        let parsed = parse_and_verify_manifest(&rendered, &[admin.key_id()]).unwrap();
-        assert!(parsed.check_not_revoked(&self_key.key_id()).is_err());
-        assert!(parsed.check_not_revoked(&victim.key_id()).is_err());
-    }
-}
+mod tests;

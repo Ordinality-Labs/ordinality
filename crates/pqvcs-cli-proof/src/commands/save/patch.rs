@@ -90,7 +90,13 @@ pub(super) fn prompt_save_hunk_selection<'a>(
     };
     // `repo` and its read lock are dropped before interactive hunk prompting.
     let mut out_writer = ctx.stdout_writer();
-    let selection = prompt_select_hunks(&candidates, "Save", input, &mut out_writer)?;
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Save",
+        input,
+        &mut out_writer,
+        ctx.presentation().style(),
+    )?;
     if !selection.has_accepted() && !args.allow_empty {
         return Err(CliError::NothingToSave);
     }

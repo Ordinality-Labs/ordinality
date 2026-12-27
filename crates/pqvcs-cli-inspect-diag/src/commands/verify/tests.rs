@@ -223,7 +223,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
 
     let expected9 = format!("missing object {}", blob_ids[9].0.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
         assert_eq!(err, expected9);
     }
@@ -232,7 +232,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
     fs::write(&path9, &blob_ids[9].1).unwrap();
     let expected7 = format!("object {} doesn't hash to its ID", blob_ids[7].0.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
         assert_eq!(err, expected7);
     }
@@ -283,7 +283,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
 
     let expected_kind = format!("object {} is not a chunk", wrong_kind_blob.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk
             .walk(&manifest_id, Expect::Any, 0)
             .unwrap()
@@ -303,7 +303,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
         chunks[6].0.render()
     );
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk
             .walk(&manifest2_id, Expect::Any, 0)
             .unwrap()

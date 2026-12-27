@@ -81,14 +81,14 @@ pub(super) fn colocate_after_init(
 pub fn format_colocation_interop_notices_with_parts(
     repo: &Repo,
     idx: &OpIndex,
-    git_dir: Option<&Path>,
+    common_dir: Option<&Path>,
     git_config: Option<&GitConfig>,
 ) -> Result<String, CliError> {
     let mut out = String::new();
     if !repo.config().git_hooks {
-        let detected_hooks = match (git_dir, git_config) {
-            (Some(git_dir), Some(config)) => {
-                hooks::detect_git_hooks_in(repo.root(), git_dir, config.hooks_path.as_deref())
+        let detected_hooks = match (common_dir, git_config) {
+            (Some(common_dir), Some(config)) => {
+                hooks::detect_git_hooks_in(repo.root(), common_dir, config.hooks_path.as_deref())
             }
             _ => hooks::detect_git_hooks(repo.root()),
         };
@@ -149,7 +149,7 @@ pub(super) fn format_colocation_interop_notices(
     format_colocation_interop_notices_with_parts(
         repo,
         idx,
-        ctx.git().map(Git::git_dir),
+        ctx.git().map(Git::common_dir),
         ctx.config(),
     )
 }

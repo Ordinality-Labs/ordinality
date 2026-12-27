@@ -16,8 +16,11 @@ use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
 use self::proof::{append_proof_summary, load_and_verify_proof_for_branch};
-use self::stack::{
-    branch_revision_and_description, collect_ordered_stack, git_rev_parse_head, split_description,
+pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
+use self::stack::split_description;
+pub use self::stack::{
+    branch_revision_and_description, collect_ordered_stack, collect_ordered_stack_without_git,
+    git_rev_parse_head,
 };
 use super::RunContext;
 use crate::display::escape;
@@ -40,6 +43,8 @@ const MAX_LIST_LIMIT: usize = 1000;
 /// Subcommands of `ord pr`.
 #[derive(Debug, Subcommand)]
 pub enum PrCommand {
+    /// Run local read-only readiness checks (verify, provenance, rehearsal, proof).
+    Check(PrCheckArgs),
     /// List pull requests or merge requests on the detected forge.
     List(PrListArgs),
     /// View metadata and diff for a pull request or merge request.
@@ -50,6 +55,46 @@ pub enum PrCommand {
     Review(PrReviewArgs),
     /// Merge a pull request or merge request.
     Merge(PrMergeArgs),
+}
+
+/// Arguments of `ord pr check`.
+#[derive(Debug, Clone, Args)]
+pub struct PrCheckArgs {
+    /// Source / head branch to check (defaults to the current branch; conflicts with `--stack`).
+    #[arg(long, value_name = "BRANCH", conflicts_with = "stack")]
+    pub head: Option<String>,
+    /// Check every branch in the local branch stack in topological order.
+    #[arg(long)]
+    pub stack: bool,
+    /// Target / base branch (defaults to remote trunk or `main`).
+    #[arg(long, value_name = "BRANCH")]
+    pub base: Option<String>,
+    /// Also rehearse pairwise merges against sibling candidate revision(s). May be repeated.
+    #[arg(long = "against", value_name = "REV")]
+    pub against: Vec<String>,
+    /// Compare the branch revisions against an older revset using `Change_ID`-aware range-diff.
+    #[arg(long, value_name = "OLD_REVSET", conflicts_with = "predecessors")]
+    pub compare: Option<String>,
+    /// Summarize inter-revision changes against each revision's first predecessor.
+    #[arg(long, conflicts_with = "compare")]
+    pub predecessors: bool,
+    /// Fail readiness (`blocked`) if no verified offline `.ocp` proof bundle is present.
+    #[arg(long)]
+    pub require_proof: bool,
+    /// Explicit path to an `.ocp` proof bundle to verify offline.
+    #[arg(long, value_name = "PATH")]
+    pub proof: Option<PathBuf>,
+    /// Stop rehearsal with `incomplete` after this many MiB of new in-memory overlay objects.
+    #[arg(
+        long,
+        value_name = "MIB",
+        default_value_t = crate::rehearse::capped::DEFAULT_CAP_BYTES >> 20,
+        value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from)
+    )]
+    pub overlay_cap_mib: u64,
+    /// Override the Git remote name used when resolving the default trunk branch.
+    #[arg(long, value_name = "REMOTE")]
+    pub remote: Option<String>,
 }
 
 /// Shared forge override flags for self-hosted GitHub Enterprise / GitLab instances.
@@ -140,6 +185,9 @@ pub struct PrCreateArgs {
     /// Explicit path to an `.ocp` proof bundle (implies `--attach-proof`).
     #[arg(long, value_name = "PATH")]
     pub proof: Option<PathBuf>,
+    /// Run local readiness checks (`ord pr check`) before pushing or contacting the forge.
+    #[arg(long)]
+    pub check: bool,
     /// Print the planned forge operations without contacting the network.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -207,6 +255,9 @@ pub struct PrMergeArgs {
 pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
     match command {
+        PrCommand::Check(_) => Err(CliError::Forge(
+            "pr check must be invoked through the ord CLI orchestrator".to_owned(),
+        )),
         PrCommand::List(args) => list(args, ctx),
         PrCommand::View(args) => view(args, ctx),
         PrCommand::Create(args) => create(args, ctx),

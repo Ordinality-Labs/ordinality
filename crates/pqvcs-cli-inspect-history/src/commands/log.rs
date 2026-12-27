@@ -68,10 +68,10 @@ pub(super) use format::{
 use format::{normalize_op_type, revision_patch_lines};
 pub use format::{GraphStyleArg, LogFormat};
 
-use topo::{
-    find_effective_parents, find_effective_parents_within_explored, make_topo_key,
-    topo_sort_revisions, TopoKey,
+use pqvcs_cli_engine::commands::rev_order::{
+    ensure_change_cached, make_topo_key, resolve_effective_parents, topo_sort_revisions, TopoKey,
 };
+use topo::find_effective_parents_within_explored;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -455,11 +455,8 @@ fn revisions<S: ObjectStore>(
 
     // Compute effective parent edges within `selected` (nearest selected
     // ancestors), preserving edges when intermediate revisions are filtered.
-    let mut effective_parents = HashMap::with_capacity(selected.len());
-    for id in &selected {
-        let parents = find_effective_parents(listing.store(), id, &selected, &mut changes)?;
-        effective_parents.insert(id.clone(), parents);
-    }
+    let effective_parents =
+        resolve_effective_parents(listing.store(), &selected, None, &mut changes)?;
 
     let working_copy = view.as_ref().map(|v| v.working_copy.clone());
     let mut ordered = topo_sort_revisions(
@@ -895,10 +892,7 @@ pub(crate) fn format_time(ms: u64) -> String {
 
 mod details;
 pub(super) use details::operations;
-use details::{
-    empty_revisions_output, ensure_change_cached, matches_paths, revision_file_details,
-    ChangeStatus,
-};
+use details::{empty_revisions_output, matches_paths, revision_file_details, ChangeStatus};
 mod json_output;
 #[cfg(test)]
 mod tests;

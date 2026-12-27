@@ -14,22 +14,49 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 
+/// One branch in a topologically ordered local branch stack.
 #[derive(Debug, Clone)]
-pub(super) struct StackEntry {
-    pub(super) head_ref: String,
-    pub(super) base_ref: String,
-    pub(super) revision: ObjectId,
-    pub(super) description: String,
-    pub(super) git_head: Option<String>,
+pub struct StackEntry {
+    /// Head branch name.
+    pub head_ref: String,
+    /// Immediate base branch name (trunk for the bottom of the stack).
+    pub base_ref: String,
+    /// Canonical Ordinality revision ID at the branch tip.
+    pub revision: ObjectId,
+    /// Revision description text.
+    pub description: String,
+    /// Resolved colocated Git commit OID hex, if available.
+    pub git_head: Option<String>,
 }
 
 /// Collects all local stack branches reachable from the working copy and orders
 /// them topologically from bottom (targeting `trunk`) to top (each targeting its
 /// immediate parent branch in the stack).
-pub(super) fn collect_ordered_stack(
+pub fn collect_ordered_stack(
     repo: &Repo,
     idx: &OpIndex,
     remote: &str,
+    trunk: &str,
+) -> Result<Vec<StackEntry>, CliError> {
+    let remote_trunk = resolve_remote_trunk(repo, remote)?;
+    collect_ordered_stack_inner(repo, idx, true, remote_trunk.as_deref(), trunk)
+}
+
+/// Collects all local stack branches reachable from the working copy without
+/// requiring a colocated Git repository.
+pub fn collect_ordered_stack_without_git(
+    repo: &Repo,
+    idx: &OpIndex,
+    trunk: &str,
+) -> Result<Vec<StackEntry>, CliError> {
+    collect_ordered_stack_inner(repo, idx, false, None, trunk)
+}
+
+fn collect_ordered_stack_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    use_git: bool,
+    remote_trunk: Option<&str>,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
     let Some(view_id) = idx.current_view() else {
@@ -40,7 +67,6 @@ pub(super) fn collect_ordered_stack(
     let mut roots = wc.parents;
     roots.push(view.working_copy.clone());
     let reachable = crate::revset::ancestors_of(repo, roots)?;
-    let remote_trunk = resolve_remote_trunk(repo, remote)?;
 
     let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
     for (name_bytes, rev) in view.branches() {
@@ -53,7 +79,7 @@ pub(super) fn collect_ordered_stack(
         let Ok(branch) = std::str::from_utf8(name_bytes) else {
             continue;
         };
-        if branch == trunk || is_excluded_trunk(branch, remote_trunk.as_deref()) {
+        if branch == trunk || is_excluded_trunk(branch, remote_trunk) {
             continue;
         }
         raw_branches.push((branch.to_owned(), rev.clone()));
@@ -77,7 +103,11 @@ pub(super) fn collect_ordered_stack(
     for (head_ref, base_ref, revision) in ordered_pairs {
         let change = Change::decode(&repo.store().get(&revision)?).map_err(KernelError::from)?;
         let description = String::from_utf8_lossy(&change.description).into_owned();
-        let git_head = git_rev_parse_head(repo, &head_ref);
+        let git_head = if use_git {
+            git_rev_parse_head(repo, &head_ref)
+        } else {
+            None
+        };
         entries.push(StackEntry {
             head_ref,
             base_ref,
@@ -142,7 +172,8 @@ pub(super) fn order_stack_topologically(
     out
 }
 
-pub(super) fn branch_revision_and_description(
+/// Looks up a local Ordinality branch's tip revision and description.
+pub fn branch_revision_and_description(
     repo: &Repo,
     idx: &OpIndex,
     branch: &str,
@@ -164,7 +195,8 @@ pub(super) fn branch_revision_and_description(
     Ok((Some(rev), desc))
 }
 
-pub(super) fn git_rev_parse_head(repo: &Repo, branch: &str) -> Option<String> {
+/// Resolves `refs/heads/<branch>` in the colocated Git repository, if present.
+pub fn git_rev_parse_head(repo: &Repo, branch: &str) -> Option<String> {
     git_rev_parse_branch_head(repo, branch)
         .ok()
         .flatten()

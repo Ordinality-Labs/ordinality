@@ -48,6 +48,7 @@ jobs:
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
       sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       pulumi: ${{ steps.scope.outputs.pulumi }}
+      appliance_container: ${{ steps.scope.outputs.appliance_container }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
@@ -261,9 +262,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           set -euo pipefail
-          python3 docs/prototypes/test_home_workbench.py
-          python3 docs/prototypes/test_conflict_resolver_keyboard.py
-          python3 docs/prototypes/test_action_log_cli_drawer.py
+          python3 docs/prototypes/run_browser_tests.py
 
   linux_docs_static:
     name: check (linux docs static)
@@ -326,6 +325,46 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm_cache.outputs.cache-primary-key }}
+
+  linux_appliance_container:
+    name: check (linux appliance container)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Validate appliance Compose configuration
+        run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Build appliance container image
+        run: |
+          set -euo pipefail
+          docker build \
+            --file deploy/appliance/Dockerfile \
+            --tag ordinality-appliance:ci-smoke \
+            .
+      - name: Smoke-test compiled appliance binaries
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /bin/sh ordinality-appliance:ci-smoke -ec '
+            for bin in \
+              /usr/local/bin/pqvcs-m8-production-service \
+              /usr/local/bin/pqvcs-hosted-service \
+              /usr/local/bin/pqvcs-appliance; do
+              test -x "$bin"
+            done
+            /usr/local/bin/pqvcs-appliance --help
+            /usr/local/bin/pqvcs-hosted-service daemon --help
+            if /usr/local/bin/pqvcs-m8-production-service --help; then
+              :
+            else
+              output="$(/usr/local/bin/pqvcs-m8-production-service --help 2>&1 || true)"
+              printf "%s\n" "$output"
+              printf "%s\n" "$output" | grep -Fq "usage: pqvcs-m8-production-service"
+            fi
+          '
 
   linux_build:
     name: check (linux build)
@@ -501,16 +540,6 @@ jobs:
           key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
       - name: Build Linux nextest archive
         run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
-      - name: Run agent workflows doc smoke test
-        run: |
-          if [[ ! -x target/debug/ord ]]; then
-            cargo build --locked -p pqvcs-cli --bin ord
-          fi
-          bash scripts/agent-workflows-doc-smoke.sh --ord target/debug/ord
-      - name: Build release ord and run live prototype CLI audit
-        run: |
-          cargo build --locked --release -p pqvcs-cli --bin ord
-          python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/release/ord
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1198,6 +1227,38 @@ jobs:
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
           scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
 
+  linux_cli_smoke:
+    name: check (linux cli smoke)
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux nextest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive
+          path: ${{ runner.temp }}
+      - name: Extract debug ord binary
+        run: |
+          extract_dir="${RUNNER_TEMP}/ord-extract"
+          mkdir -p "$extract_dir"
+          tar --zstd -xf "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" -C "$extract_dir" target/debug/ord
+          ord_bin="${extract_dir}/target/debug/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Extracted ord binary not found or not executable: $ord_bin" >&2
+            exit 1
+          fi
+          echo "ORD_BIN=${ord_bin}" >> "$GITHUB_ENV"
+      - name: Run agent workflows doc smoke test
+        run: bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"
+      - name: Run live prototype CLI audit
+        run: python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"
+
   linux_sign_action:
     name: check (linux sign action)
     needs: [scope]
@@ -1559,6 +1620,7 @@ jobs:
           done
           if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
              ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
              bash actions/fetch-preview-binary.sh --binary pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist"; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
             echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
@@ -1580,6 +1642,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/binary-path.bin
           key: ${{ steps.prepare.outputs.key }}
           upload: none
+          verify-attestation: "false"
       - name: Verify prebuilt binary path and stop local server
         shell: bash
         env:
@@ -1721,20 +1784,6 @@ jobs:
         id: aws_lc_prefix
         if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
         run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
         shell: bash
@@ -2084,6 +2133,7 @@ jobs:
           done
           if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
              ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
              bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
             echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
@@ -2104,6 +2154,7 @@ jobs:
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/valid.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
       - name: Run actions/verify-proof (cold runner prebuilt binary path - refused)
         id: verify_binary_refuse
         continue-on-error: true
@@ -2114,6 +2165,7 @@ jobs:
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/refused.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
       - name: Verify prebuilt binary outcomes and stop local server
         shell: bash
         env:
@@ -2237,7 +2289,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_refusals, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -2275,6 +2327,7 @@ jobs:
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}
+          SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
@@ -2285,12 +2338,14 @@ jobs:
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
           LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}
           LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}
+          LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
           LINUX_REFUSALS_RESULT: ${{ needs.linux_refusals.result }}
           LINUX_E5_RESULT: ${{ needs.linux_e5.result }}
+          LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
           LINUX_SIGN_ACTION_COLD_RESULT: ${{ needs.linux_sign_action_cold.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
@@ -2301,18 +2356,20 @@ jobs:
           FULL_CI="${FULL_CI:-false}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
           echo "linux_prototype_browser result: $LINUX_PROTOTYPE_BROWSER_RESULT"
           echo "linux_pulumi result: $LINUX_PULUMI_RESULT"
+          echo "linux_appliance_container result: $LINUX_APPLIANCE_CONTAINER_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
           echo "linux_refusals result: $LINUX_REFUSALS_RESULT"
           echo "linux_e5 result: $LINUX_E5_RESULT"
+          echo "linux_cli_smoke result: $LINUX_CLI_SMOKE_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
           echo "linux_sign_action_cold result: $LINUX_SIGN_ACTION_COLD_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
@@ -2498,18 +2555,34 @@ jobs:
               linux_pulumi_ok=true
             fi
           fi
+          need_linux_appliance_container=false
+          if [[ "$SCOPE_APPLIANCE_CONTAINER" == "true" ]]; then
+            need_linux_appliance_container=true
+          fi
+          linux_appliance_container_ok=false
+          if [[ "$need_linux_appliance_container" == "true" ]]; then
+            if [[ "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ]]; then
+              linux_appliance_container_ok=true
+            fi
+          else
+            if [[ "$LINUX_APPLIANCE_CONTAINER_RESULT" == "skipped" || "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ]]; then
+              linux_appliance_container_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_CONFORMANCE_STATIC_RESULT" == "skipped" || "$LINUX_CONFORMANCE_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ) &&
                   ( "$LINUX_PULUMI_RESULT" == "skipped" || "$LINUX_PULUMI_RESULT" == "success" ) &&
+                  ( "$LINUX_APPLIANCE_CONTAINER_RESULT" == "skipped" || "$LINUX_APPLIANCE_CONTAINER_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
+                  ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
@@ -2557,12 +2630,14 @@ jobs:
                   "$linux_docs_static_ok" == "true" &&
                   "$prototype_browser_ok" == "true" &&
                   "$linux_pulumi_ok" == "true" &&
+                  "$linux_appliance_container_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
                   ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
+                  ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
                   "$sentry_sidecar_ok" == "true" ]]; then
@@ -2584,6 +2659,9 @@ jobs:
             fi
             if [[ "$linux_pulumi_ok" != "true" ]]; then
               echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            fi
+            if [[ "$linux_appliance_container_ok" != "true" ]]; then
+              echo "linux_appliance_container failed, was cancelled, or did not complete (result=$LINUX_APPLIANCE_CONTAINER_RESULT, required=$need_linux_appliance_container)."
             fi
             if [[ "$linux_static_ok" != "true" ]]; then
               echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
@@ -2620,7 +2698,8 @@ jobs:
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT" \
-            "linux_refusals:$LINUX_REFUSALS_RESULT"; do
+            "linux_refusals:$LINUX_REFUSALS_RESULT" \
+            "linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
             if [[ "$result" != "success" ]]; then
@@ -2638,6 +2717,10 @@ jobs:
           fi
           if [[ "$linux_pulumi_ok" != "true" ]]; then
             echo "linux_pulumi failed, was cancelled, or did not complete (result=$LINUX_PULUMI_RESULT, required=$need_linux_pulumi)."
+            failed=1
+          fi
+          if [[ "$linux_appliance_container_ok" != "true" ]]; then
+            echo "linux_appliance_container failed, was cancelled, or did not complete (result=$LINUX_APPLIANCE_CONTAINER_RESULT, required=$need_linux_appliance_container)."
             failed=1
           fi
           if [[ "$sign_action_ok" != "true" ]]; then

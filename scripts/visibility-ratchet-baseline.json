@@ -10,8 +10,8 @@
       "own_test_only_pub": 27
     },
     "pqvcs-cli": {
-      "unreferenced_pub": 20,
-      "own_test_only_pub": 19
+      "unreferenced_pub": 18,
+      "own_test_only_pub": 21
     },
     "pqvcs-cli-agent": {
       "unreferenced_pub": 12,
@@ -22,16 +22,16 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-core": {
-      "unreferenced_pub": 85,
+      "unreferenced_pub": 74,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
-      "unreferenced_pub": 156,
+      "unreferenced_pub": 132,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 85,
-      "own_test_only_pub": 369
+      "unreferenced_pub": 75,
+      "own_test_only_pub": 383
     },
     "pqvcs-cli-git-commands": {
       "unreferenced_pub": 15,
@@ -42,7 +42,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-inspect-diag": {
-      "unreferenced_pub": 35,
+      "unreferenced_pub": 34,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-inspect-history": {
@@ -54,7 +54,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {
-      "unreferenced_pub": 43,
+      "unreferenced_pub": 7,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-proof": {
@@ -62,11 +62,11 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-rehearse": {
-      "unreferenced_pub": 26,
+      "unreferenced_pub": 24,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-runtime": {
-      "unreferenced_pub": 46,
+      "unreferenced_pub": 36,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-test-support": {
@@ -74,7 +74,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-wc": {
-      "unreferenced_pub": 23,
+      "unreferenced_pub": 21,
       "own_test_only_pub": 0
     },
     "pqvcs-e5-test-adapter": {
@@ -99,7 +99,7 @@
     },
     "pqvcs-hosted-service": {
       "unreferenced_pub": 40,
-      "own_test_only_pub": 54
+      "own_test_only_pub": 62
     },
     "pqvcs-hosted-store": {
       "unreferenced_pub": 19,
@@ -107,7 +107,7 @@
     },
     "pqvcs-kernel": {
       "unreferenced_pub": 89,
-      "own_test_only_pub": 189
+      "own_test_only_pub": 193
     },
     "pqvcs-keystore": {
       "unreferenced_pub": 3,
