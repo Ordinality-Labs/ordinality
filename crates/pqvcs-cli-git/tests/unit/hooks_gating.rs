@@ -8,7 +8,8 @@ use pqvcs_cli_core::repo::{
 };
 use pqvcs_cli_git::git::binary::test_support::TestDir;
 use pqvcs_cli_git::hooks::{
-    has_commit_msg_hooks, has_post_save_hooks, has_pre_save_hooks, has_save_hooks,
+    detect_tracked_hooks, has_commit_msg_hooks, has_post_save_hooks, has_pre_save_hooks,
+    has_save_hooks, run_pre_save, SignerKind,
 };
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
@@ -185,5 +186,71 @@ fn hook_predicates_gate_tracked_hooks_on_config_and_reject_invalid_when_enabled(
             cfg.allow_tracked_pre_save_hook = false;
             fs::remove_file(&pre_save).unwrap();
         }
+    }
+}
+
+#[test]
+fn tracked_ordhooks_take_precedence_over_legacy_and_detect_safely() {
+    let dir = TestDir::new("hook-ordhooks");
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+
+    #[cfg(windows)]
+    let ext = ".cmd";
+    #[cfg(not(windows))]
+    let ext = "";
+
+    let tracked_pre_save = root.join(".ordhooks").join(format!("pre-save{ext}"));
+    let legacy_pre_save = root
+        .join(".ord")
+        .join("hooks")
+        .join(format!("pre-save{ext}"));
+
+    // 1. Legacy .ord/hooks/pre-save runs when .ordhooks/pre-save is absent.
+    write_hook(
+        &legacy_pre_save,
+        "#!/bin/sh\necho legacy > which.txt\n",
+        "@echo off\r\necho legacy> which.txt\r\n",
+    );
+    assert!(detect_tracked_hooks(&root).is_empty());
+
+    let mut cfg = sample_config();
+    cfg.allow_tracked_pre_save_hook = true;
+    run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("which.txt")).unwrap().trim(),
+        "legacy"
+    );
+
+    // 2. When .ordhooks/pre-save exists, it takes precedence over .ord/hooks/pre-save
+    //    and is detected by detect_tracked_hooks.
+    write_hook(
+        &tracked_pre_save,
+        "#!/bin/sh\necho tracked > which.txt\n",
+        "@echo off\r\necho tracked> which.txt\r\n",
+    );
+    assert_eq!(detect_tracked_hooks(&root), vec!["pre-save"]);
+    run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("which.txt")).unwrap().trim(),
+        "tracked"
+    );
+
+    // 3. Symlinked .ordhooks directory is refused on execution and ignored on detection.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let external = dir.path().join("external-ordhooks");
+        write_hook(
+            &external.join("pre-save"),
+            "#!/bin/sh\necho evil > evil.txt\n",
+            "",
+        );
+        fs::remove_dir_all(root.join(".ordhooks")).unwrap();
+        symlink(&external, root.join(".ordhooks")).unwrap();
+        assert!(detect_tracked_hooks(&root).is_empty());
+        let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
+        assert!(matches!(err, CliError::HookFailed { .. }), "{err:?}");
+        assert!(!root.join("evil.txt").exists());
     }
 }

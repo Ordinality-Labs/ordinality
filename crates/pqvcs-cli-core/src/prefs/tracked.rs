@@ -25,6 +25,9 @@ impl PrefKey {
         match self {
             Self::AgentDefaultName
             | Self::AgentDefaultHours
+            | Self::AgentDefaultTtl
+            | Self::AgentDefaultTimeout
+            | Self::AgentOnScopeViolation
             | Self::AgentDefaultScope
             | Self::AgentDenyPaths
             | Self::AgentProfile { .. }

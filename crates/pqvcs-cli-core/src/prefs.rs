@@ -35,9 +35,10 @@ mod template;
 mod tracked;
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
-    validate_agent_pref_value, validate_agent_profile_name, DEFAULT_AGENT_HOURS,
+    validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
     DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
+use agent::{DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_TTL_STR};
 pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
@@ -180,6 +181,12 @@ pub enum AgentProfileField {
     Name,
     /// Delegation duration in hours (`hours`).
     Hours,
+    /// Delegation TTL duration (`ttl`, e.g. `15m`, `2h`).
+    Ttl,
+    /// Wall-clock command timeout (`timeout`, e.g. `30s`, `15m`).
+    Timeout,
+    /// Action on out-of-scope edits (`on_scope_violation`: `revert` or `keep`).
+    OnScopeViolation,
     /// Comma-separated allowed repository-relative path globs (`scope`).
     Scope,
     /// Comma-separated denied repository-relative path globs (`deny_paths`).
@@ -192,6 +199,9 @@ impl AgentProfileField {
         match field {
             "name" => Some(Self::Name),
             "hours" => Some(Self::Hours),
+            "ttl" => Some(Self::Ttl),
+            "timeout" => Some(Self::Timeout),
+            "on_scope_violation" => Some(Self::OnScopeViolation),
             "scope" => Some(Self::Scope),
             "deny_paths" => Some(Self::DenyPaths),
             _ => None,
@@ -203,6 +213,9 @@ impl AgentProfileField {
         match self {
             Self::Name => "name",
             Self::Hours => "hours",
+            Self::Ttl => "ttl",
+            Self::Timeout => "timeout",
+            Self::OnScopeViolation => "on_scope_violation",
             Self::Scope => "scope",
             Self::DenyPaths => "deny_paths",
         }
@@ -242,6 +255,12 @@ pub enum PrefKey {
     AgentDefaultName,
     /// Default agent delegation duration in hours (`agent.default_hours`).
     AgentDefaultHours,
+    /// Default agent delegation TTL (`agent.default_ttl`).
+    AgentDefaultTtl,
+    /// Default agent wall-clock timeout (`agent.default_timeout`).
+    AgentDefaultTimeout,
+    /// Default action on out-of-scope edits (`agent.on_scope_violation`).
+    AgentOnScopeViolation,
     /// Default allowed repository-relative path globs (`agent.default_scope`).
     AgentDefaultScope,
     /// Baseline denied repository-relative path globs (`agent.deny_paths`).
@@ -311,6 +330,9 @@ impl PrefKey {
             "log.template" => Ok(Self::LogTemplate),
             "agent.default_name" => Ok(Self::AgentDefaultName),
             "agent.default_hours" => Ok(Self::AgentDefaultHours),
+            "agent.default_ttl" => Ok(Self::AgentDefaultTtl),
+            "agent.default_timeout" => Ok(Self::AgentDefaultTimeout),
+            "agent.on_scope_violation" => Ok(Self::AgentOnScopeViolation),
             "agent.default_scope" => Ok(Self::AgentDefaultScope),
             "agent.deny_paths" => Ok(Self::AgentDenyPaths),
             _ => {
@@ -357,6 +379,9 @@ impl PrefKey {
             Self::LogTemplate => "log.template".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
             Self::AgentDefaultHours => "agent.default_hours".to_owned(),
+            Self::AgentDefaultTtl => "agent.default_ttl".to_owned(),
+            Self::AgentDefaultTimeout => "agent.default_timeout".to_owned(),
+            Self::AgentOnScopeViolation => "agent.on_scope_violation".to_owned(),
             Self::AgentDefaultScope => "agent.default_scope".to_owned(),
             Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
             Self::AgentProfile { name, field } => {
@@ -377,6 +402,8 @@ impl PrefKey {
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
+            Self::AgentDefaultTtl => Some(DEFAULT_AGENT_TTL_STR),
+            Self::AgentOnScopeViolation => Some(DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR),
             Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
             _ => None,
         }
