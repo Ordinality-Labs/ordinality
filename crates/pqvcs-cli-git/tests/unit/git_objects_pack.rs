@@ -4,7 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_git::git::binary::Git;
-use pqvcs_cli_git::git::objects::pack::{apply_delta, PackIndex, PackStore};
+use pqvcs_cli_git::git::objects::pack::{apply_delta, take_pack_read_stats, PackIndex, PackStore};
+use pqvcs_cli_git::git::objects::zlib::take_loose_object_opens;
 use pqvcs_cli_git::git::objects::{read_cat_file_response, take_cat_file_starts, CatFile};
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::history::ChangeId;
@@ -590,4 +591,407 @@ fn pack_reader_falls_back_on_replacements_alternates_corrupt_pack_and_concurrent
     fs::write(&bogus_idx, b"not-a-valid-idx").unwrap();
     assert!(PackStore::open(&objects_dir, ObjectFormat::Sha1).is_none());
     fs::remove_file(&bogus_idx).unwrap();
+}
+
+#[test]
+fn pack_delta_cache_avoids_reinflating_shared_ofs_and_ref_delta_bases() {
+    for use_ref_delta in [false, true] {
+        for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+            let scratch = Scratch::new();
+            let git = init_git_repo(&scratch.0, format);
+
+            let base_lines: String = (0..250)
+                .map(|i| format!("line {i:04}: shared prefix content for delta base cache\n"))
+                .collect();
+            let mut blob_ids = Vec::new();
+            for rev in 0..12usize {
+                let content = format!("{base_lines}revision {rev} unique tail\n");
+                fs::write(scratch.0.join("shared.txt"), content.as_bytes()).unwrap();
+                git.run(&[OsStr::new("add"), OsStr::new("shared.txt")], b"")
+                    .unwrap();
+                git.run(
+                    &[
+                        OsStr::new("commit"),
+                        OsStr::new("-q"),
+                        OsStr::new("-m"),
+                        OsStr::new(&format!("rev {rev}")),
+                    ],
+                    b"",
+                )
+                .unwrap();
+                let blob_id = parse_git_id(
+                    format,
+                    &git.run(
+                        &[OsStr::new("rev-parse"), OsStr::new("HEAD:shared.txt")],
+                        b"",
+                    )
+                    .unwrap(),
+                );
+                blob_ids.push(blob_id);
+            }
+
+            if use_ref_delta {
+                let rev_list = git
+                    .run(
+                        &[
+                            OsStr::new("rev-list"),
+                            OsStr::new("--objects"),
+                            OsStr::new("--all"),
+                        ],
+                        b"",
+                    )
+                    .unwrap();
+                let pack_dir = git.common_dir().join("objects").join("pack");
+                fs::create_dir_all(&pack_dir).unwrap();
+                let pack_prefix = pack_dir.join("pack-refcache");
+                git.run(
+                    &[
+                        OsStr::new("pack-objects"),
+                        OsStr::new("-q"),
+                        OsStr::new("--depth=20"),
+                        OsStr::new("--window=20"),
+                        pack_prefix.as_os_str(),
+                    ],
+                    &rev_list,
+                )
+                .unwrap();
+                git.run(&[OsStr::new("prune-packed"), OsStr::new("-q")], b"")
+                    .unwrap();
+            } else {
+                git.run(
+                    &[
+                        OsStr::new("repack"),
+                        OsStr::new("-a"),
+                        OsStr::new("-d"),
+                        OsStr::new("-q"),
+                        OsStr::new("--depth=20"),
+                        OsStr::new("--window=20"),
+                    ],
+                    b"",
+                )
+                .unwrap();
+            }
+
+            let objects_dir = git.common_dir().join("objects");
+
+            // Baseline without delta cache: every lookup re-walks and re-inflates the chain.
+            let mut uncached = PackStore::open(&objects_dir, format).unwrap();
+            uncached.set_delta_cache_limits(0, 0, 0);
+            let _ = take_pack_read_stats();
+            let mut expected_bodies = Vec::with_capacity(blob_ids.len());
+            for id in &blob_ids {
+                expected_bodies.push(uncached.read_object(id).unwrap());
+            }
+            let uncached_stats = take_pack_read_stats();
+            assert_eq!(uncached_stats.delta_cache_hits, 0);
+            assert!(
+                uncached_stats.entry_inflations > blob_ids.len(),
+                "expected multi-hop delta chain for ref_delta={use_ref_delta} {format:?}, got {uncached_stats:?}"
+            );
+
+            // With default delta cache: shared bases and intermediates are inflated once.
+            let mut cached = PackStore::open(&objects_dir, format).unwrap();
+            let _ = take_pack_read_stats();
+            for (id, expected) in blob_ids.iter().zip(expected_bodies.iter()) {
+                let actual = cached.read_object(id).unwrap();
+                assert_eq!(&actual, expected);
+            }
+            let cached_stats = take_pack_read_stats();
+            assert!(
+                cached_stats.delta_cache_hits > 0,
+                "expected delta cache hits for ref_delta={use_ref_delta} {format:?}, got {cached_stats:?}"
+            );
+            assert!(
+                cached_stats.entry_inflations <= blob_ids.len(),
+                "expected each unique entry inflated at most once (<= {}), got {cached_stats:?} vs uncached {uncached_stats:?}",
+                blob_ids.len()
+            );
+            assert!(
+                cached_stats.entry_inflations < uncached_stats.entry_inflations,
+                "cached inflations ({}) must be strictly less than uncached ({})",
+                cached_stats.entry_inflations,
+                uncached_stats.entry_inflations
+            );
+            assert!(
+                cached_stats.pack_seeks < uncached_stats.pack_seeks,
+                "cached seeks ({}) must be strictly less than uncached ({})",
+                cached_stats.pack_seeks,
+                uncached_stats.pack_seeks
+            );
+        }
+    }
+}
+
+#[test]
+fn pack_delta_cache_enforces_entry_byte_and_per_entry_eviction_bounds() {
+    let scratch = Scratch::new();
+    let git = init_git_repo(&scratch.0, ObjectFormat::Sha1);
+
+    let mut small_blobs = Vec::new();
+    for i in 0..4u8 {
+        let data = vec![b'a' + i; 400];
+        let name = format!("small_{i}.bin");
+        fs::write(scratch.0.join(&name), &data).unwrap();
+        small_blobs.push((name, data));
+    }
+    let large_data: Vec<u8> = (0..32_768usize)
+        .map(|i| ((i.wrapping_mul(31).wrapping_add(17)) & 0xff) as u8)
+        .collect();
+    fs::write(scratch.0.join("large.bin"), &large_data).unwrap();
+
+    git.run(&[OsStr::new("add"), OsStr::new(".")], b"").unwrap();
+    git.run(
+        &[
+            OsStr::new("commit"),
+            OsStr::new("-q"),
+            OsStr::new("-m"),
+            OsStr::new("eviction test"),
+        ],
+        b"",
+    )
+    .unwrap();
+    git.run(
+        &[
+            OsStr::new("gc"),
+            OsStr::new("--quiet"),
+            OsStr::new("--prune=now"),
+        ],
+        b"",
+    )
+    .unwrap();
+
+    let small_ids: Vec<GitId> = small_blobs
+        .iter()
+        .map(|(name, _)| {
+            parse_git_id(
+                ObjectFormat::Sha1,
+                &git.run(
+                    &[OsStr::new("rev-parse"), OsStr::new(&format!("HEAD:{name}"))],
+                    b"",
+                )
+                .unwrap(),
+            )
+        })
+        .collect();
+    let large_id = parse_git_id(
+        ObjectFormat::Sha1,
+        &git.run(
+            &[OsStr::new("rev-parse"), OsStr::new("HEAD:large.bin")],
+            b"",
+        )
+        .unwrap(),
+    );
+
+    let mut store = PackStore::open(&git.common_dir().join("objects"), ObjectFormat::Sha1).unwrap();
+    // Cap: max 2 entries, max 1024 total bytes, max 512 bytes per entry.
+    store.set_delta_cache_limits(2, 1024, 512);
+
+    // 1. Oversized blob (> 512 bytes) decodes accurately but is NOT cached.
+    let (kind, body) = store.read_object(&large_id).unwrap();
+    assert_eq!(kind, GitObjectType::Blob);
+    assert_eq!(body, large_data);
+    assert_eq!(store.delta_cache_len(), 0);
+    assert_eq!(store.delta_cache_bytes(), 0);
+
+    // 2. Insert A and B -> both fit (2 entries, 800 bytes <= 1024).
+    assert_eq!(
+        store.read_object(&small_ids[0]).unwrap().1,
+        small_blobs[0].1
+    );
+    assert_eq!(
+        store.read_object(&small_ids[1]).unwrap().1,
+        small_blobs[1].1
+    );
+    assert_eq!(store.delta_cache_len(), 2);
+    assert_eq!(store.delta_cache_bytes(), 800);
+
+    // 3. Touch A so B becomes LRU, then read C -> evicts B, retains A and C.
+    let _ = take_pack_read_stats();
+    assert_eq!(
+        store.read_object(&small_ids[0]).unwrap().1,
+        small_blobs[0].1
+    );
+    let hit_a = take_pack_read_stats();
+    assert_eq!(hit_a.delta_cache_hits, 1);
+    assert_eq!(hit_a.entry_inflations, 0);
+
+    assert_eq!(
+        store.read_object(&small_ids[2]).unwrap().1,
+        small_blobs[2].1
+    );
+    assert_eq!(store.delta_cache_len(), 2);
+    assert_eq!(store.delta_cache_bytes(), 800);
+
+    // A is still cached; B was evicted.
+    let _ = take_pack_read_stats();
+    assert_eq!(
+        store.read_object(&small_ids[0]).unwrap().1,
+        small_blobs[0].1
+    );
+    let still_hit_a = take_pack_read_stats();
+    assert_eq!(still_hit_a.delta_cache_hits, 1);
+    assert_eq!(still_hit_a.entry_inflations, 0);
+
+    let _ = take_pack_read_stats();
+    assert_eq!(
+        store.read_object(&small_ids[1]).unwrap().1,
+        small_blobs[1].1
+    );
+    let miss_b = take_pack_read_stats();
+    assert_eq!(miss_b.delta_cache_hits, 0);
+    assert_eq!(miss_b.entry_inflations, 1);
+    assert!(store.delta_cache_len() <= 2);
+    assert!(store.delta_cache_bytes() <= 1024);
+
+    // 4. Tightening byte cap below 2 entries immediately evicts down to <= 600 bytes.
+    store.set_delta_cache_limits(4, 600, 512);
+    assert!(store.delta_cache_len() <= 1);
+    assert!(store.delta_cache_bytes() <= 600);
+    assert_eq!(
+        store.read_object(&small_ids[3]).unwrap().1,
+        small_blobs[3].1
+    );
+    assert_eq!(store.delta_cache_len(), 1);
+    assert_eq!(store.delta_cache_bytes(), 400);
+}
+
+#[test]
+fn pack_single_read_decode_uses_one_seek_and_one_read_and_extends_large_entries() {
+    let scratch = Scratch::new();
+    let git = init_git_repo(&scratch.0, ObjectFormat::Sha1);
+
+    let small_data = b"typical small packed blob\n".to_vec();
+    // Pseudo-random incompressible bytes (> 24 KiB compressed) to exercise
+    // UnexpectedEof scratch extension beyond INITIAL_ENTRY_READ_LEN (8 KiB).
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let large_incompressible: Vec<u8> = (0..32_768usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xff) as u8
+        })
+        .collect();
+
+    fs::write(scratch.0.join("small.txt"), &small_data).unwrap();
+    fs::write(scratch.0.join("incompressible.bin"), &large_incompressible).unwrap();
+    git.run(&[OsStr::new("add"), OsStr::new(".")], b"").unwrap();
+    git.run(
+        &[
+            OsStr::new("commit"),
+            OsStr::new("-q"),
+            OsStr::new("-m"),
+            OsStr::new("single read test"),
+        ],
+        b"",
+    )
+    .unwrap();
+    git.run(
+        &[
+            OsStr::new("gc"),
+            OsStr::new("--quiet"),
+            OsStr::new("--prune=now"),
+        ],
+        b"",
+    )
+    .unwrap();
+
+    let small_id = parse_git_id(
+        ObjectFormat::Sha1,
+        &git.run(
+            &[OsStr::new("rev-parse"), OsStr::new("HEAD:small.txt")],
+            b"",
+        )
+        .unwrap(),
+    );
+    let large_id = parse_git_id(
+        ObjectFormat::Sha1,
+        &git.run(
+            &[
+                OsStr::new("rev-parse"),
+                OsStr::new("HEAD:incompressible.bin"),
+            ],
+            b"",
+        )
+        .unwrap(),
+    );
+
+    let mut store = PackStore::open(&git.common_dir().join("objects"), ObjectFormat::Sha1).unwrap();
+    store.set_delta_cache_limits(0, 0, 0);
+
+    // Typical small entry: 1 seek, 1 read, 1 inflation.
+    let _ = take_pack_read_stats();
+    let (kind, body) = store.read_object(&small_id).unwrap();
+    let small_stats = take_pack_read_stats();
+    assert_eq!(kind, GitObjectType::Blob);
+    assert_eq!(body, small_data);
+    assert_eq!(small_stats.pack_seeks, 1);
+    assert_eq!(small_stats.pack_reads, 1);
+    assert_eq!(small_stats.entry_inflations, 1);
+
+    // Large incompressible entry (> 8 KiB compressed): still 1 seek, extends via >= 2 reads.
+    let _ = take_pack_read_stats();
+    let (kind, body) = store.read_object(&large_id).unwrap();
+    let large_stats = take_pack_read_stats();
+    assert_eq!(kind, GitObjectType::Blob);
+    assert_eq!(body, large_incompressible);
+    assert_eq!(large_stats.pack_seeks, 1);
+    assert!(
+        large_stats.pack_reads >= 2,
+        "expected extension read for large incompressible entry, got {large_stats:?}"
+    );
+    assert_eq!(large_stats.entry_inflations, 1);
+}
+
+#[test]
+fn cat_file_uses_pack_first_with_zero_loose_opens_and_falls_back_to_loose() {
+    let scratch = Scratch::new();
+    let git = init_git_repo(&scratch.0, ObjectFormat::Sha1);
+    let ids = populate_deltifiable_repo(&scratch.0, &git, ObjectFormat::Sha1);
+    git.run(
+        &[
+            OsStr::new("gc"),
+            OsStr::new("--quiet"),
+            OsStr::new("--prune=now"),
+        ],
+        b"",
+    )
+    .unwrap();
+
+    let _ = take_cat_file_starts();
+    let _ = take_loose_object_opens();
+    let mut reader = CatFile::start(&git).unwrap();
+    for id in &ids {
+        let expected = batch_cat_file_direct(&git, id);
+        let actual = reader.read(id).unwrap().unwrap();
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(
+        take_loose_object_opens(),
+        0,
+        "packed object reads via CatFile::read must not probe loose object paths"
+    );
+    assert_eq!(take_cat_file_starts(), 0);
+
+    // Write a brand-new loose object absent from packs and verify fallback works.
+    let loose_body = b"fresh loose blob after gc\n";
+    let loose_id = parse_git_id(
+        ObjectFormat::Sha1,
+        &git.run(
+            &[
+                OsStr::new("hash-object"),
+                OsStr::new("-w"),
+                OsStr::new("--stdin"),
+            ],
+            loose_body,
+        )
+        .unwrap(),
+    );
+    let _ = take_loose_object_opens();
+    let _ = take_cat_file_starts();
+    let (kind, body) = reader.read(&loose_id).unwrap().unwrap();
+    assert_eq!(kind, GitObjectType::Blob);
+    assert_eq!(body, loose_body);
+    assert_eq!(take_loose_object_opens(), 1);
+    assert_eq!(take_cat_file_starts(), 0);
 }
