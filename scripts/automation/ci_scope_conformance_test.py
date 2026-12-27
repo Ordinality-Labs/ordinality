@@ -22,6 +22,7 @@ BASE_LINUX_GATE_ENV = {
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "LINUX_CLI_SMOKE_RESULT": "skipped",
     "SCOPE_DOCTEST": "false",
 }
 
@@ -57,6 +58,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             },
@@ -141,7 +143,144 @@ class CiScopeConformanceMixin:
             ),
             (
                 "docs/format-spec/index.md",
-                {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"},
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/format-spec/01-encoding.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m2/format.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m3/format.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/approved-wire-table.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/operations-guide.md",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/standalone-format/registry.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m6/local_baseline.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m7/wire-vectors/manifest.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m9/schemas/rehearsal-v1.schema.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/wire_cursor_common.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "milestone-python",
+                },
+            ),
+            (
+                "docs/harness_common.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "milestone-python",
+                },
             ),
             (
                 "docs/guides/proofs-and-hosted.md",
@@ -189,7 +328,24 @@ class CiScopeConformanceMixin:
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 for key, val in expected.items():
                     self.assertEqual(out[key], val, f"{path}: {key}")
-        for path in ("docs/onramp/format.md", "scripts/onramp-action-test.sh"):
+        for path in (
+            "docs/onramp/format.md",
+            "docs/format-spec/index.md",
+            "docs/format-spec/01-encoding.md",
+            "docs/m2/format.md",
+            "docs/m3/format.md",
+            "docs/m4/approved-wire-table.json",
+            "docs/m4/operations-guide.md",
+            "docs/m4/standalone-format/registry.json",
+            "docs/m6/local_baseline.py",
+            "docs/m7/wire-tables.json",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+            "docs/m9/schemas/rehearsal-v1.schema.json",
+            "docs/wire_cursor_common.py",
+            "docs/harness_common.py",
+            "scripts/onramp-action-test.sh",
+        ):
             with self.subTest(codeql_path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql")["rust"], "false"
@@ -314,6 +470,7 @@ class CiScopeConformanceMixin:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
                 "verify=false",

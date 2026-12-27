@@ -21,7 +21,6 @@ use super::diff::{
     render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
     PatchRenderMode,
 };
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::load_change;
 use super::log::{format_time, hex_prefix, prefix, warn_unreadable_key, Listing};
 use super::save::{paths_for_repo, print_snapshot_warnings};
@@ -29,6 +28,7 @@ use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
+use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::LockMode;
 use crate::revset;
 use crate::term::{format_timestamp, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
@@ -41,14 +41,9 @@ pub struct ShowArgs {
     /// Revision or revset expression to inspect (defaults to `@`).
     #[arg(value_name = "REV")]
     pub revision: Option<String>,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub context: Option<usize>,
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
@@ -84,6 +79,8 @@ pub struct ShowArgs {
 /// read lock.
 pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let context = resolve_diff_context(args.context, &prefs)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
@@ -145,7 +142,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let include_patch = !args.stat;
     let options = DiffOptions {
-        context: args.context,
+        context,
         detail: if include_patch {
             DiffDetail::FullPatch
         } else {

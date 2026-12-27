@@ -15,19 +15,23 @@
 use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::Profile;
 
-use crate::commands::{editor, mergetool, RunContext};
+use crate::commands::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
-    global_preferences_path, local_preferences_path, read_preferences_if_exists,
-    tokenize_alias_value, validate_agent_pref_value, write_preferences, LayeredPreferences,
-    LogTemplate, PrefKey, PrefScope, Preferences,
+    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
+    LayeredPreferences, PrefKey, PrefScope, Preferences,
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
+use crate::term::Style;
+
+mod validate;
+use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
@@ -401,8 +405,58 @@ fn write_storage_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, cfg: &Config) 
     }
 }
 
+fn append_config_entry(
+    out: &mut String,
+    key: &str,
+    value: &str,
+    scope: Option<PrefScope>,
+    style: Style,
+) {
+    if !style.is_enabled() {
+        out.push_str(key);
+        out.push_str(" = ");
+        out.push_str(value);
+        out.push('\n');
+        return;
+    }
+    let escaped_key = escape(key.as_bytes());
+    let escaped_value = escape(value.as_bytes());
+    out.push_str(&style.header(&escaped_key));
+    out.push(' ');
+    out.push_str(&style.dim("="));
+    out.push(' ');
+    out.push_str(&escaped_value);
+    if let Some(src_scope) = scope {
+        out.push(' ');
+        out.push_str(&style.dim(&format!("[{}]", src_scope.as_str())));
+    }
+    out.push('\n');
+}
+
+fn append_rendered_storage_entries(
+    out: &mut String,
+    cfg: &Config,
+    scope: Option<PrefScope>,
+    style: Style,
+) {
+    let rendered = cfg.render();
+    if !style.is_enabled() {
+        out.push_str(&rendered);
+        return;
+    }
+    for line in rendered.lines() {
+        if let Some((key, value)) = line.split_once(" = ") {
+            append_config_entry(out, key, value, scope, style);
+        } else {
+            out.push_str(&escape(line.as_bytes()));
+            out.push('\n');
+        }
+    }
+}
+
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let scope = ConfigScope::from_flags(args.global, args.local);
+    let style = ctx.presentation().style();
     match scope {
         ConfigScope::Global => {
             let global_path = global_preferences_path()?;
@@ -428,7 +482,11 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     });
                 })
             } else {
-                super::log::print(&prefs.render(), ctx)
+                let mut out = String::new();
+                for (k, v) in prefs.iter() {
+                    append_config_entry(&mut out, &k.as_key_string(), v, None, style);
+                }
+                ctx.print_paged(&out)
             }
         }
         ConfigScope::Local => {
@@ -460,9 +518,12 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     });
                 })
             } else {
-                let mut out = cfg.render();
-                out.push_str(&local_prefs.render());
-                super::log::print(&out, ctx)
+                let mut out = String::new();
+                append_rendered_storage_entries(&mut out, cfg, None, style);
+                for (key, value) in local_prefs.iter() {
+                    append_config_entry(&mut out, &key.as_key_string(), value, None, style);
+                }
+                ctx.print_paged(&out)
             }
         }
         ConfigScope::Auto => {
@@ -489,14 +550,12 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                     });
                 })
             } else {
-                let mut out = cfg.render();
-                for (key, value, _) in pref_entries {
-                    out.push_str(&key);
-                    out.push_str(" = ");
-                    out.push_str(&value);
-                    out.push('\n');
+                let mut out = String::new();
+                append_rendered_storage_entries(&mut out, cfg, Some(PrefScope::Repo), style);
+                for (key, value, src_scope) in pref_entries {
+                    append_config_entry(&mut out, &key, &value, Some(src_scope), style);
                 }
-                super::log::print(&out, ctx)
+                ctx.print_paged(&out)
             }
         }
     }
@@ -589,51 +648,6 @@ enum ParsedUpdate {
     LockTimeoutMs(u64),
     AutoPackLooseObjects(u64),
     AutoPackLooseBytes(u64),
-}
-
-fn validate_pref_value(
-    key: &PrefKey,
-    value: &str,
-    existing_tool_cmd: Option<&str>,
-) -> Result<(), CliError> {
-    let key_str = key.as_key_string();
-    crate::prefs::validate_raw_value(&key_str, value)?;
-    match key {
-        PrefKey::CoreEditor => editor::validate_editor_value(value),
-        PrefKey::UserName | PrefKey::UserEmail => {
-            if value.trim().is_empty() {
-                return Err(bad(&key_str, "value cannot be empty or whitespace-only"));
-            }
-            Ok(())
-        }
-        PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
-        PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
-        PrefKey::LogDefaultRevset => {
-            if value.trim().is_empty() {
-                return Err(bad("log.default_revset", "revset cannot be empty"));
-            }
-            Ok(())
-        }
-        PrefKey::LogTemplate => {
-            let _ = LogTemplate::parse(value)?;
-            Ok(())
-        }
-        PrefKey::AgentDefaultName
-        | PrefKey::AgentDefaultHours
-        | PrefKey::AgentDefaultScope
-        | PrefKey::AgentDenyPaths
-        | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
-        PrefKey::Alias(_) => {
-            let _ = tokenize_alias_value(value)?;
-            Ok(())
-        }
-        PrefKey::RevsetAlias(_) => {
-            if value.trim().is_empty() {
-                return Err(bad(&key_str, "revset alias target cannot be empty"));
-            }
-            Ok(())
-        }
-    }
 }
 
 fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -757,7 +771,11 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         ConfigScope::Global => {
             let path = global_preferences_path()?;
             let mut prefs = read_preferences_if_exists(&path)?;
-            let existing_cmd = prefs.get(&PrefKey::MergeToolCmd).map(str::to_owned);
+            let existing_cmd = match pref_key {
+                PrefKey::MergeTool => prefs.get(&PrefKey::MergeToolCmd).map(str::to_owned),
+                PrefKey::DiffTool => prefs.get(&PrefKey::DiffToolCmd).map(str::to_owned),
+                _ => None,
+            };
             validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
             prefs.set(pref_key.clone(), args.value.clone())?;
             write_preferences(&path, &prefs)?;
@@ -767,13 +785,18 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
-            let existing_cmd = if pref_key == PrefKey::MergeTool {
-                if let Some(cmd) = prefs.get(&PrefKey::MergeToolCmd) {
+            let cmd_key = match pref_key {
+                PrefKey::MergeTool => Some(PrefKey::MergeToolCmd),
+                PrefKey::DiffTool => Some(PrefKey::DiffToolCmd),
+                _ => None,
+            };
+            let existing_cmd = if let Some(ref key) = cmd_key {
+                if let Some(cmd) = prefs.get(key) {
                     Some(cmd.to_owned())
                 } else {
                     match global_preferences_path() {
                         Ok(global_path) => read_preferences_if_exists(&global_path)?
-                            .get(&PrefKey::MergeToolCmd)
+                            .get(key)
                             .map(str::to_owned),
                         Err(_) => None,
                     }

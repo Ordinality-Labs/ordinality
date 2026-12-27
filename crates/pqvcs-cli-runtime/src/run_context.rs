@@ -168,6 +168,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    pager_cmd: Option<String>,
     stdout: OutputSink,
     stderr: OutputSink,
     warnings: WarningBuffer,
@@ -197,6 +198,7 @@ impl RunContext {
             external_dir: PathBuf::new(),
             child_dir: None,
             presentation,
+            pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
             warnings: WarningBuffer::default(),
@@ -257,6 +259,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
                 warnings: WarningBuffer::default(),
@@ -283,6 +286,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
                 warnings: WarningBuffer::default(),
@@ -298,6 +302,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
             warnings: WarningBuffer::default(),
@@ -344,6 +349,17 @@ impl RunContext {
     pub fn with_presentation(mut self, presentation: Presentation) -> Self {
         self.presentation = presentation;
         self
+    }
+
+    /// Attaches a configured `ui.pager` preference value to this run context.
+    pub fn with_pager_cmd(mut self, pager_cmd: Option<String>) -> Self {
+        self.pager_cmd = pager_cmd;
+        self
+    }
+
+    /// Configured `ui.pager` preference value, if any.
+    pub fn pager_cmd(&self) -> Option<&str> {
+        self.pager_cmd.as_deref()
     }
 
     /// Enables or disables machine-readable JSON output on this run context.
@@ -450,7 +466,7 @@ impl RunContext {
         if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
             return self.print_stdout(text);
         }
-        crate::term::print_paged(text, self.presentation)
+        crate::term::print_paged_with_cmd(text, self.presentation, self.pager_cmd.as_deref())
     }
 
     /// Writes `text` to stderr (best-effort, matching `eprint!`).

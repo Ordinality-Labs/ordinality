@@ -124,13 +124,15 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let post = (|| -> Result<(), CliError> {
-        let checkout_report = checkout::checkout(
+        let (checkout_report, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.current.tree,
             &plan.target_change.tree,
+            bridge.take_wc_state(),
         )?;
+        bridge.set_wc_state(wc_state);
         head::write_transition(&repo, &op, before_head, &plan.next_head)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         let output = render_switch_output(&plan, &op, &checkout_report, ctx);

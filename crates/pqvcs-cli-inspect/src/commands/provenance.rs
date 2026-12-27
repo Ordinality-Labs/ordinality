@@ -84,8 +84,24 @@ struct RevisionInfo {
 struct HumanGroup {
     key_id: KeyId,
     is_you: bool,
+    label: Option<String>,
+    trusted: bool,
+    revoked: bool,
+    revocation_reason: Option<String>,
     revisions: Vec<RevisionInfo>,
     changed_files: BTreeSet<Vec<u8>>,
+}
+
+impl HumanGroup {
+    fn trust_status(&self) -> &'static str {
+        if self.revoked {
+            "revoked"
+        } else if self.trusted {
+            "trusted"
+        } else {
+            "untrusted"
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +203,12 @@ fn collect_report(
     selected: &std::collections::HashSet<ObjectId>,
     verification: VerifySummary,
 ) -> Result<ProvenanceReport, CliError> {
+    let signer_trust: HashMap<KeyId, &verify::VerifiedSigner> = verification
+        .signers
+        .iter()
+        .filter(|s| matches!(s.kind, verify::SignerKind::Device))
+        .map(|s| (s.key_id, s))
+        .collect();
     let mut tree_cache = TreeCache::new(repo.store());
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
     let mut human_map: BTreeMap<[u8; 48], HumanGroup> = BTreeMap::new();
@@ -237,9 +259,14 @@ fn collect_report(
             entry.changed_files.extend(rev_paths);
         } else {
             let key_bytes = *op.signer.as_bytes();
+            let trust_info = signer_trust.get(&op.signer);
             let entry = human_map.entry(key_bytes).or_insert_with(|| HumanGroup {
                 key_id: op.signer,
                 is_you: you.as_ref() == Some(&op.signer),
+                label: trust_info.and_then(|s| s.label.clone()),
+                trusted: trust_info.is_some_and(|s| s.trusted),
+                revoked: trust_info.is_some_and(|s| s.revoked),
+                revocation_reason: trust_info.and_then(|s| s.revocation_reason.clone()),
                 revisions: Vec::new(),
                 changed_files: BTreeSet::new(),
             });
@@ -392,15 +419,35 @@ fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
     } else {
         for group in &report.human_signers {
             let role = if group.is_you {
-                style.signer_you("you")
+                match &group.label {
+                    Some(label) => {
+                        format!("{} ({})", style.signer_you("you"), escape(label.as_bytes()))
+                    }
+                    None => style.signer_you("you"),
+                }
             } else {
-                style.signer_other("device")
+                match &group.label {
+                    Some(label) => style.signer_other(&escape(label.as_bytes())),
+                    None => style.signer_other("device"),
+                }
             };
             let key_prefix =
                 style.revision_id_unique(&hex_prefix(group.key_id.as_bytes(), HEX_PREFIX));
+            let trust_badge = if group.revoked {
+                match &group.revocation_reason {
+                    Some(reason) => {
+                        style.warning(&format!("[revoked: {}]", escape(reason.as_bytes())))
+                    }
+                    None => style.warning("[revoked]"),
+                }
+            } else if group.trusted {
+                style.ok("[trusted]")
+            } else {
+                style.dim("[untrusted]")
+            };
             let _ = writeln!(
                 out,
-                "  - {role} {key_prefix} ({} {}, {} {})",
+                "  - {role} {key_prefix} {trust_badge} ({} {}, {} {})",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -507,11 +554,31 @@ fn render_markdown(report: &ProvenanceReport) -> String {
         let _ = writeln!(out, "_None_");
     } else {
         for group in &report.human_signers {
-            let role = if group.is_you { "you" } else { "device" };
+            let display_name = if group.is_you {
+                match &group.label {
+                    Some(label) => format!("you ({})", escape_markdown(label.as_bytes())),
+                    None => "you".to_owned(),
+                }
+            } else {
+                match &group.label {
+                    Some(label) => escape_markdown(label.as_bytes()),
+                    None => "device".to_owned(),
+                }
+            };
             let key_prefix = hex_prefix(group.key_id.as_bytes(), HEX_PREFIX);
+            let status_text = if group.revoked {
+                match &group.revocation_reason {
+                    Some(reason) => format!("revoked: {}", escape_markdown(reason.as_bytes())),
+                    None => "revoked".to_owned(),
+                }
+            } else if group.trusted {
+                "trusted".to_owned()
+            } else {
+                "untrusted".to_owned()
+            };
             let _ = writeln!(
                 out,
-                "- **{role} `{key_prefix}`** — {} {}, {} {}",
+                "- **{display_name} `{key_prefix}`** ({status_text}) — {} {}, {} {}",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -641,6 +708,11 @@ fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &Provenance
                     &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
                 );
                 obj.field_bool("is_local_device", group.is_you);
+                obj.field_opt_str("label", group.label.as_deref());
+                obj.field_bool("trusted", group.trusted);
+                obj.field_bool("revoked", group.revoked);
+                obj.field_opt_str("revocation_reason", group.revocation_reason.as_deref());
+                obj.field_str("trust_status", group.trust_status());
                 obj.field_u64("revision_count", to_u64(group.revisions.len()));
                 obj.field_array("changed_files", |files| {
                     write_paths_json(files, &group.changed_files);
@@ -706,6 +778,10 @@ mod tests {
             human_signers: vec![HumanGroup {
                 key_id: human_key,
                 is_you: true,
+                label: None,
+                trusted: false,
+                revoked: false,
+                revocation_reason: None,
                 revisions: vec![RevisionInfo {
                     op_position: 1,
                     change_id_prefix: "kmnopqrs".to_owned(),

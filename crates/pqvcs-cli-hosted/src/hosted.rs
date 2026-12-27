@@ -1,11 +1,11 @@
-//! `ord hosted`: explicit local enrollment pins and the client sync gate.
+//! `ord hosted`: explicit enrollment pins, signed policies, and the client sync gate.
 //!
-//! These commands never contact a host. `preview` only renders the exact scope,
-//! grants, transfer choices, evidence classes and retention terms. `enroll`
-//! installs a canonical local pin only after `--approve-digest` repeats the
-//! preview digest. `disable-sync` changes only the transfer gate: it does not
-//! delete proofs, alter local policy, rewrite the active policy pin or relax
-//! offline verification.
+//! Default builds keep `ord hosted` strictly offline with no remote host contact.
+//! Building with `--features hosted-client` opts into TLS appliance sync
+//! (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
+//! `preview` renders scope, grants, transfers, evidence, and retention terms;
+//! `enroll` installs a local pin only after `--approve-digest`; `disable-sync` and
+//! `enable-sync` remain offline local transfer gate controls that never contact a host.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -82,9 +82,9 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Local-only enrollment pin, signed policy, and sync-gate management.
+/// Enrollment pin, signed policy, and sync-gate management (offline by default; opt-in `--features hosted-client` adds TLS sync).
 ///
-/// These subcommands manage local pins and policy state and never contact a remote host.
+/// Default builds stay strictly offline; `--features hosted-client` enables TLS sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -117,10 +117,10 @@ pub enum HostedCommand {
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
 pub struct PreviewArgs {
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long)]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
@@ -142,10 +142,10 @@ pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long, conflicts_with = "from_preview")]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Optional path to client mTLS credentials saved alongside the appliance transport profile.
