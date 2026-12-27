@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::{span_slice, ArenaIter, PathArenaMap};
+use super::{span_slice, ArenaIter, PathArenaMap, WcRecords};
 use crate::wc::state::Entry;
 
 /// Sorted map of `/`-separated tree paths to flattened [`Entry`] values backed
@@ -21,6 +21,27 @@ impl FlatEntries {
         Self {
             inner: PathArenaMap::new(),
         }
+    }
+
+    /// Materializes [`FlatEntries`] directly from `records` in ascending path
+    /// order, omitting [`crate::wc::state::PathState::Pending`] removals that
+    /// have no tree entry (`wanted: None`).
+    pub fn from_wc_records(records: &WcRecords) -> Self {
+        let mut out = Self {
+            inner: PathArenaMap::with_capacity(records.len()),
+        };
+        for (path, rec) in records.iter() {
+            if let Some((kind, target)) = rec.state.entry_ref() {
+                out.inner.push_raw(
+                    path,
+                    Entry {
+                        kind,
+                        target: target.clone(),
+                    },
+                );
+            }
+        }
+        out
     }
 
     /// Appends a `(path, entry)` pair during tree flattening. Call
