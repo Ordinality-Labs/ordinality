@@ -341,8 +341,12 @@ pub mod smoke {
         assert!(line.starts_with("pqvcs-sign "), "{line}");
         assert!(
             line.contains(
-                "(default build; signs with id-MLDSA87-ECDSA-P384-SHA512; https-transport: "
+                "(default build; signs with id-MLDSA87-ECDSA-P384-SHA512; https-transport "
             ),
+            "{line}"
+        );
+        assert!(
+            line.contains("https-transport enabled)") || line.contains("https-transport disabled)"),
             "{line}"
         );
     }

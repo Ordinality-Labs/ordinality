@@ -14,7 +14,10 @@ use pqvcs_cli_git::hooks::shebang::{
     MAX_SHEBANG_BYTES,
 };
 #[cfg(any(windows, debug_assertions))]
-use pqvcs_cli_git::hooks::{build_powershell_hook_command, windows_hook_candidates};
+use pqvcs_cli_git::hooks::{
+    build_powershell_hook_command, build_windows_batch_hook_command, build_windows_shell_command,
+    windows_hook_candidates, TempHookCmdWrapper,
+};
 use pqvcs_cli_git::hooks::{
     resolve_git_pre_commit_hook, run_commit_msg, run_post_save, run_pre_push, run_pre_save,
     verify_no_symlink_components, SignerKind,
@@ -174,7 +177,7 @@ fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
     write_hook(
         &commit_msg_path,
         "#!/bin/sh\nprintf '[NATIVE] %s\\n' \"$(cat \"$1\")\" > \"$1\"\n",
-        "@echo off\r\nset /p msg=<\"%ORD_COMMIT_MSG_FILE%\"\r\necho [NATIVE] %msg%> \"%ORD_COMMIT_MSG_FILE%\"\r\n",
+        "@echo off\r\nset /p msg=<\"%~1\"\r\necho [NATIVE] %msg%> \"%~1\"\r\n",
     );
     write_hook(
         &post_save_path,
@@ -206,6 +209,8 @@ fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
     }
     #[cfg(windows)]
     {
+        cfg.commit_msg_hook =
+            Some("findstr /C:\"[NATIVE]\" \"%~1\" >nul && echo [CFG]>> \"%~1\"".to_owned());
         cfg.post_save_hook = Some("echo cfg-post>> post-save.txt".to_owned());
         cfg.pre_push_hook = Some("echo cfg-push>> pre-push.txt".to_owned());
     }
@@ -214,7 +219,11 @@ fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
     #[cfg(not(windows))]
     assert_eq!(updated, "[NATIVE] hello [CFG]");
     #[cfg(windows)]
-    assert!(updated.contains("[NATIVE]"), "{updated}");
+    {
+        assert!(updated.contains("[NATIVE]"), "{updated}");
+        assert!(updated.contains("hello"), "{updated}");
+        assert!(updated.contains("[CFG]"), "{updated}");
+    }
 
     run_post_save(&root, &cfg, SignerKind::Device).unwrap();
     let post_text = fs::read_to_string(root.join("post-save.txt")).unwrap();
@@ -877,4 +886,108 @@ fn windows_hook_candidates_include_ps1_and_powershell_command_preserves_arg_orde
         ),
         "expected descriptive HookFailed, got {err:?}"
     );
+}
+
+#[cfg(any(windows, debug_assertions))]
+#[test]
+fn windows_cmd_command_construction_uses_d_flag_outer_quoting_and_wrapper_cleanup() {
+    use std::ffi::OsString;
+    let args_of = |c: &std::process::Command| -> Vec<String> {
+        c.get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+
+    let shell_cmd =
+        build_windows_shell_command("echo %ORD_HOOK_STAGE% > out.txt", "pre-save", "cfg").unwrap();
+    assert_eq!(shell_cmd.get_program(), OsStr::new("cmd"));
+    assert_eq!(
+        args_of(&shell_cmd),
+        ["/D", "/C", "echo %ORD_HOOK_STAGE% > out.txt"]
+    );
+    for bad in ["echo hi\0", "echo a\necho b", "echo a\recho b"] {
+        assert!(matches!(
+            build_windows_shell_command(bad, "pre-save", "cfg"),
+            Err(CliError::HookFailed { .. })
+        ));
+    }
+
+    let spaced_cmd = Path::new(r"C:\My Repo\.ord\hooks\commit-msg.cmd");
+    let spaced_bat = Path::new(r"C:\My Repo\.ord\hooks\commit-msg.bat");
+    let msg = r"C:\Temp Dir\ord-hookmsg\COMMIT_EDITMSG";
+    let args = [OsString::from(msg), OsString::from("message")];
+    for hook in [spaced_cmd, spaced_bat] {
+        let cmd = build_windows_batch_hook_command(hook, &args, "commit-msg", "hook").unwrap();
+        let expected = format!("\"\"{}\" \"{msg}\" message\"", hook.display());
+        assert_eq!(cmd.get_program(), OsStr::new("cmd"));
+        assert_eq!(args_of(&cmd), ["/D", "/C", expected.as_str()]);
+    }
+    let no_args = build_windows_batch_hook_command(spaced_cmd, &[], "pre-save", "hook").unwrap();
+    assert_eq!(
+        args_of(&no_args),
+        ["/D", "/C", r#"""C:\My Repo\.ord\hooks\commit-msg.cmd"""#]
+    );
+    for bad in ["bad\0arg", "bad\narg", "bad\rarg", "bad\"arg"] {
+        let err = build_windows_batch_hook_command(spaced_cmd, &[OsString::from(bad)], "c", "h");
+        assert!(matches!(err, Err(CliError::HookFailed { .. })));
+    }
+
+    let wrapper_dir = {
+        let w = TempHookCmdWrapper::write("echo %~1 >> out.txt", "commit-msg", "cfg").unwrap();
+        assert!(w.path().starts_with(std::env::temp_dir()));
+        assert_eq!(
+            fs::read_to_string(w.path()).unwrap(),
+            "@echo off\r\necho %~1 >> out.txt\r\n"
+        );
+        w.path().parent().unwrap().to_path_buf()
+    };
+    assert!(!wrapper_dir.exists(), "wrapper dir must be removed on drop");
+    let bad_wrap = TempHookCmdWrapper::write("echo a\necho b", "commit-msg", "cfg");
+    assert!(matches!(bad_wrap, Err(CliError::HookFailed { .. })));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_batch_and_shell_hooks_handle_spaced_paths_and_clean_up_wrappers() {
+    let dir = TestDir::new("hook-win-spaced");
+    let root = dir.path().join("my repo with spaces");
+    let spaced_tmp = dir.path().join("temp dir with spaces");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&spaced_tmp).unwrap();
+
+    let batch_body = "@echo off\r\nset /p msg=<\"%~1\"\r\necho [BATCH] %msg%> \"%~1\"\r\n";
+    for ext in ["cmd", "bat"] {
+        let hook = root.join(".ord").join("hooks").join(format!("check.{ext}"));
+        let msg = spaced_tmp.join(format!("COMMIT_EDITMSG_{ext}"));
+        fs::write(&msg, "initial\r\n").unwrap();
+        write_hook(&hook, "", batch_body);
+        let a = [msg.as_os_str().to_os_string()];
+        let mut cmd = build_windows_batch_hook_command(&hook, &a, "commit-msg", "batch").unwrap();
+        assert!(cmd.status().unwrap().success());
+        assert!(fs::read_to_string(&msg)
+            .unwrap()
+            .contains("[BATCH] initial"));
+    }
+
+    write_hook(
+        &root.join(".ord").join("hooks").join("commit-msg.bat"),
+        "",
+        batch_body,
+    );
+    let mut cfg = sample_config();
+    cfg.allow_tracked_hooks = true;
+    cfg.commit_msg_hook = Some("echo [CFG]>> \"%~1\"".to_owned());
+    let updated = run_commit_msg(&root, &cfg, false, SignerKind::Device, "spaced").unwrap();
+    assert!(updated.contains("[BATCH] spaced") && updated.contains("[CFG]"));
+
+    cfg.commit_msg_hook = Some("exit /b 1".to_owned());
+    let fail = run_commit_msg(&root, &cfg, false, SignerKind::Device, "fail");
+    assert!(matches!(fail, Err(CliError::HookFailed { .. })));
+
+    let prefix = format!("ord-hookcmd-{}-", std::process::id());
+    let has_leftovers = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().starts_with(&prefix));
+    assert!(!has_leftovers, "leftover wrapper dirs found");
 }

@@ -16,8 +16,8 @@ pub fn is_default_build() -> bool {
     default_composite_algorithm() == SigAlgorithm::CompositeMlDsa87EcdsaP384
 }
 
-/// Whether this build includes opt-in HTTPS transport (`--features https-transport`).
-pub fn has_https_transport() -> bool {
+/// Whether this binary was compiled with the opt-in `https-transport` feature.
+const fn has_https_transport() -> bool {
     cfg!(feature = "https-transport")
 }
 
@@ -25,9 +25,9 @@ pub fn has_https_transport() -> bool {
 pub fn build_description() -> String {
     let alg = escape(default_composite_algorithm().id());
     let https = if has_https_transport() {
-        "https-transport: enabled"
+        "https-transport enabled"
     } else {
-        "https-transport: disabled"
+        "https-transport disabled"
     };
     if is_default_build() {
         format!("default build; signs with {alg}; {https}")
