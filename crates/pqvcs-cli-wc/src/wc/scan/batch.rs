@@ -1,10 +1,10 @@
 //! Bounded small-file blob batching and streamed file fallback for [`Scan`].
 
 use std::fs::{File, Metadata};
-use std::io::{self, Read as _};
+use std::io;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_kernel::chunk::{read_file, store_file_reader};
+use pqvcs_kernel::chunk::{read_file, store_file_reader_with_prefix};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::KernelError;
@@ -89,13 +89,13 @@ impl<'a> Scan<'a> {
             self.read_buf.resize(READ_BUF_CAPACITY, 0);
         }
         let mut reader = ReusableBufReader::new(file, &mut self.read_buf);
-        let res = match prefix {
-            Some(prefix) => {
-                let mut chained = io::Cursor::new(prefix).chain(&mut reader);
-                store_file_reader(self.batch, self.alg, &mut chained, &self.params)
-            }
-            None => store_file_reader(self.batch, self.alg, &mut reader, &self.params),
-        };
+        let res = store_file_reader_with_prefix(
+            self.batch,
+            self.alg,
+            prefix.unwrap_or_default(),
+            &mut reader,
+            &self.params,
+        );
         let read_err = reader.read_err.take();
         drop(reader);
         match res {
