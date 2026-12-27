@@ -16,6 +16,7 @@
 //! step 2 completes leaves an orphaned `.pack` (or `.tmp-*`) ignored by readers
 //! while all loose objects and previous packs remain intact.
 
+#[cfg(debug_assertions)]
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -26,9 +27,11 @@ use std::sync::Arc;
 
 mod base_cache;
 mod delta;
+mod frame;
 mod writer;
 
 pub(super) use base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
+use frame::{read_and_decode_frame, read_exact_at, DecodedFrame};
 pub use writer::write_pack_stream;
 #[cfg(debug_assertions)]
 pub use writer::{write_pack, write_v1_pack};
@@ -136,6 +139,12 @@ pub struct LookupHit {
     uncompressed_len: u32,
 }
 
+impl LookupHit {
+    pub(super) fn uncompressed_len(&self) -> u32 {
+        self.uncompressed_len
+    }
+}
+
 /// A verified `.idx` table retained in memory for repeated binary search.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -158,12 +167,60 @@ impl LoadedPackIndex {
         &self.pack_path
     }
 
+    pub(super) fn alg(&self) -> HashAlgorithm {
+        self.alg
+    }
+
+    pub(super) fn entry_count(&self) -> usize {
+        self.count
+    }
+
     fn table_bytes(&self) -> io::Result<&[u8]> {
         self.table
             .get(HEADER_LEN..)
             .ok_or_else(|| invalid_data("index table slice"))
     }
 
+    pub(super) fn entry_at(&self, index: usize) -> io::Result<(&[u8], LookupHit)> {
+        let table = self.table_bytes()?;
+        let rec_start = index
+            .checked_mul(self.record_len)
+            .ok_or_else(|| invalid_data("index offset overflow"))?;
+        let digest_end = rec_start
+            .checked_add(self.digest_len)
+            .ok_or_else(|| invalid_data("index digest offset overflow"))?;
+        let rec_digest = table
+            .get(rec_start..digest_end)
+            .ok_or_else(|| invalid_data("index record out of bounds"))?;
+        let meta_end = digest_end
+            .checked_add(IDX_RECORD_META_LEN)
+            .ok_or_else(|| invalid_data("index meta overflow"))?;
+        let meta = table
+            .get(digest_end..meta_end)
+            .ok_or_else(|| invalid_data("index meta out of bounds"))?;
+        let offset = meta
+            .get(0..8)
+            .and_then(read_u64_be)
+            .ok_or_else(|| invalid_data("index offset decode"))?;
+        let stored_len = meta
+            .get(8..12)
+            .and_then(read_u32_be)
+            .ok_or_else(|| invalid_data("index stored_len decode"))?;
+        let uncompressed_len = meta
+            .get(12..16)
+            .and_then(read_u32_be)
+            .ok_or_else(|| invalid_data("index uncompressed_len decode"))?;
+        Ok((
+            rec_digest,
+            LookupHit {
+                offset,
+                stored_len,
+                uncompressed_len,
+            },
+        ))
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn lookup(&self, id: &ObjectId) -> io::Result<Option<LookupHit>> {
         if self.alg != id.alg() {
             return Ok(None);
@@ -242,11 +299,6 @@ impl LoadedPackIndex {
             }
         }
         Ok(unreachable)
-    }
-
-    /// Returns the uncompressed length of `id` if present in this index.
-    pub(super) fn lookup_uncompressed_len(&self, id: &ObjectId) -> io::Result<Option<u32>> {
-        Ok(self.lookup(id)?.map(|hit| hit.uncompressed_len))
     }
 }
 
@@ -485,40 +537,6 @@ fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHi
     load_index(idx_path)?.lookup(id)
 }
 
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(buf, offset)
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    while !buf.is_empty() {
-        match file.seek_read(buf, offset) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
-            }
-            Ok(n) => {
-                let n_u64 =
-                    u64::try_from(n).map_err(|_| invalid_data("pack read length overflow"))?;
-                offset = offset
-                    .checked_add(n_u64)
-                    .ok_or_else(|| invalid_data("pack read offset overflow"))?;
-                buf = buf
-                    .get_mut(n..)
-                    .ok_or_else(|| invalid_data("pack read slice overflow"))?;
-            }
-            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
 /// Opens a `.pack` file and validates its 16-byte header magic (`ORDPACK\x01`
 /// or `ORDPACK\x02`) and hash algorithm once.
 pub(super) fn open_verified_pack(
@@ -550,201 +568,6 @@ pub(super) fn open_verified_pack(
     })
 }
 
-enum DecodedFrame {
-    Full(Vec<u8>),
-    Delta {
-        base_offset: u64,
-        expected_len: usize,
-        delta_bytes: Vec<u8>,
-    },
-}
-
-fn read_and_decode_frame(
-    pack: &VerifiedPackFile,
-    id: &ObjectId,
-    offset: u64,
-    expected_hit: Option<LookupHit>,
-) -> Result<DecodedFrame, KernelError> {
-    let (mut frame, stored_usize, uncompressed_usize) = if let Some(hit) = expected_hit {
-        if u64::from(hit.uncompressed_len) > MAX_OBJECT_LEN
-            || u64::from(hit.stored_len) > MAX_OBJECT_LEN
-        {
-            return Err(KernelError::Integrity(id.clone()));
-        }
-        let stored_usize =
-            usize::try_from(hit.stored_len).map_err(|_| KernelError::Integrity(id.clone()))?;
-        let uncompressed_usize = usize::try_from(hit.uncompressed_len)
-            .map_err(|_| KernelError::Integrity(id.clone()))?;
-        let frame_len = ENTRY_HEADER_LEN
-            .checked_add(stored_usize)
-            .and_then(|n| n.checked_add(ENTRY_CRC_LEN))
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let mut frame = Vec::new();
-        frame
-            .try_reserve_exact(frame_len)
-            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        frame.resize(frame_len, 0);
-        read_exact_at(&pack.file, &mut frame, offset)
-            .map_err(|_| KernelError::Integrity(id.clone()))?;
-        (frame, stored_usize, uncompressed_usize)
-    } else {
-        let mut hdr = [0u8; ENTRY_HEADER_LEN];
-        read_exact_at(&pack.file, &mut hdr, offset)
-            .map_err(|_| KernelError::Integrity(id.clone()))?;
-        let entry_uncompressed = hdr
-            .get(1..5)
-            .and_then(read_u32_be)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let entry_stored = hdr
-            .get(5..9)
-            .and_then(read_u32_be)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        if u64::from(entry_uncompressed) > MAX_OBJECT_LEN
-            || u64::from(entry_stored) > MAX_OBJECT_LEN
-        {
-            return Err(KernelError::Integrity(id.clone()));
-        }
-        let stored_usize =
-            usize::try_from(entry_stored).map_err(|_| KernelError::Integrity(id.clone()))?;
-        let uncompressed_usize =
-            usize::try_from(entry_uncompressed).map_err(|_| KernelError::Integrity(id.clone()))?;
-        let tail_len = stored_usize
-            .checked_add(ENTRY_CRC_LEN)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let frame_len = ENTRY_HEADER_LEN
-            .checked_add(tail_len)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let mut frame = Vec::new();
-        frame
-            .try_reserve_exact(frame_len)
-            .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-        frame.extend_from_slice(&hdr);
-        frame.resize(frame_len, 0);
-        let tail_offset = offset
-            .checked_add(u64::try_from(ENTRY_HEADER_LEN).unwrap_or(9))
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let tail_slice = frame
-            .get_mut(ENTRY_HEADER_LEN..)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        read_exact_at(&pack.file, tail_slice, tail_offset)
-            .map_err(|_| KernelError::Integrity(id.clone()))?;
-        (frame, stored_usize, uncompressed_usize)
-    };
-
-    let crc_start = ENTRY_HEADER_LEN
-        .checked_add(stored_usize)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    let entry_body = frame
-        .get(..crc_start)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    let expected_crc = frame
-        .get(crc_start..)
-        .and_then(read_u32_be)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    if crc32c::crc32c(entry_body) != expected_crc {
-        return Err(KernelError::Integrity(id.clone()));
-    }
-
-    let comp = *entry_body
-        .first()
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    let entry_uncompressed = entry_body
-        .get(1..5)
-        .and_then(read_u32_be)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    let entry_stored = entry_body
-        .get(5..9)
-        .and_then(read_u32_be)
-        .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    if let Some(hit) = expected_hit
-        && (entry_uncompressed != hit.uncompressed_len || entry_stored != hit.stored_len)
-    {
-        return Err(KernelError::Integrity(id.clone()));
-    }
-
-    match comp {
-        COMP_RAW => {
-            if stored_usize != uncompressed_usize {
-                return Err(KernelError::Integrity(id.clone()));
-            }
-            frame.copy_within(ENTRY_HEADER_LEN..crc_start, 0);
-            frame.truncate(uncompressed_usize);
-            Ok(DecodedFrame::Full(frame))
-        }
-        COMP_LZ4 => {
-            let payload = entry_body
-                .get(ENTRY_HEADER_LEN..)
-                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-            let decompressed = lz4_flex::block::decompress(payload, uncompressed_usize)
-                .map_err(|_| KernelError::Integrity(id.clone()))?;
-            if decompressed.len() != uncompressed_usize {
-                return Err(KernelError::Integrity(id.clone()));
-            }
-            Ok(DecodedFrame::Full(decompressed))
-        }
-        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {
-            if pack.version != PackVersion::V2 {
-                return Err(KernelError::Integrity(id.clone()));
-            }
-            let payload = entry_body
-                .get(ENTRY_HEADER_LEN..)
-                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-            let rel_offset = payload
-                .get(..OFS_DELTA_HEADER_LEN)
-                .and_then(read_u64_be)
-                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-            let header_len_u64 = u64::try_from(HEADER_LEN).unwrap_or(16);
-            if rel_offset == 0 {
-                return Err(KernelError::Integrity(id.clone()));
-            }
-            let base_offset = offset
-                .checked_sub(rel_offset)
-                .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-            if base_offset < header_len_u64 {
-                return Err(KernelError::Integrity(id.clone()));
-            }
-
-            let delta_bytes = if comp == COMP_OFS_DELTA_RAW {
-                let delta_start = ENTRY_HEADER_LEN
-                    .checked_add(OFS_DELTA_HEADER_LEN)
-                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-                let delta_len = crc_start
-                    .checked_sub(delta_start)
-                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-                frame.copy_within(delta_start..crc_start, 0);
-                frame.truncate(delta_len);
-                frame
-            } else {
-                let raw_delta_len_u32 = payload
-                    .get(OFS_DELTA_HEADER_LEN..OFS_DELTA_LZ4_HEADER_LEN)
-                    .and_then(read_u32_be)
-                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-                if u64::from(raw_delta_len_u32) > MAX_OBJECT_LEN {
-                    return Err(KernelError::Integrity(id.clone()));
-                }
-                let raw_delta_len = usize::try_from(raw_delta_len_u32)
-                    .map_err(|_| KernelError::Integrity(id.clone()))?;
-                let compressed_delta = payload
-                    .get(OFS_DELTA_LZ4_HEADER_LEN..)
-                    .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-                let decompressed = lz4_flex::block::decompress(compressed_delta, raw_delta_len)
-                    .map_err(|_| KernelError::Integrity(id.clone()))?;
-                if decompressed.len() != raw_delta_len {
-                    return Err(KernelError::Integrity(id.clone()));
-                }
-                decompressed
-            };
-
-            Ok(DecodedFrame::Delta {
-                base_offset,
-                expected_len: uncompressed_usize,
-                delta_bytes,
-            })
-        }
-        _ => Err(KernelError::Integrity(id.clone())),
-    }
-}
-
 /// Reads and decompresses a single object entry from an already-verified `.pack`
 /// file at `hit`, iteratively resolving bounded intra-pack offset-delta chains
 /// and verifying the final bytes against `id`.
@@ -773,12 +596,12 @@ pub(super) fn read_pack_entry_from_file(
     let mut chain: Vec<PendingDelta> = Vec::new();
     let mut cur_offset = hit.offset;
 
-    let (base_offset, mut current_arc): (u64, Arc<Vec<u8>>) = loop {
+    let (base_offset, mut current_arc, from_cache): (u64, Arc<Vec<u8>>, bool) = loop {
         if !chain.is_empty()
             && let Some(cache) = base_cache
             && let Some(cached) = cache.get(pack.pack_id, cur_offset)
         {
-            break (cur_offset, cached);
+            break (cur_offset, cached, true);
         }
 
         let expected_hit = if chain.is_empty() { Some(hit) } else { None };
@@ -787,7 +610,7 @@ pub(super) fn read_pack_entry_from_file(
                 if chain.is_empty() {
                     return verified(id, bytes);
                 }
-                break (cur_offset, Arc::new(bytes));
+                break (cur_offset, Arc::new(bytes), false);
             }
             DecodedFrame::Delta {
                 base_offset,
@@ -807,7 +630,7 @@ pub(super) fn read_pack_entry_from_file(
         }
     };
 
-    if let Some(cache) = base_cache {
+    if !from_cache && let Some(cache) = base_cache {
         cache.insert(pack.pack_id, base_offset, Arc::clone(&current_arc));
     }
 
@@ -818,13 +641,6 @@ pub(super) fn read_pack_entry_from_file(
             return Err(KernelError::Integrity(id.clone()));
         }
         if chain.is_empty() {
-            if let Some(cache) = base_cache {
-                cache.insert(
-                    pack.pack_id,
-                    step.entry_offset,
-                    Arc::new(reconstructed.clone()),
-                );
-            }
             return verified(id, reconstructed);
         }
         let next_arc = Arc::new(reconstructed);

@@ -1,0 +1,462 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use pqvcs_server_admission::group_install::{
+    GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstaller, JournalRootVerifier,
+    MerkleFrontier, Rfc9162FrontierVerifier,
+};
+use pqvcs_server_foundation::storage::{BoundedStorageFs, PublishMode, StorageBounds, StorageFs};
+use pqvcs_server_governance::earliest_error::MAX_NATIVE_FRAME_BODY_BYTES;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
+use pqvcs_server_ops::log_bootstrap::header_bytes;
+use pqvcs_server_sim::SimFs;
+
+use pqvcs_server_sim_test_support::delivery::{bootstrap_fs, frame, paths};
+
+struct CountingVerifier {
+    inner: Rfc9162FrontierVerifier,
+    frames_hashed: Arc<AtomicU64>,
+}
+
+impl CountingVerifier {
+    fn new(frames_hashed: Arc<AtomicU64>) -> Self {
+        Self {
+            inner: Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+            frames_hashed,
+        }
+    }
+}
+
+impl JournalRootVerifier for CountingVerifier {
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn restore_frontier(&mut self, frontier: &MerkleFrontier) -> bool {
+        self.inner.restore_frontier(frontier)
+    }
+
+    fn snapshot_frontier(&self) -> Option<MerkleFrontier> {
+        self.inner.snapshot_frontier()
+    }
+
+    fn add_frame(&mut self, position: u64, payload: &[u8]) {
+        self.frames_hashed.fetch_add(1, Ordering::Relaxed);
+        self.inner.add_frame(position, payload);
+    }
+
+    fn root(&self) -> Option<Vec<u8>> {
+        self.inner.root()
+    }
+}
+
+/// Builds an exact 8 MiB sealed group (8 frames of 1 MiB each).
+fn make_8mib_group_input() -> (GroupInstallInput, u64) {
+    let frame_count = 8u64;
+    let mut tracker = Rfc9162FrontierVerifier::new(NativeHash::Sha384);
+    let mut frame_bytes = Vec::with_capacity(8 * 1024 * 1024);
+    for idx in 0..frame_count {
+        let mut payload = vec![(idx as u8).wrapping_add(0x21); MAX_NATIVE_FRAME_BODY_BYTES];
+        payload[0] = idx as u8;
+        tracker.add_frame(idx, &payload);
+        frame_bytes.extend_from_slice(&frame(&payload));
+    }
+    assert_eq!(frame_bytes.len(), 8 * 1024 * 1024);
+    let old = Tuple {
+        count: 0,
+        end: header_bytes(StorageRole::A).len() as u64,
+        root: vec![0; 48],
+    };
+    let new = Tuple {
+        count: frame_count,
+        end: old.end + frame_bytes.len() as u64,
+        root: tracker.root().expect("merkle root"),
+    };
+    let input = GroupInstallInput::new(
+        Descriptor {
+            old,
+            new,
+            deny_generation: 1,
+        },
+        frame_bytes,
+        1,
+    );
+    (input, frame_count)
+}
+
+#[test]
+fn at09_8mib_fresh_install_single_scan_single_readback_and_adapter_sized_chunks() {
+    let (input, frame_count) = make_8mib_group_input();
+    let segment_len = input.frame_bytes().len() as u64;
+    let frames_hashed = Arc::new(AtomicU64::new(0));
+    let mut installer = GroupInstaller::new(
+        bootstrap_fs(StorageRole::A),
+        paths(),
+        StorageRole::A,
+        NativeHash::Sha384,
+        CountingVerifier::new(Arc::clone(&frames_hashed)),
+    );
+
+    let read_bytes_before = installer.storage().bytes_read();
+    let read_ops_before = installer.storage().counts().read_at;
+    let hashed_before = frames_hashed.load(Ordering::Relaxed);
+
+    let outcome = installer.install(&input).expect("fresh 8 MiB install");
+    assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
+
+    let bytes_read = installer.storage().bytes_read() - read_bytes_before;
+    let read_ops = installer.storage().counts().read_at - read_ops_before;
+    let hashed = frames_hashed.load(Ordering::Relaxed) - hashed_before;
+
+    // Single scan_group_segment pass (not 2x).
+    assert_eq!(
+        hashed, frame_count,
+        "fresh install must scan each frame once, got {hashed} for {frame_count} frames"
+    );
+    // Exactly one full-segment readback plus small fixed metadata objects (hwm, header, frontier,
+    // binding, descriptor). A duplicate readback would exceed 2 * segment_len.
+    assert!(
+        bytes_read >= segment_len,
+        "expected at least one segment readback ({segment_len} bytes), got {bytes_read}"
+    );
+    assert!(
+        bytes_read < segment_len + 64 * 1024,
+        "expected single segment readback (~{segment_len} bytes), got {bytes_read}"
+    );
+    // With default 16 MiB adapter cap, the 8 MiB segment reads in 1 read_at call plus a small
+    // fixed number of metadata reads/probes. Hardcoded 8 KiB chunking would issue 1,024+ calls.
+    assert!(
+        read_ops <= 25,
+        "expected adapter-sized read_at count <= 25 for 8 MiB segment, got {read_ops}"
+    );
+}
+
+#[test]
+fn at09_8mib_already_exists_replay_single_scan_single_readback_and_adapter_sized_chunks() {
+    let (input, frame_count) = make_8mib_group_input();
+    let segment_len = input.frame_bytes().len() as u64;
+    let group_paths = paths();
+
+    // Seed an already-written segment, frontier, binding, and descriptor (crash before HWM
+    // publication) so every install_* helper hits StorageFailure::AlreadyExists on replay.
+    let mut fs = bootstrap_fs(StorageRole::A);
+    let mut pre_installer = GroupInstaller::new(
+        bootstrap_fs(StorageRole::A),
+        paths(),
+        StorageRole::A,
+        NativeHash::Sha384,
+        Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+    );
+    assert!(matches!(
+        pre_installer.install(&input).expect("reference install"),
+        GroupInstallOutcome::Installed(_)
+    ));
+    let seg_path = group_paths
+        .segment_path(input.descriptor())
+        .expect("segment path");
+    let frontier_path = group_paths
+        .frontier_path(&input.descriptor().new)
+        .expect("frontier path");
+    let desc_path = group_paths
+        .descriptor_path(input.descriptor())
+        .expect("descriptor path");
+    let binding_path = pre_installer
+        .storage()
+        .volatile_snapshot()
+        .keys()
+        .find(|p| p.segments().any(|s| s == b"install-binding"))
+        .expect("binding path")
+        .clone();
+
+    for object_path in [&seg_path, &frontier_path, &binding_path, &desc_path] {
+        let bytes = pre_installer
+            .storage()
+            .volatile_bytes(object_path)
+            .expect("pre-installed object")
+            .to_vec();
+        fs.create_exclusive(object_path, &bytes)
+            .expect("seed pre-existing object");
+    }
+
+    let frames_hashed = Arc::new(AtomicU64::new(0));
+    let mut installer = GroupInstaller::new(
+        fs,
+        paths(),
+        StorageRole::A,
+        NativeHash::Sha384,
+        CountingVerifier::new(Arc::clone(&frames_hashed)),
+    );
+
+    let read_bytes_before = installer.storage().bytes_read();
+    let read_ops_before = installer.storage().counts().read_at;
+    let hashed_before = frames_hashed.load(Ordering::Relaxed);
+
+    let outcome = installer
+        .install(&input)
+        .expect("AlreadyExists replay install");
+    let report = match outcome {
+        GroupInstallOutcome::Installed(report) => report,
+        GroupInstallOutcome::AlreadyInstalled => panic!("HWM was not yet published"),
+    };
+    assert!(
+        !report.descriptor_created,
+        "descriptor already existed before replay"
+    );
+
+    let bytes_read = installer.storage().bytes_read() - read_bytes_before;
+    let read_ops = installer.storage().counts().read_at - read_ops_before;
+    let hashed = frames_hashed.load(Ordering::Relaxed) - hashed_before;
+
+    assert_eq!(
+        hashed, frame_count,
+        "AlreadyExists replay must scan each frame once, got {hashed}"
+    );
+    assert!(
+        bytes_read >= segment_len && bytes_read < segment_len + 64 * 1024,
+        "AlreadyExists replay must perform one segment readback (~{segment_len} bytes), got {bytes_read}"
+    );
+    assert!(
+        read_ops <= 25,
+        "AlreadyExists replay must use adapter-sized read_at calls (<= 25), got {read_ops}"
+    );
+}
+
+#[test]
+fn at09_8mib_bounded_storage_respects_max_read_bytes_cap() {
+    let (input, frame_count) = make_8mib_group_input();
+    let segment_len = input.frame_bytes().len();
+    let chunk_cap = 1024 * 1024usize; // 1 MiB read cap on an 8 MiB segment => 8 segment reads.
+    let expected_segment_reads = segment_len.div_ceil(chunk_cap) as u64;
+    let default_bounds = StorageBounds::interface_default();
+    let bounds = StorageBounds::new(
+        chunk_cap,
+        default_bounds.max_object_bytes(),
+        default_bounds.max_path_bytes(),
+    )
+    .expect("valid test bounds");
+
+    let bounded = BoundedStorageFs::new(bootstrap_fs(StorageRole::A), bounds);
+    let frames_hashed = Arc::new(AtomicU64::new(0));
+    let mut installer = GroupInstaller::new(
+        bounded,
+        paths(),
+        StorageRole::A,
+        NativeHash::Sha384,
+        CountingVerifier::new(Arc::clone(&frames_hashed)),
+    );
+
+    let read_bytes_before = installer.storage().inner().bytes_read();
+    let read_ops_before = installer.storage().inner().counts().read_at;
+    let hashed_before = frames_hashed.load(Ordering::Relaxed);
+
+    let outcome = installer.install(&input).expect("bounded 8 MiB install");
+    assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
+
+    let bytes_read = installer.storage().inner().bytes_read() - read_bytes_before;
+    let read_ops = installer.storage().inner().counts().read_at - read_ops_before;
+    let hashed = frames_hashed.load(Ordering::Relaxed) - hashed_before;
+
+    assert_eq!(hashed, frame_count);
+    assert!(
+        bytes_read >= segment_len as u64 && bytes_read < segment_len as u64 + 64 * 1024,
+        "bounded install must perform one segment readback (~{segment_len} bytes), got {bytes_read}"
+    );
+    assert!(
+        read_ops >= expected_segment_reads && read_ops <= expected_segment_reads + 25,
+        "bounded 1 MiB cap install should issue ~{expected_segment_reads} segment reads plus metadata (<= {}), got {read_ops}",
+        expected_segment_reads + 25
+    );
+}
+
+#[test]
+fn at09_fresh_install_still_rejects_trailing_bytes_after_new_mark() {
+    let payload = b"trailing check payload";
+    let frame_bytes = frame(payload);
+    let mut tracker = Rfc9162FrontierVerifier::new(NativeHash::Sha384);
+    tracker.add_frame(0, payload);
+    let header = header_bytes(StorageRole::A);
+    let old = Tuple {
+        count: 0,
+        end: header.len() as u64,
+        root: vec![0; 48],
+    };
+    let new = Tuple {
+        count: 1,
+        end: old.end + frame_bytes.len() as u64,
+        root: tracker.root().expect("root"),
+    };
+    let input = GroupInstallInput::new(
+        Descriptor {
+            old,
+            new: new.clone(),
+            deny_generation: 1,
+        },
+        frame_bytes,
+        1,
+    );
+
+    // Put a journal image with bytes past `new.end` that cannot be aborted because we inject
+    // trailing bytes directly after HWM? Note: abort_legacy_tail_bytes quarantines any tail
+    // beyond old.end before installing. To test the post-HWM tip probe directly on a fresh
+    // install without modifying production code, wrap SimFs to inject a trailing byte on the
+    // journal path once HWM is published.
+    struct TrailingJournalAfterHwm {
+        inner: SimFs,
+        journal_path: pqvcs_server_foundation::storage::StoragePath,
+        hwm_path: pqvcs_server_foundation::storage::StoragePath,
+        new_end: u64,
+        hwm_published: bool,
+    }
+
+    impl StorageFs for TrailingJournalAfterHwm {
+        fn max_object_bytes(&self) -> usize {
+            self.inner.max_object_bytes()
+        }
+
+        fn max_read_bytes(&self) -> usize {
+            self.inner.max_read_bytes()
+        }
+
+        fn read_at(
+            &mut self,
+            path: &pqvcs_server_foundation::storage::StoragePath,
+            offset: u64,
+            out: &mut [u8],
+        ) -> Result<usize, pqvcs_server_error::error::StorageFailure> {
+            if self.hwm_published
+                && path == &self.journal_path
+                && offset == self.new_end
+                && !out.is_empty()
+            {
+                out[0] = 0xEE;
+                return Ok(1);
+            }
+            self.inner.read_at(path, offset, out)
+        }
+
+        fn publish(
+            &mut self,
+            path: &pqvcs_server_foundation::storage::StoragePath,
+            bytes: &[u8],
+            mode: PublishMode,
+        ) -> Result<
+            pqvcs_server_foundation::storage::PublishReceipt,
+            pqvcs_server_error::error::StorageFailure,
+        > {
+            let receipt = self.inner.publish(path, bytes, mode)?;
+            if path == &self.hwm_path {
+                self.hwm_published = true;
+            }
+            Ok(receipt)
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &pqvcs_server_foundation::storage::StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
+            self.inner.create_exclusive(path, bytes)
+        }
+
+        fn sync_dir(
+            &mut self,
+            dir: &pqvcs_server_foundation::storage::StoragePath,
+        ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
+            self.inner.sync_dir(dir)
+        }
+
+        fn stat(
+            &mut self,
+            path: &pqvcs_server_foundation::storage::StoragePath,
+        ) -> Result<
+            pqvcs_server_foundation::storage::StorageObjectMetadata,
+            pqvcs_server_error::error::StorageFailure,
+        > {
+            self.inner.stat(path)
+        }
+
+        fn list_prefix(
+            &mut self,
+            prefix: &pqvcs_server_foundation::storage::StoragePath,
+            max_entries: usize,
+        ) -> Result<
+            Option<Vec<pqvcs_server_foundation::storage::StoragePath>>,
+            pqvcs_server_error::error::StorageFailure,
+        > {
+            self.inner.list_prefix(prefix, max_entries)
+        }
+    }
+
+    impl pqvcs_server_foundation::storage::FloorStorageFs for TrailingJournalAfterHwm {
+        fn object_metadata(
+            &self,
+            path: &pqvcs_server_foundation::storage::StoragePath,
+        ) -> Result<
+            (u64, pqvcs_server_foundation::storage::FenceToken),
+            pqvcs_server_error::error::StorageFailure,
+        > {
+            pqvcs_server_foundation::storage::FloorStorageFs::object_metadata(&self.inner, path)
+        }
+    }
+
+    let group_paths = paths();
+    let wrapped = TrailingJournalAfterHwm {
+        inner: bootstrap_fs(StorageRole::A),
+        journal_path: group_paths.journal().clone(),
+        hwm_path: group_paths.hwm().clone(),
+        new_end: new.end,
+        hwm_published: false,
+    };
+    let mut installer = GroupInstaller::new(
+        wrapped,
+        group_paths,
+        StorageRole::A,
+        NativeHash::Sha384,
+        Rfc9162FrontierVerifier::new(NativeHash::Sha384),
+    );
+    let err = installer
+        .install(&input)
+        .expect_err("trailing byte after descriptor.new.end must fail");
+    assert_eq!(err, GroupInstallError::TrailingAfterNewMark);
+}
+
+#[test]
+#[ignore = "8 MiB sealed group install before/after benchmark"]
+fn at09_8mib_install_benchmark() {
+    let (input, frame_count) = make_8mib_group_input();
+    let iterations = 10usize;
+    let mut total_ns = 0u128;
+    let mut last_bytes_read = 0u64;
+    let mut last_read_ops = 0u64;
+    let mut last_hashed = 0u64;
+
+    for _ in 0..iterations {
+        let frames_hashed = Arc::new(AtomicU64::new(0));
+        let mut installer = GroupInstaller::new(
+            bootstrap_fs(StorageRole::A),
+            paths(),
+            StorageRole::A,
+            NativeHash::Sha384,
+            CountingVerifier::new(Arc::clone(&frames_hashed)),
+        );
+        let read_bytes_before = installer.storage().bytes_read();
+        let read_ops_before = installer.storage().counts().read_at;
+        let hashed_before = frames_hashed.load(Ordering::Relaxed);
+
+        let t0 = Instant::now();
+        let outcome = installer.install(&input).expect("8 MiB benchmark install");
+        total_ns += t0.elapsed().as_nanos();
+        assert!(matches!(outcome, GroupInstallOutcome::Installed(_)));
+
+        last_bytes_read = installer.storage().bytes_read() - read_bytes_before;
+        last_read_ops = installer.storage().counts().read_at - read_ops_before;
+        last_hashed = frames_hashed.load(Ordering::Relaxed) - hashed_before;
+    }
+
+    let avg_us = total_ns / (iterations as u128) / 1000;
+    println!(
+        "BENCH_8MIB_FRESH iterations={iterations} avg_us={avg_us} read_at_calls={last_read_ops} bytes_read={last_bytes_read} frames_hashed={last_hashed} frame_count={frame_count}"
+    );
+}

@@ -68,10 +68,10 @@ class CliDocsCoverageTests(unittest.TestCase):
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 48)
-        self.assertEqual(hidden_commands, {"hosted", "rehearse"})
+        self.assertEqual(len(visible_surface), 49)
+        self.assertEqual(hidden_commands, {"hosted"})
         self.assertNotIn("hosted", visible_surface)
-        self.assertNotIn("rehearse", visible_surface)
+        self.assertIn("rehearse", visible_surface)
         for cmd in (
             "absorb",
             "diff",

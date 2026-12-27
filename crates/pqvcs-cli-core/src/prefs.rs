@@ -257,6 +257,39 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
+    /// Static preference keys and short descriptions for shell completion.
+    pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
+        ("core.editor", "preference: interactive commit/merge editor"),
+        ("user.name", "preference: author display name"),
+        ("user.email", "preference: author email address"),
+        ("merge.tool", "preference: default merge tool preset"),
+        ("merge.tool_cmd", "preference: custom merge tool command"),
+        (
+            "log.default_revset",
+            "preference: default revset for ord log",
+        ),
+        (
+            "log.template",
+            "preference: default row template for ord log",
+        ),
+        (
+            "agent.default_name",
+            "preference: default agent workload name",
+        ),
+        (
+            "agent.default_hours",
+            "preference: default agent delegation hours",
+        ),
+        (
+            "agent.default_scope",
+            "preference: default allowed agent path globs",
+        ),
+        (
+            "agent.deny_paths",
+            "preference: denied repository-relative path globs",
+        ),
+    ];
+
     /// Parses a preference key string, validating namespace, profile, and alias names.
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
