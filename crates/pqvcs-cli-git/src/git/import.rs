@@ -36,7 +36,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
-use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
+use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
 #[doc(hidden)]

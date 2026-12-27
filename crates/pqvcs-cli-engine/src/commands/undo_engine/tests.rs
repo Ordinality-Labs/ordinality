@@ -517,3 +517,227 @@ fn build_plan_diffs_handles_merge_in_memory_without_store_writes() {
     );
     assert!(patch.contains("-agent1\n+before1\n"), "{patch}");
 }
+
+#[test]
+fn build_target_tree_patches_incrementally_and_matches_build_tree_oracle() {
+    use std::cell::RefCell;
+
+    use pqvcs_kernel::store::MemoryStore;
+
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: RefCell<Vec<ObjectId>>,
+        tree_puts: RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            let id = self.inner.put(encoded)?;
+            if Tree::decode(encoded).is_ok() {
+                self.tree_puts.borrow_mut().push(id.clone());
+            }
+            Ok(id)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let store_bytes = |bytes: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            bytes,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let mut base_flat = FlatTree::new();
+    for i in 0..8usize {
+        let path = format!("d{i}/sub/file.txt").into_bytes();
+        base_flat.insert(
+            path,
+            Entry {
+                kind: EntryKind::File,
+                target: store_bytes(format!("v1-{i}\n").as_bytes()),
+            },
+        );
+    }
+    let base_tree = build_tree(&store, &base_flat).unwrap();
+    let base_root = Tree::decode(&store.get(&base_tree).unwrap()).unwrap();
+    let mut untouched_ids = std::collections::HashSet::new();
+    for i in 1..8usize {
+        let dir_id = base_root
+            .get(format!("d{i}").as_bytes())
+            .unwrap()
+            .target
+            .clone();
+        let sub_id = Tree::decode(&store.get(&dir_id).unwrap())
+            .unwrap()
+            .get(b"sub")
+            .unwrap()
+            .target
+            .clone();
+        untouched_ids.insert(dir_id);
+        untouched_ids.insert(sub_id);
+    }
+
+    let oracle_build = |base: &ObjectId, plans: &[Plan]| -> ObjectId {
+        let mut flat = load_flat(&store, base).unwrap();
+        for plan in plans {
+            match plan.action {
+                Action::Conflict => {
+                    let conflict = Conflict {
+                        origin: ConflictOrigin::UndoRun,
+                        base: conflict_side(plan.after.as_ref()).unwrap(),
+                        current: conflict_side(plan.current.as_ref()).unwrap(),
+                        other: conflict_side(plan.before.as_ref()).unwrap(),
+                    };
+                    let id = store.put(&conflict.encode().unwrap()).unwrap();
+                    apply_shape(
+                        &mut flat,
+                        &plan.path,
+                        Some(Entry {
+                            kind: EntryKind::Conflict,
+                            target: id,
+                        }),
+                    );
+                }
+                Action::Merge => {
+                    let bytes = plan.merged.as_deref().unwrap();
+                    let kind = plan
+                        .current
+                        .as_ref()
+                        .map(|e| e.kind)
+                        .unwrap_or(EntryKind::File);
+                    let id = store_bytes(bytes);
+                    apply_shape(&mut flat, &plan.path, Some(Entry { kind, target: id }));
+                }
+                Action::Revert | Action::Remove | Action::Restore => {
+                    apply_shape(&mut flat, &plan.path, plan.before.clone());
+                }
+                Action::Refuse => panic!("unexpected refuse in oracle"),
+            }
+        }
+        build_tree(&store, &flat).unwrap()
+    };
+
+    // 1. Single-file edit in d0/sub/file.txt must read only [root, d0, d0/sub]
+    //    and write only [d0/sub', d0', root'].
+    let revert_plan = vec![Plan {
+        path: b"d0/sub/file.txt".to_vec(),
+        action: Action::Revert,
+        before: Some(Entry {
+            kind: EntryKind::File,
+            target: store_bytes(b"v0-0\n"),
+        }),
+        after: base_flat.get(b"d0/sub/file.txt".as_slice()).cloned(),
+        current: base_flat.get(b"d0/sub/file.txt".as_slice()).cloned(),
+        merged: None,
+    }];
+    let counting = CountingStore {
+        inner: &store,
+        gets: RefCell::new(Vec::new()),
+        tree_puts: RefCell::new(Vec::new()),
+    };
+    let (actual_tree, has_non_text) = build_target_tree(
+        &counting,
+        HashAlgorithm::Sha384,
+        &base_tree,
+        &revert_plan,
+        CliError::Resolve,
+    )
+    .unwrap();
+    assert!(!has_non_text);
+    assert_eq!(actual_tree, oracle_build(&base_tree, &revert_plan));
+    assert_eq!(
+        counting.tree_puts.borrow().len(),
+        3,
+        "only d0/sub, d0, and root trees should be written"
+    );
+    for read_id in counting.gets.borrow().iter() {
+        assert!(
+            !untouched_ids.contains(read_id),
+            "unchanged sibling subtree {read_id:?} must not be read"
+        );
+    }
+
+    // 2. Equivalence across deletion (with empty-dir pruning), restore, merge,
+    //    symlink update, and directory-to-conflict replacement.
+    let d2_dir_id = base_root.get(b"d2").unwrap().target.clone();
+    let multi_plans = vec![
+        // File deletion pruning d1/sub and d1
+        Plan {
+            path: b"d1/sub/file.txt".to_vec(),
+            action: Action::Remove,
+            before: None,
+            after: base_flat.get(b"d1/sub/file.txt".as_slice()).cloned(),
+            current: base_flat.get(b"d1/sub/file.txt".as_slice()).cloned(),
+            merged: None,
+        },
+        // Directory-to-conflict replacement at d2
+        Plan {
+            path: b"d2".to_vec(),
+            action: Action::Conflict,
+            before: Some(Entry {
+                kind: EntryKind::File,
+                target: store_bytes(b"was-a-file\n"),
+            }),
+            after: None,
+            current: Some(Entry {
+                kind: EntryKind::Directory,
+                target: d2_dir_id,
+            }),
+            merged: None,
+        },
+        // Symlink update at d3/sub/file.txt
+        Plan {
+            path: b"d3/sub/file.txt".to_vec(),
+            action: Action::Revert,
+            before: Some(Entry {
+                kind: EntryKind::Symlink,
+                target: store_bytes(b"target-link"),
+            }),
+            after: base_flat.get(b"d3/sub/file.txt".as_slice()).cloned(),
+            current: base_flat.get(b"d3/sub/file.txt".as_slice()).cloned(),
+            merged: None,
+        },
+        // Text merge at d4/sub/file.txt
+        Plan {
+            path: b"d4/sub/file.txt".to_vec(),
+            action: Action::Merge,
+            before: None,
+            after: None,
+            current: base_flat.get(b"d4/sub/file.txt".as_slice()).cloned(),
+            merged: Some(b"merged-d4\n".to_vec()),
+        },
+        // Restore a brand-new nested path
+        Plan {
+            path: b"new_dir/nested/restored.txt".to_vec(),
+            action: Action::Restore,
+            before: Some(Entry {
+                kind: EntryKind::Executable,
+                target: store_bytes(b"#!/bin/sh\necho ok\n"),
+            }),
+            after: None,
+            current: None,
+            merged: None,
+        },
+    ];
+    let (multi_tree, multi_non_text) = build_target_tree(
+        &store,
+        HashAlgorithm::Sha384,
+        &base_tree,
+        &multi_plans,
+        CliError::Resolve,
+    )
+    .unwrap();
+    assert!(multi_non_text);
+    assert_eq!(multi_tree, oracle_build(&base_tree, &multi_plans));
+}

@@ -932,5 +932,6 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 }
 
 mod hfs_alias;
+mod incremental_tree;
 mod multi_and_mode;
 mod wizard;
