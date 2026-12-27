@@ -68,6 +68,11 @@ jobs:
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
 
+      - name: Restore Cargo registry cache
+        uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
+
       - name: Resolve release tag
         id: meta
         shell: bash

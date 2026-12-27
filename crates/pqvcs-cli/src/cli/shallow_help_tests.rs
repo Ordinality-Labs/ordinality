@@ -4,7 +4,9 @@ use std::ffi::OsString;
 
 use clap::Command as ClapCommand;
 
-use super::dispatch::{build_shallow_top_level_command, is_top_level_help_request, TopCommand};
+use super::dispatch::{
+    build_shallow_top_level_command, is_top_level_help_request, parse_cli_from, TopCommand,
+};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -23,7 +25,7 @@ fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
     for sub in shallow.get_subcommands() {
         assert_eq!(count_subcommands(sub), 0, "sub={:?}", sub.get_name());
         assert_eq!(sub.get_arguments().count(), 0, "sub={:?}", sub.get_name());
-        let expect_hidden = matches!(sub.get_name(), "hosted" | "rehearse");
+        let expect_hidden = matches!(sub.get_name(), "hosted");
         assert_eq!(sub.is_hide_set(), expect_hidden, "sub={:?}", sub.get_name());
     }
     for yes in [
@@ -31,15 +33,20 @@ fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
         &["ord", "-h"],
         &["ord", "--help"],
         &["ord", "help"],
+        &["ord", "help", "--all"],
         &["ord", "--color", "never", "--help"],
+        &["ord", "--color", "never", "help", "--all"],
         &["ord", "-C", ".", "-h"],
         &["ord", "-C", ".", "help"],
+        &["ord", "-C", ".", "help", "--all"],
     ] {
         assert!(is_top_level_help_request(&os_args(yes)), "args={yes:?}");
     }
     for no in [
         &["ord", "help", "status"][..],
         &["ord", "help", "revsets"],
+        &["ord", "help", "--all", "status"],
+        &["ord", "help", "status", "--all"],
         &["ord", "status", "--help"],
         &["ord", "-C", "-h"],
         &["ord", "--unknown", "--help"],
@@ -50,4 +57,22 @@ fn shallow_top_level_help_has_no_nested_subcommands_or_extra_args() {
     ] {
         assert!(!is_top_level_help_request(&os_args(no)), "args={no:?}");
     }
+
+    let full_help = parse_cli_from(&os_args(&["ord", "--help"])).unwrap_err();
+    let help_all = parse_cli_from(&os_args(&["ord", "help", "--all"])).unwrap_err();
+    assert_eq!(help_all.exit_code(), 0);
+    assert_eq!(
+        help_all.render().to_string(),
+        full_help.render().to_string(),
+        "expected `ord help --all` to match `ord --help`"
+    );
+
+    let short_help = parse_cli_from(&os_args(&["ord", "-h"])).unwrap_err();
+    assert_eq!(short_help.exit_code(), 0);
+    let short_text = short_help.render().to_string();
+    assert!(
+        short_text.lines().count() <= 40,
+        "expected shallow `ord -h` <= 40 lines, got {}:\n{short_text}",
+        short_text.lines().count()
+    );
 }
