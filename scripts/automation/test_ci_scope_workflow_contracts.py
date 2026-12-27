@@ -560,7 +560,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
                 self.assertEqual({k: out_check[k] for k in ("static_scripts", "rust", "linux_rust", "windows_rust", "deps", "tier")}, {"static_scripts": "true", "rust": "true", "linux_rust": "true", "windows_rust": "false", "deps": "false", "tier": "automation"})
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
-                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"})
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
         # All non-Rust paths and the 16 pure Python/JSON static guardrail paths must remain allowlisted
         # in ci-scope-graph.py when paired with a crate-local change that needs no secondary lanes.
@@ -616,6 +616,46 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
         self.assertEqual(missing_from_allowlist, [], "Non-Rust tracked files missing from NON_RUST_ALLOWLIST_PATTERNS in scripts/ci-scope-graph.py")
         self.assertEqual(fail_closed_leaks, [], "FAIL_CLOSED_PATTERNS files did not fail closed in scripts/ci-scope-graph.py")
         self.assertEqual(unexpected_allowlisted, [], "Rust/deps/replay tracked files matched NON_RUST_ALLOWLIST_PATTERNS")
+
+        expected_ci_config_paths = (
+            ".config/windows-shard-weights.json",
+            ".config/linux-shard-weights.json",
+            ".config/nextest.toml",
+            ".config/nextest-archive-bins.txt",
+            "actions/configure-windows-lld-link/action.yml",
+            "scripts/check_fmt.py",
+            "scripts/test_check_fmt.py",
+            "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache.py",
+            "scripts/prune_target_cache_units.py",
+            "scripts/cargo-env.sh",
+            "scripts/sccache-probe.sh",
+            "scripts/sccache-probe.ps1",
+            "scripts/aws-lc-prefix.py",
+            "scripts/aws_lc_prefix.py",
+            "scripts/onramp-action-test.sh",
+        )
+        self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
+        for ci_cfg_path in expected_ci_config_paths:
+            with self.subTest(ci_config_allowlist_path=ci_cfg_path):
+                self.assertFalse(
+                    graph._matches_any(ci_cfg_path, graph.NON_RUST_ALLOWLIST_PATTERNS),
+                    f"{ci_cfg_path} must stay disjoint from NON_RUST_ALLOWLIST_PATTERNS",
+                )
+                self.assertFalse(
+                    graph._matches_any(ci_cfg_path, graph.FAIL_CLOSED_PATTERNS),
+                    f"{ci_cfg_path} must stay disjoint from FAIL_CLOSED_PATTERNS",
+                )
+                scoped = self.run_classify_stdin(f"{ci_cfg_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(scoped["rust"], "true")
+                self.assertEqual(
+                    self.classify_graph_in_process([ci_cfg_path]),
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
+                self.assertEqual(
+                    self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", ci_cfg_path]),
+                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                )
 
         self.assertEqual(
             self.classify_graph_in_process(["docs/onramp/format.md"]),

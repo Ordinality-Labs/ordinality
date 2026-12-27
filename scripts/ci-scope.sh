@@ -18,7 +18,8 @@
 #                                       macos_rust=<bool>, static_scripts=<bool>,
 #                                       conformance_static=<bool>,
 #                                       docs_static=<bool>,
-#                                       prototype_browser=<bool>, actions=<bool>,
+#                                       prototype_browser=<bool>,
+#                                       binary_replay=<bool>, actions=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>,
 #                                       sign_action=<bool>,
@@ -30,8 +31,8 @@
 #                                       linux_rust=true, windows_rust=true, and
 #                                       macos_rust=true
 #                                       so policy checks run, binary_replay=true
-#                                       promotes rust=true, linux_rust=true, and
-#                                       windows_rust=true so E5 binary replay runs,
+#                                       is emitted directly for E5 replay gating
+#                                       without promoting full Rust matrices,
 #                                       and fault, no_default,
 #                                       e5, doctest, linux_secondary_lanes, and
 #                                       windows_secondary_lanes are also emitted)
@@ -281,10 +282,11 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
+            actions/sign/*.md) ;;
             actions/sign/*|actions/fetch-preview-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
         esac
         case "$path" in
-            crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;;
+            actions/verify-proof/*.md|crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;;
             actions/verify-proof/*|actions/fetch-preview-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
         esac
         case "$path" in
@@ -973,11 +975,6 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
     gha_windows_rust=true
     gha_macos_rust=true
 fi
-if [[ "$mode" == "check" && "$binary_replay" == "true" ]]; then
-    gha_rust=true
-    gha_linux_rust=true
-    gha_windows_rust=true
-fi
 
 if [[ "$mode" == "check" ]]; then
     if [[ "$gha_rust" != "true" ]]; then
@@ -1045,9 +1042,9 @@ if [[ "$mode" == "check" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates"
 fi
 cat <<EOF >> "$GITHUB_OUTPUT"
 rust=$gha_rust
@@ -1059,6 +1056,7 @@ static_scripts=$static_scripts
 conformance_static=$conformance_static
 docs_static=$docs_static
 prototype_browser=$prototype_browser
+binary_replay=$binary_replay
 actions=$actions
 automation=$automation
 m8_lab=$m8_lab

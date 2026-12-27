@@ -358,6 +358,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "docs/m8/test_qualification_cases.py",
                 "docs/m7/protected_journey_evidence.py",
                 "scripts/m8-check.py",
+                "scripts/m8_check.py",
                 "scripts/m8_replay.py",
             )
         ):
@@ -425,15 +426,17 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                     mode="check",
                     include_metadata=True,
                 )
-                self.assertEqual(gha_out["rust"], "true")
-                self.assertEqual(gha_out["linux_rust"], "true")
-                self.assertEqual(gha_out["windows_rust"], "true")
+                self.assertEqual(gha_out["binary_replay"], "true")
+                self.assertEqual(gha_out["rust"], "false")
+                self.assertEqual(gha_out["linux_rust"], "false")
+                self.assertEqual(gha_out["windows_rust"], "false")
                 self.assertEqual(gha_out["macos_rust"], "false")
                 self.assertEqual(gha_out["conformance_static"], "false")
                 self.assertEqual(gha_out["tier"], "milestone-python")
-                self.assertEqual(gha_out["e5"], "true")
+                self.assertEqual(gha_out["e5"], "false")
                 self.assertEqual(gha_out["fault"], "false")
                 self.assertEqual(gha_out["no_default"], "false")
+                self.assertEqual(gha_out["doctest"], "false")
                 self.assertEqual(gha_out["linux_secondary_lanes"], "[]")
                 self.assertEqual(gha_out["windows_secondary_lanes"], "[]")
 
@@ -918,12 +921,15 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         cases = (
             ("actions/sign/action.yml", "true", "true", "false"),
             ("actions/sign/run.sh", "true", "true", "false"),
-            ("actions/sign/README.md", "true", "true", "false"),
+            ("actions/sign/fetch-binary.sh", "true", "true", "false"),
+            ("actions/sign/prebuilt-checksums.txt", "true", "true", "false"),
+            ("actions/sign/README.md", "true", "false", "false"),
             ("actions/fetch-preview-binary.sh", "true", "true", "true"),
             ("crates/pqvcs-sign/src/main.rs", "false", "true", "false"),
             ("crates/pqvcs-sign/Cargo.toml", "false", "true", "false"),
             ("actions/verify-proof/action.yml", "true", "false", "true"),
             ("actions/verify-proof/run.sh", "true", "false", "true"),
+            ("actions/verify-proof/README.md", "true", "false", "false"),
             ("crates/pqvcs-cli/src/main.rs", "false", "false", "true"),
             ("crates/pqvcs-cli/src/tests/example.rs", "false", "false", "true"),
             ("crates/pqvcs-cli/Cargo.toml", "false", "false", "true"),
@@ -949,6 +955,13 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             with self.subTest(action_smoke_path=path):
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual((out["actions"], out["sign_action"], out["verify_proof_action"]), (exp_actions, exp_sign, exp_verify))
+        for doc_path in ("actions/sign/README.md", "actions/verify-proof/README.md"):
+            with self.subTest(action_doc_path=doc_path):
+                out = self.run_classify_stdin(f"{doc_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(
+                    (out["sign_action"], out["verify_proof_action"], out["docs_static"]),
+                    ("false", "false", "true"),
+                )
         empty = self.run_classify_stdin("", mode="check", include_metadata=True, use_subprocess=True)
         self.assertEqual((empty["actions"], empty["sign_action"], empty["verify_proof_action"]), ("true", "true", "true"))
 
