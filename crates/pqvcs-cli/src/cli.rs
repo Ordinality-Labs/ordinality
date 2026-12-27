@@ -475,6 +475,10 @@ fn command_name(command: &Command) -> &'static str {
         },
         Command::Key(cmd) => match cmd {
             KeyCommand::Export(_) => "key export",
+            KeyCommand::ExportManifest(_) => "key export-manifest",
+            KeyCommand::Import(_) => "key import",
+            KeyCommand::Rotate(_) => "key rotate",
+            KeyCommand::Revoke(_) => "key revoke",
             KeyCommand::List(_) => "key list",
             KeyCommand::Label(_) => "key label",
             KeyCommand::Trust(_) => "key trust",

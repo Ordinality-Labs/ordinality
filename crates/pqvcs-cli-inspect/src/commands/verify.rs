@@ -93,6 +93,10 @@ pub struct VerifiedSigner {
     pub label: Option<String>,
     /// Whether this device signer (or, for an agent, its delegator) is locally trusted.
     pub trusted: bool,
+    /// Whether this device signer (or, for an agent, its delegator) is explicitly revoked.
+    pub revoked: bool,
+    /// Optional revocation reason when `revoked` is `true`.
+    pub revocation_reason: Option<String>,
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -162,19 +166,35 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
-    let mut seen = HashSet::new();
+    let mut seen_revoked = HashSet::new();
+    let mut revoked = Vec::new();
+    let mut seen_untrusted = HashSet::new();
     let mut untrusted = Vec::new();
     for signer in &summary.signers {
-        if signer.trusted {
-            continue;
-        }
         let id = match signer.kind {
             SignerKind::Device => signer.key_id,
             SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
         };
-        if seen.insert(id) {
+        if signer.revoked {
+            if seen_revoked.insert(id) {
+                let id_hex = hex::encode(id.as_bytes());
+                let entry = match &signer.revocation_reason {
+                    Some(reason) => format!("{id_hex} ({})", escape(reason.as_bytes())),
+                    None => id_hex,
+                };
+                revoked.push(entry);
+            }
+            continue;
+        }
+        if signer.trusted {
+            continue;
+        }
+        if seen_untrusted.insert(id) {
             untrusted.push(hex::encode(id.as_bytes()));
         }
+    }
+    if !revoked.is_empty() {
+        return Err(CliError::RevokedSigner { entries: revoked });
     }
     if !untrusted.is_empty() {
         return Err(CliError::UntrustedSigner { key_ids: untrusted });
@@ -249,7 +269,9 @@ fn build_summary(
             SignerKind::Device => signer.key_id,
             SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
         };
-        signer.trusted = trust.is_trusted(&trust_key);
+        signer.revoked = trust.is_revoked(&trust_key);
+        signer.revocation_reason = trust.revocation_reason(&trust_key).map(str::to_owned);
+        signer.trusted = !signer.revoked && trust.is_trusted(&trust_key);
         signer.label = trust
             .label(&signer.key_id)
             .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
@@ -656,6 +678,8 @@ impl<'a> Verify<'a> {
                         delegator: None,
                         label: None,
                         trusted: false,
+                        revoked: false,
+                        revocation_reason: None,
                     });
                 }
                 Pass1Slot::AgentCandidate {
@@ -709,6 +733,8 @@ impl<'a> Verify<'a> {
                         delegator: Some(delegator),
                         label: None,
                         trusted: false,
+                        revoked: false,
+                        revocation_reason: None,
                     });
                 }
             }
