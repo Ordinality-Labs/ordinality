@@ -928,7 +928,7 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
-fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
+pub(crate) fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();

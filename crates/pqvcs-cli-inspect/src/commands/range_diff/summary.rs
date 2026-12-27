@@ -5,15 +5,16 @@ use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, View};
+use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::{
-    build_entries, ensure_change_cached, load_revision_data, order_oldest_first, pair_revisions,
-    render, PairStatus, RangeDiffEntry, RevisionData,
+    build_entries, load_revision_data, order_oldest_first, pair_revisions, render, PairStatus,
+    RangeDiffEntry, RevisionData,
 };
 use crate::commands::file_diff::DEFAULT_CONTEXT_LINES;
+use crate::commands::integrate::load_change;
 use crate::commands::log::{warn_unreadable_key, Listing};
 use crate::commands::RunContext;
 use crate::error::CliError;
@@ -64,7 +65,6 @@ fn summarize_ordered_ranges(
     ctx: &RunContext,
     left_ids: &[ObjectId],
     right_ids: &[ObjectId],
-    changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<RangeDiffSummary, CliError> {
     let stored_view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "range-diff needs the init operation first",
@@ -81,6 +81,7 @@ fn summarize_ordered_ranges(
         ctx.presentation(),
     )?;
     let mut tree_cache = TreeCache::new(&overlay);
+    let mut changes = HashMap::new();
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in left_ids {
         left_revs.push(load_revision_data(
@@ -88,7 +89,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
-            changes,
+            &mut changes,
             stored_wc,
             stored_wc,
             false,
@@ -103,7 +104,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
-            changes,
+            &mut changes,
             stored_wc,
             stored_wc,
             false,
@@ -222,7 +223,7 @@ pub fn summarize_compare(
         None,
         &mut changes,
     )?;
-    summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered, &mut changes)
+    summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered)
 }
 
 /// Compares revisions in `revisions` against their first predecessors in
@@ -256,8 +257,8 @@ pub fn summarize_predecessors(
     let mut left_ids = Vec::new();
     let mut right_ids = Vec::new();
     for id in &ordered {
-        ensure_change_cached(repo.store(), id, &mut changes)?;
-        if let Some(pred) = changes.get(id).and_then(|c| c.predecessors.first()) {
+        let change = load_change(repo.store(), id)?;
+        if let Some(pred) = change.predecessors.first() {
             left_ids.push(pred.clone());
             right_ids.push(id.clone());
         }
@@ -266,11 +267,6 @@ pub fn summarize_predecessors(
         return Ok(None);
     }
     Ok(Some(summarize_ordered_ranges(
-        repo,
-        idx,
-        ctx,
-        &left_ids,
-        &right_ids,
-        &mut changes,
+        repo, idx, ctx, &left_ids, &right_ids,
     )?))
 }
