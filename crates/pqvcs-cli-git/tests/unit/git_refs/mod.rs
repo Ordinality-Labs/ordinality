@@ -183,6 +183,8 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         editor: None,
         excludes_file: None,
         attributes_file: None,
+        attributes_file_exists: false,
+        info_attributes_exists: false,
         object_format: format,
         ref_storage,
         sparse_checkout: false,

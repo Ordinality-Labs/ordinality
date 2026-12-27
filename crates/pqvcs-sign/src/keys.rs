@@ -37,12 +37,14 @@ use zeroize::Zeroizing;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::https_kms::HttpsKmsSigner;
 use crate::json;
 use crate::oidc::{self, AttestOidcArgs};
 use crate::output::OutputMode;
 use crate::revocation::{self, KeyRevokeArgs, KeyRotateArgs};
 use crate::version::interim_key_note;
+
+mod uri;
+use uri::{open_remote_cloud_kms_signer, resolve_effective_key_uri, resolve_key_uri_metadata};
 
 pub use pqvcs_keystore::file::MAX_KEY_FILE_LEN;
 pub(crate) use pqvcs_keystore::file::{create_private, create_temp, sync_dir, write_key};
@@ -272,6 +274,7 @@ pub(crate) struct SelectedSigner {
     /// The active signer backend.
     pub signer: Box<dyn SignerBackend>,
     /// Where the key handle came from.
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
     pub source: KeySource,
 }
 
@@ -284,50 +287,6 @@ fn check_profile(key: Profile, profile: Option<Profile>) -> Result<(), ToolError
     Ok(())
 }
 
-fn resolve_effective_key_uri(
-    signer_backend: Option<SignerBackendArg>,
-    key_uri: Option<&str>,
-    key_file: Option<&Path>,
-    env: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<(String, KeyUri)>, ToolError> {
-    let requested_kind = signer_backend.map(SignerBackendKind::from);
-    let effective_uri: Option<String> = match key_uri {
-        Some(u) => Some(u.to_owned()),
-        None => env(SIGNING_KEY_URI_VAR)
-            .filter(|v| !v.is_empty())
-            .map(|v| {
-                v.into_string().map_err(|_| {
-                    ToolError::SignerBackend(format!("{SIGNING_KEY_URI_VAR} is not valid UTF-8"))
-                })
-            })
-            .transpose()?,
-    };
-    let Some(uri_str) = effective_uri else {
-        if let Some(want) = requested_kind
-            && want != SignerBackendKind::Software
-        {
-            return Err(ToolError::SignerBackend(format!(
-                "--signer-backend {want} requires --key-uri <URI> (or {SIGNING_KEY_URI_VAR})"
-            )));
-        }
-        return Ok(None);
-    };
-    if key_file.is_some() {
-        return Err(ToolError::SignerBackend(
-            "--key-uri cannot be combined with --key-file".to_owned(),
-        ));
-    }
-    let parsed = KeyUri::parse(&uri_str).map_err(|e| ToolError::SignerBackend(e.to_string()))?;
-    if let Some(want) = requested_kind
-        && parsed.backend_kind() != want
-    {
-        return Err(ToolError::SignerBackend(format!(
-            "--signer-backend {want} does not match key URI '{uri_str}' (implies {})",
-            parsed.backend_kind()
-        )));
-    }
-    Ok(Some((uri_str, parsed)))
-}
 /// Chooses a pluggable [`SelectedSigner`] using `--signer-backend`, `--key-uri`
 /// (or `PQVCS_SIGNING_KEY_URI`), `--key-file`, `PQVCS_SIGNING_KEY`, or the
 /// Laptop_Key.
@@ -389,33 +348,14 @@ pub(crate) fn select_signer_with_env_and_mode(
                 key_id,
                 raw,
             } => {
-                let has_helper = env("PQVCS_KMS_HELPER").is_some_and(|v| !v.is_empty());
-                let has_mock = env("PQVCS_KMS_MOCK_DIR").is_some_and(|v| !v.is_empty());
-                let signer: Box<dyn SignerBackend> = if let Some(ep) =
-                    env(KMS_ENDPOINT_VAR).filter(|v| !v.is_empty())
-                {
-                    let ep_str = ep.into_string().map_err(|_| {
-                        ToolError::SignerBackend(format!("{KMS_ENDPOINT_VAR} is not valid UTF-8"))
-                    })?;
-                    let bearer = env(KMS_BEARER_TOKEN_VAR)
-                        .filter(|v| !v.is_empty())
-                        .and_then(|v| v.into_string().ok())
-                        .map(Zeroizing::new);
-                    Box::new(HttpsKmsSigner::open(
-                        &ep_str, &provider, &key_id, &raw, ca_bundle, bearer,
-                    )?)
-                } else if has_helper || has_mock {
-                    let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
-                        .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
-                    Box::new(kms)
-                } else if matches!(provider.as_str(), "aws" | "gcp" | "azure") {
-                    crate::cloud_kms::open_native_cloud_kms(
-                        &provider, &key_id, &raw, ca_bundle, &env,
-                    )?
-                } else {
-                    let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
-                        .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
-                    Box::new(kms)
+                let signer = match open_remote_cloud_kms_signer(
+                    &provider, &key_id, &raw, ca_bundle, &env,
+                )? {
+                    Some(remote) => remote,
+                    None => Box::new(
+                        CloudKmsSigner::open(&provider, &key_id, &raw, &env)
+                            .map_err(|e| ToolError::SignerBackend(e.to_string()))?,
+                    ),
                 };
                 SelectedSigner {
                     signer,
@@ -437,10 +377,8 @@ pub(crate) fn select_signer_with_env_and_mode(
 }
 
 /// Resolves the [`KeyId`] of an existing signing key for read-only verification
-/// pin lookup. Software keys (`--key-file`, `file://` URI, `PQVCS_SIGNING_KEY`,
-/// or an existing Laptop_Key) use metadata-only loading without keypair
-/// expansion, durability barriers, or key creation; external signer backends
-/// query their public key handle.
+/// pin lookup without expanding local keypairs, running durability barriers, or
+/// creating a new Laptop_Key.
 pub(crate) fn select_existing_signer_key_id_with_env_and_mode(
     signer_backend: Option<SignerBackendArg>,
     key_uri: Option<&str>,
@@ -450,24 +388,10 @@ pub(crate) fn select_existing_signer_key_id_with_env_and_mode(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<KeyId, ToolError> {
-    if let Some((uri_str, parsed)) =
+    if let Some((_uri_str, parsed)) =
         resolve_effective_key_uri(signer_backend, key_uri, key_file, &env)?
     {
-        if let KeyUri::File(path) = parsed {
-            let (key_id, alg) = load_key_file_metadata(&path, mode)?;
-            check_profile(alg.profile(), profile)?;
-            return Ok(key_id);
-        }
-        let selected = select_signer_with_env_and_mode(
-            signer_backend,
-            Some(&uri_str),
-            None,
-            ca_bundle,
-            profile,
-            env,
-            mode,
-        )?;
-        return Ok(selected.signer.key_id());
+        return Ok(resolve_key_uri_metadata(parsed, ca_bundle, profile, env, mode)?.key_id);
     }
     let (key_id, _alg) =
         select_existing_key_metadata_with_env_and_mode(key_file, profile, env, mode)?;
@@ -636,34 +560,16 @@ fn select_key_metadata_for_args_with_env_and_mode(
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
 ) -> Result<SelectedKeyMetadata, ToolError> {
-    let requested_kind = args.signer_backend.map(SignerBackendKind::from);
-    let has_env_uri = env(SIGNING_KEY_URI_VAR).is_some_and(|v| !v.is_empty());
-    if args.key_uri.is_some()
-        || has_env_uri
-        || requested_kind.is_some_and(|want| want != SignerBackendKind::Software)
-    {
-        let selected = select_signer_with_env_and_mode(
-            args.signer_backend,
-            args.key_uri.as_deref(),
-            args.key_file.as_deref(),
-            args.ca_bundle.as_deref(),
-            args.profile.map(Profile::from),
-            env,
-            mode,
-        )?;
-        return Ok(SelectedKeyMetadata {
-            key_id: selected.signer.key_id(),
-            alg: selected.signer.alg(),
-            backend: selected.signer.kind(),
-            source: selected.source,
-        });
-    }
-    select_key_metadata_with_env_and_mode(
+    let profile = args.profile.map(Profile::from);
+    if let Some((_uri_str, parsed)) = resolve_effective_key_uri(
+        args.signer_backend,
+        args.key_uri.as_deref(),
         args.key_file.as_deref(),
-        args.profile.map(Profile::from),
-        env,
-        mode,
-    )
+        &env,
+    )? {
+        return resolve_key_uri_metadata(parsed, args.ca_bundle.as_deref(), profile, env, mode);
+    }
+    select_key_metadata_with_env_and_mode(args.key_file.as_deref(), profile, env, mode)
 }
 
 fn select_key_metadata_with_env_and_mode(
