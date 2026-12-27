@@ -17,7 +17,7 @@
     "crates/pqvcs-cli-mutate/src/commands/resolve.rs": 2204,
     "crates/pqvcs-cli-proof/src/commands/proof_create.rs": 1138,
     "crates/pqvcs-cli-proof/src/proof.rs": 1543,
-    "crates/pqvcs-cli-wc/src/wc/checkout.rs": 3393,
+    "crates/pqvcs-cli-wc/src/wc/checkout.rs": 3387,
     "crates/pqvcs-evidence-gate-adapter/src/portable.rs": 1753,
     "crates/pqvcs-feature-qualification-adapter/src/lib.rs": 1975,
     "crates/pqvcs-hosted-net/src/lib.rs": 2292,
@@ -119,7 +119,7 @@
     "scripts/check.ps1": 2970,
     "scripts/check.sh": 1724,
     "scripts/ci-scope.sh": 1068,
-    "scripts/experiment-2/lib.sh": 2592,
+    "scripts/experiment-2/lib.sh": 2426,
     "scripts/m7_offline.py": 2661,
     "scripts/m7_qualify.py": 2804,
     "scripts/m8_check.py": 1943,
@@ -165,7 +165,7 @@
     "crates/pqvcs-server-sim/tests/integration/at18_proof_serving.rs": 1375,
     "crates/pqvcs-server-sim/tests/integration/atc03_physical_disposal.rs": 1501,
     "crates/pqvcs-server-sim/tests/integration/m6_archive.rs": 2003,
-    "crates/pqvcs-server-sim/tests/integration/m6_export.rs": 1366,
+    "crates/pqvcs-server-sim/tests/integration/m6_export.rs": 1355,
     "crates/pqvcs-server-sim/tests/integration/m6_pilot.rs": 1024,
     "crates/pqvcs-server-sim/tests/integration/m6_review.rs": 1216,
     "crates/pqvcs-server-sim/tests/integration/m6_witness.rs": 2268,
@@ -173,8 +173,7 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1153,
     "crates/pqvcs-wire-proofs/src/protected_proof/tests.rs": 1200,
     "docs/m4/test_python_replay.py": 1125,
-    "docs/prototypes/test_prototype_audit.py": 1008,
     "scripts/automation/test_prune_target_cache.py": 1917,
-    "scripts/experiment-2/selftest.sh": 1201
+    "scripts/experiment-2/selftest.sh": 1164
   }
 }

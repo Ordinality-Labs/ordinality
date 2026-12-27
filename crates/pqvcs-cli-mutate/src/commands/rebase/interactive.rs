@@ -349,7 +349,6 @@ fn discover_linear_stack(
     let active_wc = repo.workspace_working_copy(view)?.clone();
     let children = reachable_children(store, view)?;
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     if args.destination.len() > 1 {
         return Err(CliError::Integrate(
@@ -476,7 +475,6 @@ fn discover_linear_stack(
         let base_change = load_change(store, base_id)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             base_id,
             &base_change,
             &view.working_copy,
@@ -487,14 +485,7 @@ fn discover_linear_stack(
     let mut stack = Vec::with_capacity(rev_ids.len());
     for rev_id in &rev_ids {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &view.working_copy, "rebase")?;
         stack.push(StackItem {
             rev_id: rev_id.clone(),
             description: change.description,
@@ -502,14 +493,7 @@ fn discover_linear_stack(
     }
     if let Some(wc_id) = &trailing_wc {
         let wc_change = load_change(store, wc_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            wc_id,
-            &wc_change,
-            &view.working_copy,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, wc_id, &wc_change, &view.working_copy, "rebase")?;
     }
 
     Ok(DiscoveredStack {

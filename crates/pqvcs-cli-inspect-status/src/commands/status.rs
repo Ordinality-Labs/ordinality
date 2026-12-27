@@ -10,6 +10,7 @@ use pqvcs_cli_bridge_api::inspect::{
 };
 use pqvcs_cli_bridge_api::refs::parked_ref_for_branch;
 use pqvcs_cli_core::wc::portable::portability_warnings;
+use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
@@ -30,7 +31,6 @@ use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, FlatEntries, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
@@ -136,11 +136,11 @@ fn status_read_only(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let mut scan = scan::scan_revision_with_store_for_status(&repo, &idx, &overlay)?;
     let mut warnings = Vec::new();
     emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
-    let mut bridge = BridgeContext::default();
-    bridge.set_wc_state(scan.state);
+    let snapshot_tree = scan.take_snapshot_tree();
+    let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
     let status_report = collect_status_with_store_and_view(
         &repo,
         &overlay,
