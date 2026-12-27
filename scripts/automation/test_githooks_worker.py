@@ -48,6 +48,17 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         cls._cached_cargo_metadata_path: Path | None = None
         if sys.platform == "win32":
             return
+        shared_metadata = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
+        if shared_metadata:
+            shared_path = Path(shared_metadata)
+            try:
+                with shared_path.open("rb") as handle:
+                    has_content = bool(handle.read(1))
+            except OSError:
+                has_content = False
+            if has_content:
+                cls._cached_cargo_metadata_path = shared_path
+                return
         real_cargo = shutil.which("cargo")
         if not real_cargo:
             return
@@ -438,6 +449,36 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         run_worker = self._make_check_sh_worker_runner()
         proc, cargo_calls, static_calls = run_worker(missing_manifest=True, stub_static=True)
         self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX cargo metadata caching test")
+    def test_setup_class_reuses_shared_cargo_metadata_env_without_running_cargo(self):
+        from unittest import mock
+
+        shared_meta = self.tmp_root / "shared-cargo-metadata.json"
+        shared_meta.write_text('{"packages": []}\n', encoding="utf-8")
+
+        class _ProbeHooksTest(CheckShWorkerHooksTest):
+            pass
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"ORD_AUTOMATION_CARGO_METADATA_FILE": str(shared_meta)},
+                clear=False,
+            ),
+            mock.patch.object(
+                subprocess,
+                "run",
+                side_effect=AssertionError("cargo metadata must not run when shared file is provided"),
+            ),
+        ):
+            _ProbeHooksTest.setUpClass()
+            try:
+                self.assertEqual(_ProbeHooksTest._cached_cargo_metadata_path, shared_meta)
+            finally:
+                _ProbeHooksTest.doClassCleanups()
+                _ProbeHooksTest.tearDownClass()
+        self.assertTrue(shared_meta.is_file(), "parent-owned shared metadata file must not be deleted")
 
 
 if __name__ == "__main__":
