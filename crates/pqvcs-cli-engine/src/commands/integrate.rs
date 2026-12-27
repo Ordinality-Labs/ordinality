@@ -469,7 +469,7 @@ pub fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 /// Computes the lowest common ancestors (maximal common ancestors) of `a` and
 /// `b`, sorted deterministically.
-pub fn find_lcas(
+fn find_lcas(
     store: &dyn ObjectStore,
     a: &ObjectId,
     b: &ObjectId,
