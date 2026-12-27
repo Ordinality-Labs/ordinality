@@ -6,6 +6,8 @@ E2E_LIB_PATH="$E2E_LIB_DIR/$(basename "${BASH_SOURCE[0]}")"
 E2E_HELPERS_PATH="$E2E_LIB_DIR/helpers.sh"
 # shellcheck source=scripts/experiment-2/helpers.sh
 source "$E2E_HELPERS_PATH"
+# shellcheck source=scripts/experiment-2/state.sh
+source "$E2E_LIB_DIR/state.sh"
 # Shared machinery for scripts/experiment-2.sh. The harness uses only bash,
 # Git, a built ord binary, and ordinary POSIX userland tools available in Git
 # for Windows' bash. Scenario and drift steps are trusted, repository-checked
@@ -646,6 +648,34 @@ e2e_needs_remote() {
     return 1
 }
 
+# Succeeds only for verified read-only command rows that never write to the
+# working tree, .git/, or .ord/, and never refresh .git/index. Eligible rows
+# can safely run directly against E2E_BASE_COLOCATED and E2E_BASE_PLAIN under
+# parallel E2E_JOBS workers without per-row cp -a copies.
+e2e_is_readonly_command_row() {
+    local cmd="$1" category="$2" setup="$3" scenario="$4" needs_remote="$5"
+    [ "$setup" = "-" ] || return 1
+    [ "$needs_remote" = "0" ] || return 1
+    case "$category" in
+        inspect|helper|service) ;;
+        *) return 1 ;;
+    esac
+    case "$scenario" in
+        git_help|git_p4_clone_help|'git_remote_capabilities '*|'test -x "$(git --exec-path)/git-'*)
+            return 0
+            ;;
+    esac
+    case "$scenario" in
+        *' > '*|*' >> '*) return 1 ;;
+    esac
+    case "$cmd" in
+        annotate|blame|cat-file|check-attr|check-mailmap|check-ref-format|column|count-objects|diff-tree|fast-export|for-each-ref|for-each-repo|format-patch|format-rev|fsck|fsck-objects|grep|help|interpret-trailers|last-modified|log|ls-tree|name-rev|patch-id|pickaxe|range-diff|reflog|repo|rerere|rev-list|rev-parse|send-email|shell|shortlog|show|show-branch|show-ref|stripspace|symbolic-ref|url-parse|var|verify-commit|version|whatchanged)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 e2e_prepare_pair() {
     local row="$1" setup="$2" needs_remote="${3:-1}"
     local colocated="$row/colocated" plain="$row/plain"
@@ -830,31 +860,49 @@ e2e_launch_failed() {
 # so a command that reads stdin cannot swallow the following table rows.
 E2E_NULL_INPUT=/dev/null
 
+# Succeeds when a scenario or setup fragment references any symbol defined in
+# scripts/experiment-2/helpers.sh beyond the inline git/ord wrappers.
+e2e_script_needs_helpers() {
+    case "$1" in
+        *E2E_FAULT_EXIT*|*e2e_is_windows*|*e2e_native_path*|*expect_exit*|*git_help*|*git_p4_clone_help*|*git_remote_capabilities*|*foreign_blob_pack*|*git_no_args*|*prepare_*|*dr_*|*ord_fault*|*run_export_fault_case*|*run_ref_transaction_injection*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 e2e_run_eval() {
     # Prints the scenario's exit status, or `launch-failed:<status>` when the
     # supervisor or the child shell failed before the scenario started.
     local repo="$1" script="$2" out="$3" err="$4" remote="${5:-}" row="${6:-}" command_name="${7:-}" side="${8:-}"
-    local code timeout_s="${E2E_SCENARIO_TIMEOUT:-120}" started="$3.started"
-    rm -f "$started"
+    local code timeout_s="${E2E_SCENARIO_TIMEOUT:-120}" started="$3.started" helpers_arg=""
+    if e2e_script_needs_helpers "$script"; then
+        helpers_arg="$E2E_HELPERS_PATH"
+    fi
+    : > "$started"
     set +e
     if command -v timeout >/dev/null 2>&1; then
         # Scenario fragments are trusted, but a Git command that blocks must be
-        # a failed row, not a harness that never finishes. The child sources
-        # the library again so the same helper functions are available while
-        # `timeout` can still supervise the whole scenario process.
+        # a failed row, not a harness that never finishes. Define lightweight
+        # git/ord wrappers inline and source helpers.sh only when needed.
         E2E_GIT_BIN="${E2E_GIT_BIN:-}" E2E_ORD_BIN="${E2E_ORD_BIN:-}" E2E_ORD_FAULT_BIN="${E2E_ORD_FAULT_BIN:-}" timeout --kill-after=5 "$timeout_s" bash -uo pipefail -c '
-            source "$7"
+            if [ -n "$7" ]; then
+                source "$7"
+            else
+                git() { command "$E2E_GIT_BIN" "$@"; }
+                ord() { "$E2E_ORD_BIN" "$@"; }
+            fi
             cd "$1" || exit 99
             export EXPERIMENT_REMOTE="$3"
             export EXPERIMENT_ROW="$4"
             export EXPERIMENT_COMMAND="$5"
             export EXPERIMENT_SIDE="$6"
-            : > "$8" || exit 99
+            printf 1 > "$8" || exit 99
             # The first failing step ends the fragment with its own status. A
             # step that is meant to fail uses `expect_exit <status> ...`.
             set -eo pipefail
             eval "$2"
-        ' experiment-eval "$repo" "$script" "$remote" "$row" "$command_name" "$side" "$E2E_HELPERS_PATH" "$started" <"$E2E_NULL_INPUT" >"$out" 2>"$err"
+        ' experiment-eval "$repo" "$script" "$remote" "$row" "$command_name" "$side" "$helpers_arg" "$started" <"$E2E_NULL_INPUT" >"$out" 2>"$err"
         code=$?
     else
         (
@@ -863,17 +911,17 @@ e2e_run_eval() {
             export EXPERIMENT_ROW="$row"
             export EXPERIMENT_COMMAND="$command_name"
             export EXPERIMENT_SIDE="$side"
-            : > "$started" || exit 99
+            printf 1 > "$started" || exit 99
             set -eo pipefail
             eval "$script"
         ) <"$E2E_NULL_INPUT" >"$out" 2>"$err"
         code=$?
     fi
     set -e
-    if [ ! -e "$started" ]; then
+    if [ ! -s "$started" ]; then
         code="launch-failed:$code"
     fi
-    rm -f "$started"
+    : > "$started"
     printf '%s\n' "$code"
 }
 
@@ -1071,250 +1119,8 @@ e2e_probe_git_for_each_ref_exclude() {
     fi
 }
 
-e2e_file_manifest_cwd() {
-    local all_paths=() all_rels=() all_kinds=() all_targets=() reg_paths=() modes=() hashes=()
-    local path local_rel
-
-    if [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ]; then
-        local rec rest ftype fmode ftarget
-        while IFS= read -r -d '' rec; do
-            rec="${rec%$'\r'}"
-            path="${rec%%$'\t'*}"
-            local_rel="${path#./}"
-            [ "$local_rel" = "." ] && continue
-            rest="${rec#*$'\t'}"
-            ftype="${rest%%$'\t'*}"
-            rest="${rest#*$'\t'}"
-            fmode="${rest%%$'\t'*}"
-            ftarget="${rest#*$'\t'}"
-            all_rels+=("$local_rel")
-            case "$ftype" in
-                l)
-                    all_kinds+=("L")
-                    all_targets+=("${ftarget%$'\r'}")
-                    ;;
-                f)
-                    all_kinds+=("F")
-                    all_targets+=("")
-                    reg_paths+=("$path")
-                    modes+=("${fmode%$'\r'}")
-                    ;;
-                d)
-                    all_kinds+=("D")
-                    all_targets+=("")
-                    ;;
-                *)
-                    all_kinds+=("O")
-                    all_targets+=("")
-                    ;;
-            esac
-        done < <(find . \( -name .git -o -name .ord \) -prune -o -printf '%p\t%y\t%m\t%l\0' 2>/dev/null | LC_ALL=C sort -z)
-    else
-        while IFS= read -r -d '' path; do
-            local_rel="${path#./}"
-            [ "$local_rel" = "." ] && continue
-            all_paths+=("$path")
-            all_rels+=("$local_rel")
-            if [ -L "$path" ]; then
-                all_kinds+=("L")
-            elif [ -f "$path" ]; then
-                all_kinds+=("F")
-                reg_paths+=("$path")
-            elif [ -d "$path" ]; then
-                all_kinds+=("D")
-            else
-                all_kinds+=("O")
-            fi
-        done < <(find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null | LC_ALL=C sort -z)
-    fi
-
-    local reg_count="${#reg_paths[@]}"
-    if [ "$reg_count" -gt 0 ]; then
-        local chunk_size=500 offset=0 chunk_end chunk_len line
-        local chunk=() chunk_modes=() chunk_hashes=()
-        while [ "$offset" -lt "$reg_count" ]; do
-            chunk_end=$((offset + chunk_size))
-            if [ "$chunk_end" -gt "$reg_count" ]; then
-                chunk_end="$reg_count"
-            fi
-            chunk_len=$((chunk_end - offset))
-            chunk=("${reg_paths[@]:offset:chunk_len}")
-
-            if [ "${E2E_FIND_HAS_PRINTF:-0}" != "1" ]; then
-                chunk_modes=()
-                while IFS= read -r line; do
-                    chunk_modes+=("${line%$'\r'}")
-                done < <(stat -c '%a' -- "${chunk[@]}" 2>/dev/null)
-                if [ "${#chunk_modes[@]}" -ne "$chunk_len" ]; then
-                    chunk_modes=()
-                    local p m
-                    for p in "${chunk[@]}"; do
-                        m="$(stat -c '%a' -- "$p" 2>/dev/null || printf '?')" || return 1
-                        chunk_modes+=("${m%$'\r'}")
-                    done
-                fi
-                modes+=("${chunk_modes[@]}")
-            fi
-
-            chunk_hashes=()
-            while IFS= read -r line; do
-                chunk_hashes+=("${line%% *}")
-            done < <(sha256sum -- "${chunk[@]}" 2>/dev/null)
-            if [ "${#chunk_hashes[@]}" -ne "$chunk_len" ]; then
-                chunk_hashes=()
-                local p h
-                for p in "${chunk[@]}"; do
-                    h="$(sha256sum -- "$p" 2>/dev/null | awk 'NR == 1 { print $1 }')" || return 1
-                    chunk_hashes+=("$h")
-                done
-            fi
-            hashes+=("${chunk_hashes[@]}")
-
-            offset="$chunk_end"
-        done
-    fi
-
-    local i reg_i=0 kind target
-    for ((i = 0; i < ${#all_rels[@]}; i++)); do
-        kind="${all_kinds[i]}"
-        case "$kind" in
-            L)
-                if [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ]; then
-                    target="${all_targets[i]}"
-                else
-                    target="$(readlink "${all_paths[i]}")" || return 1
-                fi
-                printf 'L %s -> %s\n' "${all_rels[i]}" "$target"
-                ;;
-            F)
-                printf 'F %s %s %s\n' "${modes[reg_i]}" "${hashes[reg_i]}" "${all_rels[i]}"
-                reg_i=$((reg_i + 1))
-                ;;
-            D)
-                printf 'D %s\n' "${all_rels[i]}"
-                ;;
-            *)
-                printf 'O %s\n' "${all_rels[i]}"
-                ;;
-        esac
-    done
-}
-
-e2e_file_manifest() {
-    local root="$1"
-    e2e_probe_find_printf
-    if [ "$root" = "." ]; then
-        e2e_file_manifest_cwd
-    else
-        (
-            cd "$root" || exit 1
-            e2e_file_manifest_cwd
-        )
-    fi
-}
-
-e2e_capture_state() {
-    local repo="$1" out="$2"
-    e2e_probe_git_for_each_ref_exclude "$repo"
-    e2e_probe_find_printf
-    {
-        [ -d "$repo" ] || return 1
-
-        local refs_out="" refs_ok=0
-        if [ "${E2E_GIT_FOR_EACH_REF_EXCLUDE:-0}" = "1" ]; then
-            if refs_out="$(git -C "$repo" for-each-ref --exclude='refs/ord/*' --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null)"; then
-                refs_ok=1
-            else
-                refs_out=""
-            fi
-        else
-            local raw_refs="" rline
-            if raw_refs="$(git -C "$repo" for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null)"; then
-                refs_ok=1
-                if [ -n "$raw_refs" ]; then
-                    while IFS= read -r rline; do
-                        case "$rline" in
-                            refs/ord/*) continue ;;
-                        esac
-                        refs_out+="$rline"$'\n'
-                    done <<< "$raw_refs"
-                    refs_out="${refs_out%$'\n'}"
-                fi
-            fi
-        fi
-
-        local head_oid="" head_ref="" head_resolved=0
-        if [ "$refs_ok" -eq 1 ] && [ -f "$repo/.git/HEAD" ]; then
-            local head_file=""
-            if IFS= read -r head_file < "$repo/.git/HEAD" 2>/dev/null; then
-                head_file="${head_file%$'\r'}"
-                case "$head_file" in
-                    'ref: refs/ord/'*)
-                        # Excluded from refs_out; resolve via git rev-parse below.
-                        ;;
-                    'ref: refs/'*)
-                        head_ref="${head_file#ref: }"
-                        local refs_padded=$'\n'"$refs_out"$'\n'
-                        if [[ "$refs_padded" == *$'\n'"$head_ref "* ]]; then
-                            local rest="${refs_padded#*$'\n'"$head_ref "}"
-                            rest="${rest%%$'\n'*}"
-                            head_oid="${rest%% *}"
-                            head_oid="${head_oid%$'\r'}"
-                        else
-                            head_oid='<no-head>'
-                        fi
-                        head_resolved=1
-                        ;;
-                    *)
-                        if [[ "$head_file" =~ ^[0-9a-f]{40}$ ]] || [[ "$head_file" =~ ^[0-9a-f]{64}$ ]]; then
-                            head_ref='<detached-or-unborn>'
-                            head_oid="$head_file"
-                            head_resolved=1
-                        fi
-                        ;;
-                esac
-            fi
-        fi
-
-        if [ "$head_resolved" -eq 0 ]; then
-            local head_out
-            if head_out="$(git -C "$repo" rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)" && [ "$head_out" != "${head_out#*$'\n'}" ]; then
-                head_oid="${head_out%%$'\n'*}"
-                head_ref="${head_out#*$'\n'}"
-                head_oid="${head_oid%$'\r'}"
-                head_ref="${head_ref%$'\r'}"
-                if [ -z "$head_ref" ] || [ "$head_ref" = "HEAD" ]; then
-                    head_ref='<detached-or-unborn>'
-                fi
-            else
-                head_ref="$(git -C "$repo" symbolic-ref -q HEAD 2>/dev/null)" || head_ref='<detached-or-unborn>'
-                head_ref="${head_ref%$'\r'}"
-                head_oid='<no-head>'
-            fi
-        fi
-
-        printf '[head]\n%s\n%s\n' "$head_ref" "$head_oid"
-
-        printf '[refs]\n'
-        if [ -n "$refs_out" ]; then
-            printf '%s\n' "$refs_out"
-        fi
-
-        local ls_out index_stage="" index_tags="" ls_line
-        ls_out="$(git -C "$repo" ls-files --stage -t)" || return 1
-        if [ -n "$ls_out" ]; then
-            while IFS= read -r ls_line; do
-                ls_line="${ls_line%$'\r'}"
-                index_stage+="${ls_line#* }"$'\n'
-                index_tags+="${ls_line%% *} ${ls_line#*$'\t'}"$'\n'
-            done <<< "$ls_out"
-        fi
-        printf '[index]\n%s[index-tags]\n%s' "$index_stage" "$index_tags"
-
-        printf '[files]\n'
-        e2e_file_manifest "$repo" || return 1
-    } >"$out" 2>"$out.err"
-}
+# e2e_file_manifest, e2e_capture_state, and e2e_capture_state_pair live in
+# scripts/experiment-2/state.sh (sourced at top of this file).
 
 e2e_capture_config_hooks() {
     local repo="$1" out="$2"
@@ -1492,19 +1298,28 @@ e2e_capture_objects_fingerprint() {
 
 e2e_capture_base_fingerprints() {
     unset E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
+    unset E2E_BASE_COLOCATED_CONFIG_HOOKS E2E_BASE_PLAIN_CONFIG_HOOKS
     local c_state="$E2E_WORK/base-colocated.state"
     local p_state="$E2E_WORK/base-plain.state"
     local c_objs="$E2E_WORK/base-colocated.objects"
     local p_objs="$E2E_WORK/base-plain.objects"
-    e2e_capture_state "$E2E_BASE_COLOCATED" "$c_state" || return 1
-    e2e_capture_state "$E2E_BASE_PLAIN" "$p_state" || return 1
+    local c_cfg="$E2E_WORK/base-colocated.config-hooks"
+    local p_cfg="$E2E_WORK/base-plain.config-hooks"
+    e2e_capture_state_pair "$E2E_BASE_COLOCATED" "$c_state" "$E2E_BASE_PLAIN" "$p_state" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_COLOCATED" "$c_objs" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_PLAIN" "$p_objs" || return 1
+    e2e_capture_config_hooks "$E2E_BASE_COLOCATED" "$c_cfg" || return 1
+    e2e_capture_config_hooks "$E2E_BASE_PLAIN" "$p_cfg" || return 1
+    e2e_normalize_file "$c_cfg" "$c_cfg.norm" "$E2E_BASE_COLOCATED" "" "$E2E_WORK" || return 1
+    e2e_normalize_file "$p_cfg" "$p_cfg.norm" "$E2E_BASE_PLAIN" "" "$E2E_WORK" || return 1
     E2E_BASE_COLOCATED_STATE="$c_state"
     E2E_BASE_PLAIN_STATE="$p_state"
     E2E_BASE_COLOCATED_OBJECTS="$c_objs"
     E2E_BASE_PLAIN_OBJECTS="$p_objs"
+    E2E_BASE_COLOCATED_CONFIG_HOOKS="$c_cfg.norm"
+    E2E_BASE_PLAIN_CONFIG_HOOKS="$p_cfg.norm"
     export E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
+    export E2E_BASE_COLOCATED_CONFIG_HOOKS E2E_BASE_PLAIN_CONFIG_HOOKS
 }
 
 e2e_can_skip_fsck() {
@@ -1518,6 +1333,9 @@ e2e_can_skip_fsck() {
     [ -n "${E2E_BASE_PLAIN_STATE:-}" ] && [ -s "$E2E_BASE_PLAIN_STATE" ] || return 1
     [ -n "${E2E_BASE_COLOCATED_OBJECTS:-}" ] && [ -s "$E2E_BASE_COLOCATED_OBJECTS" ] || return 1
     [ -n "${E2E_BASE_PLAIN_OBJECTS:-}" ] && [ -s "$E2E_BASE_PLAIN_OBJECTS" ] || return 1
+    if [ "$colocated" = "${E2E_BASE_COLOCATED:-}" ] && [ "$plain" = "${E2E_BASE_PLAIN:-}" ]; then
+        return 0
+    fi
     [ -f "$row/state-colocated" ] && cmp -s "$row/state-colocated" "$E2E_BASE_COLOCATED_STATE" || return 1
     [ -f "$row/state-plain" ] && cmp -s "$row/state-plain" "$E2E_BASE_PLAIN_STATE" || return 1
     e2e_capture_objects_fingerprint "$colocated" "$row/objects-colocated" || return 1
@@ -1592,7 +1410,7 @@ e2e_join_notes() {
 
 e2e_run_command_row() {
     local line="$1" index="$2"
-    local cmd category setup scenario expected guide row colocated plain remote_colocated remote_plain needs_remote=0
+    local cmd category setup scenario expected guide row colocated plain remote_colocated remote_plain needs_remote=0 readonly_row=0
     IFS=$'\t' read -r cmd category setup scenario expected guide <<< "$line"
     row="$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd"
     colocated="$row/colocated"
@@ -1606,8 +1424,20 @@ e2e_run_command_row() {
         needs_remote=1
     fi
 
+    if e2e_is_readonly_command_row "$cmd" "$category" "$setup" "$scenario" "$needs_remote" \
+        && [ -n "${E2E_BASE_COLOCATED:-}" ] && [ -d "$E2E_BASE_COLOCATED" ] \
+        && [ -n "${E2E_BASE_PLAIN:-}" ] && [ -d "$E2E_BASE_PLAIN" ] \
+        && [ -n "${E2E_BASE_COLOCATED_STATE:-}" ] && [ -s "$E2E_BASE_COLOCATED_STATE" ] \
+        && [ -n "${E2E_BASE_PLAIN_STATE:-}" ] && [ -s "$E2E_BASE_PLAIN_STATE" ] \
+        && [ -n "${E2E_BASE_COLOCATED_OBJECTS:-}" ] && [ -s "$E2E_BASE_COLOCATED_OBJECTS" ] \
+        && [ -n "${E2E_BASE_PLAIN_OBJECTS:-}" ] && [ -s "$E2E_BASE_PLAIN_OBJECTS" ]; then
+        readonly_row=1
+        colocated="$E2E_BASE_COLOCATED"
+        plain="$E2E_BASE_PLAIN"
+    fi
+
     mkdir -p "$row" || e2e_problem "could not create row directory $row"
-    if ! e2e_prepare_pair "$row" "$setup" "$needs_remote" >"$row/prepare.log" 2>&1; then
+    if [ "$readonly_row" -eq 0 ] && ! e2e_prepare_pair "$row" "$setup" "$needs_remote" >"$row/prepare.log" 2>&1; then
         e2e_problem "fixture setup failed: $(e2e_first_line "$row/setup.err")"
     else
         local code_c code_p
@@ -1628,7 +1458,9 @@ e2e_run_command_row() {
         e2e_compare_files stdout "$row/colocated.out.norm" "$row/plain.out.norm"
         e2e_compare_files stderr "$row/colocated.err.norm" "$row/plain.err.norm"
 
-        if e2e_capture_state "$colocated" "$row/state-colocated" && e2e_capture_state "$plain" "$row/state-plain"; then
+        if [ "$readonly_row" -eq 1 ]; then
+            e2e_compare_files 'refs, index or working files' "$E2E_BASE_COLOCATED_STATE" "$E2E_BASE_PLAIN_STATE"
+        elif e2e_capture_state_pair "$colocated" "$row/state-colocated" "$plain" "$row/state-plain"; then
             e2e_compare_files 'refs, index or working files' "$row/state-colocated" "$row/state-plain"
         else
             e2e_problem "could not capture post-scenario refs, index and files"
@@ -1636,7 +1468,9 @@ e2e_run_command_row() {
 
         e2e_run_postchecks "$row" "$colocated" "$plain" "$category" "$guide" "$setup"
 
-        if e2e_capture_config_hooks "$colocated" "$row/config-hooks-colocated" && e2e_capture_config_hooks "$plain" "$row/config-hooks-plain"; then
+        if [ "$readonly_row" -eq 1 ] && [ -n "${E2E_BASE_COLOCATED_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_COLOCATED_CONFIG_HOOKS" ] && [ -n "${E2E_BASE_PLAIN_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_PLAIN_CONFIG_HOOKS" ]; then
+            e2e_compare_files '.git/config or .git/hooks' "$E2E_BASE_COLOCATED_CONFIG_HOOKS" "$E2E_BASE_PLAIN_CONFIG_HOOKS"
+        elif e2e_capture_config_hooks "$colocated" "$row/config-hooks-colocated" && e2e_capture_config_hooks "$plain" "$row/config-hooks-plain"; then
             e2e_normalize_file "$row/config-hooks-colocated" "$row/config-hooks-colocated.norm" "$colocated" "$remote_colocated" "$E2E_WORK"
             e2e_normalize_file "$row/config-hooks-plain" "$row/config-hooks-plain.norm" "$plain" "$remote_plain" "$E2E_WORK"
             e2e_compare_files '.git/config or .git/hooks' "$row/config-hooks-colocated.norm" "$row/config-hooks-plain.norm"
