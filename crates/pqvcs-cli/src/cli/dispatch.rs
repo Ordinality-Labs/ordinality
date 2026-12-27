@@ -15,9 +15,10 @@
 
 use std::ffi::{OsStr, OsString};
 
-use clap::{Args, Command as ClapCommand, FromArgMatches, Subcommand};
+use clap::{Args, Command as ClapCommand, FromArgMatches};
 
 mod nested;
+mod nested_shallow;
 
 pub(super) use nested::NestedChild;
 
@@ -132,7 +133,6 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    #[cfg(test)]
     pub(super) const ALL: [Self; 51] = [
         Self::Init,
         Self::Clone,
@@ -685,6 +685,12 @@ fn build_top_subcommand(
             group = group.disable_help_subcommand(true);
         }
         group
+    } else if top.is_group() {
+        let mut group = base.subcommand_required(true).arg_required_else_help(true);
+        for &nested in NestedChild::children_for_group(top) {
+            group = group.subcommand(nested.build_shallow_command());
+        }
+        group
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
@@ -709,63 +715,35 @@ fn build_top_subcommand(
             TopCommand::CherryPick => CherryPickArgs::augment_args(base),
             TopCommand::Resolve => ResolveArgs::augment_args(base),
             TopCommand::Restore => RestoreArgs::augment_args(base),
-            TopCommand::Shelve => ShelveCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
             TopCommand::Apply => ApplyArgs::augment_args(base),
             TopCommand::Undo => UndoArgs::augment_args(base),
             TopCommand::Redo => RedoArgs::augment_args(base),
             TopCommand::Log => LogArgs::augment_args(base),
             TopCommand::Evolog => EvologArgs::augment_args(base),
-            TopCommand::Op => OpCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
             TopCommand::Who => WhoArgs::augment_args(base),
             TopCommand::Verify => VerifyArgs::augment_args(base),
             TopCommand::Provenance => ProvenanceArgs::augment_args(base),
             TopCommand::Gc => GcArgs::augment_args(base),
             TopCommand::Doctor => DoctorArgs::augment_args(base),
-            TopCommand::Config => ConfigCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Proof => ProofCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
             TopCommand::Version => VersionArgs::augment_args(base),
             TopCommand::Agent => AgentArgs::augment_args(base),
-            TopCommand::Hosted => HostedCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Git => GitCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Sparse => SparseCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Pr => PrCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::File => FileCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
             TopCommand::Blame => FileAnnotateArgs::augment_args(base),
-            TopCommand::Tag => TagCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Key => KeyCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Rehearse => RehearseCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Bisect => BisectCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
-            TopCommand::Workspace => WorkspaceCommand::augment_subcommands(
-                base.subcommand_required(true).arg_required_else_help(true),
-            ),
             TopCommand::Completions => CompletionsArgs::augment_args(base),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
+            TopCommand::Shelve
+            | TopCommand::Op
+            | TopCommand::Config
+            | TopCommand::Proof
+            | TopCommand::Hosted
+            | TopCommand::Git
+            | TopCommand::Sparse
+            | TopCommand::Pr
+            | TopCommand::File
+            | TopCommand::Tag
+            | TopCommand::Key
+            | TopCommand::Rehearse
+            | TopCommand::Bisect
+            | TopCommand::Workspace => unreachable!("pure groups handled above"),
         }
     };
     top.apply_about(cmd)
@@ -787,6 +765,26 @@ pub(super) fn build_version_command() -> ClapCommand {
         .disable_help_subcommand(true)
         .subcommand_required(true)
         .override_usage("ord [OPTIONS] <COMMAND>")
+}
+
+pub(super) fn build_root_error_command(color: clap::ColorChoice) -> ClapCommand {
+    apply_clap_color(
+        ClapCommand::new("ord").override_usage("ord [OPTIONS] <COMMAND>"),
+        color,
+    )
+}
+
+pub(super) fn build_shallow_error_command() -> ClapCommand {
+    let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
+        .about(CLI_ABOUT)
+        .long_about(CLI_LONG_ABOUT)
+        .version(version::CLAP_VERSION)
+        .arg_required_else_help(true)
+        .subcommand_required(true);
+    for top in TopCommand::ALL {
+        root = root.subcommand(top.apply_about(ClapCommand::new(top.cli_name())));
+    }
+    with_cached_categorized_help(root)
 }
 
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
@@ -901,7 +899,8 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         let cmd = apply_clap_color(build_scoped_command(stage_one), clap_color);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
-        if let Some((_, sub_matches)) = matches.subcommand()
+        if !(stage_one.top.is_group() && stage_one.child.is_none())
+            && let Some((_, sub_matches)) = matches.subcommand()
             && let Some(command) = extract_top_command(stage_one, sub_matches)?
         {
             return Ok(Cli { global, command });
@@ -925,6 +924,8 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
             let _matches = cmd.try_get_matches_from(args)?;
         }
     }
+    let shallow_err_cmd = apply_clap_color(build_shallow_error_command(), clap_color);
+    let _matches = shallow_err_cmd.try_get_matches_from(args)?;
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
