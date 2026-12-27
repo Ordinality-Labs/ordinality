@@ -25,8 +25,8 @@ checkout or your normal Ordinality key store.
    the primary (`default`) and linked (`docs`) workspaces.
 4. **Out-of-scope refusal with zero Git mutations:** attempts an edit to
    `src/secrets/token.txt` under the `backend` profile, verifies exit code `1`,
-   confirms Git `HEAD` and `ord log` did not move, and restores the working
-   copy with `ord restore`.
+   confirms Git `HEAD` and `ord log` did not move, and confirms `ord agent`
+   automatically reverted the rejected file on disk.
 5. **Offline `.ocp` proof verification:** creates a portable proof bundle with
    `ord proof create` and verifies it offline in a separate verifier-only
    directory containing only the copied `.ocp` bundle and public trust anchors

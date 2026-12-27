@@ -191,8 +191,11 @@ if [[ "$ord_log_before" != "$ord_log_after" ]]; then
     echo "error: Ordinality history changed during refused out-of-scope agent run" >&2
     exit 1
 fi
-echo "Verified: Git HEAD ($git_head_after) and Ordinality history unchanged."
-"$ORD" restore src/secrets/token.txt
+if [[ -e "$TMP_ROOT/repo/src/secrets/token.txt" ]]; then
+    echo "error: expected src/secrets/token.txt to be automatically reverted by ord agent" >&2
+    exit 1
+fi
+echo "Verified: Git HEAD ($git_head_after) and Ordinality history unchanged, and src/secrets/token.txt auto-reverted."
 
 echo ""
 echo "==> 5. Create and verify a portable .ocp proof bundle offline"

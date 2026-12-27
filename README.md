@@ -47,7 +47,9 @@ flowchart LR
 
 ## Quick terminal walkthrough
 
-Captured from a compiled `ord` binary in a disposable Git repository:
+Captured from a compiled `ord` binary in a disposable Git repository (refused
+out-of-scope writes exit `1`, automatically revert the rejected file, and leave
+history unchanged):
 
 ```console
 $ export ORD="${ORD:-ordinality}"
@@ -61,10 +63,8 @@ $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh 
 saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: run 'ord restore src/secrets/key.txt'
+hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
 exit=1
-$ "$ORD" restore src/secrets/key.txt
-restored src/secrets/key.txt
 $ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
 proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
