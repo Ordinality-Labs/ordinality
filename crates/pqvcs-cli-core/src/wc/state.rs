@@ -244,6 +244,13 @@ pub struct WcState {
     pub written_ms: u64,
     /// The records, sorted by `/`-separated path.
     pub records: WcRecords,
+    /// Root [`Tree`](pqvcs_kernel::history::Tree) [`ObjectId`] that `records`
+    /// were synchronized against, or `None` when constructed without tree
+    /// context or decoded from a legacy `.ord/wc-state`.
+    pub base_tree: Option<ObjectId>,
+    /// Summary flag bitmask associated with [`Self::base_tree`]. Always `0`
+    /// when `base_tree` is `None`.
+    pub summary_flags: u64,
     /// On-disk base generation and active journal metadata, populated on load
     /// or save so incremental delta appends avoid re-reading `.ord/wc-state`.
     journal_meta: Option<JournalMeta>,
@@ -251,7 +258,10 @@ pub struct WcState {
 
 impl PartialEq for WcState {
     fn eq(&self, other: &Self) -> bool {
-        self.written_ms == other.written_ms && self.records == other.records
+        self.written_ms == other.written_ms
+            && self.records == other.records
+            && self.base_tree == other.base_tree
+            && self.summary_flags == other.summary_flags
     }
 }
 
@@ -342,11 +352,23 @@ pub(crate) fn journal_path_for(base_file: &Path) -> PathBuf {
 }
 
 impl WcState {
+    /// Summary flag: the bound `base_tree` contains opaque empty-directory markers.
+    pub const FLAG_HAS_EMPTY_DIRS: u64 = 1 << 0;
+    /// Summary flag: the bound `base_tree` contains submodule entries.
+    pub const FLAG_HAS_SUBMODULES: u64 = 1 << 1;
+    /// Summary flag: the bound `base_tree` contains conflict entries.
+    pub const FLAG_HAS_CONFLICTS: u64 = 1 << 2;
+    /// Bitmask of all defined summary flags.
+    pub const KNOWN_SUMMARY_FLAGS: u64 =
+        Self::FLAG_HAS_EMPTY_DIRS | Self::FLAG_HAS_SUBMODULES | Self::FLAG_HAS_CONFLICTS;
+
     /// An empty cache taken at `written_ms`.
     pub fn new(written_ms: u64) -> Self {
         Self {
             written_ms,
             records: WcRecords::new(),
+            base_tree: None,
+            summary_flags: 0,
             journal_meta: None,
         }
     }
@@ -356,8 +378,70 @@ impl WcState {
         Self {
             written_ms,
             records,
+            base_tree: None,
+            summary_flags: 0,
             journal_meta: None,
         }
+    }
+
+    /// Whether the bound `base_tree` has opaque empty-directory markers.
+    pub fn has_empty_dirs(&self) -> bool {
+        self.summary_flags & Self::FLAG_HAS_EMPTY_DIRS != 0
+    }
+
+    /// Whether the bound `base_tree` has submodule entries.
+    pub fn has_submodules(&self) -> bool {
+        self.summary_flags & Self::FLAG_HAS_SUBMODULES != 0
+    }
+
+    /// Whether the bound `base_tree` has conflict entries.
+    pub fn has_conflicts(&self) -> bool {
+        self.summary_flags & Self::FLAG_HAS_CONFLICTS != 0
+    }
+
+    /// Binds (or clears) `base_tree` and its `summary_flags`.
+    pub fn set_base_tree(&mut self, base_tree: Option<ObjectId>, summary_flags: u64) {
+        match base_tree {
+            Some(tree) => {
+                self.base_tree = Some(tree);
+                self.summary_flags = summary_flags & Self::KNOWN_SUMMARY_FLAGS;
+            }
+            None => {
+                self.base_tree = None;
+                self.summary_flags = 0;
+            }
+        }
+    }
+
+    /// Computes summary flags from `self.records` combined with `has_empty_dirs`.
+    pub fn summary_flags_from_records(&self, has_empty_dirs: bool) -> u64 {
+        let mut flags = if has_empty_dirs {
+            Self::FLAG_HAS_EMPTY_DIRS
+        } else {
+            0
+        };
+        for rec in self.records.values() {
+            if let Some((kind, _)) = rec.state.entry_ref() {
+                match kind {
+                    EntryKind::Submodule => flags |= Self::FLAG_HAS_SUBMODULES,
+                    EntryKind::Conflict => flags |= Self::FLAG_HAS_CONFLICTS,
+                    _ => {}
+                }
+            }
+        }
+        flags
+    }
+
+    /// Whether `self.records` is synchronized with `tree` and can materialize
+    /// its flattened entries directly without decoding any `Tree` objects.
+    pub fn can_derive_flat_entries(&self, tree: &ObjectId) -> bool {
+        self.base_tree.as_ref() == Some(tree)
+            && !self.has_empty_dirs()
+            && !self.records.values().any(|rec| {
+                rec.state
+                    .entry_ref()
+                    .is_some_and(|(kind, _)| kind == EntryKind::Directory)
+            })
     }
 
     /// Reads `.ord/wc-state` (replaying any active `.ord/wc-state.journal`).
@@ -687,7 +771,8 @@ impl Canonical for WcState {
                 _ => e.bytes(b""),
             }
         });
-        if self.records.values().any(|rec| rec.fingerprint.is_some()) {
+        let has_fps = self.records.values().any(|rec| rec.fingerprint.is_some());
+        if has_fps || self.base_tree.is_some() {
             e.list_iter(self.records.values(), |e, rec| match rec.fingerprint {
                 Some(WcFingerprint::Unix {
                     dev,
@@ -715,6 +800,10 @@ impl Canonical for WcState {
                 }
                 None => e.u64(0),
             });
+        }
+        if let Some(base_tree) = &self.base_tree {
+            base_tree.encode_into(&mut e);
+            e.u64(self.summary_flags & Self::KNOWN_SUMMARY_FLAGS);
         }
         e.finish()
     }
@@ -756,6 +845,8 @@ impl Canonical for WcState {
                 order_ok = false;
             }
         }
+        let mut base_tree = None;
+        let mut summary_flags = 0u64;
         if !d.is_empty() {
             let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
             if fp_count != records.len() {
@@ -798,7 +889,17 @@ impl Canonical for WcState {
                 };
                 rec.fingerprint = fp;
             }
-            if !any_some {
+            if !d.is_empty() {
+                let Some(tree_id) = decode_opt_id(&mut d)? else {
+                    return Err(invalid("wc-state base_tree"));
+                };
+                let flags = d.u64()?;
+                if flags & !Self::KNOWN_SUMMARY_FLAGS != 0 {
+                    return Err(invalid("wc-state summary_flags"));
+                }
+                base_tree = Some(tree_id);
+                summary_flags = flags;
+            } else if !any_some {
                 return Err(invalid("wc-state fingerprints"));
             }
         }
@@ -809,6 +910,8 @@ impl Canonical for WcState {
         Ok(Self {
             written_ms,
             records,
+            base_tree,
+            summary_flags,
             journal_meta: None,
         })
     }

@@ -12,10 +12,11 @@ use pqvcs_cli_core::wc::tree::EmptyDirs;
 use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::scan::batch::SMALL_BATCH_MAX_FILES;
 use pqvcs_cli_wc::wc::scan::helpers::{
-    file_open_count, list_dir, reset_file_open_count, scan_revision_with_store,
+    file_open_count, list_dir, record_scan, reset_file_open_count, scan_revision_with_store,
     scan_revision_with_store_and_rules, scan_revision_with_store_scoped, snapshot_with_rules,
     ReusableBufReader, RevisionScan, SYMLINK_METADATA_LOG,
 };
+use pqvcs_cli_wc::wc::scan::old_tree::OldTree;
 use pqvcs_cli_wc::wc::scan::paths::{ancestors, keys_under, under};
 use pqvcs_cli_wc::wc::scan::paths::{
     folded_path_key, has_key_under, iter_under, resolve_include_path,

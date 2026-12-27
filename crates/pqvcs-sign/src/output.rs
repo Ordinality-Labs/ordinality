@@ -65,7 +65,7 @@ fn format_line(args: fmt::Arguments<'_>) -> io::Result<Vec<u8>> {
 }
 
 /// One line to standard output.
-pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
+pub(crate) fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
     let buf = format_line(args).map_err(stdout_error)?;
     let mut out = io::stdout().lock();
     out.write_all(&buf).map_err(stdout_error)
@@ -78,7 +78,7 @@ pub(crate) fn write_raw_out(text: &str) -> Result<(), ToolError> {
 }
 
 /// One line to standard error; errors are ignored.
-pub fn write_err(args: fmt::Arguments<'_>) {
+pub(crate) fn write_err(args: fmt::Arguments<'_>) {
     if let Ok(buf) = format_line(args) {
         let mut err = io::stderr().lock();
         let _ = err.write_all(&buf);

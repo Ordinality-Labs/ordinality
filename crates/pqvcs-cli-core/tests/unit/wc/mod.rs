@@ -6,3 +6,4 @@ mod myers;
 mod portable;
 mod state;
 mod tree;
+mod tree_snapshot_tests;

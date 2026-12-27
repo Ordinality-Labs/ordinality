@@ -46,6 +46,7 @@ pub const JOURNAL_HEADER_LEN: usize = 40;
 
 const FRAME_KIND_TIMESTAMP_ONLY: u8 = 1;
 const FRAME_KIND_RECORDS: u8 = 2;
+const FRAME_KIND_RECORDS_WITH_BASE: u8 = 3;
 
 /// Smallest encoded upsert in a delta frame (48 bytes + 1-byte fingerprint flag).
 const MIN_JOURNAL_UPSERT_LEN: usize = 49;
@@ -61,7 +62,8 @@ pub enum WcStateDelta {
         /// New `written_ms` timestamp.
         written_ms: u64,
     },
-    /// Added/modified records and/or removed paths, together with the new `written_ms`.
+    /// Added/modified records and/or removed paths, together with the new `written_ms`
+    /// and optional bound `base_tree` + `summary_flags`.
     Records {
         /// New `written_ms` timestamp.
         written_ms: u64,
@@ -69,6 +71,10 @@ pub enum WcStateDelta {
         upserts: Vec<(Vec<u8>, WcRecord)>,
         /// Paths whose records were removed.
         deletes: Vec<Vec<u8>>,
+        /// Updated bound root tree, or `None` to clear the binding.
+        base_tree: Option<ObjectId>,
+        /// Updated summary flags (ignored when `base_tree` is `None`).
+        summary_flags: u64,
     },
 }
 
@@ -142,8 +148,14 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
             written_ms,
             upserts,
             deletes,
+            base_tree,
+            summary_flags,
         } => {
-            payload.push(FRAME_KIND_RECORDS);
+            payload.push(if base_tree.is_some() {
+                FRAME_KIND_RECORDS_WITH_BASE
+            } else {
+                FRAME_KIND_RECORDS
+            });
             payload.extend_from_slice(&written_ms.to_be_bytes());
             put_u32_len(&mut payload, upserts.len())?;
             for (path, rec) in upserts {
@@ -197,6 +209,11 @@ pub(super) fn encode_frame(delta: &WcStateDelta) -> Result<Vec<u8>, KernelError>
             put_u32_len(&mut payload, deletes.len())?;
             for path in deletes {
                 put_bytes(&mut payload, path)?;
+            }
+            if let Some(tree) = base_tree {
+                put_opt_id(&mut payload, Some(tree))?;
+                let flags = *summary_flags & WcState::KNOWN_SUMMARY_FLAGS;
+                payload.extend_from_slice(&flags.to_be_bytes());
             }
         }
     }
@@ -326,7 +343,7 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
             state.written_ms = written_ms;
             Ok(())
         }
-        FRAME_KIND_RECORDS => {
+        FRAME_KIND_RECORDS | FRAME_KIND_RECORDS_WITH_BASE => {
             let written_ms = r.u64()?;
             let upsert_count = r.count(MIN_JOURNAL_UPSERT_LEN)?;
             let mut upserts = Vec::with_capacity(upsert_count);
@@ -379,9 +396,22 @@ fn apply_frame_payload(state: &mut WcState, payload: &[u8]) -> Result<(), Decode
                 check_path(&path)?;
                 deletes.push(path);
             }
+            let (base_tree, summary_flags) = if kind == FRAME_KIND_RECORDS_WITH_BASE {
+                let Some(tree_id) = r.opt_id()? else {
+                    return Err(invalid("wc-state base_tree"));
+                };
+                let flags = r.u64()?;
+                if flags & !WcState::KNOWN_SUMMARY_FLAGS != 0 {
+                    return Err(invalid("wc-state summary_flags"));
+                }
+                (Some(tree_id), flags)
+            } else {
+                (None, 0)
+            };
             r.finish()?;
             state.written_ms = written_ms;
             state.records.apply_delta(&upserts, &deletes);
+            state.set_base_tree(base_tree, summary_flags);
             Ok(())
         }
         _ => Err(invalid("wc-state journal frame kind")),

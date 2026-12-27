@@ -532,8 +532,9 @@ fn apply_or_pop(
     let view = load_view(repo.store(), &view_id)?;
     let current = load_change(repo.store(), &view.working_copy)?;
 
-    let merged = tree_merge::merge_trees(
-        repo.store(),
+    let mut cache = TreeCache::new(repo.store());
+    let merged = tree_merge::merge_trees_with_cache(
+        &mut cache,
         repo.config().hash,
         &shelf.base_tree,
         &current.tree,
@@ -650,8 +651,9 @@ fn apply_or_pop_dry_run(
         let shelf = load_shelf(state.repo, name)?;
         let view = state.effective_view()?;
         let current = load_change(state.overlay, &view.working_copy)?;
-        let merged = tree_merge::merge_trees(
-            state.overlay,
+        let mut cache = TreeCache::new(state.overlay);
+        let merged = tree_merge::merge_trees_with_cache(
+            &mut cache,
             state.repo.config().hash,
             &shelf.base_tree,
             &current.tree,

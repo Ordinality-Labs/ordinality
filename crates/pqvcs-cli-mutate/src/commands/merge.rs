@@ -1,7 +1,6 @@
 //! `ord merge <REV>... [-m MSG] [--no-ff]` — conflict-preserving multi-parent
 //! merge creation (or fast-forward when applicable).
 
-use std::collections::HashSet;
 use std::io::{self, IsTerminal};
 
 use clap::Args;
@@ -394,7 +393,6 @@ fn prepare_merge_prompt(
 
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
 
@@ -423,14 +421,7 @@ fn prepare_merge_prompt(
 
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            parent_id,
-            &change,
-            &view.working_copy,
-            "merge",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, parent_id, &change, &view.working_copy, "merge")?;
     }
 
     let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
@@ -548,7 +539,6 @@ fn compute_merge(
     let attached = attached_sync_point_branch(repo, idx)?;
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
@@ -568,7 +558,6 @@ fn compute_merge(
                 let theirs_change = load_change(store, theirs)?;
                 ensure_no_existing_conflicts(
                     &mut cache,
-                    &mut clean_trees,
                     theirs,
                     &theirs_change,
                     &view.working_copy,
@@ -621,14 +610,7 @@ fn compute_merge(
 
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            parent_id,
-            &change,
-            &view.working_copy,
-            "merge",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, parent_id, &change, &view.working_copy, "merge")?;
     }
 
     // Sequentially 3-way merge all parents.

@@ -146,10 +146,8 @@ fn squash_with_terminal_and_input(
                 resolve_source_and_dest(&repo, &overlay, &idx, &view, args)?;
             let source_change = load_change(&overlay, &source_id)?;
             let mut cache = TreeCache::new(&overlay);
-            let mut clean_trees = HashSet::new();
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 &source_id,
                 &source_change,
                 &view.working_copy,
@@ -352,10 +350,8 @@ fn compute_squash(
     let dest_change = load_change_cached(store, &dest_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         &source_id,
         &source_change,
         &view.working_copy,
@@ -363,7 +359,6 @@ fn compute_squash(
     )?;
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         &dest_id,
         &dest_change,
         &view.working_copy,
@@ -384,14 +379,7 @@ fn compute_squash(
 
     for rev_id in &all_affected {
         let change = load_change_cached(store, rev_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            change,
-            &view.working_copy,
-            "squash",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "squash")?;
     }
 
     let source_parent_tree = parents_tree(

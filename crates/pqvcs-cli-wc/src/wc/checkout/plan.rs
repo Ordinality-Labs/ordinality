@@ -26,6 +26,10 @@ pub struct Plan {
     /// Source leaf paths that are candidates for removal, already excluding
     /// paths at or below a submodule in either `from` or `to`.
     pub(super) removal_candidates: BTreeSet<Vec<u8>>,
+    /// Whether any decoded directory in `to` was an empty-directory marker.
+    pub(super) to_saw_empty_dir: bool,
+    /// Whether any visited entry in `to` was a submodule.
+    pub(super) to_saw_submodule: bool,
 }
 
 /// Platform-specific name problem for a single Tree component.
@@ -295,6 +299,9 @@ fn plan_to_entry(
 
     match cache.inspect_object(&to_e.target)? {
         CachedObject::Tree(to_sub) if to_e.kind == EntryKind::Directory => {
+            if to_sub.entries().is_empty() {
+                plan.to_saw_empty_dir = true;
+            }
             let from_sub = match from_e {
                 Some(h) if h.kind == EntryKind::Directory => cache.try_load(&h.target)?,
                 _ => None,
@@ -343,7 +350,10 @@ fn plan_to_entry(
                 // replaces or removes it (Requirement 11.2). A non-Git_Link target is
                 // still the kind mismatch of Requirement 3.6 below.
                 CachedObject::Other(Some(ObjectKind::GitLink))
-                    if to_e.kind == EntryKind::Submodule => {}
+                    if to_e.kind == EntryKind::Submodule =>
+                {
+                    plan.to_saw_submodule = true;
+                }
                 CachedObject::Other(Some(kind)) => {
                     let fits = matches!(
                         (to_e.kind, kind),
@@ -428,5 +438,42 @@ fn plan_to_entry(
             }
             Ok(())
         }
+    }
+}
+
+/// Applies `next_delta` onto `old` in place, updates `base_tree` and
+/// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
+/// records or base-tree metadata changed.
+pub(super) fn finalize_wc_state(
+    old: &mut crate::wc::state::WcState,
+    next_delta: BTreeMap<Vec<u8>, Option<crate::wc::state::WcRecord>>,
+    target_tree: Option<&pqvcs_kernel::hash::ObjectId>,
+    saw_empty_dir: bool,
+) -> Option<crate::wc::state::WcStateDelta> {
+    let mut upserts = Vec::new();
+    let mut deletes = Vec::new();
+    for (path, change) in next_delta {
+        match change {
+            Some(rec) => upserts.push((path, rec)),
+            None => deletes.push(path),
+        }
+    }
+    let prev_base = old.base_tree.clone();
+    let prev_flags = old.summary_flags;
+    let has_empty = old.has_empty_dirs() || saw_empty_dir;
+    old.records.apply_delta(&upserts, &deletes);
+    let flags = old.summary_flags_from_records(has_empty);
+    old.set_base_tree(target_tree.cloned(), flags);
+    let meta_changed = old.base_tree != prev_base || old.summary_flags != prev_flags;
+    if upserts.is_empty() && deletes.is_empty() && !meta_changed {
+        None
+    } else {
+        Some(crate::wc::state::WcStateDelta::Records {
+            written_ms: old.written_ms,
+            upserts,
+            deletes,
+            base_tree: old.base_tree.clone(),
+            summary_flags: old.summary_flags,
+        })
     }
 }
