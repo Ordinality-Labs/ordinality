@@ -822,7 +822,9 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
         trust: trust.clone(),
         framed,
     };
-    let listener = EncryptedIntakeListener::bind(tls_cfg, dispatcher).unwrap();
+    let listener = EncryptedIntakeListener::bind(tls_cfg, dispatcher)
+        .unwrap()
+        .with_observation_capacity(16);
     let addr = listener.local_addr().unwrap();
     let server_obs = listener.observations();
 
@@ -830,7 +832,9 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
         listener.serve_once().unwrap();
     });
 
-    let client = TlsClient::new(addr, peer, &cli_mat, trust, "service").unwrap();
+    let client = TlsClient::new(addr, peer, &cli_mat, trust, "service")
+        .unwrap()
+        .with_observation_capacity(16);
     let client_obs = client.observations();
     let resp = client
         .exchange(
