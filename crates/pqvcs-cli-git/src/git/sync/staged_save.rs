@@ -373,19 +373,25 @@ pub(super) fn export_once(
         defer_barrier,
         reader,
     )?;
-    let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic
+    let (actual_state, derived_state) = if apply_outcome == ApplyRefsOutcome::Atomic
         && !pending
         && !interrupted_export
     {
         let derived = derive_post_export_state(&report.observed, &updates, planned_ws_head);
         let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), &cfg, &git)?;
         if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit() {
-            derived
+            (derived, true)
         } else {
-            refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
+            (
+                refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?,
+                false,
+            )
         }
     } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?
+        (
+            refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?,
+            false,
+        )
     };
     let interference = planned_interference(ws_name, &planned, &actual_state);
     let exported = record_export_operation_with_barrier(
@@ -413,6 +419,14 @@ pub(super) fn export_once(
         write_marker(repo, &marker)?;
     } else {
         remove_marker_coalesced(repo, defer_barrier)?;
+        super::super::import::ref_state_cache::refresh_after_write_with_settled(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+            !derived_state,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.set_git(git);
@@ -545,29 +559,36 @@ impl StagedSaveExport {
             .planned
             .head_for_workspace(ws_name)
             .unwrap_or(&self.planned.head);
-        let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic && !pending {
+        let (actual_state, derived_state) = if apply_outcome == ApplyRefsOutcome::Atomic && !pending
+        {
             let derived =
                 derive_post_export_state(&self.report.observed, &self.updates, planned_ws_head);
             let (current_head, current_commit) =
                 refs::read_head_and_commit(self.git.git_dir(), &self.cfg, &self.git)?;
             if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit()
             {
-                derived
+                (derived, true)
             } else {
+                (
+                    refs::read_state_with_mapping(
+                        self.git.git_dir(),
+                        &self.cfg,
+                        &self.git,
+                        Some(&self.mapping),
+                    )?,
+                    false,
+                )
+            }
+        } else {
+            (
                 refs::read_state_with_mapping(
                     self.git.git_dir(),
                     &self.cfg,
                     &self.git,
                     Some(&self.mapping),
-                )?
-            }
-        } else {
-            refs::read_state_with_mapping(
-                self.git.git_dir(),
-                &self.cfg,
-                &self.git,
-                Some(&self.mapping),
-            )?
+                )?,
+                false,
+            )
         };
         let interference = planned_interference(ws_name, &self.planned, &actual_state);
         let exported = record_export_operation_with_barrier(
@@ -595,12 +616,13 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier)?;
-            super::super::import::ref_state_cache::refresh_after_write(
+            super::super::import::ref_state_cache::refresh_after_write_with_settled(
                 repo,
                 idx,
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
+                !derived_state,
             );
         }
         bridge.set_git(self.git);

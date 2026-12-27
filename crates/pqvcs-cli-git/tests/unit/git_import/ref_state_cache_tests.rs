@@ -286,6 +286,16 @@ fn export_skips_ref_state_cache_rewrite_on_no_write_and_refreshes_on_written() {
         "Written export must refresh ref-state-cache with the new sync point"
     );
 
+    // Derived post-export state does not scan unrelated loose refs on disk, so
+    // ref-state-cache remains unsettled until the next full ref scan confirms
+    // no concurrent Git mutation occurred during export.
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+
     settle_ref_state_cache(&mut f);
     reset_ref_state_cache_counts();
     refs::reset_files_state_scan_count();

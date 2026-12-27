@@ -1523,10 +1523,7 @@ pub fn export_with_context_and_policy(
             ..ExportSummary::default()
         }),
         Ok(AttemptOutcome::NoWrite { summary, .. }) => Ok(summary),
-        Ok(AttemptOutcome::Written(summary)) => {
-            super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
-            Ok(summary)
-        }
+        Ok(AttemptOutcome::Written(summary)) => Ok(summary),
     }
 }
 
@@ -1636,7 +1633,6 @@ fn reimport_and_export(
             ..ExportSummary::default()
         }),
         Ok(AttemptOutcome::Written(mut summary)) => {
-            super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
             summary.reimported = reimported;
             Ok(summary)
         }
