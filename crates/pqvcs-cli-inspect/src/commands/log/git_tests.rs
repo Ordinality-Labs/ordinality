@@ -88,7 +88,15 @@ fn git_revision_rows_show_prefix_and_unverified_claims() {
 
     let mut listing = Listing::open(&f.repo, &f.idx, |_| None).unwrap();
     let change = listing.change(&rev).unwrap();
-    let row = listing.revision_row(&rev, &change).unwrap();
+    let row = listing
+        .revision_row_with_prefixes(
+            &rev,
+            &change,
+            RowDecorations::default(),
+            MIN_UNIQUE_PREFIX,
+            MIN_UNIQUE_PREFIX,
+        )
+        .unwrap();
     assert!(
         row.contains(&format!("git:{}", hex_prefix(git.bytes(), HEX_PREFIX))),
         "{row}"

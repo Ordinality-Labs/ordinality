@@ -477,7 +477,7 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
         portability: vec![],
         warnings: vec![],
     };
-    let rendered = status_json::render_status_json(&status);
+    let rendered = render_status_json(&status);
     assert!(rendered.ends_with('\n'));
     assert!(rendered.starts_with(
         "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
@@ -489,6 +489,12 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     );
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
+}
+
+fn render_status_json(status: &StatusReport) -> String {
+    let mut buf = Vec::new();
+    status_json::write_status_json(&mut buf, status).unwrap();
+    String::from_utf8(buf).unwrap()
 }
 
 #[test]
@@ -607,7 +613,7 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
         portability: vec![],
         warnings: vec![],
     };
-    let json = status_json::render_status_json(&status);
+    let json = render_status_json(&status);
     let slash_hex = "22".repeat(20);
     let percent_hex = "33".repeat(20);
     let both_hex = "44".repeat(20);

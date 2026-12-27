@@ -212,7 +212,6 @@ fn rejects_30_level_shared_subtree_git_dag_within_budget() {
             ObjectFormat::Sha1,
             &tree_id,
             b"",
-            true,
             &mut budget_cache,
             &mut tree_cache,
             &mut shape
@@ -283,7 +282,6 @@ fn rejects_300_level_nested_git_and_ord_trees_within_budget() {
             ObjectFormat::Sha1,
             &tree_id,
             b"",
-            true,
             &mut budget_cache,
             &mut tree_cache,
             &mut shape

@@ -278,7 +278,7 @@ pub struct PendingReset {
     pub sparse: Vec<Vec<u8>>,
 }
 
-/// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
+/// The outcome of [`reset_to_head_in_session`] and [`retry_pending_reset_in_session`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum ResetOutcome {
@@ -308,18 +308,6 @@ pub enum ResetOutcome {
 /// leaves it untouched and returns [`ResetOutcome::Changed`]. A crashed
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
-#[cfg_attr(not(test), allow(dead_code))]
-#[doc(hidden)]
-pub fn reset_to_head(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-    expected: &IndexSnapshot,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
-}
-
 #[doc(hidden)]
 pub fn reset_to_head_in_session(
     session: &mut IndexSession,
@@ -370,28 +358,10 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
 }
 
 /// Retries a pending index reset, preserving the sparse paths captured before
-/// the first attempt, only if `.git/index` still matches `expected` under
-/// `.git/index.lock` (Requirement 8.9).
-#[cfg_attr(not(test), allow(dead_code))]
+/// the first attempt, only if `.git/index` still matches `captured.snapshot`
+/// under `.git/index.lock` (Requirement 8.9).
 #[doc(hidden)]
-pub fn retry_pending_reset(
-    git: &Git,
-    cfg: &GitConfig,
-    pending: &PendingReset,
-    expected: &IndexSnapshot,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    reset_with(
-        git,
-        cfg,
-        &pending.target,
-        expected,
-        ResetPlan::Resume(&pending.sparse),
-        target_tree,
-    )
-}
-
-pub(crate) fn retry_pending_reset_in_session(
+pub fn retry_pending_reset_in_session(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
@@ -415,9 +385,7 @@ pub(crate) fn retry_pending_reset_in_session(
 }
 
 /// Whether the sparse set is listed fresh or carried in from the first try.
-#[doc(hidden)]
-#[allow(missing_debug_implementations)]
-pub enum ResetPlan<'a> {
+enum ResetPlan<'a> {
     Fresh,
     Resume(&'a [Vec<u8>]),
 }
@@ -621,31 +589,6 @@ fn capture_staged_with_session(
         return Ok(CaptureOutcome::Clean(captured));
     }
     Ok(CaptureOutcome::Rescue(captured))
-}
-
-#[doc(hidden)]
-pub fn reset_with(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-    expected: &IndexSnapshot,
-    plan: ResetPlan<'_>,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    let mut session = IndexSession::new();
-    let mut cat_file = None;
-    reset_with_session(
-        &mut session,
-        git,
-        cfg,
-        target,
-        expected,
-        plan,
-        None,
-        target_tree,
-        false,
-        &mut cat_file,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

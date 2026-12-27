@@ -27,10 +27,80 @@ use pqvcs_cli_git::git::binary::test_support::{fake_git, isolate_git_env, EnvGua
 use pqvcs_cli_git::git::config::{AutoCrlf, Eol, RefStorage};
 use pqvcs_cli_git::git::index::{
     bridge_marked, cached_index_tree, capture_staged_with, empty_tree, in_progress, mark_with,
-    parse_ls_files_t, read_marked, reset_to_head, reset_with, retry_pending_reset, snapshot_index,
-    sparse_paths, state_path, write_last_index_state, write_marked, CaptureOutcome, MarkOutcome,
-    PendingReset, ResetOutcome, ResetPlan, ResetTarget,
+    parse_ls_files_t, read_marked, reset_to_head_in_session, retry_pending_reset_in_session,
+    snapshot_index, sparse_paths, state_path, write_last_index_state, write_marked, CaptureOutcome,
+    CapturedIndex, IndexSession, IndexSnapshot, MarkOutcome, PendingReset, ResetOutcome,
+    ResetTarget,
 };
+
+enum ResetPlan<'a> {
+    Fresh,
+    Resume(&'a [Vec<u8>]),
+}
+
+fn reset_to_head(
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    let mut session = IndexSession::new();
+    let mut cat_file = None;
+    reset_to_head_in_session(
+        &mut session,
+        git,
+        cfg,
+        target,
+        expected,
+        target_tree,
+        &mut cat_file,
+    )
+}
+
+fn retry_pending_reset(
+    git: &Git,
+    cfg: &GitConfig,
+    pending: &PendingReset,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    let mut session = IndexSession::new();
+    let mut cat_file = None;
+    let captured = CapturedIndex {
+        staged: empty_tree(cfg.object_format),
+        snapshot: expected.clone(),
+    };
+    retry_pending_reset_in_session(
+        &mut session,
+        git,
+        cfg,
+        pending,
+        &captured,
+        target_tree,
+        &mut cat_file,
+    )
+}
+
+fn reset_with(
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    plan: ResetPlan<'_>,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    match plan {
+        ResetPlan::Fresh => reset_to_head(git, cfg, target, expected, target_tree),
+        ResetPlan::Resume(sparse) => {
+            let pending = PendingReset {
+                target: target.clone(),
+                sparse: sparse.to_vec(),
+            };
+            retry_pending_reset(git, cfg, &pending, expected, target_tree)
+        }
+    }
+}
 
 /// Retry waits of 1 ms keep the lock tests fast; the production schedule
 /// is a default argument, so the tests exercise the same code paths with

@@ -348,11 +348,6 @@ fn file_word(count: usize) -> &'static str {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn render_text(report: &ProvenanceReport) -> String {
-    render_text_styled(report, Style::plain())
-}
-
 fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -742,7 +737,7 @@ mod tests {
     fn render_text_markdown_and_json_include_all_sections_and_escaping() {
         let report = sample_report();
 
-        let text = render_text(&report);
+        let text = render_text_styled(&report, Style::plain());
         assert!(text.contains("Provenance for main..@ (2 revisions: 1 human, 1 agent)"));
         assert!(
             text.contains("Verification: verified offline (4 operations, 0 signers, 12 objects)")
@@ -778,7 +773,7 @@ mod tests {
     fn render_text_styled_emits_ansi_when_colored_and_matches_plain_when_plain() {
         let report = sample_report();
         let plain = render_text_styled(&report, Style::plain());
-        assert_eq!(plain, render_text(&report));
+        assert!(plain.contains("Provenance for main..@"));
         assert!(!plain.contains('\x1b'));
 
         let colored = render_text_styled(&report, Style::colored());

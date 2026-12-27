@@ -6,11 +6,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{
-    commit_file, find_git, git_ok, head_id, init_scratch, logging_git, output_text,
-    status_porcelain, test_config, Scratch,
+    commit_file, find_git, git_ok, head_id, init_scratch, logging_git, output_text, reset_with,
+    status_porcelain, test_config, ResetPlan, Scratch,
 };
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
-use pqvcs_cli_git::git::index::{reset_with, snapshot_index, ResetOutcome, ResetPlan, ResetTarget};
+use pqvcs_cli_git::git::index::{snapshot_index, ResetOutcome, ResetTarget};
 
 fn ls_files_debug_path(scratch: &Scratch, path: &str) -> String {
     output_text(&git_ok(scratch, &["ls-files", "--debug", "--", path]))
