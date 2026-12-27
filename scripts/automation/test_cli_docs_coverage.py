@@ -124,6 +124,7 @@ class CliDocsCoverageTests(unittest.TestCase):
                 "lfs",
                 "submodule",
                 "mapping",
+                "setup-signing",
             ],
         )
         self.assertEqual(
