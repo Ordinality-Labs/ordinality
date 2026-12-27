@@ -1,8 +1,9 @@
 (function () {
   'use strict';
 
-  function cloneFixtures() {
-    return JSON.parse(JSON.stringify(window.ORD_FIXTURES));
+  var shellBus = window.OrdShellBus || {};
+  function cloneRepoFixtures(repoId) {
+    return shellBus.cloneRepoFixtures ? shellBus.cloneRepoFixtures(repoId) : JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
 
   var ALL_VIEWS = [
@@ -26,6 +27,19 @@
     'hosted-policy-gates'
   ];
 
+  var VIEW_LABELS = {
+    'working-copy': 'Working Copy',
+    'action-log': 'Action Log',
+    'conflict-resolver': 'Conflict Resolver',
+    'offline-proofs': 'Offline Proofs',
+    'git-bridge': 'Git Bridge',
+    'rehearsal-matrix': 'Rehearsal Matrix',
+    'agent-guardrails': 'Agent Guardrails',
+    'op-diff-evolog': 'Op Diff & Evolog',
+    'key-trust-blame': 'Key Trust & Blame',
+    'hosted-policy-gates': 'Hosted Policy'
+  };
+
   var VIEW_TITLES = {
     'working-copy': 'Working Copy — Ordinality Prototype Suite',
     'action-log': 'Action Log — Ordinality Prototype Suite',
@@ -39,143 +53,12 @@
     'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
   };
 
-  var ACTION_LOG_ITEMS = {
-    '4092': {
-      id: '4092',
-      title: 'Human Checkpoint',
-      actor: 'human',
-      node: 'human:dan',
-      proofId: 'pcc_1b049a12',
-      bridgeId: 'ord-change-4b20',
-      conflictId: 'session-rs',
-      subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
-      proof: {
-        pccHash: 'sha384:4d19a7c2...e14f',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:25:18Z',
-        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --json',
-        rootHash: '0x4092bc81e7f09a33d5c1',
-        parent: '#4091 (Agent Run #8f2a)'
-      },
-      warrant: {
-        title: 'Direct Human Device Key',
-        desc: 'Human checkpoints are signed directly by the local device key without a delegated agent warrant.',
-        delegatedBy: 'Local Device Owner (dan)',
-        assignee: 'human:dan',
-        paths: 'repo-wide (direct checkpoint)',
-        ttl: 'n/a (device key)'
-      },
-      files: [
-        {
-          path: 'src/auth/cookie.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '18', newNo: '18', code: '  pub fn is_cookie_expired(now: u64, expires_at: u64) -> bool {' },
-            { kind: 'del', oldNo: '19', newNo: '', code: '-     now > expires_at' },
-            { kind: 'add', oldNo: '', newNo: '19', code: '+     // Fail closed at the exact expiry boundary.' },
-            { kind: 'add', oldNo: '', newNo: '20', code: '+     now >= expires_at' },
-            { kind: 'ctx', oldNo: '20', newNo: '21', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4091': {
-      id: '4091',
-      title: 'Agent Run #8f2a',
-      actor: 'agent',
-      node: 'agent:refactor-bot',
-      proofId: 'pcc_8f2a9c41',
-      bridgeId: 'ord-change-3e90',
-      conflictId: 'token-rs',
-      subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
-      proof: {
-        pccHash: 'sha384:9f82c1e4...7b0a',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:22:09Z',
-        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --json',
-        rootHash: '0x8f2a99c01b4e7d22a10f',
-        parent: '#4090 (.git Bridge)'
-      },
-      warrant: {
-        title: 'Warrant #w-92',
-        desc: 'Explicit scoped authorization binding agent mutations to declared paths.',
-        delegatedBy: 'Human: dan',
-        assignee: 'agent:refactor-bot',
-        paths: 'src/auth/*',
-        ttl: '42m'
-      },
-      files: [
-        {
-          path: 'src/auth/token.rs',
-          stats: '+3 -2',
-          lines: [
-            { kind: 'ctx', oldNo: '42', newNo: '42', code: '  pub fn verify_session(&self, token: &str) -> Result<Claims, AuthError> {' },
-            { kind: 'del', oldNo: '43', newNo: '', code: '-     if token.is_legacy() { return Ok(Claims::default()); }' },
-            { kind: 'del', oldNo: '44', newNo: '', code: '-     let ttl = self.config.max_age;' },
-            { kind: 'add', oldNo: '', newNo: '43', code: '+     if token.is_legacy() { return Err(AuthError::LegacyTokenRejected); }' },
-            { kind: 'add', oldNo: '', newNo: '44', code: '+     let ttl = self.config.sliding_refresh_window();' },
-            { kind: 'add', oldNo: '', newNo: '45', code: '+     self.audit_log.record_check(token.kid());' },
-            { kind: 'ctx', oldNo: '45', newNo: '46', code: '      self.decode_with_ttl(token, ttl)' }
-          ]
-        },
-        {
-          path: 'src/auth/session.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '11', newNo: '11', code: '  pub fn sliding_refresh_window(&self) -> u64 {' },
-            { kind: 'del', oldNo: '12', newNo: '', code: '-     self.max_age' },
-            { kind: 'add', oldNo: '', newNo: '12', code: '+     self.max_age.min(self.refresh_cap)' },
-            { kind: 'add', oldNo: '', newNo: '13', code: '+     // Bounded by warrant-reviewed auth policy.' },
-            { kind: 'ctx', oldNo: '13', newNo: '14', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4090': {
-      id: '4090',
-      title: '.git Bridge Synced',
-      actor: 'human',
-      node: 'root',
-      proofId: 'pcc_7c1b02e8',
-      bridgeId: 'ord-change-7c1b',
-      conflictId: 'token-rs',
-      subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
-      proof: {
-        pccHash: 'sha384:2a71e09b...c318',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:13:02Z',
-        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --json',
-        rootHash: '0x409077a4d2c91b00e821',
-        parent: 'Git HEAD (refs/heads/main)'
-      },
-      warrant: {
-        title: 'Local .git Bridge Record',
-        desc: 'Bridge records attest the imported Git tree state; Git author fields remain unverified claims.',
-        delegatedBy: 'Repo Root (colocated .git)',
-        assignee: 'git-bridge',
-        paths: 'refs/ord/bridge/main',
-        ttl: 'n/a (bridge sync)'
-      },
-      files: [
-        {
-          path: '.ord/bridge/refs.json',
-          stats: '+2 -0',
-          lines: [
-            { kind: 'ctx', oldNo: '1', newNo: '1', code: '  {' },
-            { kind: 'add', oldNo: '', newNo: '2', code: '+   "ref": "refs/heads/main",' },
-            { kind: 'add', oldNo: '', newNo: '3', code: '+   "ord_change": "4090"' },
-            { kind: 'ctx', oldNo: '2', newNo: '4', code: '  }' }
-          ]
-        }
-      ]
-    }
-  };
-
-  var CHANGE_TO_ACTION_ID = {
-    'ord-change-4b20': '4092',
-    'ord-change-3e90': '4091',
-    'ord-change-7c1b': '4090'
-  };
+  function getActionLogItems() { return (state && state.data && state.data.actionLogItems) || {}; }
+  function getChangeToActionId() { return (state && state.data && state.data.changeToActionId) || {}; }
+  function getActionLogUndo() { return (state && state.data && state.data.actionLogUndo) || null; }
+  function syncSelectOptions(selectEl, options, selectedVal) {
+    if (shellBus.syncSelectOptions) shellBus.syncSelectOptions(selectEl, options, selectedVal);
+  }
 
   var actionLogTablist = null;
 
@@ -204,68 +87,34 @@
     };
   }
 
-  function createInitialState() {
-    var initialData = cloneFixtures();
-    var initialProofState = createInitialProofState(initialData);
-    return {
-      activeView: 'working-copy',
-      repoId: 'my-team/app-repo@main',
-      activeRevId: '4091',
-      data: initialData,
-      selectedConflictId: 'token-rs',
-      selectedHunkIndex: 0,
-      proofRailCollapsed: false,
-      diffSyncScroll: true,
-      diffWrap: false,
-      resolverProofStatus: {},
-      selectedBridgeId: 'ord-change-7c1b',
-      selectedBridgeRefFilter: null,
-      selectedBridgeFilePath: 'src/git/bridge.rs',
-      selectedTreeSide: 'ord',
-      bridgeInspectorMode: 'dry-run',
-      selectedProofId: 'pcc_8f2a9c41',
-      trustedSigners: initialProofState.trustedSigners,
-      proofFaults: initialProofState.proofFaults,
-      proofScopeInputs: initialProofState.proofScopeInputs,
-      proofDirty: initialProofState.proofDirty,
-      proofVerifications: initialProofState.proofVerifications,
-      proofHighlightKey: initialProofState.proofHighlightKey,
-      selectedLogActor: 'all',
-      selectedDelegationNode: 'all',
-      selectedOpId: 'op_91f4c2',
-      actionLogFilter: 'all',
-      actionLogNode: 'all',
-      actionLogSelectedId: '4091',
-      actionLogTab: 'diffs',
-      actionLogFileIndex: 0,
-      actionLogDryRunOpen: false,
-      actionLogUndoConfirmed: false,
-      actionLogVerifyCount: 0,
-      cliFilterOpen: false,
-      cliFilterQuery: '',
-      rehearsalSelectedPair: '#4091|#4093',
-      rehearsalLastCmd: '$ ord rehearse pairs --base main --json',
-      rehearsalLastJson: '',
-      agentStatusFilter: 'all',
-      selectedAgentRun: 'dc1b867b',
-      agentPaneMode: 'diff',
-      selectedAgentProfile: 'default',
-      selectedOpLogId: 'op_91f4c2',
-      selectedOpDiffRange: 'op_91f1d0..op_91f4c2',
-      selectedEvologRev: '@',
-      selectedBlameFile: 'src/auth/token.rs',
-      selectedProvenanceRevset: 'main..@',
-      selectedHostedPreset: 'strict-evidence',
-      selectedHostedRelease: 'policy-release-v4-draft.rec',
-      cliLogNextId: 2,
-      cliLog: [
-        {
-          id: 'cli-1',
-          cmd: '$ ord status',
-          out: 'colocated .ord <-> .git (synced) | 2 conflicted files | 1 parked revision | 0 uncommitted drift'
-        }
-      ]
-    };
+  function buildRepoSelections(data) {
+    return shellBus.buildRepoSelections(data, createInitialProofState(data));
+  }
+
+  function createInitialState(repoId) {
+    var activeRepoId = repoId || 'my-team/app-repo@main';
+    var initialData = cloneRepoFixtures(activeRepoId);
+    return Object.assign(
+      {
+        activeView: 'working-copy',
+        repoId: activeRepoId,
+        proofRailCollapsed: false,
+        diffSyncScroll: true,
+        diffWrap: false,
+        actionLogTab: 'diffs',
+        cliFilterOpen: false,
+        cliFilterQuery: '',
+        cliLogNextId: 2,
+        cliLog: [
+          {
+            id: 'cli-1',
+            cmd: '$ ord status',
+            out: 'colocated .ord <-> .git (synced) | 2 conflicted files | 1 parked revision | 0 uncommitted drift'
+          }
+        ]
+      },
+      buildRepoSelections(initialData)
+    );
   }
 
   let state = createInitialState();
@@ -357,14 +206,16 @@
   }
 
   function mapRevToActionId(revId, revIndex) {
+    var items = getActionLogItems();
+    var changeMap = getChangeToActionId();
     var clean = String(revId || '').replace(/^#/, '');
-    if (ACTION_LOG_ITEMS[clean]) return clean;
-    if (CHANGE_TO_ACTION_ID[clean]) return CHANGE_TO_ACTION_ID[clean];
-    var ordered = ['4092', '4091', '4090'];
-    if (typeof revIndex === 'number' && revIndex >= 0) {
+    if (items[clean]) return clean;
+    if (changeMap[clean]) return changeMap[clean];
+    var ordered = (state.data && state.data.actionLogOrder) || Object.keys(items);
+    if (typeof revIndex === 'number' && revIndex >= 0 && ordered.length > 0) {
       return ordered[revIndex % ordered.length];
     }
-    return '4091';
+    return (state.data && state.data.defaultRevId) || ordered[0] || '';
   }
 
   function syncSharedRevisionContext(revId, options) {
@@ -373,8 +224,9 @@
     if (!cleanRev) return;
     state.activeRevId = cleanRev;
 
+    var items = getActionLogItems();
     var actionId = mapRevToActionId(cleanRev, opts.revIndex);
-    var action = ACTION_LOG_ITEMS[actionId];
+    var action = items[actionId];
     if (action) {
       state.actionLogSelectedId = action.id;
       state.actionLogFileIndex = 0;
@@ -399,10 +251,45 @@
     }
   }
 
-  function switchView(viewName, updateHash) {
+  function applyRepositoryState(repoId, options) {
+    var opts = options || {};
+    var byRepo = window.ORD_FIXTURES_BY_REPO || {};
+    var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
+    state.repoId = resolvedRepoId;
+    var nextData = cloneRepoFixtures(resolvedRepoId);
+    Object.assign(state, buildRepoSelections(nextData));
+    var targetRev = opts.revId || nextData.defaultRevId;
+    if (targetRev) {
+      syncSharedRevisionContext(targetRev, {
+        fromWorkingCopy: true,
+        revIndex: opts.revIndex
+      });
+    }
+    var proofRunStatus = document.getElementById('proof-run-status');
+    if (proofRunStatus) {
+      proofRunStatus.textContent = '';
+      proofRunStatus.classList.add('is-hidden');
+    }
+    renderAll();
+    if (!opts.silent) {
+      announceStatus(
+        'Switched repository to ' +
+          state.data.repo.name +
+          ' on ' +
+          state.data.repo.branch +
+          ' in ' +
+          (VIEW_LABELS[state.activeView] || state.activeView) +
+          '.'
+      );
+    }
+  }
+
+  function switchView(viewName, updateHash, options) {
+    var opts = options || {};
     if (ALL_VIEWS.indexOf(viewName) === -1) {
       viewName = 'working-copy';
     }
+    var prevView = state.activeView;
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
       if (tab.getAttribute('data-view') === viewName) {
@@ -413,8 +300,15 @@
     });
     var moreMenu = document.getElementById('more-views-menu');
     if (moreMenu) {
+      var isMoreActive = MORE_VIEWS.indexOf(viewName) !== -1;
       moreMenu.open = false;
-      moreMenu.classList.toggle('has-active', MORE_VIEWS.indexOf(viewName) !== -1);
+      moreMenu.classList.toggle('has-active', isMoreActive);
+      var moreSummary = moreMenu.querySelector('.more-views-summary');
+      if (moreSummary) {
+        moreSummary.textContent = isMoreActive
+          ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName)
+          : 'More Views';
+      }
     }
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       if (panel.getAttribute('data-view-panel') === viewName) {
@@ -429,17 +323,19 @@
     if (updateHash !== false) {
       window.history.replaceState(null, '', serializeHashRoute(viewName));
     }
+    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) {
+      announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
+    }
   }
 
   function applyHashRoute(rawHash) {
     var parsed = parseHashRoute(rawHash);
     if (parsed.repo) {
-      state.repoId = parsed.repo;
+      applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
       if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
         window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
       }
-    }
-    if (parsed.rev) {
+    } else if (parsed.rev) {
       syncSharedRevisionContext(parsed.rev, {});
       renderConflictResolver();
       renderGitBridge();
@@ -447,7 +343,7 @@
       renderActionLog();
     }
     if (parsed.view) {
-      switchView(parsed.view, false);
+      switchView(parsed.view, false, { silent: true });
     }
   }
 
@@ -2502,15 +2398,20 @@
     return visibleIds.length;
   }
 
+  function renderActionLogRepoStructure() {
+    if (shellBus.renderActionLogRepoStructure) shellBus.renderActionLogRepoStructure(state);
+  }
+
   function renderActionLogUndoPanel() {
+    var undoCfg = getActionLogUndo();
     var previewUndoBtn = document.getElementById('preview-undo-btn');
     var dryRunPanel = document.getElementById('dry-run-panel');
     var dryRunStatus = document.getElementById('dry-run-status');
     var confirmUndoBtn = document.getElementById('confirm-undo-btn');
     var cancelUndoBtn = document.getElementById('cancel-undo-btn');
     var undoFeedback = document.getElementById('undo-feedback');
-    var card4091Badge = document.getElementById('card-4091-badge');
-    if (!previewUndoBtn || !dryRunPanel) return;
+    var targetBadge = undoCfg ? document.getElementById(undoCfg.badgeId) : null;
+    if (!previewUndoBtn || !dryRunPanel || !undoCfg) return;
 
     if (!state.actionLogDryRunOpen && dryRunPanel.contains(document.activeElement)) {
       moveFocusSafely([previewUndoBtn]);
@@ -2530,30 +2431,35 @@
         confirmUndoBtn.disabled = true;
         confirmUndoBtn.textContent = 'Undo Confirmed';
       }
-      if (card4091Badge) {
-        card4091Badge.textContent = 'Agent Run #8f2a (Reverted)';
-        card4091Badge.classList.add('card-kind-reverted');
+      if (targetBadge) {
+        targetBadge.textContent = undoCfg.badgeLabel + ' (Reverted)';
+        targetBadge.classList.add('card-kind-reverted');
       }
     } else {
       if (dryRunStatus) dryRunStatus.textContent = 'Dry-run ready';
       if (confirmUndoBtn) {
         confirmUndoBtn.disabled = false;
-        confirmUndoBtn.textContent = 'Confirm ord undo --run 8f2a';
+        confirmUndoBtn.textContent = undoCfg.confirmButtonLabel;
       }
-      if (card4091Badge) {
-        card4091Badge.textContent = 'Agent Run #8f2a';
-        card4091Badge.classList.remove('card-kind-reverted');
+      if (targetBadge) {
+        targetBadge.textContent = undoCfg.badgeLabel;
+        targetBadge.classList.remove('card-kind-reverted');
       }
     }
   }
 
   function renderActionLogInspector() {
     var panel = document.getElementById('view-action-log');
-    var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+    var items = getActionLogItems();
+    var undoCfg = getActionLogUndo();
+    var fallbackId = (state.data && state.data.defaultRevId) || Object.keys(items)[0];
+    var action = items[state.actionLogSelectedId] || items[fallbackId];
     if (!panel || !action) return;
 
     var titleSuffix =
-      state.actionLogSelectedId === '4091' && state.actionLogUndoConfirmed ? ' (Reverted)' : '';
+      undoCfg && state.actionLogSelectedId === undoCfg.targetRevId && state.actionLogUndoConfirmed
+        ? ' (Reverted)'
+        : '';
     var inspectorId = document.getElementById('inspector-action-id');
     var inspectorTitle = document.getElementById('inspector-action-title');
     var inspectorSubtitle = document.getElementById('inspector-action-subtitle');
@@ -2649,6 +2555,7 @@
   }
 
   function renderActionLog() {
+    renderActionLogRepoStructure();
     renderActionLogFilters();
     var visibleCount = renderActionLogStream();
     renderActionLogUndoPanel();
@@ -2748,7 +2655,11 @@
 
     document.getElementById('rehearsal-candidates-heading').textContent =
       'CANDIDATES \u00b7 ' + reh.candidates.length + ' local';
-    document.getElementById('rehearsal-base-select').value = reh.base;
+    syncSelectOptions(
+      document.getElementById('rehearsal-base-select'),
+      Object.keys(reh.bases).map(function (b) { return { value: b, label: b }; }),
+      reh.base
+    );
     document.getElementById('rehearsal-cap-summary').textContent =
       'Base: ' + reh.base + ' \u00b7 Cap: ' + usedMib + ' / ' + reh.overlayCapMib + ' MiB';
     document.getElementById('rehearsal-matrix-dims').textContent =
@@ -3216,7 +3127,13 @@
 
     /* Layered Policy Inspector */
     var policy = ag.policies[state.selectedAgentProfile] || ag.policies.default;
-    document.getElementById('agent-profile-select').value = state.selectedAgentProfile;
+    syncSelectOptions(
+      document.getElementById('agent-profile-select'),
+      Object.keys(ag.policies).map(function (p) {
+        return { value: p, label: p === 'default' ? '(default)' : p };
+      }),
+      state.selectedAgentProfile
+    );
     document.getElementById('agent-policy-meta').innerHTML =
       '<div class="kv-row"><span class="kv-label">Workload name</span><span class="kv-val">' +
       escapeHtml(policy.name) +
@@ -3323,8 +3240,19 @@
     });
 
     /* Center Op Diff */
-    var diff = data.diffs[state.selectedOpDiffRange] || data.diffs['op_91f1d0..op_91f4c2'];
-    document.getElementById('opdiff-range-select').value = state.selectedOpDiffRange;
+    var diffKeys = Object.keys(data.diffs);
+    var diff = data.diffs[state.selectedOpDiffRange] || data.diffs[diffKeys[0]];
+    syncSelectOptions(
+      document.getElementById('opdiff-range-select'),
+      diffKeys.map(function (k) {
+        return { value: k, label: k.replace('..', ' .. ') };
+      }),
+      state.selectedOpDiffRange
+    );
+    var rangeCmdEl = document.getElementById('opdiff-range-cmd');
+    if (rangeCmdEl && diff) {
+      rangeCmdEl.textContent = 'ord op diff --from ' + diff.from + ' --to ' + diff.to + ' --stat';
+    }
     document.getElementById('opdiff-summary-meta').innerHTML =
       '<div class="kv-row"><span class="kv-label">From -> To</span><span class="kv-val">' +
       escapeHtml(diff.from + ' -> ' + diff.to) +
@@ -3366,8 +3294,15 @@
       .join('');
 
     /* Right Evolog */
-    var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'];
-    document.getElementById('evolog-rev-select').value = state.selectedEvologRev;
+    var evoKeys = Object.keys(data.evologByRev);
+    var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'] || data.evologByRev[evoKeys[0]];
+    syncSelectOptions(
+      document.getElementById('evolog-rev-select'),
+      evoKeys.map(function (k) {
+        return { value: k, label: k === '@' ? '@ (working copy)' : k };
+      }),
+      state.selectedEvologRev
+    );
     document.getElementById('evolog-count-label').textContent =
       evo.entries.length + ' predecessor snapshots';
     document.getElementById('evolog-timeline-list').innerHTML = evo.entries
@@ -3491,8 +3426,17 @@
     });
 
     /* Blame Table */
-    var lines = kt.blameFiles[state.selectedBlameFile] || kt.blameFiles['src/auth/token.rs'];
-    document.getElementById('blame-file-select').value = state.selectedBlameFile;
+    var blameKeys = Object.keys(kt.blameFiles);
+    var lines = kt.blameFiles[state.selectedBlameFile] || kt.blameFiles[blameKeys[0]] || [];
+    syncSelectOptions(
+      document.getElementById('blame-file-select'),
+      blameKeys.map(function (f) { return { value: f, label: f }; }),
+      state.selectedBlameFile
+    );
+    var blameCmdEl = document.getElementById('blame-file-cmd');
+    if (blameCmdEl) {
+      blameCmdEl.textContent = 'ord blame ' + state.selectedBlameFile + ' --json';
+    }
     document.getElementById('blame-file-summary').textContent =
       state.selectedBlameFile + ' \u00b7 ' + lines.length + ' annotated lines';
     document.getElementById('blame-tbody').innerHTML = lines
@@ -3517,10 +3461,15 @@
       .join('');
 
     /* Provenance Summary */
+    var provKeys = Object.keys(kt.provenanceByRevset);
     var prov =
       kt.provenanceByRevset[state.selectedProvenanceRevset] ||
-      kt.provenanceByRevset['main..@'];
-    document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
+      kt.provenanceByRevset[provKeys[0]];
+    syncSelectOptions(
+      document.getElementById('provenance-revset-select'),
+      provKeys.map(function (r) { return { value: r, label: r }; }),
+      state.selectedProvenanceRevset
+    );
     document.getElementById('provenance-summary-body').innerHTML =
       '<h3 class="section-label mb-2">VERIFIED HUMAN SIGNERS</h3>' +
       prov.human_signers
@@ -3630,7 +3579,11 @@
       hp.policyReleases.find(function (r) {
         return r.id === state.selectedHostedRelease;
       }) || hp.policyReleases[0];
-    document.getElementById('hosted-release-select').value = release.id;
+    syncSelectOptions(
+      document.getElementById('hosted-release-select'),
+      hp.policyReleases.map(function (r) { return { value: r.id, label: r.id }; }),
+      release.id
+    );
     document.getElementById('hosted-release-meta').innerHTML =
       '<div class="kv-row"><span class="kv-label">Release version</span><span class="kv-val">v' +
       release.version +
@@ -3699,91 +3652,100 @@
     var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
     var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
 
+    var repoLabel = state.data.repo.name + ' @ ' + state.data.repo.branch;
+
     if (cmdHead === 'status') {
       var unresolvedConflicts = state.data.conflicts.filter(function (c) {
         return !c.saved;
       }).length;
       var parked = getParkedCount();
       var drift = state.data.repo.uncommittedDrift || 0;
-      var out =
-        'colocated .ord <-> .git (' +
-        (drift > 0 ? 'drift detected' : 'synced') +
-        ') | ' +
-        unresolvedConflicts +
-        ' conflicted ' +
-        (unresolvedConflicts === 1 ? 'file' : 'files') +
-        ' | ' +
-        parked +
-        ' parked ' +
-        (parked === 1 ? 'revision' : 'revisions') +
-        ' | ' +
-        drift +
-        ' uncommitted drift | ' +
-        state.data.actionLog.length +
-        ' operations';
+      var wantsJson = args.indexOf('--json') !== -1;
+      var out = wantsJson
+        ? cliEnvelope('status', {
+            repo: repoLabel,
+            head: '#' + state.activeRevId,
+            colocated: drift > 0 ? 'drift detected' : 'synced',
+            unresolved_conflicts: unresolvedConflicts,
+            parked_revisions: parked,
+            uncommitted_drift: drift,
+            operations: state.data.actionLog.length
+          })
+        : 'repo: ' +
+          repoLabel +
+          ' | colocated .ord <-> .git (' +
+          (drift > 0 ? 'drift detected' : 'synced') +
+          ') | ' +
+          unresolvedConflicts +
+          ' conflicted ' +
+          (unresolvedConflicts === 1 ? 'file' : 'files') +
+          ' | ' +
+          parked +
+          ' parked ' +
+          (parked === 1 ? 'revision' : 'revisions') +
+          ' | ' +
+          drift +
+          ' uncommitted drift | ' +
+          state.data.actionLog.length +
+          ' operations';
       appendCliLog(displayCmd, out);
-      announceStatus(out);
+      announceStatus(
+        'ord status exited 0 for ' +
+          repoLabel +
+          '. ' +
+          unresolvedConflicts +
+          ' conflicted, ' +
+          parked +
+          ' parked.'
+      );
       return;
     }
 
     if (cmdHead === 'log') {
       var authorIdx = args.indexOf('--author');
+      if (authorIdx === -1) authorIdx = args.indexOf('--actor');
       var nodeIdx = args.indexOf('--node');
+      var hasExplicitFilter = false;
       if (authorIdx !== -1 && args[authorIdx + 1]) {
         var reqAuthor = args[authorIdx + 1].toLowerCase();
         if (['all', 'human', 'agent'].indexOf(reqAuthor) !== -1) {
           state.actionLogFilter = reqAuthor;
           state.actionLogNode = 'all';
+          hasExplicitFilter = true;
         }
       } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
         state.actionLogNode = args[nodeIdx + 1];
         state.actionLogFilter = 'all';
+        hasExplicitFilter = true;
       } else if (args.length === 0) {
         state.actionLogFilter = 'all';
         state.actionLogNode = 'all';
       }
       var visibleCount = renderActionLog();
-      var matchingItems = Object.keys(ACTION_LOG_ITEMS)
-        .map(function (k) {
-          return ACTION_LOG_ITEMS[k];
-        })
-        .filter(function (item) {
-          var actorMatch =
-            state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
-          var nodeMatch =
-            state.actionLogNode === 'all' ||
-            state.actionLogNode === 'root' ||
-            item.node === state.actionLogNode;
-          return actorMatch && nodeMatch;
-        });
-      var logOut =
-        matchingItems.length === 0
-          ? '0 matching action log events.'
-          : matchingItems
-              .map(function (item) {
-                return '#' + item.id + '  ' + item.node + '  ' + item.title;
-              })
-              .join('\n');
+      var logOut = shellBus.formatCliLogOutput(state, repoLabel, hasExplicitFilter);
       appendCliLog(displayCmd, logOut);
-      announceStatus(formatActionStreamAnnouncement(visibleCount));
+      announceStatus(
+        'ord log exited 0 for ' + repoLabel + '. ' + formatActionStreamAnnouncement(visibleCount)
+      );
       return;
     }
 
     if (cmdHead === 'undo') {
+      var undoCfg = getActionLogUndo();
       var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
-      syncSharedRevisionContext('4091', {});
+      if (undoCfg) {
+        syncSharedRevisionContext(undoCfg.targetRevId, {});
+      }
       state.actionLogDryRunOpen = true;
       if (isDryRun) {
         renderActionLog();
-        var dryMsg =
-          'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.';
+        var dryMsg = undoCfg ? undoCfg.dryRunMessage : 'Dry-run ready.';
         appendCliLog(displayCmd, dryMsg);
         announceStatus(dryMsg);
       } else {
         state.actionLogUndoConfirmed = true;
         renderActionLog();
-        var undoMsg =
-          'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
+        var undoMsg = undoCfg ? undoCfg.confirmMessage : 'Executed ord undo.';
         appendCliLog(displayCmd, undoMsg);
         announceStatus(undoMsg);
       }
@@ -3794,13 +3756,19 @@
       var op = state.data.actionLog.find(function (o) {
         return o.opId === state.selectedOpId;
       });
-      var bundleId = (op && op.proofId) || state.selectedProofId || 'pcc_8f2a9c41';
+      var bundleId =
+        (op && op.proofId) ||
+        state.selectedProofId ||
+        (state.data.proofBundles[0] && state.data.proofBundles[0].bundleId);
       var bundle =
         state.data.proofBundles.find(function (b) {
           return b.bundleId === bundleId;
         }) || state.data.proofBundles[0];
       var proofOut = bundle
-        ? bundle.bundleId +
+        ? 'repo: ' +
+          repoLabel +
+          ' | ' +
+          bundle.bundleId +
           ' (' +
           bundle.changeId +
           '): ' +
@@ -3932,10 +3900,14 @@
 
     document.addEventListener('ord:working-copy-change', function (e) {
       var detail = e.detail || {};
-      if (detail.repoId) {
-        state.repoId = detail.repoId;
-      }
-      if (detail.revId) {
+      var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
+      if (repoChanged) {
+        applyRepositoryState(detail.repoId, {
+          revId: detail.revId,
+          revIndex: detail.revIndex,
+          silent: detail.source === 'init' || state.activeView === 'working-copy'
+        });
+      } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, {
           fromWorkingCopy: true,
           revIndex: detail.revIndex
@@ -3947,6 +3919,13 @@
       }
       if (detail.source !== 'init') {
         window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+      }
+    });
+
+    document.addEventListener('ord:working-copy-command', function (e) {
+      var detail = e.detail || {};
+      if (detail.cmd) {
+        appendCliLog(detail.cmd, detail.output || '');
       }
     });
 
@@ -4380,17 +4359,56 @@
         });
       });
 
-      actionLogPanel.querySelectorAll('.tree-node').forEach(function (nodeBtn) {
-        nodeBtn.addEventListener('click', function () {
+      var delegationTreeEl = document.getElementById('delegation-tree');
+      if (delegationTreeEl) {
+        delegationTreeEl.addEventListener('click', function (event) {
+          var nodeBtn = event.target.closest('.tree-node');
+          if (!nodeBtn) return;
           var targetNode = nodeBtn.dataset.node;
           state.actionLogNode = state.actionLogNode === targetNode ? 'all' : targetNode;
           var visibleCount = renderActionLog();
           announceStatus(formatActionStreamAnnouncement(visibleCount));
         });
-      });
+      }
 
-      actionLogPanel.querySelectorAll('.action-card').forEach(function (card) {
-        var selectCard = function () {
+      var actionCardsEl = document.getElementById('action-cards');
+      if (actionCardsEl) {
+        actionCardsEl.addEventListener('click', function (event) {
+          var previewBtn = event.target.closest('#preview-undo-btn');
+          if (previewBtn) {
+            var undoCfg = getActionLogUndo();
+            if (undoCfg) syncSharedRevisionContext(undoCfg.targetRevId, {});
+            state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
+            renderActionLog();
+            if (undoCfg) {
+              appendCliLog('$ ord undo --run ' + undoCfg.runId + ' --dry-run', undoCfg.dryRunMessage);
+            }
+            return;
+          }
+          var cancelBtn = event.target.closest('#cancel-undo-btn');
+          if (cancelBtn) {
+            state.actionLogDryRunOpen = false;
+            renderActionLogUndoPanel();
+            return;
+          }
+          var confirmBtn = event.target.closest('#confirm-undo-btn');
+          if (confirmBtn) {
+            var undoCfgConfirm = getActionLogUndo();
+            state.actionLogUndoConfirmed = true;
+            state.actionLogDryRunOpen = true;
+            renderActionLog();
+            var feedbackEl = document.getElementById('undo-feedback');
+            var msg = feedbackEl
+              ? feedbackEl.textContent.trim()
+              : (undoCfgConfirm ? undoCfgConfirm.confirmMessage : 'Executed ord undo');
+            announceStatus(msg);
+            appendCliLog('$ ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a'), msg);
+            return;
+          }
+          var card = event.target.closest('.action-card');
+          if (!card) return;
+          var selectBtn = event.target.closest('.action-card-select');
+          if (!selectBtn && event.target.closest('button')) return;
           var cardId = card.dataset.id;
           syncSharedRevisionContext(cardId, {});
           var proofRunStatus = document.getElementById('proof-run-status');
@@ -4400,16 +4418,8 @@
           renderGitBridge();
           renderOfflineProofs();
           window.history.replaceState(null, '', serializeHashRoute(state.activeView));
-        };
-        var selectBtn = card.querySelector('.action-card-select');
-        if (selectBtn) {
-          selectBtn.addEventListener('click', selectCard);
-        }
-        card.addEventListener('click', function (event) {
-          if (event.target.closest('button')) return;
-          selectCard();
         });
-      });
+      }
 
       var tablistEl = actionLogPanel.querySelector('.inspector-tabs');
       if (
@@ -4434,47 +4444,14 @@
         });
       }
 
-      var previewUndoBtn = document.getElementById('preview-undo-btn');
-      if (previewUndoBtn) {
-        previewUndoBtn.addEventListener('click', function () {
-          syncSharedRevisionContext('4091', {});
-          state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
-          renderActionLog();
-          appendCliLog(
-            '$ ord undo --run 8f2a --dry-run',
-            'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.'
-          );
-        });
-      }
-
-      var cancelUndoBtn = document.getElementById('cancel-undo-btn');
-      if (cancelUndoBtn) {
-        cancelUndoBtn.addEventListener('click', function () {
-          state.actionLogDryRunOpen = false;
-          renderActionLogUndoPanel();
-        });
-      }
-
-      var confirmUndoBtn = document.getElementById('confirm-undo-btn');
-      if (confirmUndoBtn) {
-        confirmUndoBtn.addEventListener('click', function () {
-          state.actionLogUndoConfirmed = true;
-          state.actionLogDryRunOpen = true;
-          renderActionLog();
-          var feedbackEl = document.getElementById('undo-feedback');
-          var msg = feedbackEl
-            ? feedbackEl.textContent.trim()
-            : 'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
-          announceStatus(msg);
-          appendCliLog('$ ord undo --run 8f2a', msg);
-        });
-      }
-
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {
           state.actionLogVerifyCount += 1;
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var items = getActionLogItems();
+          var fallbackId = (state.data && state.data.defaultRevId) || Object.keys(items)[0];
+          var action = items[state.actionLogSelectedId] || items[fallbackId];
+          if (!action) return;
           var msg =
             'OK: Local check #' +
             state.actionLogVerifyCount +
@@ -4494,7 +4471,9 @@
       var openOfflineProofsBtn = document.getElementById('al-open-offline-proofs-btn');
       if (openOfflineProofsBtn) {
         openOfflineProofsBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var items = getActionLogItems();
+          var fallbackId = (state.data && state.data.defaultRevId) || Object.keys(items)[0];
+          var action = items[state.actionLogSelectedId] || items[fallbackId];
           if (action && action.proofId) {
             state.selectedProofId = action.proofId;
             renderOfflineProofs();
@@ -4506,7 +4485,10 @@
       var filterByWarrantBtn = document.getElementById('filter-by-warrant-btn');
       if (filterByWarrantBtn) {
         filterByWarrantBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var items = getActionLogItems();
+          var fallbackId = (state.data && state.data.defaultRevId) || Object.keys(items)[0];
+          var action = items[state.actionLogSelectedId] || items[fallbackId];
+          if (!action) return;
           state.actionLogNode = action.node;
           state.actionLogFilter = 'all';
           var visibleCount = renderActionLog();
@@ -4918,6 +4900,24 @@
         rootClass: 'cli-drawer-open'
       });
     }
+
+    window.OrdShellCommandDispatcher = function (rawCmd) {
+      if (state.activeView === 'working-copy') {
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
+          window.OrdWorkingCopy.executeCommand(rawCmd);
+        }
+        return;
+      }
+      var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
+      var paletteInput = document.getElementById('command-palette-input');
+      if (paletteInput && cleaned) {
+        paletteInput.value = '$ ' + cleaned;
+      }
+      executeCliCommand(cleaned || 'ord status');
+      if (!cliDrawer.classList.contains('is-open')) {
+        openCliDrawer();
+      }
+    };
 
     function openSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {

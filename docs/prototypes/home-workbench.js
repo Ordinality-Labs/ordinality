@@ -851,33 +851,28 @@
     }
   }
 
+  function isWorkingCopyVisible() {
+    const panel = document.getElementById('view-working-copy');
+    return !panel || panel.classList.contains('is-active');
+  }
+  function emitCommandEvent(cmd, output, exitCode) {
+    if (typeof CustomEvent === 'function') document.dispatchEvent(new CustomEvent('ord:working-copy-command', { detail: { cmd: cmd, output: output, exitCode: exitCode, repoId: state.repoId } }));
+  }
+
   function setRepo(repoId, options) {
     const opts = options || {};
-    const match = fixtures.repositories.find(function (r) {
-      return r.id === repoId;
-    });
+    const match = fixtures.repositories.find(function (r) { return r.id === repoId; });
     if (!match) return;
     state.repoId = match.id;
-    if (repoSelector && repoSelector.value !== match.id) {
-      repoSelector.value = match.id;
-    }
+    if (repoSelector && repoSelector.value !== match.id) repoSelector.value = match.id;
     renderDagAndScrubber();
     renderFileTree();
     renderDiffPane();
     setActiveVerbButton('ord status');
-    if (paletteInput) {
-      paletteInput.value = '$ ord status --json';
-    }
-    setCommandOutput(
-      formatStatusJson(),
-      0,
-      opts.silent
-        ? false
-        : 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.'
-    );
-    if (!opts.silent) {
-      notifyChange('repo');
-    }
+    if (paletteInput) paletteInput.value = '$ ord status --json';
+    const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
+    setCommandOutput(formatStatusJson(), 0, shouldAnnounce ? 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.' : false);
+    if (!opts.silent) notifyChange('repo');
   }
 
   function resetWorkingCopy() {
@@ -910,7 +905,12 @@
   }
 
   function executeCommand(rawCmd) {
-    const cleaned = rawCmd.replace(/^\$\s*/, '').trim();
+    const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
+    runWorkingCopyCommand(cleaned);
+    if (cleaned) emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
+  }
+
+  function runWorkingCopyCommand(cleaned) {
     if (!cleaned) {
       setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify>', 1);
       return;
@@ -1135,15 +1135,15 @@
 
   // Event bindings
   if (repoSelector) {
-    repoSelector.addEventListener('change', function () {
-      setRepo(repoSelector.value);
-    });
+    repoSelector.addEventListener('change', function () { setRepo(repoSelector.value); });
   }
 
   if (paletteForm) {
     paletteForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      executeCommand(paletteInput.value);
+      if (typeof global.OrdShellCommandDispatcher === 'function') {
+        global.OrdShellCommandDispatcher(paletteInput.value);
+      } else executeCommand(paletteInput.value);
     });
   }
 
