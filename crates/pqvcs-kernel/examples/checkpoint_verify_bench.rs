@@ -2,7 +2,7 @@
 //! [`CheckpointVerifier::verify`] over 500 composite (Default_Profile) iterations.
 //!
 //! Run with:
-//! `cargo run --release --config 'profile.release.package.pqvcs-dev-feature-unify.debug-assertions=true' -p pqvcs-kernel --example checkpoint_verify_bench`
+//! `cargo run --release --config 'profile.release.package.pqvcs-dev-feature-unify.debug-assertions=true' -p pqvcs-kernel --features bench-examples --example checkpoint_verify_bench`
 
 #![deny(
     clippy::unwrap_used,

@@ -888,7 +888,7 @@ name = "pqvcs-hosted-net"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["bench-examples"]
 
 [[package]]
 name = "pqvcs-hosted-service"
@@ -909,7 +909,7 @@ name = "pqvcs-kernel"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["bench-examples", "default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-keystore"
@@ -1035,7 +1035,7 @@ name = "pqvcs-server-sim"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["primitive-boundary"]
 
 [[package]]
 name = "pqvcs-server-sim-test-support"

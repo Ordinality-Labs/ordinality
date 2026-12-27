@@ -42,6 +42,10 @@ bench = false
 name = "aws_lc_primitive_boundary"
 path = "examples/aws_lc_primitive_boundary.rs"
 test = false
+required-features = ["primitive-boundary"]
+
+[features]
+primitive-boundary = []
 
 [dependencies]
 pqvcs-server-admission.workspace = true

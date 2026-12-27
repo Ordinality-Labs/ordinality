@@ -65,7 +65,7 @@ jobs:
         env:
           CARGO_INCREMENTAL: 0
           CARGO_PROFILE_DEV_DEBUG: 0
-        run: cargo build --locked -p pqvcs-server-sim --example aws_lc_primitive_boundary
+        run: cargo build --locked -p pqvcs-server-sim --features primitive-boundary --example aws_lc_primitive_boundary
       - name: Run full docs/m4..m8 Python unittest suites
         shell: bash
         run: |

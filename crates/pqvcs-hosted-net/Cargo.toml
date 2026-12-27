@@ -9,6 +9,16 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[example]]
+name = "keep_alive_bench"
+path = "examples/keep_alive_bench.rs"
+test = false
+required-features = ["bench-examples"]
+
+[features]
+# Opt-in gate for standalone benchmark examples so default `cargo test` skips them.
+bench-examples = []
+
 [dependencies]
 aws-lc-rs.workspace = true
 rustls.workspace = true

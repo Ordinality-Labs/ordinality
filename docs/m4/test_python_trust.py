@@ -377,7 +377,21 @@ class PythonTrustUnitTests(unittest.TestCase):
             env_clear = {"PQVCS_PRIMITIVE_BOUNDARY": "", "CARGO_TARGET_DIR": ""}
             with mock.patch.dict(os.environ, env_clear, clear=False):
                 fallback = python_trust.SubprocessPrimitiveBoundary(cwd=root)
-                self.assertEqual("cargo", fallback._command[0])
+                self.assertEqual(
+                    [
+                        "cargo",
+                        "run",
+                        "-q",
+                        "--locked",
+                        "-p",
+                        "pqvcs-server-sim",
+                        "--features",
+                        "primitive-boundary",
+                        "--example",
+                        "aws_lc_primitive_boundary",
+                    ],
+                    fallback._command,
+                )
 
                 binary_name = "aws_lc_primitive_boundary.exe" if os.name == "nt" else "aws_lc_primitive_boundary"
                 prebuilt = root / "target" / "debug" / "examples" / binary_name

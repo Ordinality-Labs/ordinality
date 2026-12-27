@@ -1,7 +1,7 @@
 //! Repeatable loopback benchmark comparing unpooled vs pooled mTLS 1.3 RPCs.
 //!
 //! Run with:
-//! `cargo run --release -p pqvcs-hosted-net --example keep_alive_bench`
+//! `cargo run --release -p pqvcs-hosted-net --features bench-examples --example keep_alive_bench`
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};

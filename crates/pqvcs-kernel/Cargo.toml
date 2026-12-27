@@ -16,6 +16,13 @@ doctest = false
 name = "fs_store_bench"
 path = "examples/fs_store_bench.rs"
 test = false
+required-features = ["bench-examples"]
+
+[[example]]
+name = "checkpoint_verify_bench"
+path = "examples/checkpoint_verify_bench.rs"
+test = false
+required-features = ["bench-examples"]
 
 [features]
 # Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
@@ -24,6 +31,8 @@ test = false
 default = ["mldsa-context"]
 # Calls AWS-LC's ML-DSA context-string sign/verify through aws-lc-sys (decision E2).
 mldsa-context = ["dep:aws-lc-sys"]
+# Opt-in gate for standalone benchmark examples so default `cargo test` skips them.
+bench-examples = []
 
 [dependencies]
 pqvcs-path-guard.workspace = true

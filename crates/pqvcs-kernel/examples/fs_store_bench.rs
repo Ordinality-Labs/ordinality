@@ -1,7 +1,7 @@
 //! Multi-file snapshot benchmark comparing `FsStore::put` vs `FsStore::batch`.
 //!
 //! Run with:
-//! `cargo run --release -p pqvcs-kernel --example fs_store_bench`
+//! `cargo run --release -p pqvcs-kernel --features bench-examples --example fs_store_bench`
 
 #![deny(
     clippy::unwrap_used,
