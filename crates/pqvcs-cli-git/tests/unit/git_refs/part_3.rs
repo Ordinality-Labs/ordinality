@@ -771,3 +771,205 @@ fn unmanaged_refs_legacy_parked_file_is_ignored() {
     assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
 }
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[test]
+fn flush_barriers_coalesces_multi_ref_batch_with_linux_syncfs() {
+    use pqvcs_cli_git::git::refs::barriers::{barrier_event_log, syncfs_hook};
+    use pqvcs_cli_git::git::refs::flush_barriers;
+
+    let scratch = init_scratch("flush-barriers-linux-syncfs");
+    let first = commit_file(&scratch, "x", "first");
+    let hex_id = hex::encode(first.bytes());
+    let ref_names: Vec<String> = (0..8usize)
+        .map(|i| {
+            let name = format!("refs/heads/ns{}/b{i}", i % 4);
+            git_ok(&scratch, &["update-ref", &name, &hex_id]);
+            name
+        })
+        .collect();
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    // Above SYNC_INLINE_THRESHOLD: one syncfs(2) call, zero per-file/per-dir syscalls.
+    syncfs_hook::reset();
+    barrier_event_log::take();
+    file_sync_log::take();
+    pqvcs_cli_core::repo::dir_flush_log::take();
+    flush_barriers(&cfg, &git, ref_names.iter().map(String::as_bytes), false).unwrap();
+
+    assert_eq!(syncfs_hook::take_count(), 1);
+    assert!(barrier_event_log::take().is_empty());
+    let synced = file_sync_log::take();
+    for name in &ref_names {
+        assert!(synced.contains(&scratch.git_dir().join(name)));
+    }
+    assert!(pqvcs_cli_core::repo::dir_flush_log::take()
+        .contains(&scratch.git_dir().join("refs/heads/ns0")));
+
+    // Non-unsupported syncfs error propagates with git_dir path attribution.
+    syncfs_hook::fail_on_call(0);
+    let err = flush_barriers(&cfg, &git, ref_names.iter().map(String::as_bytes), false)
+        .expect_err("non-unsupported syncfs error must propagate");
+    syncfs_hook::reset();
+    assert!(matches!(&err, CliError::Io { path, .. } if path == git.git_dir()));
+
+    // At or below SYNC_INLINE_THRESHOLD (1 file + 3 dirs = 4): stays inline, no syncfs.
+    let second = commit_file(&scratch, "x", "second");
+    syncfs_hook::reset();
+    barrier_event_log::take();
+    let update = [RefUpdate {
+        name: b"refs/heads/main".to_vec(),
+        new: Some(first),
+        old: Some(second),
+    }];
+    transaction(&cfg, &git, &update, None, "inline small barrier").unwrap();
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert!(!barrier_event_log::take().is_empty());
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[test]
+fn flush_barriers_falls_back_to_two_phase_parallel_workers_on_unsupported_syncfs() {
+    use pqvcs_cli_git::git::refs::barriers::{barrier_event_log, syncfs_hook, BarrierEvent};
+    use pqvcs_cli_git::git::refs::flush_barriers;
+
+    let scratch = init_scratch("flush-barriers-syncfs-fallback");
+    let first = commit_file(&scratch, "x", "first");
+    let hex_id = hex::encode(first.bytes());
+    let ref_names: Vec<String> = (0..8usize)
+        .map(|i| {
+            let name = format!("refs/heads/fb{}/b{i}", i % 4);
+            git_ok(&scratch, &["update-ref", &name, &hex_id]);
+            name
+        })
+        .collect();
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+        rustix::io::Errno::INVAL.raw_os_error(),
+    ] {
+        syncfs_hook::fail_with_errno(errno);
+        barrier_event_log::take();
+        file_sync_log::take();
+        pqvcs_cli_core::repo::dir_flush_log::take();
+
+        flush_barriers(&cfg, &git, ref_names.iter().map(String::as_bytes), true).unwrap();
+
+        assert_eq!(syncfs_hook::take_count(), 1);
+        let events = barrier_event_log::take();
+        let last_file = events
+            .iter()
+            .rposition(|e| matches!(e, BarrierEvent::FileSync(_)))
+            .expect("expected Phase 1 FileSync events");
+        let first_dir = events
+            .iter()
+            .position(|e| matches!(e, BarrierEvent::DirFlush(_)))
+            .expect("expected Phase 2 DirFlush events");
+        assert!(last_file < first_dir, "errno={errno}: {events:?}");
+
+        let synced = file_sync_log::take();
+        for name in &ref_names {
+            assert!(synced.contains(&scratch.git_dir().join(name)));
+        }
+        assert!(synced.contains(&scratch.git_dir().join("HEAD")));
+        let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
+        for dir in [
+            scratch.git_dir(),
+            scratch.git_dir().join("refs"),
+            scratch.git_dir().join("refs/heads"),
+            scratch.git_dir().join("refs/heads/fb0"),
+        ] {
+            assert!(flushed.contains(&dir), "missing dir flush {dir:?}");
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, unix))]
+#[test]
+fn flush_barriers_propagates_phase1_error_with_path_and_skips_phase2() {
+    use pqvcs_cli_git::git::refs::barriers::{barrier_event_log, BarrierEvent};
+    use pqvcs_cli_git::git::refs::flush_barriers;
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = init_scratch("flush-barriers-phase1-err");
+    let first = commit_file(&scratch, "x", "first");
+    let hex_id = hex::encode(first.bytes());
+    let ref_names: Vec<String> = (0..6usize)
+        .map(|i| {
+            let name = format!("refs/heads/err{i}");
+            git_ok(&scratch, &["update-ref", &name, &hex_id]);
+            name
+        })
+        .collect();
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let bad_path = scratch.git_dir().join("refs/heads/err3");
+    let orig_mode = fs::metadata(&bad_path).unwrap().permissions().mode();
+    fs::set_permissions(&bad_path, fs::Permissions::from_mode(0o444)).unwrap();
+
+    #[cfg(target_os = "linux")]
+    pqvcs_cli_git::git::refs::barriers::syncfs_hook::fail_with_errno(
+        rustix::io::Errno::NOSYS.raw_os_error(),
+    );
+    barrier_event_log::take();
+    pqvcs_cli_core::repo::dir_flush_log::take();
+
+    let result = flush_barriers(&cfg, &git, ref_names.iter().map(String::as_bytes), false);
+    fs::set_permissions(&bad_path, fs::Permissions::from_mode(orig_mode)).unwrap();
+    #[cfg(target_os = "linux")]
+    pqvcs_cli_git::git::refs::barriers::syncfs_hook::reset();
+
+    if let Err(err) = result {
+        assert!(matches!(&err, CliError::Io { path, .. } if path == &bad_path));
+        assert!(pqvcs_cli_core::repo::dir_flush_log::take().is_empty());
+        assert!(!barrier_event_log::take()
+            .iter()
+            .any(|e| matches!(e, BarrierEvent::DirFlush(_))));
+    }
+}
+
+#[test]
+fn flush_barriers_multi_ref_batch_preserves_packed_refs_snapshot_skipping() {
+    let scratch = init_scratch("flush-packed-refs-multi-batch");
+    let first = commit_file(&scratch, "x", "first");
+    let second = commit_file(&scratch, "x", "second");
+    for i in 0..6usize {
+        git_ok(
+            &scratch,
+            &["branch", &format!("b{i}"), &hex::encode(second.bytes())],
+        );
+    }
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    let packed_path = scratch.git_dir().join("packed-refs");
+    assert!(packed_path.is_file());
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let updates: Vec<RefUpdate> = (0..6usize)
+        .map(|i| RefUpdate {
+            name: format!("refs/heads/b{i}").into_bytes(),
+            new: Some(first.clone()),
+            old: Some(second.clone()),
+        })
+        .collect();
+
+    file_sync_log::take();
+    transaction(&cfg, &git, &updates, None, "multi-ref pure update").unwrap();
+    let synced = file_sync_log::take();
+    for i in 0..6usize {
+        assert!(synced.contains(&scratch.git_dir().join(format!("refs/heads/b{i}"))));
+    }
+    assert!(!synced.contains(&packed_path));
+}

@@ -63,9 +63,12 @@ use std::sync::Arc;
 
 mod concurrent;
 mod concurrent_append;
+mod replay;
 #[doc(hidden)]
 pub mod waiter;
 pub use concurrent::ConcurrentActionLog;
+
+use replay::{prehash_entry, PrehashedEntry};
 
 use super::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
@@ -211,33 +214,58 @@ impl LogState {
         }
     }
 
+    /// Updates the state for an entry that is now in storage using precomputed
+    /// `envelope_hash = self.alg.digest(envelope)` and
+    /// `leaf_hash = leaf_hash(self.alg, envelope)`.
+    fn record_accepted_prehashed(
+        &mut self,
+        index: u64,
+        entry_id: Vec<u8>,
+        envelope_hash: Vec<u8>,
+        leaf_hash: Vec<u8>,
+        change: Option<IdentityChangeToApply>,
+    ) {
+        self.merkle.push_leaf_hash(leaf_hash);
+        self.prev_entry_hash = envelope_hash;
+        self.entry_ids.insert(entry_id, index);
+        if let (Some(state), Some(change)) = (self.identity.as_mut(), change) {
+            state.apply(index, change);
+        }
+    }
+
     /// Replays the stored entry at `index` (see [`ActionLog::open`]).
     fn replay(&mut self, index: u64, stored: &StoredEntry) -> Result<(), KernelError> {
+        let prehashed = prehash_entry(
+            index,
+            stored,
+            self.alg,
+            self.profile,
+            self.identity.is_some(),
+        )?;
+        self.apply_prehashed(index, stored, prehashed)
+    }
+
+    /// Sequentially validates hash-chain linkage, duplicate Entry_IDs, and
+    /// identity-log rules for a pre-hashed entry, then folds it into `self`.
+    fn apply_prehashed(
+        &mut self,
+        index: u64,
+        stored: &StoredEntry,
+        prehashed: PrehashedEntry,
+    ) -> Result<(), KernelError> {
         let corrupt = KernelError::Corrupt { index };
-        let env =
-            ServerEnvelope::decode(&stored.envelope).map_err(|_| KernelError::Corrupt { index })?;
-        let entry_id = self.alg.digest(&stored.payload);
-        if env.index != index
-            || env.prev_entry_hash != self.prev_entry_hash
-            || env.entry_id != entry_id
-            || env.sig_hash != self.alg.digest(stored.signature.bytes())
-            || self.entry_ids.contains_key(&entry_id)
+        if prehashed.prev_entry_hash != self.prev_entry_hash
+            || self.entry_ids.contains_key(&prehashed.entry_id)
         {
-            return Err(corrupt);
-        }
-        let Ok((kind, tag)) = record_type(self.identity.is_some(), &stored.payload) else {
-            return Err(corrupt);
-        };
-        if check_profile(&stored.payload, tag, self.profile).is_err() {
             return Err(corrupt);
         }
         let change = match &self.identity {
             Some(state) => Some(
                 state
                     .check(
-                        kind,
+                        prehashed.kind,
                         index,
-                        &entry_id,
+                        &prehashed.entry_id,
                         self.profile,
                         &stored.payload,
                         &stored.signature,
@@ -247,10 +275,17 @@ impl LogState {
             ),
             None => None,
         };
-        if kind == RecordType::Delegation {
-            self.delegation_indices.push((entry_id.clone(), index));
+        if prehashed.kind == RecordType::Delegation {
+            self.delegation_indices
+                .push((prehashed.entry_id.clone(), index));
         }
-        self.record_accepted(index, entry_id, &stored.envelope, change);
+        self.record_accepted_prehashed(
+            index,
+            prehashed.entry_id,
+            prehashed.envelope_hash,
+            prehashed.leaf_hash,
+            change,
+        );
         Ok(())
     }
 }
@@ -283,11 +318,7 @@ impl ActionLog<FileLogStorage> {
     ) -> Result<(Self, OpenReport), KernelError> {
         let (storage, report, entries) = FileLogStorage::open_with_entries(path)?;
         let mut state = LogState::new(config.kind, config.profile, config.alg);
-        let mut index = 0u64;
-        for stored in entries {
-            state.replay(index, &stored)?;
-            index = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
-        }
+        let index = state.replay_slice(0, &entries)?;
         if index != storage.len() {
             return Err(KernelError::Corrupt { index });
         }
@@ -314,11 +345,7 @@ impl<S: LogStorage> ActionLog<S> {
     /// Storage errors are returned as they are.
     pub fn open(storage: S, config: LogConfig, clock: Box<dyn Clock>) -> Result<Self, KernelError> {
         let mut state = LogState::new(config.kind, config.profile, config.alg);
-        let mut index = 0u64;
-        for stored in storage.iter() {
-            state.replay(index, &stored?)?;
-            index = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
-        }
+        let index = state.replay_iter(storage.iter(), storage.len())?;
         if index != storage.len() {
             // The storage ended its iteration early without an error.
             return Err(KernelError::Corrupt { index });

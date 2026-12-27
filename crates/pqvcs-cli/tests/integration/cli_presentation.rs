@@ -4,27 +4,8 @@
 use std::fs;
 use std::process::Stdio;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`) so styled output can be compared
-/// against plain output for byte-exact text equivalence.
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 fn setup_repo(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
@@ -358,21 +339,47 @@ fn clap_typo_suggestions_exit_2_and_respect_color_suppression() {
 fn completions_command_generates_scripts_for_all_four_shells() {
     let ord = OrdHarness::new("presentation-completions");
 
-    for shell in ["bash", "zsh", "fish", "powershell"] {
-        let out = ord.run(["completions", shell]);
+    for (shell, expected_dynamic) in [
+        ("bash", "COMPLETE=\"bash\""),
+        ("zsh", "COMPLETE=\"zsh\""),
+        ("fish", "COMPLETE=fish"),
+        ("powershell", "$env:COMPLETE = \"powershell\""),
+    ] {
+        let dyn_out = ord.run_in_process(["completions", shell]);
         assert_eq!(
-            out.status.code(),
+            dyn_out.status.code(),
             Some(0),
             "ord completions {shell} failed: {}",
-            stderr(&out)
+            stderr(&dyn_out)
         );
-        assert!(out.stderr.is_empty(), "unexpected stderr for {shell}");
-        let script = stdout(&out);
-        assert!(!script.trim().is_empty(), "empty script for {shell}");
+        assert!(dyn_out.stderr.is_empty(), "unexpected stderr for {shell}");
+        let dyn_script = stdout(&dyn_out);
+        assert!(
+            !dyn_script.trim().is_empty(),
+            "empty dynamic script for {shell}"
+        );
+        assert!(
+            dyn_script.contains(expected_dynamic),
+            "{shell} dynamic registration script missing `{expected_dynamic}`, got:\n{dyn_script}"
+        );
+
+        let static_out = ord.run_in_process(["completions", shell, "--static"]);
+        assert_eq!(
+            static_out.status.code(),
+            Some(0),
+            "ord completions {shell} --static failed: {}",
+            stderr(&static_out)
+        );
+        assert!(
+            static_out.stderr.is_empty(),
+            "unexpected stderr for {shell} --static"
+        );
+        let script = stdout(&static_out);
+        assert!(!script.trim().is_empty(), "empty static script for {shell}");
         for expected in ["status", "diff", "completions", "config", "git"] {
             assert!(
                 script.contains(expected),
-                "{shell} completion script missing `{expected}`"
+                "{shell} static completion script missing `{expected}`"
             );
         }
         let expected_global = if shell == "fish" {
@@ -382,33 +389,25 @@ fn completions_command_generates_scripts_for_all_four_shells() {
         };
         assert!(
             script.contains(expected_global),
-            "{shell} completion script missing `{expected_global}`"
+            "{shell} static completion script missing `{expected_global}`"
         );
 
         #[cfg(unix)]
         if shell == "bash" {
-            let mut child = std::process::Command::new("bash")
-                .arg("-n")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            {
-                use std::io::Write;
-                child
-                    .stdin
-                    .as_mut()
-                    .unwrap()
-                    .write_all(script.as_bytes())
+            for (label, bash_script) in [("dynamic", &dyn_script), ("static", &script)] {
+                let script_path = ord.work().join(format!("ord-completions-{label}.bash"));
+                fs::write(&script_path, bash_script.as_bytes()).unwrap();
+                let check = std::process::Command::new("bash")
+                    .args(["--noprofile", "--norc", "-n"])
+                    .arg(&script_path)
+                    .output()
                     .unwrap();
+                assert!(
+                    check.status.success(),
+                    "bash -n rejected generated {label} completion script: {}",
+                    stderr(&check)
+                );
             }
-            let check = child.wait_with_output().unwrap();
-            assert!(
-                check.status.success(),
-                "bash -n rejected generated completion script: {}",
-                stderr(&check)
-            );
         }
     }
 }

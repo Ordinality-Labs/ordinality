@@ -1,11 +1,11 @@
-//! `ord hosted`: explicit local enrollment pins and the client sync gate.
+//! `ord hosted`: explicit enrollment pins, signed policies, and the client sync gate.
 //!
-//! These commands never contact a host. `preview` only renders the exact scope,
-//! grants, transfer choices, evidence classes and retention terms. `enroll`
-//! installs a canonical local pin only after `--approve-digest` repeats the
-//! preview digest. `disable-sync` changes only the transfer gate: it does not
-//! delete proofs, alter local policy, rewrite the active policy pin or relax
-//! offline verification.
+//! Default builds keep `ord hosted` strictly offline with no remote host contact.
+//! Building with `--features hosted-client` opts into TLS appliance sync
+//! (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
+//! `preview` renders scope, grants, transfers, evidence, and retention terms;
+//! `enroll` installs a local pin only after `--approve-digest`; `disable-sync` and
+//! `enable-sync` remain offline local transfer gate controls that never contact a host.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -41,6 +41,10 @@ use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 use crate::RunContext;
+
+mod render;
+
+use render::{preview_text, status_text, status_unenrolled_text};
 
 const PIN_FILE: &str = "hosted-enrollment";
 const POLICY_DIR: &str = "hosted-policy";
@@ -82,9 +86,9 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Local-only enrollment pin, signed policy, and sync-gate management.
+/// Enrollment pin, signed policy, and sync-gate management (offline by default; opt-in `--features hosted-client` adds TLS sync).
 ///
-/// These subcommands manage local pins and policy state and never contact a remote host.
+/// Default builds stay strictly offline; `--features hosted-client` enables TLS sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
@@ -117,10 +121,10 @@ pub enum HostedCommand {
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
 pub struct PreviewArgs {
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long)]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Exact enrollment parameters (mutually exclusive with `--from-bundle`).
@@ -142,10 +146,10 @@ pub struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long, conflicts_with = "from_bundle")]
     pub from_preview: Option<PathBuf>,
-    /// Path or HTTPS URL to a signed enrollment bundle exported by an appliance.
+    /// Path or HTTPS URL (requires `--features hosted-client`) to a signed enrollment bundle exported by an appliance.
     #[arg(long, conflicts_with = "from_preview")]
     pub from_bundle: Option<String>,
-    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL.
+    /// Optional DER root CA certificate path for verifying an HTTPS enrollment bundle URL (requires `--features hosted-client`).
     #[arg(long)]
     pub bundle_ca: Option<PathBuf>,
     /// Optional path to client mTLS credentials saved alongside the appliance transport profile.
@@ -307,7 +311,7 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
             w.object(|obj| write_preview_json(obj, &preview, digest));
         })?;
     } else {
-        ctx.print_human(&preview_text(&preview, digest))?;
+        ctx.print_human(&preview_text(&preview, digest, ctx.presentation().style()))?;
     }
     Ok(())
 }
@@ -427,7 +431,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(|obj| write_status_json(obj, &pin));
                 })?;
             } else {
-                ctx.print_human(&status_text(&pin))?;
+                ctx.print_human(&status_text(&pin, ctx.presentation().style()))?;
             }
         }
         None => {
@@ -436,7 +440,7 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
                     w.object(write_status_unenrolled_json);
                 })?;
             } else {
-                ctx.print_human(&status_unenrolled_text())?;
+                ctx.print_human(&status_unenrolled_text(ctx.presentation().style()))?;
             }
         }
     }
@@ -910,28 +914,6 @@ fn write_preview_json<S: JsonSink>(
     );
 }
 
-fn preview_text(preview: &EnrollmentPreview, digest: [u8; 48]) -> String {
-    format!(
-        "hosted enrollment preview\npreview_digest = {}\nteam = {}\nrepository = {}\nrepository_format = {}\nhash_algorithm = {}\nsignature_profile = {}\nauthority_journal = {}\ntarget_log = {}\ntarget = {}\ntrusted_policy_publisher = {}\nrequested_grants = {}\ntransfer_choices = {}\nevidence_classes = {}\nretention_ms = {}\ncancellation_export_ms = {}\nwitness_roster_digest = {}\n",
-        hex::encode(digest),
-        hex::encode(preview.scope.team_id),
-        hex::encode(preview.scope.repository.repository_id),
-        preview.scope.repository.format,
-        String::from_utf8_lossy(&preview.scope.repository.hash_algorithm),
-        String::from_utf8_lossy(&preview.scope.repository.signature_profile),
-        hex::encode(preview.scope.authority_journal_id),
-        hex::encode(preview.scope.target_log_id),
-        String::from_utf8_lossy(&preview.scope.target),
-        hex::encode(preview.trusted_policy_publisher),
-        names(&preview.requested_grants, |grant| grant.name()),
-        transfer_names(preview).join(","),
-        names(&preview.selected_evidence, |class| class.name()),
-        preview.retention_terms.retention_ms,
-        preview.retention_terms.cancellation_export_ms,
-        hex::encode(preview.witness_roster_digest),
-    )
-}
-
 fn write_status_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pin: &LocalEnrollmentPin) {
     w.field_bool("enrolled", true);
     w.field_str("preview_digest", &hex::encode(pin.preview_digest));
@@ -953,37 +935,12 @@ fn write_status_json<S: JsonSink>(w: &mut JsonObject<'_, S>, pin: &LocalEnrollme
     w.field_str("last_sync", pin.last_sync.name());
 }
 
-fn status_text(pin: &LocalEnrollmentPin) -> String {
-    let policy = pin.active_policy.map_or("none".to_owned(), |policy| {
-        format!(
-            "policy_id {} epoch {} digest {}",
-            hex::encode(policy.policy_id),
-            policy.epoch,
-            hex::encode(policy.digest)
-        )
-    });
-    format!(
-        "hosted enrollment\nenrolled = true\npreview_digest = {}\nteam = {}\nrepository = {}\nsync_enabled = {}\nactive_policy = {}\nlast_sync = {}\n",
-        hex::encode(pin.preview_digest),
-        hex::encode(pin.preview.scope.team_id),
-        hex::encode(pin.preview.scope.repository.repository_id),
-        pin.sync_enabled,
-        policy,
-        pin.last_sync.name(),
-    )
-}
-
 fn write_status_unenrolled_json<S: JsonSink>(w: &mut JsonObject<'_, S>) {
     w.field_bool("enrolled", false);
     w.field_str(
         "next_step",
         "run `ord hosted preview --out <file> ...` to inspect enrollment terms before enrolling",
     );
-}
-
-fn status_unenrolled_text() -> String {
-    "hosted enrollment\nenrolled = false\nnext_step = run `ord hosted preview --out <file> ...` to inspect enrollment terms, then `ord hosted enroll --from-preview <file> --approve-digest <digest>`\n"
-        .to_owned()
 }
 
 fn transfer_names(preview: &EnrollmentPreview) -> Vec<&'static str> {

@@ -39,8 +39,8 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 
 #[test]
 fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord() {
-    let ord = OrdHarness::new("doctor-corrupt-local-metadata");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("doctor-corrupt-local-metadata");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     for i in 0..40 {
         fs::write(
             ord.work().join(format!("file_{i:02}.txt")),
@@ -48,11 +48,14 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
         )
         .unwrap();
     }
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save initial");
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "initial"]),
+        "save initial",
+    );
 
     // Trigger an incremental journal append by modifying one file and saving.
     fs::write(ord.work().join("file_00.txt"), b"updated v2\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "v2"]), "save v2");
+    assert_ok(&ord.run_in_process(["save", "-m", "v2"]), "save v2");
 
     let ord_dir = ord.work().join(".ord");
     let state_path = ord_dir.join("wc-state");
@@ -71,7 +74,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     // 1. Truncated `.ord/wc-state.journal` tail -> doctor exits 0, warns, never mutates `.ord`.
     fs::write(&journal_path, &orig_journal[..orig_journal.len() - 5]).unwrap();
     let before = snapshot_tree(&ord_dir);
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_ok(&human, "doctor on torn journal");
     let human_stdout = String::from_utf8(human.stdout).unwrap();
     assert!(
@@ -82,7 +85,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     assert!(human_stdout.contains("preferences"), "{human_stdout}");
     assert!(human_stdout.contains("git"), "{human_stdout}");
 
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&json_out, "doctor --json on torn journal");
     let json_stdout = String::from_utf8(json_out.stdout).unwrap();
     assert!(
@@ -98,7 +101,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     // 2. Corrupt `.ord/wc-state` -> doctor exits 1 with empty stderr, reports error check, continues all checks.
     fs::write(&state_path, b"corrupt-wc-state").unwrap();
     let before = snapshot_tree(&ord_dir);
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_eq!(
         human.status.code(),
         Some(1),
@@ -123,7 +126,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     assert!(human_stdout.contains("preferences"), "{human_stdout}");
     assert!(human_stdout.contains("git"), "{human_stdout}");
 
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(1),
@@ -147,7 +150,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     fs::write(&journal_path, &orig_journal).unwrap();
     fs::write(&wc_rev_path, b"not-a-valid-rev\n").unwrap();
     let before = snapshot_tree(&ord_dir);
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(1),
@@ -170,7 +173,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
     fs::write(&wc_rev_path, &orig_wc_rev).unwrap();
     fs::write(&checkout_marker_path, b"").unwrap();
     let before = snapshot_tree(&ord_dir);
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_eq!(
         human.status.code(),
         Some(1),
@@ -186,7 +189,7 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
         !human_stdout.contains("next: run 'ord status'"),
         "corrupt checkout-pending must not recommend ord status: {human_stdout}"
     );
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(1),
@@ -208,8 +211,8 @@ fn doctor_handles_torn_journal_and_corrupt_local_metadata_without_mutating_ord()
 
 #[test]
 fn status_and_save_recover_automatically_from_truncated_journal_and_compact() {
-    let ord = OrdHarness::new("torn-journal-auto-recover");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("torn-journal-auto-recover");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     for i in 0..40 {
         fs::write(
             ord.work().join(format!("file_{i:02}.txt")),
@@ -217,9 +220,12 @@ fn status_and_save_recover_automatically_from_truncated_journal_and_compact() {
         )
         .unwrap();
     }
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save initial");
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "initial"]),
+        "save initial",
+    );
     fs::write(ord.work().join("file_00.txt"), b"v2\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "v2"]), "save v2");
+    assert_ok(&ord.run_in_process(["save", "-m", "v2"]), "save v2");
 
     let journal_path = ord.work().join(".ord").join("wc-state.journal");
     assert!(journal_path.exists());
@@ -227,7 +233,10 @@ fn status_and_save_recover_automatically_from_truncated_journal_and_compact() {
     fs::write(&journal_path, &orig_journal[..orig_journal.len() - 5]).unwrap();
 
     // `ord status` recovers automatically without failing and compacts the torn journal.
-    assert_ok(&ord.run(["status"]), "status on truncated journal");
+    assert_ok(
+        &ord.run_in_process(["status"]),
+        "status on truncated journal",
+    );
     assert!(
         !journal_path.exists(),
         "write-locked status after torn journal must compact and remove .ord/wc-state.journal"
@@ -235,22 +244,22 @@ fn status_and_save_recover_automatically_from_truncated_journal_and_compact() {
 
     // Create a fresh journal via a small save, truncate it, and verify `ord save` directly compacts it.
     fs::write(ord.work().join("file_01.txt"), b"v3\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "v3"]), "save v3");
+    assert_ok(&ord.run_in_process(["save", "-m", "v3"]), "save v3");
     assert!(journal_path.exists());
     let orig_journal2 = fs::read(&journal_path).unwrap();
     fs::write(&journal_path, &orig_journal2[..orig_journal2.len() - 5]).unwrap();
 
     fs::write(ord.work().join("file_02.txt"), b"v4 after crash\n").unwrap();
     assert_ok(
-        &ord.run(["save", "-m", "v4"]),
+        &ord.run_in_process(["save", "-m", "v4"]),
         "save after truncated journal",
     );
     assert!(
         !journal_path.exists(),
         "save after torn journal must compact and remove .ord/wc-state.journal"
     );
-    assert_ok(&ord.run(["status"]), "status after compaction");
-    let doctor_json = ord.run(["doctor", "--json"]);
+    assert_ok(&ord.run_in_process(["status"]), "status after compaction");
+    let doctor_json = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&doctor_json, "doctor after compaction");
     let stdout = String::from_utf8(doctor_json.stdout).unwrap();
     assert!(stdout.contains("\"healthy\":true"), "{stdout}");
@@ -258,11 +267,14 @@ fn status_and_save_recover_automatically_from_truncated_journal_and_compact() {
 
 #[test]
 fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
-    let ord = OrdHarness::new("verify-repair-local-metadata");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("verify-repair-local-metadata");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"v1\n").unwrap();
     fs::write(ord.work().join("unchanged.txt"), b"keep\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save initial");
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "initial"]),
+        "save initial",
+    );
 
     // Leave an unsaved edit on disk to ensure repair preserves unsaved work accurately.
     fs::write(ord.work().join("tracked.txt"), b"v2 unsaved\n").unwrap();
@@ -273,7 +285,7 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
     fs::write(ord_dir.join("checkout-pending"), b"").unwrap();
 
     // Everyday commands fail closed with actionable doctor / verify --repair hint.
-    let status_err = ord.run(["status"]);
+    let status_err = ord.run_in_process(["status"]);
     assert_eq!(status_err.status.code(), Some(1));
     let stderr = String::from_utf8(status_err.stderr).unwrap();
     assert!(stderr.contains("ord doctor"), "{stderr}");
@@ -281,7 +293,7 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
 
     // `--dry-run` reports damaged local metadata without mutating `.ord`.
     let before = snapshot_tree(&ord_dir);
-    let dry = ord.run(["verify", "--repair", "--dry-run"]);
+    let dry = ord.run_in_process(["verify", "--repair", "--dry-run"]);
     assert_ok(&dry, "verify --repair --dry-run");
     let dry_stdout = String::from_utf8(dry.stdout).unwrap();
     assert!(dry_stdout.contains(".ord/wc-state"), "{dry_stdout}");
@@ -294,7 +306,7 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
         "dry-run must not mutate .ord"
     );
 
-    let dry_json = ord.run(["verify", "--repair", "--dry-run", "--json"]);
+    let dry_json = ord.run_in_process(["verify", "--repair", "--dry-run", "--json"]);
     assert_ok(&dry_json, "verify --repair --dry-run --json");
     let dry_json_stdout = String::from_utf8(dry_json.stdout).unwrap();
     assert!(
@@ -308,7 +320,7 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
     );
 
     // `--yes` backs up `.ord`, repairs all three files, and leaves the repo healthy.
-    let repaired = ord.run(["verify", "--repair", "--yes"]);
+    let repaired = ord.run_in_process(["verify", "--repair", "--yes"]);
     assert_ok(&repaired, "verify --repair --yes");
     let rep_stdout = String::from_utf8(repaired.stdout).unwrap();
     let rep_stderr = String::from_utf8(repaired.stderr).unwrap();
@@ -328,16 +340,16 @@ fn verify_repair_dry_run_and_yes_repair_corrupt_local_metadata() {
     assert!(has_backup, "expected timestamped .ord-backup-* directory");
 
     // Subsequent `ord status`, `ord save`, and `ord doctor` all succeed.
-    let status_after = ord.run(["status"]);
+    let status_after = ord.run_in_process(["status"]);
     assert_ok(&status_after, "status after repair");
     let status_stdout = String::from_utf8(status_after.stdout).unwrap();
     assert!(status_stdout.contains("tracked.txt"), "{status_stdout}");
 
     assert_ok(
-        &ord.run(["save", "-m", "after repair"]),
+        &ord.run_in_process(["save", "-m", "after repair"]),
         "save after repair",
     );
-    let doctor_after = ord.run(["doctor", "--json"]);
+    let doctor_after = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&doctor_after, "doctor after repair");
     let doctor_stdout = String::from_utf8(doctor_after.stdout).unwrap();
     assert!(
