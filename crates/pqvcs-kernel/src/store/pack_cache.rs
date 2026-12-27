@@ -1,5 +1,6 @@
 //! In-process cache for verified `.idx` tables and open `.pack` file handles.
 
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -7,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
@@ -15,10 +16,13 @@ use super::pack::{
     self, DeltaBaseCache, LoadedPackIndex, LookupHit, VerifiedPackFile, DEFAULT_DELTA_CACHE_BYTES,
 };
 use crate::error::KernelError;
-use crate::hash::ObjectId;
+use crate::hash::{HashAlgorithm, ObjectId};
 
 /// Default maximum number of simultaneously open `.pack` file handles cached per store.
 const DEFAULT_MAX_OPEN_HANDLES: usize = 32;
+
+/// Number of entries in the first-byte fanout table (`fanout[b]..fanout[b + 1]`).
+const FANOUT_LEN: usize = 257;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MetadataStamp {
@@ -62,54 +66,437 @@ fn read_metadata_stamp(path: &Path) -> io::Result<Option<MetadataStamp>> {
     }
 }
 
-/// Immutable snapshot of verified in-memory pack indexes for lock-free,
-/// zero-syscall membership checks across a batch.
-#[derive(Debug, Clone)]
-pub struct PackIndexSnapshot {
-    indexes: Arc<[Arc<LoadedPackIndex>]>,
+/// Per-packfile handle slot accessed directly by integer `pack_slot` index
+/// from a merged index snapshot without hashing a `PathBuf` or acquiring the
+/// index `RwLock`.
+#[derive(Debug)]
+struct PackHandleSlot {
+    pack_path: PathBuf,
+    handle: RwLock<Option<Arc<VerifiedPackFile>>>,
+    /// Second-chance (CLOCK) reference bit; only written when currently `false`.
+    referenced: AtomicBool,
 }
 
-impl PackIndexSnapshot {
+impl PackHandleSlot {
+    fn new(pack_path: PathBuf) -> Self {
+        Self {
+            pack_path,
+            handle: RwLock::new(None),
+            referenced: AtomicBool::new(false),
+        }
+    }
+
+    fn try_get_cached(&self) -> Option<Arc<VerifiedPackFile>> {
+        let guard = self.handle.read().unwrap_or_else(PoisonError::into_inner);
+        let pack = guard.as_ref().map(Arc::clone)?;
+        if !self.referenced.load(Ordering::Relaxed) {
+            self.referenced.store(true, Ordering::Relaxed);
+        }
+        Some(pack)
+    }
+
+    fn clear_handle(&self) -> Option<u64> {
+        let mut guard = self.handle.write().unwrap_or_else(PoisonError::into_inner);
+        self.referenced.store(false, Ordering::Relaxed);
+        guard.take().map(|pack| pack.pack_id())
+    }
+}
+
+#[derive(Debug, Default)]
+struct HandlePoolInner {
+    by_path: HashMap<PathBuf, Arc<PackHandleSlot>>,
+    open_ring: Vec<Arc<PackHandleSlot>>,
+    clock_hand: usize,
+}
+
+impl HandlePoolInner {
+    fn remove_from_ring(&mut self, slot: &Arc<PackHandleSlot>) {
+        if let Some(pos) = self
+            .open_ring
+            .iter()
+            .position(|entry| Arc::ptr_eq(entry, slot))
+        {
+            self.open_ring.remove(pos);
+            if pos < self.clock_hand {
+                self.clock_hand = self.clock_hand.saturating_sub(1);
+            }
+            if self.open_ring.is_empty() || self.clock_hand >= self.open_ring.len() {
+                self.clock_hand = 0;
+            }
+        }
+    }
+
+    fn evict_one_clock(&mut self) -> Option<u64> {
+        let len = self.open_ring.len();
+        if len == 0 {
+            self.clock_hand = 0;
+            return None;
+        }
+        if self.clock_hand >= len {
+            self.clock_hand = 0;
+        }
+
+        // Bound sweeps to at most 2 * len so concurrent readers flipping bits
+        // cannot starve eviction.
+        let max_steps = len.saturating_mul(2);
+        let mut victim_idx = self.clock_hand;
+        for _ in 0..max_steps {
+            let Some(candidate) = self.open_ring.get(self.clock_hand) else {
+                self.clock_hand = 0;
+                break;
+            };
+            if candidate.referenced.swap(false, Ordering::AcqRel) {
+                let next = self.clock_hand.saturating_add(1);
+                self.clock_hand = if next >= len { 0 } else { next };
+                victim_idx = self.clock_hand;
+            } else {
+                victim_idx = self.clock_hand;
+                break;
+            }
+        }
+
+        let victim = self.open_ring.remove(victim_idx);
+        if self.open_ring.is_empty() || victim_idx >= self.open_ring.len() {
+            self.clock_hand = 0;
+        } else {
+            self.clock_hand = victim_idx;
+        }
+        victim.clear_handle()
+    }
+}
+
+/// Decoupled, slot-indexed handle pool with bounded second-chance (CLOCK) eviction.
+#[derive(Debug)]
+struct PackHandlePool {
+    max_open_handles: usize,
+    inner: Mutex<HandlePoolInner>,
+}
+
+impl PackHandlePool {
+    fn new(max_open_handles: usize) -> Self {
+        Self {
+            max_open_handles,
+            inner: Mutex::new(HandlePoolInner::default()),
+        }
+    }
+
+    fn get_or_create_slots(&self, pack_paths: &[&Path]) -> Arc<[Arc<PackHandleSlot>]> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = Vec::with_capacity(pack_paths.len());
+        for &path in pack_paths {
+            let slot = if let Some(existing) = inner.by_path.get(path) {
+                Arc::clone(existing)
+            } else {
+                let created = Arc::new(PackHandleSlot::new(path.to_path_buf()));
+                inner
+                    .by_path
+                    .insert(path.to_path_buf(), Arc::clone(&created));
+                created
+            };
+            slots.push(slot);
+        }
+        Arc::from(slots)
+    }
+
+    fn install_or_get(
+        &self,
+        slot: &Arc<PackHandleSlot>,
+        opened: Arc<VerifiedPackFile>,
+    ) -> (Arc<VerifiedPackFile>, Vec<u64>) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = slot.try_get_cached() {
+            return (existing, Vec::new());
+        }
+
+        let mut evicted_ids = Vec::new();
+        while inner.open_ring.len() >= self.max_open_handles {
+            if let Some(pack_id) = inner.evict_one_clock() {
+                evicted_ids.push(pack_id);
+            } else {
+                break;
+            }
+        }
+
+        {
+            let mut guard = slot.handle.write().unwrap_or_else(PoisonError::into_inner);
+            *guard = Some(Arc::clone(&opened));
+        }
+        slot.referenced.store(true, Ordering::Release);
+        inner.open_ring.push(Arc::clone(slot));
+        (opened, evicted_ids)
+    }
+
+    fn evict_paths(&self, pack_paths: &[PathBuf]) -> Vec<u64> {
+        let mut evicted_ids = Vec::new();
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        for path in pack_paths {
+            if let Some(slot) = inner.by_path.remove(path) {
+                inner.remove_from_ring(&slot);
+                if let Some(pack_id) = slot.clear_handle() {
+                    evicted_ids.push(pack_id);
+                }
+            }
+        }
+        evicted_ids
+    }
+
+    fn evict_slot(&self, slot: &Arc<PackHandleSlot>) -> Option<u64> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.remove_from_ring(slot);
+        slot.clear_handle()
+    }
+
+    fn clear_all(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        for slot in inner.open_ring.drain(..) {
+            let _ = slot.clear_handle();
+        }
+        inner.by_path.clear();
+        inner.clock_hand = 0;
+    }
+
+    fn open_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open_ring
+            .len()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MergedLocation {
+    pack_slot: usize,
+    hit: LookupHit,
+}
+
+/// Merged, sorted, fanout-accelerated index table for a single [`HashAlgorithm`].
+#[derive(Debug)]
+struct MergedAlgIndex {
+    digest_len: usize,
+    count: usize,
+    fanout: [usize; FANOUT_LEN],
+    digests: Vec<u8>,
+    locations: Vec<MergedLocation>,
+}
+
+impl MergedAlgIndex {
+    fn empty(alg: HashAlgorithm) -> Self {
+        Self {
+            digest_len: alg.len(),
+            count: 0,
+            fanout: [0; FANOUT_LEN],
+            digests: Vec::new(),
+            locations: Vec::new(),
+        }
+    }
+
+    fn build(alg: HashAlgorithm, indexes: &[Arc<LoadedPackIndex>]) -> io::Result<Self> {
+        let digest_len = alg.len();
+        let mut total_entries: usize = 0;
+        for idx in indexes {
+            if idx.alg() == alg {
+                total_entries = total_entries
+                    .checked_add(idx.entry_count())
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "merged index count overflow")
+                    })?;
+            }
+        }
+        if total_entries == 0 {
+            return Ok(Self::empty(alg));
+        }
+
+        let mut entries: Vec<(&[u8], MergedLocation)> = Vec::with_capacity(total_entries);
+        for (pack_slot, idx) in indexes.iter().enumerate() {
+            if idx.alg() != alg {
+                continue;
+            }
+            for i in 0..idx.entry_count() {
+                let (digest, hit) = idx.entry_at(i)?;
+                if digest.len() != digest_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "merged index digest length mismatch",
+                    ));
+                }
+                entries.push((digest, MergedLocation { pack_slot, hit }));
+            }
+        }
+
+        // Stable run-aware merge sort preserves lowest `pack_slot` order for duplicate digests.
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+
+        let digests_cap = entries.len().checked_mul(digest_len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "merged digest buffer overflow")
+        })?;
+        let mut digests = Vec::with_capacity(digests_cap);
+        let mut locations = Vec::with_capacity(entries.len());
+        let mut counts = [0usize; 256];
+        let mut prev_digest: Option<&[u8]> = None;
+
+        for (digest, loc) in entries {
+            if prev_digest == Some(digest) {
+                continue;
+            }
+            prev_digest = Some(digest);
+            let first_byte = *digest.first().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "empty digest in pack index")
+            })?;
+            if let Some(bucket) = counts.get_mut(usize::from(first_byte)) {
+                *bucket = bucket.saturating_add(1);
+            }
+            digests.extend_from_slice(digest);
+            locations.push(loc);
+        }
+
+        let mut fanout = [0usize; FANOUT_LEN];
+        let mut running: usize = 0;
+        for (i, &c) in counts.iter().enumerate() {
+            if let Some(slot) = fanout.get_mut(i) {
+                *slot = running;
+            }
+            running = running.saturating_add(c);
+        }
+        if let Some(last) = fanout.get_mut(256) {
+            *last = running;
+        }
+
+        Ok(Self {
+            digest_len,
+            count: locations.len(),
+            fanout,
+            digests,
+            locations,
+        })
+    }
+
+    fn lookup(&self, digest: &[u8]) -> Option<MergedLocation> {
+        if self.count == 0 || digest.len() != self.digest_len {
+            return None;
+        }
+        let first = usize::from(*digest.first()?);
+        let mut lo = *self.fanout.get(first)?;
+        let mut hi = *self.fanout.get(first.saturating_add(1))?;
+        while lo < hi {
+            let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
+            let rec_start = mid.checked_mul(self.digest_len)?;
+            let rec_end = rec_start.checked_add(self.digest_len)?;
+            let rec_digest = self.digests.get(rec_start..rec_end)?;
+            match rec_digest.cmp(digest) {
+                CmpOrdering::Less => lo = mid.saturating_add(1),
+                CmpOrdering::Greater => hi = mid,
+                CmpOrdering::Equal => return self.locations.get(mid).copied(),
+            }
+        }
+        None
+    }
+}
+
+/// Immutable merged index snapshot shared by [`PackIndexState`],
+/// [`PackIndexSnapshot`], and [`PackReadSnapshot`].
+#[derive(Debug)]
+struct MergedPackSnapshot {
+    indexes: Arc<[Arc<LoadedPackIndex>]>,
+    slots: Arc<[Arc<PackHandleSlot>]>,
+    sha384: MergedAlgIndex,
+    sha512: MergedAlgIndex,
+}
+
+impl MergedPackSnapshot {
     fn empty() -> Self {
         Self {
             indexes: Arc::from([]),
+            slots: Arc::from([]),
+            sha384: MergedAlgIndex::empty(HashAlgorithm::Sha384),
+            sha512: MergedAlgIndex::empty(HashAlgorithm::Sha512),
         }
     }
 
-    /// Returns whether `id` exists in any pack index captured by this snapshot.
-    pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        for idx in self.indexes.iter() {
-            if idx.lookup(id)?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    fn build(
+        indexes: Arc<[Arc<LoadedPackIndex>]>,
+        slots: Arc<[Arc<PackHandleSlot>]>,
+    ) -> io::Result<Self> {
+        let sha384 = MergedAlgIndex::build(HashAlgorithm::Sha384, &indexes)?;
+        let sha512 = MergedAlgIndex::build(HashAlgorithm::Sha512, &indexes)?;
+        Ok(Self {
+            indexes,
+            slots,
+            sha384,
+            sha512,
+        })
     }
 
-    /// Returns the number of pack indexes captured by this snapshot.
-    pub fn pack_count(&self) -> usize {
+    fn alg_index(&self, alg: HashAlgorithm) -> &MergedAlgIndex {
+        match alg {
+            HashAlgorithm::Sha384 => &self.sha384,
+            HashAlgorithm::Sha512 => &self.sha512,
+        }
+    }
+
+    fn contains(&self, id: &ObjectId) -> bool {
+        self.alg_index(id.alg()).lookup(id.digest()).is_some()
+    }
+
+    fn lookup_uncompressed_len(&self, id: &ObjectId) -> Option<u32> {
+        self.alg_index(id.alg())
+            .lookup(id.digest())
+            .map(|loc| loc.hit.uncompressed_len())
+    }
+
+    fn lookup(&self, id: &ObjectId) -> Option<(&Arc<PackHandleSlot>, LookupHit)> {
+        let loc = self.alg_index(id.alg()).lookup(id.digest())?;
+        let slot = self.slots.get(loc.pack_slot)?;
+        Some((slot, loc.hit))
+    }
+
+    fn pack_count(&self) -> usize {
         self.indexes.len()
     }
 
-    /// Counts how many packed index entries across this snapshot are absent
-    /// from `reachable`.
-    pub fn count_unreachable(&self, reachable: &HashSet<ObjectId>) -> Result<u64, KernelError> {
+    fn count_unreachable(&self, reachable: &HashSet<ObjectId>) -> Result<u64, KernelError> {
         let mut total: u64 = 0;
         for idx in self.indexes.iter() {
             total = total.saturating_add(idx.count_unreachable(reachable)?);
         }
         Ok(total)
     }
+}
+
+/// Immutable snapshot of verified in-memory pack indexes for lock-free,
+/// zero-syscall membership checks across a batch.
+#[derive(Debug, Clone)]
+pub struct PackIndexSnapshot {
+    merged: Arc<MergedPackSnapshot>,
+}
+
+impl PackIndexSnapshot {
+    fn empty() -> Self {
+        Self {
+            merged: Arc::new(MergedPackSnapshot::empty()),
+        }
+    }
+
+    /// Returns whether `id` exists in any pack index captured by this snapshot.
+    pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        Ok(self.merged.contains(id))
+    }
+
+    /// Returns the number of pack indexes captured by this snapshot.
+    pub fn pack_count(&self) -> usize {
+        self.merged.pack_count()
+    }
+
+    /// Counts how many packed index entries across this snapshot are absent
+    /// from `reachable`.
+    pub fn count_unreachable(&self, reachable: &HashSet<ObjectId>) -> Result<u64, KernelError> {
+        self.merged.count_unreachable(reachable)
+    }
 
     /// Returns the uncompressed byte length recorded for `id` in the first
     /// matching pack index, or `Ok(None)` if absent.
     pub fn lookup_uncompressed_len(&self, id: &ObjectId) -> Result<Option<u32>, KernelError> {
-        for idx in self.indexes.iter() {
-            if let Some(len) = idx.lookup_uncompressed_len(id)? {
-                return Ok(Some(len));
-            }
-        }
-        Ok(None)
+        Ok(self.merged.lookup_uncompressed_len(id))
     }
 }
 
@@ -122,7 +509,7 @@ impl PackIndexSnapshot {
 #[doc(hidden)]
 pub struct PackReadSnapshot<'a> {
     cache: &'a PackCache,
-    indexes: Arc<[Arc<LoadedPackIndex>]>,
+    merged: Arc<MergedPackSnapshot>,
 }
 
 impl PackReadSnapshot<'_> {
@@ -131,15 +518,12 @@ impl PackReadSnapshot<'_> {
     /// if `id` is not present in this snapshot.
     #[doc(hidden)]
     pub fn get(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
-        for idx in self.indexes.iter() {
-            if let Some(hit) = idx.lookup(id)? {
-                let pack = self.cache.get_or_open_pack(idx.pack_path(), id)?;
-                let bytes =
-                    pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.cache.delta_cache))?;
-                return Ok(Some(bytes));
-            }
-        }
-        Ok(None)
+        let Some((slot, hit)) = self.merged.lookup(id) else {
+            return Ok(None);
+        };
+        let pack = self.cache.get_or_open_pack(slot, id)?;
+        let bytes = pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.cache.delta_cache))?;
+        Ok(Some(bytes))
     }
 }
 
@@ -150,19 +534,13 @@ struct CachedPackIndex {
 }
 
 #[derive(Debug)]
-struct CachedPackHandle {
-    pack: Arc<VerifiedPackFile>,
-    last_used: AtomicU64,
-}
-
-#[derive(Debug)]
 struct PackIndexState {
     initialized: bool,
     dir_stamp: Option<MetadataStamp>,
     cached_generation: u64,
     last_rescanned: Option<(MetadataStamp, u64)>,
     indexes: Vec<CachedPackIndex>,
-    snapshot: Arc<[Arc<LoadedPackIndex>]>,
+    merged: Arc<MergedPackSnapshot>,
 }
 
 impl PackIndexState {
@@ -173,7 +551,7 @@ impl PackIndexState {
             cached_generation: 0,
             last_rescanned: None,
             indexes: Vec::new(),
-            snapshot: Arc::from([]),
+            merged: Arc::new(MergedPackSnapshot::empty()),
         }
     }
 
@@ -183,29 +561,16 @@ impl PackIndexState {
             && self.cached_generation == generation
     }
 
-    fn lookup(&self, id: &ObjectId) -> io::Result<Option<(PathBuf, LookupHit)>> {
-        for entry in &self.indexes {
-            if let Some(hit) = entry.index.lookup(id)? {
-                return Ok(Some((entry.index.pack_path().to_path_buf(), hit)));
-            }
-        }
-        Ok(None)
+    fn lookup(&self, id: &ObjectId) -> Option<(Arc<PackHandleSlot>, LookupHit)> {
+        let (slot, hit) = self.merged.lookup(id)?;
+        Some((Arc::clone(slot), hit))
     }
 }
 
-#[derive(Debug)]
-struct PackCacheState {
-    index_state: Arc<PackIndexState>,
-    handles: HashMap<PathBuf, CachedPackHandle>,
-}
-
-impl Default for PackCacheState {
-    fn default() -> Self {
-        Self {
-            index_state: Arc::new(PackIndexState::empty()),
-            handles: HashMap::new(),
-        }
-    }
+struct LookupMatch {
+    state: Arc<PackIndexState>,
+    slot: Arc<PackHandleSlot>,
+    hit: LookupHit,
 }
 
 #[derive(Debug, Default)]
@@ -219,6 +584,9 @@ enum RefreshMode<'a> {
         observed_epoch: u64,
         observed_state: &'a Arc<PackIndexState>,
     },
+    ForceRescanOnNotFound {
+        observed_state: &'a Arc<PackIndexState>,
+    },
     Revalidate,
 }
 
@@ -228,10 +596,10 @@ pub struct PackCache {
     packs_dir: PathBuf,
     generation: AtomicU64,
     rescan_epoch: AtomicU64,
-    use_clock: AtomicU64,
     max_open_handles: usize,
     refresh_lock: Mutex<RefreshState>,
-    state: RwLock<PackCacheState>,
+    index_state: RwLock<Arc<PackIndexState>>,
+    handle_pool: PackHandlePool,
     delta_cache: DeltaBaseCache,
     #[cfg(debug_assertions)]
     index_loads: AtomicUsize,
@@ -249,12 +617,12 @@ pub struct PackCache {
 
 impl fmt::Debug for PackCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        let index_state = self.current_index_state();
         f.debug_struct("PackCache")
             .field("packs_dir", &self.packs_dir)
             .field("generation", &self.generation.load(Ordering::Relaxed))
-            .field("cached_indexes", &state.index_state.indexes.len())
-            .field("open_handles", &state.handles.len())
+            .field("cached_indexes", &index_state.indexes.len())
+            .field("open_handles", &self.handle_pool.open_count())
             .field("max_open_handles", &self.max_open_handles)
             .finish()
     }
@@ -272,10 +640,10 @@ impl PackCache {
             packs_dir,
             generation: AtomicU64::new(0),
             rescan_epoch: AtomicU64::new(0),
-            use_clock: AtomicU64::new(1),
             max_open_handles,
             refresh_lock: Mutex::new(RefreshState::default()),
-            state: RwLock::new(PackCacheState::default()),
+            index_state: RwLock::new(Arc::new(PackIndexState::empty())),
+            handle_pool: PackHandlePool::new(max_open_handles),
             delta_cache: DeltaBaseCache::new(DEFAULT_DELTA_CACHE_BYTES),
             #[cfg(debug_assertions)]
             index_loads: AtomicUsize::new(0),
@@ -300,15 +668,7 @@ impl PackCache {
     /// Drops any cached `.pack` file handles and delta base cache entries for
     /// `pack_paths` so the caller can safely unlink them on all platforms.
     pub(super) fn evict_pack_handles(&self, pack_paths: &[PathBuf]) {
-        let mut evicted_ids = Vec::new();
-        {
-            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            for path in pack_paths {
-                if let Some(handle) = state.handles.remove(path) {
-                    evicted_ids.push(handle.pack.pack_id());
-                }
-            }
-        }
+        let evicted_ids = self.handle_pool.evict_paths(pack_paths);
         for pack_id in evicted_ids {
             self.delta_cache.evict_pack(pack_id);
         }
@@ -333,8 +693,11 @@ impl PackCache {
     }
 
     fn current_index_state(&self) -> Arc<PackIndexState> {
-        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&state.index_state)
+        let state = self
+            .index_state
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&state)
     }
 
     /// Returns an immutable snapshot of all verified pack indexes currently
@@ -350,14 +713,14 @@ impl PackCache {
         let index_state = self.current_index_state();
         if index_state.is_fresh(current_stamp, current_gen) {
             return Ok(PackIndexSnapshot {
-                indexes: Arc::clone(&index_state.snapshot),
+                merged: Arc::clone(&index_state.merged),
             });
         }
 
         self.refresh_incremental(current_stamp, current_gen, RefreshMode::Incremental)?;
         let updated = self.current_index_state();
         Ok(PackIndexSnapshot {
-            indexes: Arc::clone(&updated.snapshot),
+            merged: Arc::clone(&updated.merged),
         })
     }
 
@@ -368,7 +731,7 @@ impl PackCache {
         let snapshot = self.snapshot()?;
         Ok(PackReadSnapshot {
             cache: self,
-            indexes: snapshot.indexes,
+            merged: snapshot.merged,
         })
     }
 
@@ -391,18 +754,62 @@ impl PackCache {
     /// Returns whether `id` exists in any published packfile.
     #[doc(hidden)]
     pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        let current_gen = self.generation.load(Ordering::Acquire);
+        let index_state = self.current_index_state();
+        if index_state.initialized
+            && index_state.cached_generation == current_gen
+            && index_state.merged.contains(id)
+        {
+            return Ok(true);
+        }
         Ok(self.lookup_hit(id, false)?.is_some())
     }
 
     /// Reads and verifies `id` from the cached packfiles, or returns `Ok(None)` if absent.
     #[doc(hidden)]
     pub fn get(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
-        let Some((pack_path, hit)) = self.lookup_hit(id, true)? else {
+        let Some(matched) = self.lookup_hit(id, true)? else {
             return Ok(None);
         };
-        let pack = self.get_or_open_pack(&pack_path, id)?;
-        let bytes = pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))?;
-        Ok(Some(bytes))
+        match self.read_from_slot(&matched.slot, id, matched.hit) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::NotFound => {
+                // Tolerate concurrent external pack removal: evict the stale handle,
+                // refresh the index state once, and retry the lookup.
+                if let Some(pack_id) = self.handle_pool.evict_slot(&matched.slot) {
+                    self.delta_cache.evict_pack(pack_id);
+                }
+                let Some(current_stamp) = self.read_dir_stamp()? else {
+                    self.clear_if_nonempty();
+                    return Ok(None);
+                };
+                let current_gen = self.generation.load(Ordering::Acquire);
+                self.refresh_incremental(
+                    current_stamp,
+                    current_gen,
+                    RefreshMode::ForceRescanOnNotFound {
+                        observed_state: &matched.state,
+                    },
+                )?;
+                let updated = self.current_index_state();
+                let Some((retry_slot, retry_hit)) = updated.lookup(id) else {
+                    return Ok(None);
+                };
+                let bytes = self.read_from_slot(&retry_slot, id, retry_hit)?;
+                Ok(Some(bytes))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read_from_slot(
+        &self,
+        slot: &Arc<PackHandleSlot>,
+        id: &ObjectId,
+        hit: LookupHit,
+    ) -> Result<Vec<u8>, KernelError> {
+        let pack = self.get_or_open_pack(slot, id)?;
+        pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))
     }
 
     #[cfg(debug_assertions)]
@@ -444,11 +851,7 @@ impl PackCache {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn open_handle_count(&self) -> usize {
-        self.state
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .handles
-            .len()
+        self.handle_pool.open_count()
     }
 
     #[cfg(debug_assertions)]
@@ -465,17 +868,21 @@ impl PackCache {
 
     fn clear_if_nonempty(&self) {
         let needs_clear = {
-            let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
-            state.index_state.initialized
-                || state.index_state.dir_stamp.is_some()
-                || !state.index_state.indexes.is_empty()
-                || !state.handles.is_empty()
+            let state = self.current_index_state();
+            state.initialized
+                || state.dir_stamp.is_some()
+                || !state.indexes.is_empty()
+                || self.handle_pool.open_count() > 0
         };
         if needs_clear {
-            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            state.index_state = Arc::new(PackIndexState::empty());
-            state.handles.clear();
-            drop(state);
+            {
+                let mut state = self
+                    .index_state
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *state = Arc::new(PackIndexState::empty());
+            }
+            self.handle_pool.clear_all();
             self.delta_cache.clear();
         }
     }
@@ -484,7 +891,24 @@ impl PackCache {
         &self,
         id: &ObjectId,
         rescan_on_miss: bool,
-    ) -> Result<Option<(PathBuf, LookupHit)>, KernelError> {
+    ) -> Result<Option<LookupMatch>, KernelError> {
+        let current_gen = self.generation.load(Ordering::Acquire);
+        let index_state = self.current_index_state();
+
+        // Fast path: when initialized and in-process generation matches, probe the
+        // merged index directly with zero `stat(2)` calls.
+        if index_state.initialized
+            && index_state.cached_generation == current_gen
+            && let Some((slot, hit)) = index_state.lookup(id)
+        {
+            return Ok(Some(LookupMatch {
+                state: index_state,
+                slot,
+                hit,
+            }));
+        }
+
+        // Slow path: miss, cold cache, or in-process generation change.
         let Some(current_stamp) = self.read_dir_stamp()? else {
             self.clear_if_nonempty();
             return Ok(None);
@@ -494,8 +918,12 @@ impl PackCache {
         let index_state = self.current_index_state();
 
         if index_state.is_fresh(current_stamp, current_gen) {
-            if let Some(hit) = index_state.lookup(id)? {
-                return Ok(Some(hit));
+            if let Some((slot, hit)) = index_state.lookup(id) {
+                return Ok(Some(LookupMatch {
+                    state: index_state,
+                    slot,
+                    hit,
+                }));
             }
             if !rescan_on_miss || index_state.last_rescanned == Some((current_stamp, current_gen)) {
                 return Ok(None);
@@ -512,14 +940,22 @@ impl PackCache {
             )?;
             if changed {
                 let updated = self.current_index_state();
-                return Ok(updated.lookup(id)?);
+                return Ok(updated.lookup(id).map(|(slot, hit)| LookupMatch {
+                    state: updated,
+                    slot,
+                    hit,
+                }));
             }
             return Ok(None);
         }
 
         self.refresh_incremental(current_stamp, current_gen, RefreshMode::Incremental)?;
         let updated = self.current_index_state();
-        Ok(updated.lookup(id)?)
+        Ok(updated.lookup(id).map(|(slot, hit)| LookupMatch {
+            state: updated,
+            slot,
+            hit,
+        }))
     }
 
     /// Incrementally loads newly published (or, during `Revalidate`, modified) `.idx` files
@@ -555,10 +991,12 @@ impl PackCache {
                     && refresh_state.last_rescanned == Some((target_stamp, target_gen)))
                     || current_state.last_rescanned == Some((target_stamp, target_gen));
                 if already_rescanned {
-                    return Ok(!Arc::ptr_eq(
-                        &current_state.snapshot,
-                        &observed_state.snapshot,
-                    ));
+                    return Ok(!Arc::ptr_eq(&current_state.merged, &observed_state.merged));
+                }
+            }
+            RefreshMode::ForceRescanOnNotFound { observed_state } => {
+                if !Arc::ptr_eq(&current_state.merged, &observed_state.merged) {
+                    return Ok(true);
                 }
             }
             RefreshMode::Revalidate => {}
@@ -631,19 +1069,32 @@ impl PackCache {
             }
         }
         let removed_any = !removed_packs.is_empty();
-        let next_snapshot = if added_or_modified || removed_any {
+
+        let evicted_pack_ids = if removed_any {
+            self.handle_pool.evict_paths(&removed_packs)
+        } else {
+            Vec::new()
+        };
+
+        let next_merged = if added_or_modified || removed_any {
             if added_or_modified {
                 next_indexes.extend(newly_loaded);
                 next_indexes.sort_by(|a, b| a.index.idx_path().cmp(b.index.idx_path()));
             }
-            Arc::from(
+            let index_arc: Arc<[Arc<LoadedPackIndex>]> = Arc::from(
                 next_indexes
                     .iter()
                     .map(|entry| Arc::clone(&entry.index))
                     .collect::<Vec<_>>(),
-            )
+            );
+            let pack_paths: Vec<&Path> = next_indexes
+                .iter()
+                .map(|entry| entry.index.pack_path())
+                .collect();
+            let slots = self.handle_pool.get_or_create_slots(&pack_paths);
+            Arc::new(MergedPackSnapshot::build(index_arc, slots)?)
         } else {
-            Arc::clone(&current_state.snapshot)
+            Arc::clone(&current_state.merged)
         };
 
         let next_state = Arc::new(PackIndexState {
@@ -652,18 +1103,15 @@ impl PackCache {
             cached_generation: latest_gen,
             last_rescanned,
             indexes: next_indexes,
-            snapshot: next_snapshot,
+            merged: next_merged,
         });
 
-        let mut evicted_pack_ids = Vec::new();
         {
-            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-            for pack_path in removed_packs {
-                if let Some(handle) = state.handles.remove(&pack_path) {
-                    evicted_pack_ids.push(handle.pack.pack_id());
-                }
-            }
-            state.index_state = next_state;
+            let mut state = self
+                .index_state
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            *state = next_state;
         }
         for pack_id in evicted_pack_ids {
             self.delta_cache.evict_pack(pack_id);
@@ -674,7 +1122,7 @@ impl PackCache {
             self.rescan_epoch.fetch_add(1, Ordering::Release);
         }
 
-        Ok(added_or_modified)
+        Ok(added_or_modified || removed_any)
     }
 
     /// Looks up `id` in `snapshot` and reads its verified payload through this
@@ -684,33 +1132,25 @@ impl PackCache {
         id: &ObjectId,
         snapshot: &PackIndexSnapshot,
     ) -> Result<Option<Vec<u8>>, KernelError> {
-        for idx in snapshot.indexes.iter() {
-            if let Some(hit) = idx.lookup(id)? {
-                let pack = self.get_or_open_pack(idx.pack_path(), id)?;
-                let bytes =
-                    pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))?;
-                return Ok(Some(bytes));
-            }
-        }
-        Ok(None)
+        let Some((slot, hit)) = snapshot.merged.lookup(id) else {
+            return Ok(None);
+        };
+        let pack = self.get_or_open_pack(slot, id)?;
+        let bytes = pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))?;
+        Ok(Some(bytes))
     }
 
     fn get_or_open_pack(
         &self,
-        pack_path: &Path,
+        slot: &Arc<PackHandleSlot>,
         id: &ObjectId,
     ) -> Result<Arc<VerifiedPackFile>, KernelError> {
-        {
-            let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = state.handles.get(pack_path) {
-                let tick = self.use_clock.fetch_add(1, Ordering::Relaxed);
-                entry.last_used.store(tick, Ordering::Relaxed);
-                return Ok(Arc::clone(&entry.pack));
-            }
+        if let Some(pack) = slot.try_get_cached() {
+            return Ok(pack);
         }
 
-        // Open and verify the `.pack` header outside the cache write lock.
-        let opened = Arc::new(pack::open_verified_pack(pack_path, id)?);
+        // Open and verify the `.pack` header outside all locks.
+        let opened = Arc::new(pack::open_verified_pack(&slot.pack_path, id)?);
         #[cfg(debug_assertions)]
         self.pack_opens.fetch_add(1, Ordering::Relaxed);
 
@@ -718,41 +1158,10 @@ impl PackCache {
             return Ok(opened);
         }
 
-        let tick = self.use_clock.fetch_add(1, Ordering::Relaxed);
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = state.handles.get(pack_path) {
-            existing.last_used.store(tick, Ordering::Relaxed);
-            return Ok(Arc::clone(&existing.pack));
-        }
-
-        let mut evicted_ids = Vec::new();
-        while state.handles.len() >= self.max_open_handles {
-            let evict_key = state
-                .handles
-                .iter()
-                .min_by_key(|(_, h)| h.last_used.load(Ordering::Relaxed))
-                .map(|(k, _)| k.clone());
-            match evict_key {
-                Some(key) => {
-                    if let Some(removed) = state.handles.remove(&key) {
-                        evicted_ids.push(removed.pack.pack_id());
-                    }
-                }
-                None => break,
-            }
-        }
-
-        state.handles.insert(
-            pack_path.to_path_buf(),
-            CachedPackHandle {
-                pack: Arc::clone(&opened),
-                last_used: AtomicU64::new(tick),
-            },
-        );
-        drop(state);
+        let (installed, evicted_ids) = self.handle_pool.install_or_get(slot, opened);
         for pack_id in evicted_ids {
             self.delta_cache.evict_pack(pack_id);
         }
-        Ok(opened)
+        Ok(installed)
     }
 }

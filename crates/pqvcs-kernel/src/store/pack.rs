@@ -16,6 +16,7 @@
 //! step 2 completes leaves an orphaned `.pack` (or `.tmp-*`) ignored by readers
 //! while all loose objects and previous packs remain intact.
 
+#[cfg(debug_assertions)]
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -136,6 +137,12 @@ pub struct LookupHit {
     uncompressed_len: u32,
 }
 
+impl LookupHit {
+    pub(super) fn uncompressed_len(&self) -> u32 {
+        self.uncompressed_len
+    }
+}
+
 /// A verified `.idx` table retained in memory for repeated binary search.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -158,6 +165,55 @@ impl LoadedPackIndex {
         &self.pack_path
     }
 
+    pub(super) fn alg(&self) -> HashAlgorithm {
+        self.alg
+    }
+
+    pub(super) fn entry_count(&self) -> usize {
+        self.count
+    }
+
+    pub(super) fn entry_at(&self, index: usize) -> io::Result<(&[u8], LookupHit)> {
+        let rec_start = index
+            .checked_mul(self.record_len)
+            .ok_or_else(|| invalid_data("index offset overflow"))?;
+        let digest_end = rec_start
+            .checked_add(self.digest_len)
+            .ok_or_else(|| invalid_data("index digest offset overflow"))?;
+        let rec_digest = self
+            .table
+            .get(rec_start..digest_end)
+            .ok_or_else(|| invalid_data("index record out of bounds"))?;
+        let meta_end = digest_end
+            .checked_add(IDX_RECORD_META_LEN)
+            .ok_or_else(|| invalid_data("index meta overflow"))?;
+        let meta = self
+            .table
+            .get(digest_end..meta_end)
+            .ok_or_else(|| invalid_data("index meta out of bounds"))?;
+        let offset = meta
+            .get(0..8)
+            .and_then(read_u64_be)
+            .ok_or_else(|| invalid_data("index offset decode"))?;
+        let stored_len = meta
+            .get(8..12)
+            .and_then(read_u32_be)
+            .ok_or_else(|| invalid_data("index stored_len decode"))?;
+        let uncompressed_len = meta
+            .get(12..16)
+            .and_then(read_u32_be)
+            .ok_or_else(|| invalid_data("index uncompressed_len decode"))?;
+        Ok((
+            rec_digest,
+            LookupHit {
+                offset,
+                stored_len,
+                uncompressed_len,
+            },
+        ))
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn lookup(&self, id: &ObjectId) -> io::Result<Option<LookupHit>> {
         if self.alg != id.alg() {
             return Ok(None);
@@ -237,11 +293,6 @@ impl LoadedPackIndex {
             }
         }
         Ok(unreachable)
-    }
-
-    /// Returns the uncompressed length of `id` if present in this index.
-    pub(super) fn lookup_uncompressed_len(&self, id: &ObjectId) -> io::Result<Option<u32>> {
-        Ok(self.lookup(id)?.map(|hit| hit.uncompressed_len))
     }
 }
 
