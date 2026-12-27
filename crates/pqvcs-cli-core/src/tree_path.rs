@@ -18,9 +18,6 @@ use crate::repo::Repo;
 use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::tree::TreeCache;
 
-const AMBIGUOUS_FOLDED_PATH_MSG: &str =
-    "ambiguous path differing only in case or Unicode normalization; pass the exact spelling";
-
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
 pub type TreeEntry = Option<(EntryKind, ObjectId)>;
@@ -110,7 +107,7 @@ pub fn lookup_cached(
 
 /// Looks up `name` in `tree`, preferring an exact byte match. When
 /// `folding.any()` is `true` and exact lookup misses, scans `tree.entries()`
-/// with [`NameFolding::key`], returning `Err(KernelError::InvalidParams)` if
+/// with [`NameFolding::key`], returning `Err(CliError::AmbiguousPath)` if
 /// two or more siblings share the folded key.
 fn lookup_tree_entry<'a>(
     tree: &'a Tree,
@@ -128,9 +125,7 @@ fn lookup_tree_entry<'a>(
     for entry in tree.entries() {
         if folding.key(&entry.name) == key {
             if matched.is_some() {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    AMBIGUOUS_FOLDED_PATH_MSG,
-                )));
+                return Err(CliError::AmbiguousPath(name.to_vec()));
             }
             matched = Some(entry);
         }
@@ -228,7 +223,7 @@ impl PathComponentMatcher {
 ///
 /// Returns `Ok(None)` when no path matches, `Ok(Some(resolved))` with the
 /// canonical spelling in `paths` when a unique prefix matches, or
-/// `Err(KernelError::InvalidParams)` when multiple folded-variant spellings match.
+/// `Err(CliError::AmbiguousPath)` when multiple folded-variant spellings match.
 pub fn resolve_path_filter<'a, I>(
     paths: I,
     filter: &[u8],
@@ -261,9 +256,7 @@ where
     match spellings.len() {
         0 => Ok(None),
         1 => Ok(spellings.into_iter().next()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            AMBIGUOUS_FOLDED_PATH_MSG,
-        ))),
+        _ => Err(CliError::AmbiguousPath(filter.to_vec())),
     }
 }
 

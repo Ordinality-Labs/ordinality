@@ -299,7 +299,8 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted)
+        let _ = self;
+        false
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -335,7 +336,7 @@ impl TopCommand {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
             Self::Pull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch"
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
@@ -389,7 +390,7 @@ impl TopCommand {
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
             Self::Hosted => {
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync)"
+                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync"
             }
             Self::Git => {
                 "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
@@ -433,7 +434,7 @@ impl TopCommand {
         let mut cmd = cmd.about(self.about()).long_about(None);
         if self == Self::Hosted {
             cmd = cmd.long_about(
-                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).\n\nDefault builds keep all `ord hosted` subcommands strictly offline on local pins, policies, and transfer gates without contacting a remote host. Building with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches; `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
+                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
             );
         }
         for &alias in self.visible_aliases() {

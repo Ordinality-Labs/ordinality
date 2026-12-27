@@ -1035,6 +1035,27 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-hosted-lifecycle"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-hosted-ops"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-hosted-runtime"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-hosted-types"
 version = "0.1.0"
 kind = "workspace"
@@ -1056,7 +1077,56 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-server-ops-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-ops-workflows"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-server-proofs"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-aux"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-change"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-custody"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-proofs-witness"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

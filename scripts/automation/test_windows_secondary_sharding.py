@@ -603,7 +603,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                     "SCOPE_FAULT": "true",
                     "SCOPE_NO_DEFAULT": "true",
                     "WINDOWS_BUILD_RESULT": "skipped",
-                    "WINDOWS_STATIC_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_PR_CORE_BUILD_RESULT": "success",
                     "WINDOWS_PR_CORE_SHARD_RESULT": "success",
                     "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",

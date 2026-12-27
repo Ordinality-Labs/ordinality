@@ -50,6 +50,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
         self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", step_body)
         self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", step_body)
         self.assertIn("CARGO_PROFILE_DEV_DEBUG", step_body)
+        self.assertIn("CARGO_PROFILE_TEST_DEBUG", step_body)
         self.assertIn("-C link-arg=/DEBUG:NONE", step_body)
         self.assertIn("rustc --print sysroot", step_body)
         self.assertIn("PSNativeCommandUseErrorActionPreference = $false", step_body)
@@ -93,6 +94,27 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 self.assertNotEqual(restore_cache_idx, -1)
                 self.assertLess(rust_cache_idx, configure_idx)
                 self.assertLess(configure_idx, restore_cache_idx)
+
+        sidecar_match = re.search(
+            r"^  windows_sentry_sidecar:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(sidecar_match, "missing job windows_sentry_sidecar in check.yml")
+        assert sidecar_match is not None
+        sidecar_body = sidecar_match.group(1)
+        toolchain_idx = sidecar_body.find("      - name: Setup pinned Rust toolchain\n")
+        action_call = (
+            "      - name: Configure lld-link\n"
+            "        uses: ./actions/configure-windows-lld-link\n"
+        )
+        configure_idx = sidecar_body.find(action_call)
+        validate_idx = sidecar_body.find("      - name: Validate Sentry telemetry sidecar\n")
+        self.assertNotEqual(toolchain_idx, -1)
+        self.assertNotEqual(configure_idx, -1)
+        self.assertNotEqual(validate_idx, -1)
+        self.assertLess(toolchain_idx, configure_idx)
+        self.assertLess(configure_idx, validate_idx)
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -283,6 +305,26 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertNotIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", env_out)
+
+            # 7. CARGO_PROFILE_TEST_DEBUG=0 also appends /DEBUG:NONE even when DEV_DEBUG is non-zero or unset.
+            for case_name, extra in (
+                ("test_debug_only", {"CARGO_PROFILE_TEST_DEBUG": "0"}),
+                (
+                    "test_debug_with_nonzero_dev",
+                    {"CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "0"},
+                ),
+            ):
+                with self.subTest(test_debug_case=case_name):
+                    proc, env_out, _ = run_case(
+                        tmp_root / case_name,
+                        with_gcc_ld=True,
+                        extra_env=extra,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(
+                        env_out.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
+                        "-C link-arg=/DEBUG:NONE",
+                    )
 
 
 if __name__ == "__main__":
