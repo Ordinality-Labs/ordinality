@@ -49,6 +49,12 @@ pub const OIDC_TOKEN_VAR: &str = "PQVCS_OIDC_TOKEN";
 pub const OIDC_JWKS_FILE_VAR: &str = "PQVCS_OIDC_JWKS_FILE";
 /// Environment variable pointing to a trusted RFC 3161 TSA certificate (PEM or DER).
 pub const TSA_CERT_FILE_VAR: &str = "PQVCS_TSA_CERT_FILE";
+/// Environment variable pointing to an HTTPS RFC 3161 Timestamp Authority URL.
+pub const TSA_URL_VAR: &str = "PQVCS_TSA_URL";
+/// Environment variable for the interactive OIDC issuer URL.
+pub const OIDC_ISSUER_VAR: &str = "PQVCS_OIDC_ISSUER";
+/// Environment variable for the interactive OIDC client ID.
+pub const OIDC_CLIENT_ID_VAR: &str = "PQVCS_OIDC_CLIENT_ID";
 /// Audience prefix binding an OIDC token to an ephemeral Key_ID.
 pub const OIDC_AUDIENCE_PREFIX: &str = "pqvcs-sign:";
 /// File suffix for per-signature OIDC attestation files.
@@ -72,8 +78,33 @@ pub struct AttestOidcArgs {
     #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
     /// Optional path to a DER-encoded RFC 3161 timestamp response/token to bind.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with = "tsa_url")]
     pub timestamp_token: Option<PathBuf>,
+    /// Fetch an RFC 3161 timestamp token over HTTPS from this TSA URL (or set PQVCS_TSA_URL).
+    #[arg(
+        long = "tsa-url",
+        value_name = "URL",
+        conflicts_with = "timestamp_token"
+    )]
+    pub tsa_url: Option<String>,
+    /// Optional trusted RFC 3161 TSA certificate (PEM or DER) to verify the fetched/bound timestamp (or set PQVCS_TSA_CERT_FILE).
+    #[arg(long = "tsa-cert", value_name = "PATH")]
+    pub tsa_cert: Option<PathBuf>,
+    /// Run an interactive browser OIDC Authorization Code + PKCE (S256) login instead of reading PQVCS_OIDC_TOKEN.
+    #[arg(long)]
+    pub interactive: bool,
+    /// OIDC issuer URL for interactive PKCE login (or set PQVCS_OIDC_ISSUER).
+    #[arg(long = "oidc-issuer", value_name = "URL")]
+    pub oidc_issuer: Option<String>,
+    /// OIDC client ID for interactive PKCE login (or set PQVCS_OIDC_CLIENT_ID).
+    #[arg(long = "oidc-client-id", value_name = "ID")]
+    pub oidc_client_id: Option<String>,
+    /// Localhost callback port for interactive PKCE login (0 selects an ephemeral port).
+    #[arg(long = "oidc-redirect-port", value_name = "PORT", default_value_t = 0)]
+    pub oidc_redirect_port: u16,
+    /// Print the interactive OIDC login URL instead of automatically launching a browser.
+    #[arg(long = "no-browser")]
+    pub no_browser: bool,
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
@@ -102,7 +133,9 @@ pub struct VerifiedOidcAttestation {
     pub repository: Option<String>,
     /// Verified `sub` claim (if present).
     pub subject: Option<String>,
-    /// Verified `workflow` or `job_workflow_ref` claim (if present).
+    /// Verified `email` claim (if present, e.g. interactive developer OIDC).
+    pub email: Option<String>,
+    /// Verified `workflow`, `job_workflow_ref`, or `ci_config_ref_uri` claim (if present).
     pub workflow: Option<String>,
     /// Verified `sha` claim (if present).
     pub sha: Option<String>,
@@ -127,6 +160,8 @@ pub(crate) struct ParsedJwt {
     signature: Vec<u8>,
     issuer: String,
     subject: Option<String>,
+    email: Option<String>,
+    nonce: Option<String>,
     audiences: Vec<String>,
     repository: Option<String>,
     workflow: Option<String>,
@@ -341,21 +376,38 @@ fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
             .collect(),
         _ => Vec::new(),
     };
+    let email = payload_obj
+        .get("email")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let nonce = payload_obj
+        .get("nonce")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
     let repository = payload_obj
         .get("repository")
+        .or_else(|| payload_obj.get("project_path"))
+        .or_else(|| payload_obj.get("pipeline_slug"))
+        .or_else(|| payload_obj.get("repository_slug"))
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
     let workflow = payload_obj
         .get("job_workflow_ref")
         .or_else(|| payload_obj.get("workflow"))
+        .or_else(|| payload_obj.get("ci_config_ref_uri"))
+        .or_else(|| payload_obj.get("pipeline_slug"))
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
     let sha = payload_obj
         .get("sha")
+        .or_else(|| payload_obj.get("commit_sha"))
+        .or_else(|| payload_obj.get("commit"))
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
     let git_ref = payload_obj
         .get("ref")
+        .or_else(|| payload_obj.get("ref_path"))
+        .or_else(|| payload_obj.get("branch"))
         .and_then(JsonValue::as_str)
         .map(str::to_owned);
     let iat = payload_obj.get("iat").and_then(JsonValue::as_u64);
@@ -379,6 +431,8 @@ fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
         signature,
         issuer,
         subject,
+        email,
+        nonce,
         audiences,
         repository,
         workflow,
@@ -416,23 +470,11 @@ fn validate_rfc3161_der(bytes: &[u8]) -> Result<(), String> {
     rfc3161::validate_rfc3161_der(bytes).map(|_| ())
 }
 
-/// Runs `pqvcs-sign key attest-oidc`: binds an ephemeral signing key to a
-/// GitHub OIDC JWT supplied via `PQVCS_OIDC_TOKEN` and an optional RFC 3161
-/// timestamp token.
+/// Runs `pqvcs-sign key attest-oidc`: binds an ephemeral signing key to an
+/// OIDC JWT supplied via `PQVCS_OIDC_TOKEN` (CI providers such as GitHub
+/// Actions, GitLab CI, Buildkite) or interactive PKCE login (`--interactive`),
+/// and an optional RFC 3161 timestamp token (local file or `--tsa-url`).
 pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<(), ToolError> {
-    let raw_token = std::env::var(OIDC_TOKEN_VAR).map_err(|_| {
-        ToolError::OidcVerification(format!(
-            "{OIDC_TOKEN_VAR} is not set; supply the OIDC JWT via the environment"
-        ))
-    })?;
-    let token = Zeroizing::new(raw_token.trim().to_owned());
-    if token.is_empty() {
-        return Err(ToolError::OidcVerification(format!(
-            "{OIDC_TOKEN_VAR} is set but empty"
-        )));
-    }
-    let parsed_jwt = parse_jwt_compact(&token).map_err(ToolError::OidcVerification)?;
-
     let selected = select_signer_with_env_and_mode(
         args.signer_backend,
         args.key_uri.as_deref(),
@@ -445,19 +487,88 @@ pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<
     let key_id = selected.signer.key_id();
     let key_id_hex = hex::encode(key_id.as_bytes());
     let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{key_id_hex}");
-    if !parsed_jwt.audiences.iter().any(|a| a == &expected_aud) {
+
+    let token = if args.interactive {
+        let issuer = args
+            .oidc_issuer
+            .clone()
+            .or_else(|| std::env::var(OIDC_ISSUER_VAR).ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ToolError::OidcVerification(format!(
+                    "--interactive requires --oidc-issuer or {OIDC_ISSUER_VAR}"
+                ))
+            })?;
+        let client_id = args
+            .oidc_client_id
+            .clone()
+            .or_else(|| std::env::var(OIDC_CLIENT_ID_VAR).ok())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                ToolError::OidcVerification(format!(
+                    "--interactive requires --oidc-client-id or {OIDC_CLIENT_ID_VAR}"
+                ))
+            })?;
+        let id_token = crate::oidc_pkce::run_interactive_pkce_login(
+            &issuer,
+            &client_id,
+            &expected_aud,
+            args.oidc_redirect_port,
+            args.no_browser,
+            args.ca_bundle.as_deref(),
+        )?;
+        Zeroizing::new(id_token.trim().to_owned())
+    } else {
+        let raw_token = std::env::var(OIDC_TOKEN_VAR).map_err(|_| {
+            ToolError::OidcVerification(format!(
+                "{OIDC_TOKEN_VAR} is not set; supply the OIDC JWT via the environment or use --interactive"
+            ))
+        })?;
+        Zeroizing::new(raw_token.trim().to_owned())
+    };
+    if token.is_empty() {
         return Err(ToolError::OidcVerification(format!(
-            "OIDC token audience does not bind this ephemeral key (expected '{expected_aud}')"
+            "{OIDC_TOKEN_VAR} is set but empty"
+        )));
+    }
+    let parsed_jwt = parse_jwt_compact(&token).map_err(ToolError::OidcVerification)?;
+
+    let key_bound = parsed_jwt.audiences.iter().any(|a| a == &expected_aud)
+        || parsed_jwt.nonce.as_deref() == Some(expected_aud.as_str());
+    if !key_bound {
+        return Err(ToolError::OidcVerification(format!(
+            "OIDC token audience or nonce does not bind this ephemeral key (expected '{expected_aud}')"
         )));
     }
 
-    let rfc3161_b64 = match &args.timestamp_token {
-        Some(path) => {
+    let tsa_cert = load_tsa_cert(args.tsa_cert.as_deref())?;
+    let tsa_url = args
+        .tsa_url
+        .clone()
+        .or_else(|| std::env::var(TSA_URL_VAR).ok())
+        .filter(|s| !s.trim().is_empty());
+
+    let rfc3161_b64 = match (&args.timestamp_token, tsa_url.as_deref()) {
+        (Some(path), _) => {
             let der = read_bounded_bytes(path, "RFC 3161 timestamp token")?;
             validate_rfc3161_der(&der).map_err(ToolError::OidcVerification)?;
+            if let Some(cert_bytes) = tsa_cert.as_deref() {
+                let _ = rfc3161::verify_rfc3161_timestamp(&der, token.as_bytes(), cert_bytes)
+                    .map_err(ToolError::OidcVerification)?;
+            }
             Some(encode_standard(&der))
         }
-        None => None,
+        (None, Some(url)) => {
+            let der = rfc3161::request_timestamp_https(
+                url,
+                token.as_bytes(),
+                tsa_cert.as_deref(),
+                args.ca_bundle.as_deref(),
+            )
+            .map_err(ToolError::OidcVerification)?;
+            Some(encode_standard(&der))
+        }
+        (None, None) => None,
     };
 
     let created_at_ms = SystemClock.now();
@@ -468,6 +579,7 @@ pub fn attest_oidc_with_mode(args: &AttestOidcArgs, mode: OutputMode) -> Result<
     let claims_obj = Json::Object(vec![
         ("issuer", Json::text(&parsed_jwt.issuer)),
         ("subject", Json::opt_text(parsed_jwt.subject.as_deref())),
+        ("email", Json::opt_text(parsed_jwt.email.as_deref())),
         (
             "audience",
             Json::Array(parsed_jwt.audiences.iter().map(Json::text).collect()),
@@ -721,9 +833,11 @@ pub fn verify_oidc_attestation_with_resolver(
     resolver.verify_jwt(&jwt)?;
 
     let expected_aud = format!("{OIDC_AUDIENCE_PREFIX}{}", hex::encode(key_id.as_bytes()));
-    if !jwt.audiences.iter().any(|a| a == &expected_aud) {
+    let key_bound = jwt.audiences.iter().any(|a| a == &expected_aud)
+        || jwt.nonce.as_deref() == Some(expected_aud.as_str());
+    if !key_bound {
         return Err(ToolError::OidcVerification(format!(
-            "OIDC JWT audience does not bind ephemeral key {}",
+            "OIDC JWT audience or nonce does not bind ephemeral key {}",
             hex::encode(key_id.as_bytes())
         )));
     }
@@ -762,6 +876,7 @@ pub fn verify_oidc_attestation_with_resolver(
         issuer: jwt.issuer,
         repository: jwt.repository,
         subject: jwt.subject,
+        email: jwt.email,
         workflow: jwt.workflow,
         sha: jwt.sha,
         git_ref: jwt.git_ref,

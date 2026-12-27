@@ -288,6 +288,22 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
+name = "cryptoki"
+version = "0.12.1"
+kind = "registry"
+checksum = "625cf4599c43d69a16996ce2573fc80745a0b0300c962f0bfa11d55b6cab2b2d"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "cryptoki-sys"
+version = "0.5.0"
+kind = "registry"
+checksum = "f1fd850498411e4057f1cba79e6e2bc7cbe960544c1046ab46d4685c403a1121"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "ctutils"
 version = "0.4.9"
 kind = "registry"
@@ -502,6 +518,14 @@ kind = "registry"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 license = "MIT OR Apache-2.0"
 features = ["default", "std"]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+kind = "registry"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+license = "ISC"
+features = []
 
 [[package]]
 name = "libredox"
@@ -939,6 +963,13 @@ license = "Apache-2.0"
 features = []
 
 [[package]]
+name = "pqvcs-platform-signers"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context"]
+
+[[package]]
 name = "pqvcs-proof-verifier"
 version = "0.1.0"
 kind = "workspace"
@@ -1188,6 +1219,14 @@ version = "1.2.0"
 kind = "registry"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 license = "MIT OR Apache-2.0"
+features = []
+
+[[package]]
+name = "secrecy"
+version = "0.10.3"
+kind = "registry"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+license = "Apache-2.0 OR MIT"
 features = []
 
 [[package]]
@@ -1548,7 +1587,7 @@ version = "0.61.2"
 kind = "registry"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 license = "MIT OR Apache-2.0"
-features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "default"]
+features = ["Wdk", "Wdk_Foundation", "Wdk_Storage", "Wdk_Storage_FileSystem", "Wdk_System", "Wdk_System_IO", "Win32", "Win32_Foundation", "Win32_Networking", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage", "Win32_Storage_FileSystem", "Win32_System", "Win32_System_Console", "Win32_System_Diagnostics", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "default"]
 
 [[package]]
 name = "wit-bindgen"

@@ -283,10 +283,13 @@ pub fn https_post_json_utf8(
     ca_bundle: Option<&Path>,
     bearer_token: Option<&str>,
 ) -> Result<String, String> {
-    let body = https_request(
+    let body = https_request_with_headers(
         "POST",
         url,
         Some(json_body.as_bytes()),
+        Some("application/json"),
+        Some("application/json"),
+        &[],
         max_body_bytes,
         ca_bundle,
         bearer_token,
@@ -306,11 +309,82 @@ pub fn https_post_json_utf8(
     Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
 }
 
+/// Performs a bounded HTTPS request with custom headers, content type, accept
+/// header, and raw binary response body.
+#[cfg(feature = "https-transport")]
+#[allow(clippy::too_many_arguments)]
+pub fn https_request_with_headers(
+    method: &str,
+    raw_url: &str,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+    accept: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    max_body_bytes: usize,
+    ca_bundle: Option<&Path>,
+    bearer_token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    https_request_impl(
+        method,
+        raw_url,
+        body,
+        content_type,
+        accept,
+        extra_headers,
+        max_body_bytes,
+        ca_bundle,
+        bearer_token,
+    )
+}
+
+/// Fails closed when `pqvcs-sign` is built without `--features https-transport`.
+#[cfg(not(feature = "https-transport"))]
+#[allow(clippy::too_many_arguments)]
+pub fn https_request_with_headers(
+    _method: &str,
+    _raw_url: &str,
+    _body: Option<&[u8]>,
+    _content_type: Option<&str>,
+    _accept: Option<&str>,
+    _extra_headers: &[(&str, &str)],
+    _max_body_bytes: usize,
+    _ca_bundle: Option<&Path>,
+    _bearer_token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
+}
+
 #[cfg(feature = "https-transport")]
 fn https_request(
     method: &str,
     raw_url: &str,
     body: Option<&[u8]>,
+    max_body_bytes: usize,
+    ca_bundle: Option<&Path>,
+    bearer_token: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    https_request_impl(
+        method,
+        raw_url,
+        body,
+        body.map(|_| "application/json"),
+        Some("application/json"),
+        &[],
+        max_body_bytes,
+        ca_bundle,
+        bearer_token,
+    )
+}
+
+#[cfg(feature = "https-transport")]
+#[allow(clippy::too_many_arguments)]
+fn https_request_impl(
+    method: &str,
+    raw_url: &str,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+    accept: Option<&str>,
+    extra_headers: &[(&str, &str)],
     max_body_bytes: usize,
     ca_bundle: Option<&Path>,
     bearer_token: Option<&str>,
@@ -357,8 +431,9 @@ fn https_request(
         .map_err(|e| format!("TLS connection init failed: {e}"))?;
     let mut stream = StreamOwned::new(conn, tcp);
 
+    let accept_val = accept.unwrap_or("*/*");
     let mut req = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: pqvcs-sign/0.1\r\nAccept: application/json\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: pqvcs-sign/0.1\r\nAccept: {accept_val}\r\nConnection: close\r\n",
         parsed.path_and_query, parsed.host_header
     );
     if let Some(token) = bearer_token {
@@ -367,8 +442,18 @@ fn https_request(
         }
         req.push_str(&format!("Authorization: Bearer {token}\r\n"));
     }
+    for (name, val) in extra_headers {
+        if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == b':')
+            || val.bytes().any(|b| b == b'\r' || b == b'\n')
+        {
+            return Err("HTTP header contains invalid control characters".to_owned());
+        }
+        req.push_str(&format!("{name}: {val}\r\n"));
+    }
     if let Some(payload) = body {
-        req.push_str("Content-Type: application/json\r\n");
+        if let Some(ct) = content_type {
+            req.push_str(&format!("Content-Type: {ct}\r\n"));
+        }
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
     }
     req.push_str("\r\n");

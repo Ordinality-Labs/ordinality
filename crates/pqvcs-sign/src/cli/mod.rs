@@ -65,14 +65,17 @@ pub(crate) struct GlobalArgs {
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
 ///
-/// Early developer preview: supports local software keys, Unix-only OS keychain
-/// lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper
-/// bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud
-/// KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` /
-/// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline
-/// OIDC JWKS verification, optional transparency log inclusion proofs
-/// (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS
-/// or CNSA 2.0 certification claims.
+/// Early developer preview: supports local software keys, native platform
+/// credential storage (macOS Keychain, Linux Secret Service, Windows
+/// Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper
+/// bridges (`PQVCS_PKCS11_HELPER`), native HTTPS KMS signers (AWS KMS SigV4,
+/// GCP KMS, Azure Key Vault) plus custom proxy/helper bridges
+/// (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC
+/// JWKS verification with interactive PKCE login, Rekor v1 and custom
+/// transparency log inclusion proofs (`--tlog-url` / `--tlog-key` /
+/// `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and
+/// verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git
+/// commit signing; makes no FIPS or CNSA 2.0 certification claims.
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -714,6 +717,30 @@ fn finish_exit(
 /// Entrypoint for the `pqvcs-sign` binary.
 pub(crate) fn run_binary() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
+    // Support direct `gpg.ssh.program` invocation (`pqvcs-sign -Y ...`) and
+    // explicit `pqvcs-sign git-signer -Y ...`.
+    if args.get(1).is_some_and(|a| a == OsStr::new("-Y")) {
+        return finish_exit(
+            git_signer::run_ssh_keygen_compat(args.get(1..).unwrap_or_default()),
+            "git-signer",
+            OutputMode::Human,
+            false,
+        );
+    }
+    if args.get(1).is_some_and(|a| a == OsStr::new("git-signer"))
+        && args
+            .get(2..)
+            .unwrap_or_default()
+            .iter()
+            .any(|a| a == OsStr::new("-Y"))
+    {
+        return finish_exit(
+            git_signer::run_ssh_keygen_compat(args.get(2..).unwrap_or_default()),
+            "git-signer",
+            OutputMode::Human,
+            false,
+        );
+    }
     match match_fast_path(args.get(1..).unwrap_or_default()) {
         Some(FastPath::Version(mode)) => {
             return finish_exit(version::version_with_mode(mode), "version", mode, false);

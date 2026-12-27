@@ -174,6 +174,9 @@ pub(crate) fn submit_statement_to_tlog(
     sig_bytes: &[u8],
     ca_bundle: Option<&Path>,
 ) -> Result<(String, VerifiedTlogProof), ToolError> {
+    if crate::rekor::should_use_rekor(tlog_url) {
+        return crate::rekor::submit_statement_to_rekor(tlog_url, sig_bytes, ca_bundle);
+    }
     let sig_file = SignatureFile::decode(sig_bytes)
         .map_err(|e| ToolError::TlogVerification(format!("cannot decode .pqsig: {e}")))?;
     let statement_id = sig_file
@@ -340,6 +343,15 @@ fn verify_tlog_proof_json_with_mode(
         .ok_or_else(|| {
             ToolError::TlogVerification("transparency log proof missing schema".to_owned())
         })?;
+    if schema == crate::rekor::REKOR_PROOF_SCHEMA {
+        return crate::rekor::verify_rekor_proof_json(
+            text,
+            sig_bytes,
+            pinned_log_key,
+            pinned_root_hex,
+            mode == TlogTrustMode::RequirePinnedAnchor,
+        );
+    }
     if schema != TLOG_PROOF_SCHEMA {
         return Err(ToolError::TlogVerification(format!(
             "unsupported transparency log proof schema '{schema}'"

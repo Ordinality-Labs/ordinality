@@ -19,7 +19,7 @@ use crate::commands::file::{
 };
 use crate::commands::git::{
     CloneArgs, ColocateArgs, FetchArgs, GitCommand, LfsArgs, MappingArgs, PullArgs, PushArgs,
-    SubmoduleArgs, SyncArgs,
+    SetupSigningArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
@@ -97,6 +97,7 @@ pub(in crate::cli) enum NestedChild {
     GitLfs,
     GitSubmodule,
     GitMapping,
+    GitSetupSigning,
     PrList,
     PrView,
     PrCreate,
@@ -191,6 +192,7 @@ impl NestedChild {
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
+            (TopCommand::Git, "setup-signing") => Some(Self::GitSetupSigning),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
@@ -290,6 +292,9 @@ impl NestedChild {
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
+            Self::GitSetupSigning => {
+                SetupSigningArgs::augment_args(ClapCommand::new("setup-signing"))
+            }
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
@@ -436,6 +441,9 @@ impl NestedChild {
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
+            Self::GitSetupSigning => Command::Git(GitCommand::SetupSigning(
+                SetupSigningArgs::from_arg_matches(matches)?,
+            )),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
             Self::PrCreate => {

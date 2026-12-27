@@ -440,6 +440,7 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Lfs(_) => "git lfs",
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Mapping(_) => "git mapping",
+            GitCommand::SetupSigning(_) => "git setup-signing",
         },
         Command::Pr(cmd) => match cmd {
             PrCommand::List(_) => "pr list",

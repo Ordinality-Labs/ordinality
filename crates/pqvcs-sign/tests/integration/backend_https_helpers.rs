@@ -119,6 +119,10 @@ pub(crate) type RouteHandler =
     Box<dyn Fn(&str, &str, &[u8]) -> (u16, String) + Send + Sync + 'static>;
 
 #[cfg(feature = "https-transport")]
+pub(crate) type RawRouteHandler =
+    Box<dyn Fn(&str, &str, &str, &[u8]) -> (u16, &'static str, Vec<u8>) + Send + Sync + 'static>;
+
+#[cfg(feature = "https-transport")]
 pub(crate) struct LocalHttpsServer {
     pub(crate) port: u16,
     pub(crate) ca_pem: String,
@@ -129,6 +133,13 @@ pub(crate) struct LocalHttpsServer {
 #[cfg(feature = "https-transport")]
 impl LocalHttpsServer {
     pub(crate) fn start(handler: RouteHandler) -> Self {
+        Self::start_raw(Box::new(move |method, path, _headers, body| {
+            let (status, resp) = handler(method, path, body);
+            (status, "application/json", resp.into_bytes())
+        }))
+    }
+
+    pub(crate) fn start_raw(handler: RawRouteHandler) -> Self {
         let cert_key = AwsLcP256Key::generate();
         let params = self_signed_params(vec!["127.0.0.1".to_owned()], 1);
         let cert = params.self_signed(&cert_key).unwrap();
@@ -211,13 +222,18 @@ impl LocalHttpsServer {
                             let path = parts.next().unwrap_or("/");
                             let body = &buf[pos + 4..buf.len().min(pos + 4 + content_len)];
 
-                            let (status, resp_body) = h(method, path, body);
-                            let reason = if status == 200 { "OK" } else { "ERROR" };
-                            let resp = format!(
-                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            let (status, content_type, resp_body) = h(method, path, &hdrs, body);
+                            let reason = if (200..=299).contains(&status) {
+                                "OK"
+                            } else {
+                                "ERROR"
+                            };
+                            let resp_head = format!(
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 resp_body.len()
                             );
-                            let _ = tls.write_all(resp.as_bytes());
+                            let _ = tls.write_all(resp_head.as_bytes());
+                            let _ = tls.write_all(&resp_body);
                             let _ = tls.flush();
                             tls.conn.send_close_notify();
                             let _ = tls.flush();

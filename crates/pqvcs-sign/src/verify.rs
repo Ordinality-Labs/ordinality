@@ -56,14 +56,14 @@ pub struct VerifyArgs {
         long = "key",
         value_name = "KEY_ID",
         value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
     #[arg(
         long = "key-file",
         value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
+        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
     )]
     pub key_files: Vec<PathBuf>,
     /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions).
@@ -72,6 +72,9 @@ pub struct VerifyArgs {
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
+    /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or `email` claim).
+    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
+    pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
     #[arg(long = "oidc-jwks", value_name = "PATH")]
     pub oidc_jwks: Option<PathBuf>,
@@ -330,6 +333,20 @@ fn verify_oidc_for_sig(
         args.oidc_repo.as_deref(),
         ctx.tsa_cert.as_deref(),
     )?;
+    if let Some(want_sub) = args.oidc_subject.as_deref() {
+        let matches_sub = att.subject.as_deref() == Some(want_sub);
+        let matches_email = att.email.as_deref() == Some(want_sub);
+        if !matches_sub && !matches_email {
+            let actual = att
+                .subject
+                .as_deref()
+                .or(att.email.as_deref())
+                .unwrap_or("(missing)");
+            return Err(ToolError::OidcVerification(format!(
+                "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
+            )));
+        }
+    }
     if !ctx.pins.is_empty() && !ctx.pins.contains(&att.key_id) {
         return Err(ToolError::Verify(ArtifactError::KeyNotPinned {
             signer: att.key_id,
@@ -681,7 +698,8 @@ pub fn verify_with_mode(args: &VerifyArgs, mode: OutputMode) -> Result<(), ToolE
         }
     }
 
-    let oidc_mode = args.oidc_repo.is_some() || args.oidc_issuer.is_some();
+    let oidc_mode =
+        args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
     let pins = load_pins(args, oidc_mode)?;
     if let Some(dir) = &args.sig_dir {
         validate_sig_dir(dir)?;
