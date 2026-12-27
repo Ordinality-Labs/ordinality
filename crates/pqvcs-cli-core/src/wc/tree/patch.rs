@@ -140,6 +140,30 @@ impl TreeCache<'_> {
         old_root: &ObjectId,
         changes: &BTreeMap<Vec<u8>, Option<Entry>>,
     ) -> Result<ObjectId, CliError> {
+        self.patch_tree_inner(write_store, old_root, changes, true)
+    }
+
+    /// Like [`Self::patch_tree`], but skips decoding unchanged sibling
+    /// directory subtrees to compute [`TreeStats`]. Callers use this on the
+    /// delta-only scan fast path when `old_root` was already budget-validated
+    /// and the resulting entry count is well below [`TreeBudget`] limits, so
+    /// single-file edits decode only O(depth) ancestor trees.
+    pub fn patch_tree_delta(
+        &mut self,
+        write_store: &dyn ObjectStore,
+        old_root: &ObjectId,
+        changes: &BTreeMap<Vec<u8>, Option<Entry>>,
+    ) -> Result<ObjectId, CliError> {
+        self.patch_tree_inner(write_store, old_root, changes, false)
+    }
+
+    fn patch_tree_inner(
+        &mut self,
+        write_store: &dyn ObjectStore,
+        old_root: &ObjectId,
+        changes: &BTreeMap<Vec<u8>, Option<Entry>>,
+        validate_unchanged: bool,
+    ) -> Result<ObjectId, CliError> {
         if changes.is_empty() {
             return Ok(old_root.clone());
         }
@@ -152,12 +176,17 @@ impl TreeCache<'_> {
             node.leaf = Some(change.as_ref());
         }
         let old = self.load(old_root)?;
-        let (entries, stats) = self.patch_level(write_store, Some(&old), &root_patch, 0)?;
-        stats.check_at(0, 0)?;
+        let (entries, stats) =
+            self.patch_level(write_store, Some(&old), &root_patch, 0, validate_unchanged)?;
+        if validate_unchanged {
+            stats.check_at(0, 0)?;
+        }
         let tree = Tree::new(entries)?;
         let id = write_store.put(&tree.encode()?)?;
         self.trees.insert(id.clone(), Some(Rc::new(tree)));
-        self.stats.insert(id.clone(), Some(stats));
+        if validate_unchanged {
+            self.stats.insert(id.clone(), Some(stats));
+        }
         Ok(id)
     }
 
@@ -167,6 +196,7 @@ impl TreeCache<'_> {
         old: Option<&Tree>,
         patch: &TreePatchNode<'_>,
         depth: usize,
+        validate_unchanged: bool,
     ) -> Result<(Vec<TreeEntry>, TreeStats), CliError> {
         TreeBudget::default().check_depth(depth)?;
         let child_depth = depth.saturating_add(1);
@@ -181,7 +211,13 @@ impl TreeCache<'_> {
             match old_entry.name.as_slice().cmp(patch_name) {
                 Ordering::Less => {
                     old_entries.next();
-                    self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
+                    self.keep_unchanged_entry(
+                        old_entry,
+                        child_depth,
+                        validate_unchanged,
+                        &mut stats,
+                        &mut out,
+                    )?;
                 }
                 Ordering::Greater => {
                     patch_entries.next();
@@ -191,6 +227,7 @@ impl TreeCache<'_> {
                         None,
                         child_patch,
                         child_depth,
+                        validate_unchanged,
                         &mut stats,
                         &mut out,
                     )?;
@@ -204,6 +241,7 @@ impl TreeCache<'_> {
                         Some(old_entry),
                         child_patch,
                         child_depth,
+                        validate_unchanged,
                         &mut stats,
                         &mut out,
                     )?;
@@ -211,7 +249,13 @@ impl TreeCache<'_> {
             }
         }
         for old_entry in old_entries {
-            self.keep_unchanged_entry(old_entry, child_depth, &mut stats, &mut out)?;
+            self.keep_unchanged_entry(
+                old_entry,
+                child_depth,
+                validate_unchanged,
+                &mut stats,
+                &mut out,
+            )?;
         }
         for (&patch_name, child_patch) in patch_entries {
             self.apply_patched_entry(
@@ -220,6 +264,7 @@ impl TreeCache<'_> {
                 None,
                 child_patch,
                 child_depth,
+                validate_unchanged,
                 &mut stats,
                 &mut out,
             )?;
@@ -231,15 +276,18 @@ impl TreeCache<'_> {
         &mut self,
         old_entry: &TreeEntry,
         child_depth: usize,
+        validate_unchanged: bool,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
-        let child_stats = if old_entry.kind == EntryKind::Directory {
-            self.subtree_stats_lenient(&old_entry.target, child_depth)?
-        } else {
-            None
-        };
-        stats.add_entry(old_entry.name.len(), child_stats)?;
+        if validate_unchanged {
+            let child_stats = if old_entry.kind == EntryKind::Directory {
+                self.subtree_stats_lenient(&old_entry.target, child_depth)?
+            } else {
+                None
+            };
+            stats.add_entry(old_entry.name.len(), child_stats)?;
+        }
         out.push(old_entry.clone());
         Ok(())
     }
@@ -252,16 +300,19 @@ impl TreeCache<'_> {
         old_entry: Option<&TreeEntry>,
         child_patch: &TreePatchNode<'_>,
         child_depth: usize,
+        validate_unchanged: bool,
         stats: &mut TreeStats,
         out: &mut Vec<TreeEntry>,
     ) -> Result<(), CliError> {
         if let Some(Some(entry)) = child_patch.leaf {
-            let child_stats = if entry.kind == EntryKind::Directory {
-                self.subtree_stats_lenient(&entry.target, child_depth)?
-            } else {
-                None
-            };
-            stats.add_entry(name.len(), child_stats)?;
+            if validate_unchanged {
+                let child_stats = if entry.kind == EntryKind::Directory {
+                    self.subtree_stats_lenient(&entry.target, child_depth)?
+                } else {
+                    None
+                };
+                stats.add_entry(name.len(), child_stats)?;
+            }
             out.push(TreeEntry {
                 name: name.to_vec(),
                 kind: entry.kind,
@@ -274,14 +325,23 @@ impl TreeCache<'_> {
                 Some(oe) if oe.kind == EntryKind::Directory => self.try_load(&oe.target)?,
                 _ => None,
             };
-            let (sub_entries, sub_stats) =
-                self.patch_level(write_store, old_sub.as_deref(), child_patch, child_depth)?;
+            let (sub_entries, sub_stats) = self.patch_level(
+                write_store,
+                old_sub.as_deref(),
+                child_patch,
+                child_depth,
+                validate_unchanged,
+            )?;
             if !sub_entries.is_empty() {
-                stats.add_entry(name.len(), Some(sub_stats))?;
+                if validate_unchanged {
+                    stats.add_entry(name.len(), Some(sub_stats))?;
+                }
                 let sub_tree = Tree::new(sub_entries)?;
                 let target = write_store.put(&sub_tree.encode()?)?;
                 self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
-                self.stats.insert(target.clone(), Some(sub_stats));
+                if validate_unchanged {
+                    self.stats.insert(target.clone(), Some(sub_stats));
+                }
                 out.push(TreeEntry {
                     name: name.to_vec(),
                     kind: EntryKind::Directory,
