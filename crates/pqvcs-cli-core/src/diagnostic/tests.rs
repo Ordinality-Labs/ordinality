@@ -632,6 +632,30 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "InvalidUsage",
+            CliError::InvalidUsage("bad flag".to_owned()),
+            true,
+        ),
+        (
+            "AmbiguousPath",
+            CliError::AmbiguousPath(b"readme.md".to_vec()),
+            true,
+        ),
+        (
+            "UnknownOperation",
+            CliError::UnknownOperation("deadbeef".to_owned()),
+            true,
+        ),
+        (
+            "AmbiguousOperation",
+            CliError::AmbiguousOperation {
+                prefix: "ab12cd".to_owned(),
+                candidates: vec!["sha384:ab12cd01".to_owned(), "sha384:ab12cd02".to_owned()],
+            },
+            true,
+        ),
+        ("NotAFile", CliError::NotAFile(b"subdir".to_vec()), true),
+        (
             "UnknownRevision",
             CliError::UnknownRevision("nope".to_owned()),
             true,
@@ -896,7 +920,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 77);
+    assert_eq!(cases.len(), 82);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

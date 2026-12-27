@@ -354,7 +354,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     expected_codeql,
                 )
 
-        # Unrelated workflows must remain outside the automation allowlist.
+        # Any workflow file under .github/workflows/* must trigger automation contract checks.
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
             {
@@ -364,7 +364,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "false",
                 "sign_action": "false",
@@ -557,6 +557,14 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ],
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
+            (
+                [".github/workflows/preview-release.yml"],
+                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+            ),
+            (
+                [".github/workflows/sample.yml"],
+                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+            ),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (
                 ["scripts/ci-scope.sh"],
@@ -607,6 +615,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks_worker",
+                    "test_no_default_package_parity",
                     "test_sparse_registry_config",
                     "test_worker_overlap",
                 ],
@@ -619,6 +628,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_ps1",
                     "test_check_static_workers",
                     "test_generate_firewall_graph",
+                    "test_no_default_package_parity",
                     "test_sparse_registry_config",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",

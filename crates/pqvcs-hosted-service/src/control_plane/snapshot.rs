@@ -15,11 +15,11 @@ use std::sync::{Arc, RwLock};
 
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, HostedScope as WireScope, TransportError};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, Reader};
-use pqvcs_server_hosted::hosted_review::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_review::{
     ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
 };
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
-use pqvcs_server_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;

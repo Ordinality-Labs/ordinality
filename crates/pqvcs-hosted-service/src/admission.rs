@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use pqvcs_kernel::crypto::{ParsedVerifyKey, PublicKey, VerifyTask, VerifyWorkerPool};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     evaluate_external_admission, ExternalAdmission, ExternalAdmissionContext,
     ExternalAdmissionError, ExternalApprovalV1, ExternalTermsV1, TenantConsent,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostedCaller, HostedOperation, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::license::{LicenseError, LicenseGate};
