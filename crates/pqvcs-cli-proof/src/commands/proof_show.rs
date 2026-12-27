@@ -224,11 +224,6 @@ fn bool_display_styled(record: Option<&ProofRecord>, id: u64, style: Style) -> S
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn render(envelope: &ProofEnvelope) -> String {
-    render_styled(envelope, Style::plain())
-}
-
 fn render_styled(envelope: &ProofEnvelope, style: Style) -> String {
     let record = |kind| envelope.record(kind);
     let header = record(RecordKind::Header);
@@ -462,7 +457,7 @@ mod tests {
 
     #[test]
     fn proof_show_human_snapshot_is_diagnostic_and_includes_first_refusal() {
-        let rendered = render(&sample());
+        let rendered = render_styled(&sample(), Style::plain());
         let id = |byte: u8, count: usize| hex::encode(vec![byte; count]);
         let proof_digest = hex::encode([0; 48]);
         let expected = format!(
@@ -529,7 +524,7 @@ mod tests {
     fn proof_show_render_styled_emits_ansi_and_preserves_plain_parity() {
         let env = sample();
         let plain = render_styled(&env, Style::plain());
-        assert_eq!(plain, render(&env));
+        assert!(plain.contains("diagnostic proof projection (not a verification result)"));
         assert!(!plain.contains('\x1b'));
 
         let colored = render_styled(&env, Style::colored());

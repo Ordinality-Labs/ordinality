@@ -7,12 +7,11 @@ pub use transport::{
 };
 pub use worker::LifecycleWorker;
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
+use pqvcs_server_hosted_ops::hosted_operations::AuditAction;
 use pqvcs_server_hosted_runtime::hosted_archive::{
     preview_proof_set, ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport,
     ExportArtifact, HostedArchiveService, ProofSetInput,
@@ -21,8 +20,6 @@ use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
 use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
 use pqvcs_server_proofs_change::change_proof::{self, sha384, ProofRecord, RecordKind};
 use pqvcs_wire::hosted_enrollment::HostedScope;
-
-use crate::control_plane_audit::ControlPlaneOperationsAudit;
 
 pub(crate) const MAX_COMMIT_ROUNDS: usize = 8;
 /// Canonical stored-result record tag.
@@ -468,54 +465,4 @@ pub(crate) fn lifecycle_effect_digest(state: &[u8], result: &[u8]) -> [u8; 48] {
     put_u64(&mut preimage, result.len() as u64);
     preimage.extend_from_slice(result);
     sha384(&preimage)
-}
-
-pub(crate) fn replay_lifecycle_audit_chains(
-    subject: &[u8],
-    binding: ControlPlaneOperationsAudit,
-    payloads: &[Vec<u8>],
-    expected_revision: u64,
-) -> Result<BTreeMap<[u8; 48], AuditChain>, LifecycleError> {
-    let _ =
-        AuditChain::new(binding.scope_digest).map_err(|_| malformed("lifecycle audit scope"))?;
-    let expected_subject = sha384(subject);
-    let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
-    for (index, payload) in payloads.iter().enumerate() {
-        let event =
-            AuditEvent::decode(payload).map_err(|_| malformed("lifecycle audit replay decode"))?;
-        let expected_event_revision = (index as u64) + 1;
-        if event.fact().subject_digest != expected_subject {
-            return Err(malformed("lifecycle audit replay subject mismatch"));
-        }
-        if event.fact().revision != expected_event_revision {
-            return Err(malformed("lifecycle audit replay revision mismatch"));
-        }
-        grouped
-            .entry(event.fact().scope_digest)
-            .or_default()
-            .push(event);
-    }
-    if payloads.is_empty() {
-        if expected_revision != 0 {
-            return Err(malformed(
-                "lifecycle audit replay missing events for committed revision",
-            ));
-        }
-        return Ok(BTreeMap::new());
-    }
-    if (payloads.len() as u64) != expected_revision {
-        return Err(malformed(
-            "lifecycle audit replay event count does not match state revision",
-        ));
-    }
-    let mut chains = BTreeMap::new();
-    for (scope_digest, events) in grouped {
-        let chain =
-            AuditChain::replay(&events).map_err(|_| malformed("lifecycle audit replay linkage"))?;
-        if chain.scope_digest() != &scope_digest {
-            return Err(malformed("lifecycle audit replay scope mismatch"));
-        }
-        chains.insert(scope_digest, chain);
-    }
-    Ok(chains)
 }
