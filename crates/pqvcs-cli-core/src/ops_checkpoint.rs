@@ -469,6 +469,37 @@ impl IndexData {
     }
 }
 
+fn map_oplog_io(path: &std::path::Path, err: KernelError) -> CliError {
+    match err {
+        KernelError::Io(source) => {
+            #[cfg(unix)]
+            let source = if matches!(
+                source.raw_os_error(),
+                Some(code)
+                    if code == rustix::io::Errno::LOOP.raw_os_error()
+                        || code == rustix::io::Errno::ISDIR.raw_os_error()
+            ) {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file")
+            } else {
+                source
+            };
+            #[cfg(windows)]
+            let source = if source.kind() == std::io::ErrorKind::PermissionDenied
+                && std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file())
+            {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "expected a regular file")
+            } else {
+                source
+            };
+            CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            }
+        }
+        other => other.into(),
+    }
+}
+
 impl OpIndex {
     /// Opens `.ord/oplog` (Requirement 4 recovery rules) and replays it in one streaming pass,
     /// resuming from `.ord/opindex.cache` when valid.
@@ -481,29 +512,33 @@ impl OpIndex {
             )
             .into());
         }
-        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
         let path = repo.dir().join("oplog");
         let alg = repo.config().hash;
+        let map_io = |e: KernelError| map_oplog_io(&path, e);
 
         if let Some(ckpt) = read_checkpoint(repo) {
             let mut index = ckpt.index;
             let expected_last = ckpt.last_op_id;
             let mut streamed_tail = false;
-            if let Some((log, report, replay_err)) = OpLogFile::open_from_offset_and_stream(
-                &path,
-                ckpt.oplog_offset,
-                ckpt.frames,
-                |payload| {
-                    expected_last
-                        .as_ref()
-                        .is_some_and(|expected| ObjectId::of_encoded(alg, payload) == *expected)
-                },
-                |position, payload, op| {
-                    streamed_tail = true;
-                    crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
-                },
-            )? {
+            if let Some((log, report, replay_err)) =
+                OpLogFile::open_from_offset_and_stream_verified(
+                    &path,
+                    ckpt.oplog_offset,
+                    ckpt.frames,
+                    |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+                    |payload| {
+                        expected_last
+                            .as_ref()
+                            .is_some_and(|expected| ObjectId::of_encoded(alg, payload) == *expected)
+                    },
+                    |position, payload, op| {
+                        streamed_tail = true;
+                        crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
+                    },
+                )
+                .map_err(map_io)?
+            {
                 if let Some(err) = replay_err {
                     return Err(err);
                 }
@@ -526,10 +561,14 @@ impl OpIndex {
         }
 
         let mut index = IndexData::default();
-        let (log, report, replay_err) =
-            OpLogFile::open_and_stream(&path, |position, payload, op| {
+        let (log, report, replay_err) = OpLogFile::open_and_stream_verified(
+            &path,
+            |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+            |position, payload, op| {
                 crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
-            })?;
+            },
+        )
+        .map_err(map_io)?;
         if let Some(err) = replay_err {
             return Err(err);
         }
@@ -553,28 +592,20 @@ impl OpIndex {
     /// a missing log is [`CliError::Io`], and [`crate::ops::record`] on the result fails without
     /// writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
-        repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
         let path = repo.dir().join("oplog");
         let alg = repo.config().hash;
-        let map_io = |e: KernelError| -> CliError {
-            match e {
-                KernelError::Io(source) => CliError::Io {
-                    path: path.clone(),
-                    source,
-                },
-                other => other.into(),
-            }
-        };
+        let map_io = |e: KernelError| map_oplog_io(&path, e);
 
         if let Some(ckpt) = read_checkpoint(repo) {
             let mut index = ckpt.index;
             let expected_last = ckpt.last_op_id;
             if let Some((log, report, replay_err)) =
-                OpLogFile::open_read_only_from_offset_and_stream(
+                OpLogFile::open_read_only_from_offset_and_stream_verified(
                     &path,
                     ckpt.oplog_offset,
                     ckpt.frames,
+                    |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
                     |payload| {
                         expected_last
                             .as_ref()
@@ -607,11 +638,14 @@ impl OpIndex {
         }
 
         let mut index = IndexData::default();
-        let (log, report, replay_err) =
-            OpLogFile::open_read_only_and_stream(&path, |position, payload, op| {
+        let (log, report, replay_err) = OpLogFile::open_read_only_and_stream_verified(
+            &path,
+            |file, metadata| repo.verify_opened_oplog_owner(&path, file, metadata),
+            |position, payload, op| {
                 crate::ops_rebase::apply_streamed_op(alg, &mut index, position, payload, op)
-            })
-            .map_err(map_io)?;
+            },
+        )
+        .map_err(map_io)?;
         if let Some(err) = replay_err {
             return Err(err);
         }

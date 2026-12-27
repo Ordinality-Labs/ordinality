@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-config
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+data:
+  APPLIANCE_SERVICE_ENDPOINT: {{ .Values.service.endpoint | quote }}
+  APPLIANCE_SERVICE_IDENTITY: {{ .Values.service.identity | quote }}
+  APPLIANCE_TARGET_REF: {{ .Values.service.targetRef | quote }}
+  APPLIANCE_AUDIT_JSONL_PATH: {{ .Values.audit.jsonlPath | quote }}
+  OIDC_ENABLED: {{ .Values.oidc.enabled | quote }}
+  OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
+  OIDC_AUDIENCE: {{ .Values.oidc.audience | quote }}
+  OIDC_GROUPS_CLAIM: {{ .Values.oidc.groupsClaim | quote }}
+  OIDC_CERT_TTL_SECS: {{ .Values.oidc.certTtlSecs | quote }}

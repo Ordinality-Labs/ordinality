@@ -24,8 +24,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
-use pqvcs_server_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
-use pqvcs_server_proofs::change_proof::{canonical_policy_digest, sha384};
+use pqvcs_server_hosted_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
+use pqvcs_server_proofs_change::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
 use crate::support::control_plane_harness::{preview, wire};

@@ -329,7 +329,7 @@ fn fetch_bundle_over_https(
 ) -> Result<Vec<u8>, CliError> {
     let _ = MAX_BUNDLE_CERT_BYTES;
     Err(hosted_error(
-        "HTTPS enrollment bundle fetch requires building ord with --features hosted-client",
+        "HTTPS enrollment bundle fetch is not enabled in default offline builds; download the bundle locally and pass a local file path to --from-bundle, or rebuild ord with --features hosted-client",
     ))
 }
 

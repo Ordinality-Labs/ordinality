@@ -6,6 +6,7 @@ updates:
       - "/actions/cargo-registry-cache"
       - "/actions/compare-repro-records"
       - "/actions/save-target-cache"
+      - "/actions/setup-ci-tools"
       - "/actions/setup-rust-toolchain"
       - "/actions/sign"
       - "/actions/verify-proof"

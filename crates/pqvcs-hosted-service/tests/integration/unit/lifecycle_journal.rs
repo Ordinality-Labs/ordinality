@@ -7,7 +7,7 @@ use pqvcs_hosted_store::{
 };
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{HostedArchiveService, HostedArchiveStore};
+use pqvcs_server_hosted_runtime::hosted_archive::{HostedArchiveService, HostedArchiveStore};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 #[derive(Debug)]
