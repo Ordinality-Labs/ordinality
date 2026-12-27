@@ -194,6 +194,19 @@ impl AttributesLoader {
         scan_ord_tree_cached(tree_cache, tree, prefix, &mut self.subtree_cache)
     }
 
+    /// Seeds the subtree scan cache with precomputed [`TreeStats`] and
+    /// `.gitattributes` entries derived from flat working-copy state.
+    pub(crate) fn seed_ord_tree_summary(
+        &mut self,
+        tree: ObjectId,
+        stats: pqvcs_cli_core::wc::tree::TreeStats,
+        attr_files: Vec<(Vec<u8>, ObjectId)>,
+    ) {
+        self.subtree_cache
+            .entry(tree)
+            .or_insert(OrdTreeAttrScan { stats, attr_files });
+    }
+
     fn build_for_tree(
         &mut self,
         store: &dyn ObjectStore,
