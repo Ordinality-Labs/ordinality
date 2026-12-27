@@ -415,3 +415,46 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
     }
     crate::commands::log::print(&out, ctx)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::{check_args, AgentArgs};
+    use crate::error::CliError;
+
+    #[test]
+    fn check_args_validates_message_length_bounds() {
+        let base_args = |message: Option<String>| AgentArgs {
+            subcommand: None,
+            profile: None,
+            name: None,
+            hours: None,
+            scope: vec![],
+            deny_path: vec![],
+            message,
+            no_default_deny: false,
+            allow_expired_exit: false,
+            result_json: None,
+            command: vec![OsString::from("true")],
+        };
+        assert!(check_args(&base_args(None)).is_ok());
+        assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
+        assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+        assert!(matches!(
+            check_args(&base_args(Some(String::new()))),
+            Err(CliError::BadAgentArgs(_))
+        ));
+        assert!(matches!(
+            check_args(&base_args(Some("x".repeat(4097)))),
+            Err(CliError::BadAgentArgs(_))
+        ));
+        let mut empty_result_json = base_args(None);
+        empty_result_json.result_json = Some(PathBuf::new());
+        assert!(matches!(
+            check_args(&empty_result_json),
+            Err(CliError::BadAgentArgs(_))
+        ));
+    }
+}

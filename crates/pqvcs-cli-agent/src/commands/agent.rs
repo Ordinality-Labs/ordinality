@@ -38,6 +38,7 @@ mod close;
 mod list;
 mod metadata;
 mod policy;
+mod result_json;
 pub use args::AgentArgs;
 pub(crate) use close::close_dead_runs_verified;
 #[cfg(test)]
@@ -47,11 +48,12 @@ use close::{
     resolve_child_exit_after_end,
 };
 use metadata::{
-    exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
-    write_metadata_lines, write_run_metadata, RunMetadata,
+    exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_lines,
+    write_run_metadata, RunMetadata,
 };
 use policy::{agent_policy, check_args, resolve_agent_policy};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
+use result_json::write_run_summary_fields;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
 };
@@ -63,7 +65,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, write_warning};
-use crate::json::{self, JsonObject, JsonSink};
+use crate::json;
 use crate::keys::{
     device_signer_verified, ensure_key_store_outside_repo, publish_delegation, Signer,
     VerifiedKeyStore, AGENT_KEY_VAR, AGENT_RUN_VAR,
@@ -365,15 +367,8 @@ fn run_agent(
     drop(agent);
     drop(active);
 
-    let delegation_expired = matches!(end_result, Err(CliError::AgentWindow));
-    let result_write = args
-        .result_json
-        .as_deref()
-        .map(|path| {
-            let dest = ctx.resolve_external(path);
-            write_agent_result_json(&repo, &run, &dest, delegation_expired)
-        })
-        .transpose();
+    let result_write =
+        result_json::maybe_write(&repo, &run, args.result_json.as_deref(), ctx, &end_result);
 
     drop(repo);
     drop(signal_guard);
@@ -386,45 +381,6 @@ fn run_agent(
     )?;
     result_write?;
     Ok(exit)
-}
-
-/// Writes an atomic `ordinality.cli.v1` JSON run summary file for a finished
-/// `ord agent --result-json <PATH>` run without touching child stdout/stderr.
-fn write_agent_result_json(
-    repo: &Repo,
-    run: &[u8; 16],
-    dest: &Path,
-    delegation_expired: bool,
-) -> Result<(), CliError> {
-    let idx = super::open_index_read_only(repo)?;
-    let run_id_hex = hex::encode(run);
-    let start = resolve_run(&idx, &run_id_hex)?;
-    let end = run_end(&idx, start);
-    let summary = summarize_run(repo, &idx, start, end)?;
-    let changes = changed_summary_by_run(repo, &idx, start, end)?;
-    let start_record = decode_record(&idx, start.position)?;
-    let scope_patterns = start
-        .run
-        .as_deref()
-        .zip(start_record.delegation.as_deref())
-        .and_then(|(run_bytes, named)| super::log::read_delegation_record(repo, run_bytes, named))
-        .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
-
-    let body = json::success_stream("agent", 1024, |w| {
-        w.object(|obj| {
-            write_run_summary_fields(obj, &summary);
-            obj.field_bool("delegation_expired", delegation_expired);
-            write_scope_json(obj, scope_patterns.as_ref());
-            obj.field_array("changed_paths", |arr| {
-                for change in &changes {
-                    let path = crate::display::escape_cow(&change.path);
-                    arr.str(&path);
-                }
-            });
-        });
-    });
-
-    pqvcs_cli_runtime::trust::write_atomic(dest, body.as_bytes(), false)
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
@@ -1154,28 +1110,6 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
         FileAction::Modified => style.modified(action.code()),
         FileAction::Deleted => style.deleted(action.code()),
     }
-}
-
-fn write_run_summary_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, summary: &RunSummary) {
-    let workload = summary.workload.as_deref().map(crate::display::escape_cow);
-    let ended_at = summary.ended_at.map(super::log::format_time);
-    let end_op = summary.end_op.as_ref().map(ObjectId::render);
-    obj.field_str("run_id", &summary.run_id);
-    obj.field_opt_str("workload", workload.as_deref());
-    obj.field_str("status", summary.status.as_str());
-    obj.field_str("started_at", &super::log::format_time(summary.started_at));
-    obj.field_opt_str("ended_at", ended_at.as_deref());
-    obj.field_str("start_op", &summary.start_op.render());
-    obj.field_opt_str("end_op", end_op.as_deref());
-    obj.field_u64("operations", summary.operations);
-    obj.field_bool("undone", summary.undone);
-    obj.field_opt_u64("duration_secs", summary.duration_secs);
-    write_metadata_json(
-        obj,
-        summary.description.as_deref(),
-        summary.command.as_deref(),
-        summary.exit_code,
-    );
 }
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
