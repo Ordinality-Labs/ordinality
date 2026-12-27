@@ -1,8 +1,10 @@
 //! `ord restore [--from R] [--force] [P...]` (Requirement 11.5).
 
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -13,6 +15,10 @@ use pqvcs_kernel::KernelError;
 
 pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
+};
+
+use super::file_diff::hunk_select::{
+    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection, SelectedFile,
 };
 
 use crate::commands::dry_run::{
@@ -47,6 +53,9 @@ pub struct RestoreArgs {
     /// Show what restore would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Interactively select individual diff hunks to restore.
+    #[arg(short = 'p', long = "patch")]
+    pub patch: bool,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
@@ -60,7 +69,100 @@ struct RestorePlan {
 
 /// Takes paths from another revision and checks them out.
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    restore_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord restore -p` deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn restore_with_terminal_and_input_for_test<R: BufRead>(
+    args: &RestoreArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    restore_with_terminal_and_input(args, ctx, is_terminal, input)
+}
+
+fn restore_with_terminal_and_input(
+    args: &RestoreArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.patch && !is_terminal {
+        return Err(CliError::Editor(
+            "ord restore -p/--patch requires an interactive terminal".to_owned(),
+        ));
+    }
+    let interactive: Option<(HunkSelection, ObjectId, String)> = if args.patch {
+        let (candidates, expected_wc_tree, source_label) = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
+            super::undo::refuse_git_in_progress(&repo, args.force)?;
+            let idx = super::open_index_read_only(&repo)?;
+            let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let simulated_view = if idx.current_view().is_some() {
+                let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                scan.changed.map(|(view, _)| view)
+            } else {
+                None
+            };
+            let view = match simulated_view {
+                Some(v) => v,
+                None => {
+                    let view_id = idx
+                        .current_view()
+                        .cloned()
+                        .ok_or(KernelError::InvalidParams(
+                            "restore needs the init operation first",
+                        ))?;
+                    load_view(&overlay, &view_id)?
+                }
+            };
+            let active_wc = repo.workspace_working_copy(&view)?;
+            let current = load_change(&overlay, active_wc)?;
+            let (source_tree, source_label) = resolve_restore_source(
+                &repo,
+                &overlay,
+                &idx,
+                &view,
+                &current,
+                args.from.as_deref(),
+            )?;
+            let candidates = build_candidates(
+                &overlay,
+                &current.tree,
+                &source_tree,
+                &paths,
+                repo.config().case_insensitive,
+            )?;
+            if candidates.is_empty() {
+                return write_stdout(ctx, "no changes to restore\n");
+            }
+            (candidates, current.tree, source_label)
+        };
+        // `repo` and its read lock are dropped before interactive hunk prompting.
+        let mut out_writer = ctx.stdout_writer();
+        let selection = prompt_select_hunks(
+            &candidates,
+            "Restore",
+            input,
+            &mut out_writer,
+            ctx.presentation().style(),
+        )?;
+        if !selection.has_accepted() {
+            return write_stdout(ctx, "no hunks selected to restore\n");
+        }
+        Some((selection, expected_wc_tree, source_label))
+    } else {
+        None
+    };
+
     if args.dry_run {
         return restore_dry_run(args, ctx);
     }
@@ -91,14 +193,47 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             "restore needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let plan = plan_restore(
-        &repo,
-        repo.store(),
-        &idx,
-        &view,
-        args.from.as_deref(),
-        &paths,
-    )?;
+    let plan = if let Some((selection, expected_wc_tree, source_label)) = interactive {
+        let active_wc = repo.workspace_working_copy(&view)?;
+        let current = load_change(repo.store(), active_wc)?;
+        if current.tree != expected_wc_tree {
+            return Err(CliError::Integrate(
+                "working copy changed during interactive hunk selection; please retry".to_owned(),
+            ));
+        }
+        let target_tree =
+            materialize_selected_tree(repo.store(), repo.config().hash, &current.tree, &selection)?;
+        let resolved_paths: Vec<Vec<u8>> = selection
+            .files
+            .iter()
+            .filter_map(|f| match f {
+                SelectedFile::TextHunks { path, accepted, .. } if !accepted.is_empty() => {
+                    Some(path.clone())
+                }
+                SelectedFile::WholeFile {
+                    path,
+                    accepted: true,
+                    ..
+                } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        RestorePlan {
+            current,
+            target_tree,
+            resolved_paths,
+            source_label,
+        }
+    } else {
+        plan_restore(
+            &repo,
+            repo.store(),
+            &idx,
+            &view,
+            args.from.as_deref(),
+            &paths,
+        )?
+    };
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
     let restored_change = Change {
@@ -237,6 +372,40 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
     })
 }
 
+fn resolve_restore_source(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    current: &Change,
+    from: Option<&str>,
+) -> Result<(ObjectId, String), CliError> {
+    let active_wc = repo.workspace_working_copy(view)?;
+    match from {
+        Some(from_expr) => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+            if source_revision == *active_wc {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            Ok((
+                load_change(store, &source_revision)?.tree,
+                escape(from_expr.as_bytes()),
+            ))
+        }
+        None if current.parents.is_empty() => Ok((
+            super::integrate::empty_tree_id(store)?,
+            "empty tree".to_owned(),
+        )),
+        None => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
+            if source_revision == *active_wc {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            Ok((load_change(store, &source_revision)?.tree, "@-".to_owned()))
+        }
+    }
+}
+
 fn plan_restore(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -247,29 +416,8 @@ fn plan_restore(
 ) -> Result<RestorePlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
-    let (source_tree, source_label) = match from {
-        Some(from_expr) => {
-            let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
-            if source_revision == *active_wc {
-                return Err(CliError::RestoreFromWorkingCopy);
-            }
-            (
-                load_change(store, &source_revision)?.tree,
-                escape(from_expr.as_bytes()),
-            )
-        }
-        None if current.parents.is_empty() => (
-            super::integrate::empty_tree_id(store)?,
-            "empty tree".to_owned(),
-        ),
-        None => {
-            let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
-            if source_revision == *active_wc {
-                return Err(CliError::RestoreFromWorkingCopy);
-            }
-            (load_change(store, &source_revision)?.tree, "@-".to_owned())
-        }
-    };
+    let (source_tree, source_label) =
+        resolve_restore_source(repo, store, idx, view, &current, from)?;
 
     let (target_tree, resolved_paths) = if paths.is_empty() {
         (source_tree, Vec::new())
