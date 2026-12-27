@@ -79,9 +79,9 @@ COPY .cargo ./.cargo
 COPY --from=manifests /manifests/crates ./crates
 
 ENV LC_ALL=C
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,target=/src/target,sharing=locked \
+RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
     RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
         -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
         -p pqvcs-hosted-service --features postgres \
@@ -96,9 +96,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 
 COPY crates ./crates
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,target=/src/target,sharing=locked \
+RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
     RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
         -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
         -p pqvcs-hosted-service --features postgres \

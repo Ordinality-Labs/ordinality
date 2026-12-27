@@ -256,6 +256,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/sign/*",
     "actions/verify-proof/*",
     "deploy/appliance/*",
+    "deploy/helm/*",
+    "editors/vscode/*",
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
@@ -265,6 +267,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/fetch-release-binary.sh",
     "scripts/test_preview_release.py",
     "scripts/test_release_distribution.py",
+    "sidecars/ord-tui/*",
     "sidecars/sentry-telemetry/*",
 )
 
@@ -289,6 +292,13 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/aws-lc-prefix.py",
     "scripts/aws_lc_prefix.py",
     "scripts/onramp-action-test.sh",
+    "rustfmt.toml",
+    "clippy.toml",
+    "scripts/generate-firewall-graph.py",
+    "scripts/generate_firewall_graph.py",
+    "actions/cargo-registry-cache/*",
+    "actions/export-gha-cache-env/*",
+    "actions/setup-ci-tools/*",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
