@@ -1,25 +1,22 @@
-//! Shared Merkle tree path lookup and relative path normalization for
-//! `ord log` and `ord who`.
+//! Shared Merkle tree path lookup and unified repository-relative path
+//! resolution across CLI commands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry as KernelTreeEntry};
+use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry as KernelTreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::error::CliError;
+use crate::error::{CliError, InvalidPathReason};
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
-use crate::wc::portable::fold_key;
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::tree::TreeCache;
-
-const AMBIGUOUS_CASE_PATH_MSG: &str =
-    "ambiguous path differing only in case; pass the exact spelling";
 
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
@@ -29,7 +26,7 @@ pub type TreeEntry = Option<(EntryKind, ObjectId)>;
 /// itself, as a directory. A name that isn't there, or that sits below
 /// something that isn't a directory, is `None`.
 pub fn lookup(repo: &Repo, root: &ObjectId, names: &[Vec<u8>]) -> Result<TreeEntry, CliError> {
-    lookup_in_store(repo.store(), root, names, repo.config().case_insensitive)
+    lookup_in_store(repo.store(), root, names, repo.config().name_folding())
 }
 
 /// Store-aware variant of [`lookup`] that reads trees from `store`.
@@ -37,7 +34,7 @@ pub fn lookup_in_store(
     store: &dyn ObjectStore,
     root: &ObjectId,
     names: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
@@ -57,7 +54,7 @@ pub fn lookup_in_store(
             Err(e) => return Err(KernelError::from(e).into()),
         };
         is_root = false;
-        let Some(entry) = lookup_tree_entry(&tree, name, case_insensitive)? else {
+        let Some(entry) = lookup_tree_entry(&tree, name, folding)? else {
             return Ok(None);
         };
         if names.len() == 0 {
@@ -77,7 +74,7 @@ pub fn lookup_cached(
     cache: &mut TreeCache<'_>,
     root: &ObjectId,
     names: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
@@ -95,7 +92,7 @@ pub fn lookup_cached(
             tree
         };
         is_root = false;
-        let Some(entry) = lookup_tree_entry(&tree, name, case_insensitive)? else {
+        let Some(entry) = lookup_tree_entry(&tree, name, folding)? else {
             return Ok(None);
         };
         if names.len() == 0 {
@@ -109,28 +106,26 @@ pub fn lookup_cached(
 }
 
 /// Looks up `name` in `tree`, preferring an exact byte match. When
-/// `case_insensitive` is `true` and exact lookup misses, scans `tree.entries()`
-/// with [`fold_key`], returning `Err(KernelError::InvalidParams)` if two or
-/// more siblings share the folded key.
+/// `folding.any()` is `true` and exact lookup misses, scans `tree.entries()`
+/// with [`NameFolding::key`], returning `Err(CliError::AmbiguousPath)` if
+/// two or more siblings share the folded key.
 fn lookup_tree_entry<'a>(
     tree: &'a Tree,
     name: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Option<&'a KernelTreeEntry>, CliError> {
     if let Some(entry) = tree.get(name) {
         return Ok(Some(entry));
     }
-    if !case_insensitive {
+    if !folding.any() {
         return Ok(None);
     }
-    let key = fold_key(name);
+    let key = folding.key(name);
     let mut matched = None;
     for entry in tree.entries() {
-        if fold_key(&entry.name) == key {
+        if folding.key(&entry.name) == key {
             if matched.is_some() {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    AMBIGUOUS_CASE_PATH_MSG,
-                )));
+                return Err(CliError::AmbiguousPath(name.to_vec()));
             }
             matched = Some(entry);
         }
@@ -141,10 +136,10 @@ fn lookup_tree_entry<'a>(
 /// Returns `true` if `path` equals `prefix` or lies beneath `prefix` on a
 /// slash-separated component boundary.
 ///
-/// When `case_insensitive` is `false`, uses exact byte comparison with zero
-/// allocations. When `case_insensitive` is `true`, compares slash-separated
-/// components with exact equality first and [`fold_key`] as a fallback.
-pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -> bool {
+/// When `folding.any()` is `false`, uses exact byte comparison with zero
+/// allocations. When `folding.any()` is `true`, compares slash-separated
+/// components with exact equality first and [`NameFolding::key`] as a fallback.
+pub fn path_matches_prefix(path: &[u8], prefix: &[u8], folding: NameFolding) -> bool {
     if prefix.is_empty() {
         return true;
     }
@@ -155,7 +150,7 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
     {
         return true;
     }
-    if !case_insensitive {
+    if !folding.any() {
         return false;
     }
     let mut path_comps = path.split(|&b| b == b'/');
@@ -163,7 +158,7 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
         let Some(comp) = path_comps.next() else {
             return false;
         };
-        if comp != want && fold_key(comp) != fold_key(want) {
+        if comp != want && folding.key(comp) != folding.key(want) {
             return false;
         }
     }
@@ -175,12 +170,12 @@ pub fn path_matches_prefix(path: &[u8], prefix: &[u8], case_insensitive: bool) -
 pub fn path_matches_prefix_components(
     path: &[u8],
     filter: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> bool {
     if filter.is_empty() {
         return true;
     }
-    if !case_insensitive {
+    if !folding.any() {
         let mut rest = path;
         for (idx, comp) in filter.iter().enumerate() {
             if idx > 0 {
@@ -201,7 +196,7 @@ pub fn path_matches_prefix_components(
         let Some(comp) = path_comps.next() else {
             return false;
         };
-        if comp != want.as_slice() && fold_key(comp) != fold_key(want) {
+        if comp != want.as_slice() && folding.key(comp) != folding.key(want) {
             return false;
         }
     }
@@ -214,25 +209,25 @@ enum PathComponentMatcher {
 }
 
 impl PathComponentMatcher {
-    fn matches(&self, comp: &[u8]) -> bool {
+    fn matches(&self, comp: &[u8], folding: NameFolding) -> bool {
         match self {
             Self::Exact(exact) => comp == exact.as_slice(),
-            Self::Folded(key) => fold_key(comp) == *key,
+            Self::Folded(key) => folding.key(comp) == *key,
         }
     }
 }
 
 /// Resolves a user-supplied slash-separated `filter` path against `paths`,
 /// preferring an exact prefix match and falling back to an unambiguous
-/// case-folded prefix match when `case_insensitive` is `true`.
+/// folded prefix match when `folding.any()` is `true`.
 ///
 /// Returns `Ok(None)` when no path matches, `Ok(Some(resolved))` with the
 /// canonical spelling in `paths` when a unique prefix matches, or
-/// `Err(KernelError::InvalidParams)` when multiple case-variant spellings match.
+/// `Err(CliError::AmbiguousPath)` when multiple folded-variant spellings match.
 pub fn resolve_path_filter<'a, I>(
     paths: I,
     filter: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Option<Vec<u8>>, CliError>
 where
     I: IntoIterator<Item = &'a [u8]> + Clone,
@@ -243,38 +238,40 @@ where
     if paths
         .clone()
         .into_iter()
-        .any(|path| path_matches_prefix(path, filter, false))
+        .any(|path| path_matches_prefix(path, filter, NameFolding::default()))
     {
         return Ok(Some(filter.to_vec()));
     }
-    if !case_insensitive {
+    if !folding.any() {
         return Ok(None);
     }
 
-    let wanted = build_path_matchers(paths.clone(), filter);
+    let wanted = build_path_matchers(paths.clone(), filter, folding);
     let mut spellings = BTreeSet::new();
     for path in paths {
-        if let Some(spelling) = folded_path_prefix(path, &wanted) {
+        if let Some(spelling) = folded_path_prefix(path, &wanted, folding) {
             spellings.insert(spelling.to_vec());
         }
     }
     match spellings.len() {
         0 => Ok(None),
         1 => Ok(spellings.into_iter().next()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            AMBIGUOUS_CASE_PATH_MSG,
-        ))),
+        _ => Err(CliError::AmbiguousPath(filter.to_vec())),
     }
 }
 
-fn build_path_matchers<'a, I>(paths: I, filter: &[u8]) -> Vec<PathComponentMatcher>
+fn build_path_matchers<'a, I>(
+    paths: I,
+    filter: &[u8],
+    folding: NameFolding,
+) -> Vec<PathComponentMatcher>
 where
     I: IntoIterator<Item = &'a [u8]> + Clone,
 {
     let mut out = Vec::new();
     for comp in filter.split(|&b| b == b'/') {
-        let key = fold_key(comp);
-        let pinned = has_sibling_case_variant(paths.clone(), &out, comp, &key);
+        let key = folding.key(comp);
+        let pinned = has_sibling_folded_variant(paths.clone(), &out, comp, &key, folding);
         out.push(if pinned {
             PathComponentMatcher::Exact(comp.to_vec())
         } else {
@@ -284,22 +281,23 @@ where
     out
 }
 
-fn has_sibling_case_variant<'a, I>(
+fn has_sibling_folded_variant<'a, I>(
     paths: I,
     parents: &[PathComponentMatcher],
     comp: &[u8],
     key: &[u8],
+    folding: NameFolding,
 ) -> bool
 where
     I: IntoIterator<Item = &'a [u8]>,
 {
     let mut seen: BTreeMap<&'a [u8], (bool, bool)> = BTreeMap::new();
     for path in paths {
-        let Some((prefix, found)) = path_component_after(path, parents) else {
+        let Some((prefix, found)) = path_component_after(path, parents, folding) else {
             continue;
         };
         let is_exact = found == comp;
-        if !is_exact && fold_key(found).as_slice() != key {
+        if !is_exact && folding.key(found).as_slice() != key {
             continue;
         }
         let flags = seen.entry(prefix).or_insert((false, false));
@@ -318,13 +316,14 @@ where
 fn path_component_after<'a>(
     path: &'a [u8],
     parents: &[PathComponentMatcher],
+    folding: NameFolding,
 ) -> Option<(&'a [u8], &'a [u8])> {
     let mut start = 0usize;
     for parent in parents {
         let rest = path.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/')?;
         let end = start.saturating_add(sep);
-        if !parent.matches(path.get(start..end)?) {
+        if !parent.matches(path.get(start..end)?, folding) {
             return None;
         }
         start = end.saturating_add(1);
@@ -335,14 +334,18 @@ fn path_component_after<'a>(
     Some((prefix, rest.get(..len)?))
 }
 
-fn folded_path_prefix<'a>(path: &'a [u8], wanted: &[PathComponentMatcher]) -> Option<&'a [u8]> {
+fn folded_path_prefix<'a>(
+    path: &'a [u8],
+    wanted: &[PathComponentMatcher],
+    folding: NameFolding,
+) -> Option<&'a [u8]> {
     let mut start = 0usize;
     for (i, want) in wanted.iter().enumerate() {
         let rest = path.get(start..)?;
         let sep = rest.iter().position(|&b| b == b'/');
         let end = start.saturating_add(sep.unwrap_or(rest.len()));
         let comp = path.get(start..end)?;
-        if !want.matches(comp) {
+        if !want.matches(comp, folding) {
             return None;
         }
         if i.saturating_add(1) == wanted.len() {
@@ -361,58 +364,279 @@ fn has_tree_tag(bytes: &[u8]) -> bool {
         .is_some_and(|rest| rest.first() == Some(&0))
 }
 
-/// The path's components below the Working_Copy root, as the names a Tree
-/// uses. `..` and `.` are resolved by name; a path that leaves the root, or
-/// holds a name that isn't valid UTF-8 on Windows, is an error.
+/// Converts user paths to repository-relative, `/`-separated byte paths.
+///
+/// Relative, Windows root-relative, Windows drive-relative, and unnormalized
+/// absolute paths are resolved against `cwd` and lexically normalized before
+/// matching `repo.root()`. An empty byte vector names the repository root.
+pub fn paths_for_repo(
+    repo: &Repo,
+    cwd: &Path,
+    paths: &[PathBuf],
+) -> Result<Vec<Vec<u8>>, CliError> {
+    let folding = repo.config().name_folding();
+    paths
+        .iter()
+        .map(|path| repo_path(repo.root(), cwd, path, folding))
+        .collect()
+}
+
+/// Converts a single user path to a repository-relative, `/`-separated byte
+/// path. An empty byte vector names the repository root.
+fn repo_path(
+    root: &Path,
+    cwd: &Path,
+    path: &Path,
+    folding: NameFolding,
+) -> Result<Vec<u8>, CliError> {
+    let parts = repo_names(root, cwd, path, folding)?;
+    let mut out = Vec::new();
+    for part in parts {
+        if !out.is_empty() {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&part);
+    }
+    Ok(out)
+}
+
+/// The path's components below the Working_Copy root, as the validated names a
+/// Tree uses.
+///
+/// Resolves relative, Windows root-relative, Windows drive-relative (matching
+/// `cwd`'s drive without consulting the process working directory), and
+/// unnormalized absolute paths against `cwd`, collapses `.` and `..` segments
+/// before stripping `root`, and validates each component with
+/// [`check_entry_name`] and [`is_hfs_repository_alias`].
 pub fn repo_names(
     root: &Path,
     cwd: &Path,
     path: &Path,
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, CliError> {
-    let outside = || {
-        CliError::io(
-            path,
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "path is outside the repository",
-            ),
-        )
-    };
-    let joined = std::path::absolute(cwd.join(path)).map_err(|e| CliError::io(path, e))?;
-    let target = normalize(&joined).ok_or_else(outside)?;
-    let root = normalize(root).ok_or_else(outside)?;
-    let relative = strip_repo_prefix(&target, &root, case_insensitive).ok_or_else(outside)?;
-    relative
-        .components()
-        .map(|c| match c {
-            Component::Normal(name) => name_bytes(name).ok_or_else(|| {
-                CliError::io(
-                    path,
-                    io::Error::new(io::ErrorKind::InvalidInput, "name is not valid UTF-8"),
-                )
-            }),
-            _ => Err(outside()),
-        })
-        .collect()
+    let outside = || CliError::invalid_path(path, InvalidPathReason::OutsideRepository);
+    let target = resolve_target_path(cwd, path)
+        .map_err(|e| CliError::io(path, e))?
+        .ok_or_else(outside)?;
+    let abs_root = std::path::absolute(root).map_err(|e| CliError::io(root, e))?;
+    let norm_root = normalize(&abs_root).ok_or_else(outside)?;
+    let relative = strip_repo_prefix(&target, &norm_root, folding).ok_or_else(outside)?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                let bytes = name_bytes(name).ok_or_else(|| {
+                    CliError::invalid_path(path, InvalidPathReason::InvalidUnicode)
+                })?;
+                if check_entry_name(&bytes).is_err() {
+                    return Err(CliError::invalid_path(
+                        path,
+                        InvalidPathReason::InvalidTreeEntryName,
+                    ));
+                }
+                if is_hfs_repository_alias(&bytes) {
+                    return Err(CliError::invalid_path(
+                        path,
+                        InvalidPathReason::RepositoryAlias,
+                    ));
+                }
+                parts.push(bytes);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(outside());
+            }
+        }
+    }
+    Ok(parts)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LexicalSegment<T> {
+    CurDir,
+    ParentDir,
+    Normal(T),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LexicalResolve<P, T> {
+    Resolved { prefix: Option<P>, segments: Vec<T> },
+    EscapedRoot,
+    OtherDrive,
+}
+
+#[derive(Debug)]
+struct SplitPath<'a> {
+    prefix: Option<&'a OsStr>,
+    disk_drive: Option<u8>,
+    cwd_drive: Option<u8>,
+    has_root: bool,
+    segments: Vec<LexicalSegment<&'a OsStr>>,
+}
+
+fn split_path(path: &Path) -> SplitPath<'_> {
+    let mut prefix = None;
+    let mut disk_drive = None;
+    let mut cwd_drive = None;
+    let mut has_root = false;
+    let mut segments = Vec::new();
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(p) => {
+                prefix = Some(p.as_os_str());
+                match p.kind() {
+                    Prefix::Disk(d) => {
+                        disk_drive = Some(d);
+                        cwd_drive = Some(d);
+                    }
+                    Prefix::VerbatimDisk(d) => {
+                        cwd_drive = Some(d);
+                    }
+                    _ => {}
+                }
+            }
+            Component::RootDir => {
+                has_root = true;
+            }
+            Component::CurDir => segments.push(LexicalSegment::CurDir),
+            Component::ParentDir => segments.push(LexicalSegment::ParentDir),
+            Component::Normal(name) => segments.push(LexicalSegment::Normal(name)),
+        }
+    }
+
+    SplitPath {
+        prefix,
+        disk_drive,
+        cwd_drive,
+        has_root,
+        segments,
+    }
+}
+
+fn normalize_segments<T>(
+    base: Vec<T>,
+    extra: impl IntoIterator<Item = LexicalSegment<T>>,
+) -> Option<Vec<T>> {
+    let mut out = base;
+    for seg in extra {
+        match seg {
+            LexicalSegment::CurDir => {}
+            LexicalSegment::ParentDir => {
+                out.pop()?;
+            }
+            LexicalSegment::Normal(name) => out.push(name),
+        }
+    }
+    Some(out)
+}
+
+fn resolve_lexical<P, T>(
+    cwd_prefix: Option<P>,
+    cwd_drive: Option<u8>,
+    cwd_segments: impl IntoIterator<Item = LexicalSegment<T>>,
+    path_prefix: Option<P>,
+    path_disk_drive: Option<u8>,
+    path_has_root: bool,
+    path_segments: impl IntoIterator<Item = LexicalSegment<T>>,
+) -> LexicalResolve<P, T> {
+    match (path_prefix, path_has_root) {
+        // Absolute path with prefix + root (e.g. `C:\other\..\repo\a`, `\\?\C:\repo\a`, `\\server\share\a`).
+        (Some(prefix), true) => match normalize_segments(Vec::new(), path_segments) {
+            Some(segments) => LexicalResolve::Resolved {
+                prefix: Some(prefix),
+                segments,
+            },
+            None => LexicalResolve::EscapedRoot,
+        },
+        // Drive-relative path (e.g. `C:src\main.rs`, `c:..\lib.rs`, or bare `C:`).
+        (Some(_), false) => match (path_disk_drive, cwd_drive) {
+            (Some(p_drive), Some(c_drive)) if p_drive.eq_ignore_ascii_case(&c_drive) => {
+                let Some(base) = normalize_segments(Vec::new(), cwd_segments) else {
+                    return LexicalResolve::EscapedRoot;
+                };
+                match normalize_segments(base, path_segments) {
+                    Some(segments) => LexicalResolve::Resolved {
+                        prefix: cwd_prefix,
+                        segments,
+                    },
+                    None => LexicalResolve::EscapedRoot,
+                }
+            }
+            _ => LexicalResolve::OtherDrive,
+        },
+        // Unix absolute (`/tmp/other/../repo/a`) or Windows root-relative (`\repo\src\main.rs`).
+        (None, true) => match normalize_segments(Vec::new(), path_segments) {
+            Some(segments) => LexicalResolve::Resolved {
+                prefix: cwd_prefix,
+                segments,
+            },
+            None => LexicalResolve::EscapedRoot,
+        },
+        // Relative path (`a/b`, `./a`, `../b`, or empty `""`).
+        (None, false) => {
+            let Some(base) = normalize_segments(Vec::new(), cwd_segments) else {
+                return LexicalResolve::EscapedRoot;
+            };
+            match normalize_segments(base, path_segments) {
+                Some(segments) => LexicalResolve::Resolved {
+                    prefix: cwd_prefix,
+                    segments,
+                },
+                None => LexicalResolve::EscapedRoot,
+            }
+        }
+    }
+}
+
+fn rebuild_path(prefix: Option<&OsStr>, has_root: bool, segments: Vec<&OsStr>) -> PathBuf {
+    let mut out = PathBuf::new();
+    if let Some(p) = prefix {
+        out.push(p);
+    }
+    if has_root {
+        out.push(Component::RootDir.as_os_str());
+    }
+    for seg in segments {
+        out.push(seg);
+    }
+    out
+}
+
+/// Resolves `path` against `cwd` and lexically normalizes `.` and `..`
+/// segments. Returns `Ok(None)` if a `..` segment escapes above the root.
+fn resolve_target_path(cwd: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    let abs_cwd = std::path::absolute(cwd)?;
+    let cwd_split = split_path(&abs_cwd);
+    let path_split = split_path(path);
+
+    match resolve_lexical(
+        cwd_split.prefix,
+        cwd_split.cwd_drive,
+        cwd_split.segments,
+        path_split.prefix,
+        path_split.disk_drive,
+        path_split.has_root,
+        path_split.segments,
+    ) {
+        LexicalResolve::Resolved { prefix, segments } => {
+            let has_root = cwd_split.has_root || path_split.has_root;
+            Ok(Some(rebuild_path(prefix, has_root, segments)))
+        }
+        LexicalResolve::EscapedRoot => Ok(None),
+        LexicalResolve::OtherDrive => {
+            let abs_path = std::path::absolute(path)?;
+            Ok(normalize(&abs_path))
+        }
+    }
 }
 
 /// `path` with `.` removed and each `..` cancelling the name before it, or
 /// `None` if a `..` would go above the root.
 fn normalize(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    Some(out)
+    let split = split_path(path);
+    let segments = normalize_segments(Vec::new(), split.segments)?;
+    Some(rebuild_path(split.prefix, split.has_root, segments))
 }
 
 /// A file name as the bytes a Tree stores: the OS bytes on Unix, UTF-8 on
@@ -430,455 +654,4 @@ fn name_bytes(name: &OsStr) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn names(root: &str, cwd: &str, path: &str) -> Result<Vec<String>, CliError> {
-        repo_names(Path::new(root), Path::new(cwd), Path::new(path), false).map(|v| {
-            v.into_iter()
-                .map(|n| String::from_utf8(n).unwrap())
-                .collect()
-        })
-    }
-
-    #[test]
-    fn paths_are_read_from_the_current_directory() {
-        let root = std::env::temp_dir().join("ord-who-root");
-        let sub = root.join("sub");
-        let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
-        assert_eq!(names(root, sub, "a/b").unwrap(), ["sub", "a", "b"]);
-        assert_eq!(names(root, sub, "../a").unwrap(), ["a"]);
-        assert_eq!(names(root, sub, "./a/../b").unwrap(), ["sub", "b"]);
-        assert_eq!(names(root, root, ".").unwrap(), Vec::<String>::new());
-        assert_eq!(names(root, sub, "..").unwrap(), Vec::<String>::new());
-        assert_eq!(names(root, root, "x/").unwrap(), ["x"]);
-    }
-
-    #[test]
-    fn paths_outside_the_root_are_errors() {
-        let root = std::env::temp_dir().join("ord-who-root");
-        let sub = root.join("sub");
-        let (root, sub) = (root.to_str().unwrap(), sub.to_str().unwrap());
-        assert!(names(root, sub, "../..").is_err());
-        assert!(names(root, root, "../x").is_err());
-        let sibling = format!("{root}-other");
-        assert!(names(root, root, &sibling).is_err());
-    }
-
-    #[test]
-    fn repo_names_respects_case_insensitive_and_rejects_escape() {
-        let f = crate::ops::test_support::fixture();
-        let base = f.repo.root();
-        let repo_root = base.join("TreeRoot");
-        std::fs::create_dir(&repo_root).unwrap();
-
-        let other_case_root = base.join("treeroot");
-        let other_case_file = other_case_root.join("dir").join("file.rs");
-        let same_dir = std::fs::canonicalize(&other_case_root)
-            .ok()
-            .zip(std::fs::canonicalize(&repo_root).ok())
-            .is_some_and(|(a, b)| a == b);
-
-        if same_dir {
-            let got = repo_names(&repo_root, &repo_root, &other_case_file, true).unwrap();
-            assert_eq!(got, vec![b"dir".to_vec(), b"file.rs".to_vec()]);
-            assert!(repo_names(&repo_root, &repo_root, &other_case_file, false).is_err());
-            let escaped = other_case_root.join("..").join("outside.rs");
-            assert!(repo_names(&repo_root, &repo_root, &escaped, true).is_err());
-        } else {
-            std::fs::create_dir(&other_case_root).unwrap();
-            assert!(repo_names(&repo_root, &repo_root, &other_case_file, true).is_err());
-        }
-
-        let sibling = base.join("TreeRoot-other").join("file.rs");
-        assert!(repo_names(&repo_root, &repo_root, &sibling, true).is_err());
-    }
-
-    #[test]
-    fn lookup_cached_reuses_trees_and_preserves_error_rules() {
-        use std::cell::RefCell;
-        use std::collections::HashMap;
-
-        use pqvcs_kernel::hash::HashAlgorithm;
-        use pqvcs_kernel::history::TreeEntry as KernelTreeEntry;
-        use pqvcs_kernel::object::Blob;
-        use pqvcs_kernel::store::MemoryStore;
-
-        struct CountingStore {
-            inner: MemoryStore,
-            raw: RefCell<HashMap<ObjectId, Vec<u8>>>,
-            gets: RefCell<HashMap<ObjectId, usize>>,
-        }
-
-        impl CountingStore {
-            fn new() -> Self {
-                Self {
-                    inner: MemoryStore::new(HashAlgorithm::Sha384),
-                    raw: RefCell::new(HashMap::new()),
-                    gets: RefCell::new(HashMap::new()),
-                }
-            }
-
-            fn put_raw(&self, bytes: Vec<u8>) -> ObjectId {
-                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
-                self.raw.borrow_mut().insert(id.clone(), bytes);
-                id
-            }
-
-            fn count(&self, id: &ObjectId) -> usize {
-                self.gets.borrow().get(id).copied().unwrap_or(0)
-            }
-        }
-
-        impl ObjectStore for CountingStore {
-            fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-                self.inner.put(encoded)
-            }
-            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-                *self.gets.borrow_mut().entry(id.clone()).or_insert(0) += 1;
-                if let Some(bytes) = self.raw.borrow().get(id) {
-                    return Ok(bytes.clone());
-                }
-                self.inner.get(id)
-            }
-            fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-                Ok(self.raw.borrow().contains_key(id) || self.inner.contains(id)?)
-            }
-        }
-
-        let store = CountingStore::new();
-        let blob = store
-            .put(
-                &Blob {
-                    content: b"hi".to_vec(),
-                }
-                .encode()
-                .unwrap(),
-            )
-            .unwrap();
-        let leaf_tree = Tree::new(vec![KernelTreeEntry {
-            name: b"target.txt".to_vec(),
-            kind: EntryKind::File,
-            target: blob.clone(),
-        }])
-        .unwrap();
-        let leaf_id = store.put(&leaf_tree.encode().unwrap()).unwrap();
-        let mid_tree = Tree::new(vec![KernelTreeEntry {
-            name: b"sub".to_vec(),
-            kind: EntryKind::Directory,
-            target: leaf_id.clone(),
-        }])
-        .unwrap();
-        let mid_id = store.put(&mid_tree.encode().unwrap()).unwrap();
-        let root1 = Tree::new(vec![KernelTreeEntry {
-            name: b"dir".to_vec(),
-            kind: EntryKind::Directory,
-            target: mid_id.clone(),
-        }])
-        .unwrap();
-        let root1_id = store.put(&root1.encode().unwrap()).unwrap();
-        let other_blob = store
-            .put(
-                &Blob {
-                    content: b"x".to_vec(),
-                }
-                .encode()
-                .unwrap(),
-            )
-            .unwrap();
-        let root2 = Tree::new(vec![
-            KernelTreeEntry {
-                name: b"dir".to_vec(),
-                kind: EntryKind::Directory,
-                target: mid_id.clone(),
-            },
-            KernelTreeEntry {
-                name: b"other.txt".to_vec(),
-                kind: EntryKind::File,
-                target: other_blob.clone(),
-            },
-        ])
-        .unwrap();
-        let root2_id = store.put(&root2.encode().unwrap()).unwrap();
-
-        let names = vec![b"dir".to_vec(), b"sub".to_vec(), b"target.txt".to_vec()];
-        let mut cache = TreeCache::new(&store);
-
-        assert_eq!(
-            lookup_cached(&mut cache, &root1_id, &names, false).unwrap(),
-            Some((EntryKind::File, blob.clone()))
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &root2_id, &names, false).unwrap(),
-            Some((EntryKind::File, blob.clone()))
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &root1_id, &names, false).unwrap(),
-            Some((EntryKind::File, blob.clone()))
-        );
-        // Empty path returns root without reading store.
-        assert_eq!(
-            lookup_cached(&mut cache, &root1_id, &[], false).unwrap(),
-            Some((EntryKind::Directory, root1_id.clone()))
-        );
-        // Shared intermediate trees and roots are each read at most once.
-        assert_eq!(store.count(&root1_id), 1);
-        assert_eq!(store.count(&root2_id), 1);
-        assert_eq!(store.count(&mid_id), 1);
-        assert_eq!(store.count(&leaf_id), 1);
-
-        // Non-tree root returns decode error (matching lookup_in_store).
-        assert!(lookup_in_store(&store, &blob, &names, false).is_err());
-        assert!(lookup_cached(&mut cache, &blob, &names, false).is_err());
-
-        // Non-tree non-root target returns Ok(None) (matching lookup_in_store).
-        let mismatch_root = Tree::new(vec![KernelTreeEntry {
-            name: b"dir".to_vec(),
-            kind: EntryKind::Directory,
-            target: blob.clone(),
-        }])
-        .unwrap();
-        let mismatch_root_id = store.put(&mismatch_root.encode().unwrap()).unwrap();
-        assert_eq!(
-            lookup_in_store(&store, &mismatch_root_id, &names, false).unwrap(),
-            None
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &mismatch_root_id, &names, false).unwrap(),
-            None
-        );
-
-        // Damaged tree-tagged non-root target returns decode error (matching lookup_in_store).
-        let mut damaged_tree = Tree::TAG.name().as_bytes().to_vec();
-        damaged_tree.push(0);
-        damaged_tree.extend_from_slice(b"not-a-valid-tree");
-        let damaged_id = store.put_raw(damaged_tree);
-        let damaged_root = Tree::new(vec![KernelTreeEntry {
-            name: b"dir".to_vec(),
-            kind: EntryKind::Directory,
-            target: damaged_id,
-        }])
-        .unwrap();
-        let damaged_root_id = store.put(&damaged_root.encode().unwrap()).unwrap();
-        assert!(lookup_in_store(&store, &damaged_root_id, &names, false).is_err());
-        assert!(lookup_cached(&mut cache, &damaged_root_id, &names, false).is_err());
-    }
-
-    #[test]
-    fn lookup_case_aware_exact_folded_ambiguous_and_strict() {
-        use pqvcs_kernel::hash::HashAlgorithm;
-        use pqvcs_kernel::object::Blob;
-        use pqvcs_kernel::store::MemoryStore;
-
-        let store = MemoryStore::new(HashAlgorithm::Sha384);
-        let put_blob = |bytes: &[u8]| {
-            store
-                .put(
-                    &Blob {
-                        content: bytes.to_vec(),
-                    }
-                    .encode()
-                    .unwrap(),
-                )
-                .unwrap()
-        };
-        let put_tree = |entries: Vec<KernelTreeEntry>| {
-            let tree = Tree::new(entries).unwrap();
-            store.put(&tree.encode().unwrap()).unwrap()
-        };
-
-        let upper_blob = put_blob(b"UPPER");
-        let mixed_blob = put_blob(b"Mixed");
-        let nested_blob = put_blob(b"nested");
-        let unicode_blob = put_blob(b"cafe");
-
-        // Single-entry tree for unambiguous case-folded lookup (nested + Unicode).
-        let sub_id = put_tree(vec![
-            KernelTreeEntry {
-                name: b"README.md".to_vec(),
-                kind: EntryKind::File,
-                target: nested_blob.clone(),
-            },
-            KernelTreeEntry {
-                name: "Caf\u{00e9}.txt".as_bytes().to_vec(),
-                kind: EntryKind::File,
-                target: unicode_blob.clone(),
-            },
-        ]);
-        let single_root = put_tree(vec![KernelTreeEntry {
-            name: b"Docs".to_vec(),
-            kind: EntryKind::Directory,
-            target: sub_id,
-        }]);
-
-        let mut cache = TreeCache::new(&store);
-        let folded_path = vec![b"docs".to_vec(), b"readme.md".to_vec()];
-        // Strict mode misses case variants.
-        assert_eq!(
-            lookup_in_store(&store, &single_root, &folded_path, false).unwrap(),
-            None
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &single_root, &folded_path, false).unwrap(),
-            None
-        );
-        // Case-insensitive mode resolves unambiguous folded components.
-        assert_eq!(
-            lookup_in_store(&store, &single_root, &folded_path, true).unwrap(),
-            Some((EntryKind::File, nested_blob.clone()))
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &single_root, &folded_path, true).unwrap(),
-            Some((EntryKind::File, nested_blob))
-        );
-        // Unicode simple-uppercase folding via fold_key.
-        let unicode_query = vec![b"DOCS".to_vec(), "CAF\u{00c9}.TXT".as_bytes().to_vec()];
-        assert_eq!(
-            lookup_in_store(&store, &single_root, &unicode_query, true).unwrap(),
-            Some((EntryKind::File, unicode_blob.clone()))
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &single_root, &unicode_query, true).unwrap(),
-            Some((EntryKind::File, unicode_blob))
-        );
-        // Missing path still returns Ok(None).
-        assert_eq!(
-            lookup_in_store(&store, &single_root, &[b"missing.txt".to_vec()], true).unwrap(),
-            None
-        );
-
-        // Colliding siblings: README.md and Readme.md in the same directory.
-        let colliding_root = put_tree(vec![
-            KernelTreeEntry {
-                name: b"README.md".to_vec(),
-                kind: EntryKind::File,
-                target: upper_blob.clone(),
-            },
-            KernelTreeEntry {
-                name: b"Readme.md".to_vec(),
-                kind: EntryKind::File,
-                target: mixed_blob.clone(),
-            },
-        ]);
-
-        // Exact byte match is preferred even when case_insensitive is true.
-        assert_eq!(
-            lookup_in_store(&store, &colliding_root, &[b"README.md".to_vec()], true).unwrap(),
-            Some((EntryKind::File, upper_blob.clone()))
-        );
-        assert_eq!(
-            lookup_cached(&mut cache, &colliding_root, &[b"Readme.md".to_vec()], true).unwrap(),
-            Some((EntryKind::File, mixed_blob))
-        );
-
-        // Non-exact query colliding with two siblings returns InvalidParams.
-        let err =
-            lookup_in_store(&store, &colliding_root, &[b"readme.md".to_vec()], true).unwrap_err();
-        assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
-        );
-        let err =
-            lookup_cached(&mut cache, &colliding_root, &[b"readme.md".to_vec()], true).unwrap_err();
-        assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
-        );
-
-        // Strict mode returns Ok(None) for non-exact query and exact match for exact spelling.
-        assert_eq!(
-            lookup_in_store(&store, &colliding_root, &[b"readme.md".to_vec()], false).unwrap(),
-            None
-        );
-        assert_eq!(
-            lookup_in_store(&store, &colliding_root, &[b"README.md".to_vec()], false).unwrap(),
-            Some((EntryKind::File, upper_blob))
-        );
-    }
-
-    #[test]
-    fn path_prefix_and_resolve_filter_respect_case_mode_and_ambiguity() {
-        assert!(path_matches_prefix(b"Src/Lib.rs", b"src", true));
-        assert!(path_matches_prefix(b"Src/Lib.rs", b"src/lib.rs", true));
-        assert!(!path_matches_prefix(b"Src_other/Lib.rs", b"src", true));
-        assert!(!path_matches_prefix(b"Src/Lib.rs", b"src", false));
-        assert!(path_matches_prefix(b"Src/Lib.rs", b"Src", false));
-        assert!(path_matches_prefix(b"Src/Lib.rs", b"", false));
-
-        let filter = vec![b"src".to_vec(), b"lib.rs".to_vec()];
-        assert!(path_matches_prefix_components(b"Src/Lib.rs", &filter, true));
-        assert!(!path_matches_prefix_components(
-            b"Src/Lib.rs",
-            &filter,
-            false
-        ));
-        assert!(path_matches_prefix_components(
-            b"src/lib.rs",
-            &filter,
-            false
-        ));
-        assert!(!path_matches_prefix_components(
-            b"Src/Lib.rs.bak",
-            &filter,
-            true
-        ));
-
-        let paths: Vec<&[u8]> = vec![b"Docs/README.md", b"Docs/Readme.md", b"Src/Main.rs"];
-        // Exact match wins over folded sibling.
-        assert_eq!(
-            resolve_path_filter(paths.iter().copied(), b"Docs/README.md", true).unwrap(),
-            Some(b"Docs/README.md".to_vec())
-        );
-        // Unambiguous folded match resolves to canonical spelling.
-        assert_eq!(
-            resolve_path_filter(paths.iter().copied(), b"src/main.rs", true).unwrap(),
-            Some(b"Src/Main.rs".to_vec())
-        );
-        // Ambiguous folded match returns InvalidParams.
-        let err = resolve_path_filter(paths.iter().copied(), b"docs/readme.md", true).unwrap_err();
-        assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
-        );
-        // Strict mode misses case variants.
-        assert_eq!(
-            resolve_path_filter(paths.iter().copied(), b"src/main.rs", false).unwrap(),
-            None
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn repo_names_accepts_windows_verbatim_and_flipped_drive_prefixes() {
-        let f = crate::ops::test_support::fixture();
-        let canon = std::fs::canonicalize(f.repo.root()).unwrap();
-        let canon_str = canon.to_str().unwrap();
-        let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
-        let plain_root = PathBuf::from(plain_str);
-        let verbatim_root = PathBuf::from(format!(r"\\?\{plain_str}"));
-
-        let target = verbatim_root.join("src").join("lib.rs");
-        let got = repo_names(&plain_root, &plain_root, &target, false).unwrap();
-        assert_eq!(got, vec![b"src".to_vec(), b"lib.rs".to_vec()]);
-
-        let mut chars = plain_str.chars();
-        if let Some(drive) = chars.next() {
-            let flipped = if drive.is_ascii_uppercase() {
-                drive.to_ascii_lowercase()
-            } else {
-                drive.to_ascii_uppercase()
-            };
-            let rest: String = chars.collect();
-            let flipped_target = PathBuf::from(format!("{flipped}{rest}"))
-                .join("src")
-                .join("lib.rs");
-            let got = repo_names(&plain_root, &plain_root, &flipped_target, false).unwrap();
-            assert_eq!(got, vec![b"src".to_vec(), b"lib.rs".to_vec()]);
-
-            let escaped = PathBuf::from(format!(r"\\?\{flipped}{rest}"))
-                .join("..")
-                .join("escape.rs");
-            assert!(repo_names(&plain_root, &plain_root, &escaped, true).is_err());
-        }
-    }
-}
+mod tests;

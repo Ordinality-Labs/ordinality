@@ -7,22 +7,19 @@ pub use transport::{
 };
 pub use worker::LifecycleWorker;
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditAction;
+use pqvcs_server_hosted_runtime::hosted_archive::{
     preview_proof_set, ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport,
     ExportArtifact, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::HostOutcome;
-use pqvcs_server_ops::hosted_operations::{AuditAction, AuditChain, AuditEvent};
-use pqvcs_server_proofs::change_proof::{self, sha384, ProofRecord, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
+use pqvcs_server_proofs_change::change_proof::{self, sha384, ProofRecord, RecordKind};
 use pqvcs_wire::hosted_enrollment::HostedScope;
-
-use crate::control_plane_audit::ControlPlaneOperationsAudit;
 
 pub(crate) const MAX_COMMIT_ROUNDS: usize = 8;
 /// Canonical stored-result record tag.
@@ -51,7 +48,7 @@ pub enum LifecycleError {
     /// Canonical input, state or result bytes were malformed.
     MalformedInput(&'static str),
     /// Reducer input or persisted state was malformed.
-    Archive(pqvcs_server_hosted::hosted_archive::HostedArchiveError),
+    Archive(pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError),
     /// The adapter could not supply a finite trusted service-time interval.
     TimeUnavailable,
     /// The supplied trusted interval ends before a previously observed interval.
@@ -78,8 +75,8 @@ impl From<StorageFailure> for LifecycleError {
     }
 }
 
-impl From<pqvcs_server_hosted::hosted_archive::HostedArchiveError> for LifecycleError {
-    fn from(error: pqvcs_server_hosted::hosted_archive::HostedArchiveError) -> Self {
+impl From<pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError> for LifecycleError {
+    fn from(error: pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError) -> Self {
         Self::Archive(error)
     }
 }
@@ -188,7 +185,7 @@ pub(crate) fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, Lif
         .finish()
         .map_err(|_| malformed("export trailing bytes"))?;
     Ok(ExportArtifact {
-        receipt: pqvcs_server_hosted::hosted_archive::ExportReceipt {
+        receipt: pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt {
             export_revision,
             proof_ids,
             aggregate_bytes,
@@ -200,7 +197,7 @@ pub(crate) fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, Lif
 }
 
 pub(crate) fn encode_export_receipt(
-    receipt: &pqvcs_server_hosted::hosted_archive::ExportReceipt,
+    receipt: &pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt,
 ) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/export-receipt-result/v1\0");
@@ -220,7 +217,7 @@ pub(crate) fn encode_export_receipt(
 
 pub(crate) fn decode_export_receipt(
     bytes: &[u8],
-) -> Result<pqvcs_server_hosted::hosted_archive::ExportReceipt, LifecycleError> {
+) -> Result<pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt, LifecycleError> {
     if bytes.starts_with(b"pqvcs/export-artifact-result/v1\0") {
         return Ok(decode_export_artifact(bytes)?.receipt);
     }
@@ -244,7 +241,7 @@ pub(crate) fn decode_export_receipt(
     reader
         .finish()
         .map_err(|_| malformed("export receipt trailing bytes"))?;
-    Ok(pqvcs_server_hosted::hosted_archive::ExportReceipt {
+    Ok(pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt {
         export_revision,
         proof_ids,
         aggregate_bytes,
@@ -468,54 +465,4 @@ pub(crate) fn lifecycle_effect_digest(state: &[u8], result: &[u8]) -> [u8; 48] {
     put_u64(&mut preimage, result.len() as u64);
     preimage.extend_from_slice(result);
     sha384(&preimage)
-}
-
-pub(crate) fn replay_lifecycle_audit_chains(
-    subject: &[u8],
-    binding: ControlPlaneOperationsAudit,
-    payloads: &[Vec<u8>],
-    expected_revision: u64,
-) -> Result<BTreeMap<[u8; 48], AuditChain>, LifecycleError> {
-    let _ =
-        AuditChain::new(binding.scope_digest).map_err(|_| malformed("lifecycle audit scope"))?;
-    let expected_subject = sha384(subject);
-    let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
-    for (index, payload) in payloads.iter().enumerate() {
-        let event =
-            AuditEvent::decode(payload).map_err(|_| malformed("lifecycle audit replay decode"))?;
-        let expected_event_revision = (index as u64) + 1;
-        if event.fact().subject_digest != expected_subject {
-            return Err(malformed("lifecycle audit replay subject mismatch"));
-        }
-        if event.fact().revision != expected_event_revision {
-            return Err(malformed("lifecycle audit replay revision mismatch"));
-        }
-        grouped
-            .entry(event.fact().scope_digest)
-            .or_default()
-            .push(event);
-    }
-    if payloads.is_empty() {
-        if expected_revision != 0 {
-            return Err(malformed(
-                "lifecycle audit replay missing events for committed revision",
-            ));
-        }
-        return Ok(BTreeMap::new());
-    }
-    if (payloads.len() as u64) != expected_revision {
-        return Err(malformed(
-            "lifecycle audit replay event count does not match state revision",
-        ));
-    }
-    let mut chains = BTreeMap::new();
-    for (scope_digest, events) in grouped {
-        let chain =
-            AuditChain::replay(&events).map_err(|_| malformed("lifecycle audit replay linkage"))?;
-        if chain.scope_digest() != &scope_digest {
-            return Err(malformed("lifecycle audit replay scope mismatch"));
-        }
-        chains.insert(scope_digest, chain);
-    }
-    Ok(chains)
 }

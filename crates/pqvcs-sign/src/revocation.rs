@@ -17,6 +17,7 @@ use pqvcs_kernel::crypto::{
     verify_signature, KeyId, KeyPair, ParsedVerifyKey, Profile, PublicKey, SigAlgorithm, Signature,
     VerifyTask, VerifyWorkerPool,
 };
+use pqvcs_kernel::encoding::DomainTag;
 use pqvcs_keystore::SignerBackend;
 
 use crate::display::escape;
@@ -32,8 +33,6 @@ use crate::verify::parse_key_id;
 
 /// Schema identifier for signed revocation and rotation manifests.
 pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
-/// Domain separation prefix for revocation/rotation entry signatures.
-const REVOCATION_DOMAIN_TAG: &[u8] = b"pqvcs/revocation/v1\0";
 /// Maximum revocation manifest size in bytes (256 KiB).
 const MAX_MANIFEST_LEN: usize = 256 * 1024;
 /// Read cap for revocation manifests: one byte over [`MAX_MANIFEST_LEN`].
@@ -63,7 +62,7 @@ pub struct KeyRevokeArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have.
@@ -92,7 +91,7 @@ pub struct KeyRotateArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Profile for the new replacement key (defaults to the existing key's profile).
@@ -233,7 +232,8 @@ fn push_len_bytes(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
-fn signing_payload(
+/// Computes the canonical payload signed for a key revocation or rotation entry.
+pub fn signing_payload(
     kind: EntryKind,
     revoked_key_id: &KeyId,
     replacement_key_id: Option<&KeyId>,
@@ -241,7 +241,8 @@ fn signing_payload(
     effective_at_ms: u64,
 ) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(REVOCATION_DOMAIN_TAG);
+    out.extend_from_slice(DomainTag::REVOCATION.name().as_bytes());
+    out.push(0);
     push_len_bytes(&mut out, kind.as_str().as_bytes());
     push_len_bytes(&mut out, revoked_key_id.as_bytes());
     match replacement_key_id {

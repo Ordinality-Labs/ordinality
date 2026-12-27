@@ -57,7 +57,6 @@ pub(super) fn checkout_tree_for_unborn(
             cfg.object_format,
             tree,
             b"",
-            true,
             budget_cache,
             tree_cache,
             &mut old_shape,

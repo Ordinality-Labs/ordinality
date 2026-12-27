@@ -82,7 +82,7 @@ Windows failure and not a Linux-derived Windows pass.
 
 ### M7Q-AUDIT-M6-003 — SCRUM-250 / M6-1.1: enroll and isolate a repository
 
-- **File/revision:** `crates/pqvcs-server-hosted/src/hosted_scope.rs`,
+- **File/revision:** `crates/pqvcs-server-hosted-runtime/src/hosted_scope.rs`,
   `crates/pqvcs-wire/src/hosted_enrollment.rs`,
   `crates/pqvcs-server-sim/tests/integration/m6_scope.rs`, and relevant CLI
   hosted enrollment code at `9894f76`.
@@ -136,8 +136,8 @@ Windows failure and not a Linux-derived Windows pass.
 
 ### M7Q-AUDIT-M6-006 — SCRUM-253 / M6-2.2: operate witnesses and issue receipts
 
-- **File/revision:** `crates/pqvcs-server-proofs/src/hosted_witness.rs`,
-  `crates/pqvcs-server-proofs/src/witness_quorum.rs`,
+- **File/revision:** `crates/pqvcs-server-proofs-witness/src/hosted_witness.rs`,
+  `crates/pqvcs-server-proofs-witness/src/witness_quorum.rs`,
   `crates/pqvcs-server-sim/tests/integration/m6_witness.rs`, prior
   `reaudit-SCRUM-253-omarchy-report.md`, and
   `fix2-SCRUM-253-omarchy-report.md`; audited tree revision `9894f76`.
@@ -157,8 +157,8 @@ Windows failure and not a Linux-derived Windows pass.
 
 ### M7Q-AUDIT-M6-007 — SCRUM-254 / M6-2.3: retain selected proof sets
 
-- **File/revision:** `crates/pqvcs-server-hosted/src/hosted_archive.rs`,
-  `crates/pqvcs-server-hosted/src/hosted_scope.rs`,
+- **File/revision:** `crates/pqvcs-server-hosted-runtime/src/hosted_archive.rs`,
+  `crates/pqvcs-server-hosted-runtime/src/hosted_scope.rs`,
   `crates/pqvcs-server-sim/tests/integration/m6_archive.rs`,
   `crates/pqvcs-server-sim/tests/integration/m7_foreign_archive_scope.rs`, and
   prior `reaudit2-SCRUM-254-omarchy-report.md`; revision `9894f76`.
@@ -181,8 +181,8 @@ Windows failure and not a Linux-derived Windows pass.
 
 ### M7Q-AUDIT-M6-008 — SCRUM-255 / M6-3.1: export and replay a retained change
 
-- **File/revision:** `crates/pqvcs-server-hosted/src/hosted_archive.rs`,
-  `crates/pqvcs-server-proofs/src/change_proof.rs`,
+- **File/revision:** `crates/pqvcs-server-hosted-runtime/src/hosted_archive.rs`,
+  `crates/pqvcs-server-proofs-change/src/change_proof.rs`,
   `crates/pqvcs-cli-proof/src/commands/proof_verify.rs`,
   `crates/pqvcs-server-sim/tests/integration/m6_export.rs`,
   `crates/pqvcs-hosted-service/tests/integration/m7_protected_journey.rs`, and prior
@@ -206,7 +206,7 @@ Windows failure and not a Linux-derived Windows pass.
 
 ### M7Q-AUDIT-M6-009 — SCRUM-256 / M6-3.2: build the shared exception queue
 
-- **File/revision:** `crates/pqvcs-server-hosted/src/hosted_review.rs`,
+- **File/revision:** `crates/pqvcs-server-hosted-runtime/src/hosted_review.rs`,
   `crates/pqvcs-server-sim/tests/integration/m6_review.rs`, and prior
   `wave3-SCRUM-256-omarchy-report.md`; revision `9894f76`.
 - **Case:** `HF-REV-01..06`: duplicate grouping, filtering, accepted versus

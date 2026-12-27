@@ -7,13 +7,14 @@ use crate::common::test_keys::{
 use pqvcs_evidence_gate_adapter::hosted_policy::{
     evaluate_hosted_policy_response, HostedPolicyTrustedKeys, HOSTED_POLICY_ADAPTER_SCHEMA,
 };
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{
     HostedPolicyDecision, HostedPolicyRelease, Signable, SignedRecord, StoredRecord,
 };
 use pqvcs_server_proofs::change_proof::canonical_policy_digest;
 use pqvcs_wire::hosted_policy::{HostedPolicyErrorKind, HostedPolicyExpected};
+use std::sync::OnceLock;
 
 fn frame(rule: &[u8], decision: &[u8], reason: &[u8]) -> Vec<u8> {
     let mut out = 3u32.to_be_bytes().to_vec();
@@ -31,6 +32,7 @@ fn signed_stored<T: Signable>(record: &T, key: &KeyPair) -> Vec<u8> {
 
 struct Fixture {
     key: KeyPair,
+    trusted_keys: [PublicKey; 1],
     repository: [u8; 16],
     target: Vec<u8>,
     policy_id: [u8; 48],
@@ -76,8 +78,9 @@ fn response_json(release_hex: &str, decision_hex: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn fixture() -> Fixture {
+fn build_fixture() -> Fixture {
     let key = load_key_pair(TEST_ONLY_DEFAULT_HOSTED_POLICY_TRUSTED_KEY);
+    let trusted_keys = [key.public().clone()];
     let policy_bytes = b"m5 hosted adapter portable policy bytes\n".to_vec();
     let policy_digest = canonical_policy_digest(&policy_bytes);
     // Canonical byte lists are strictly byte-ordered. Because each frame's
@@ -98,6 +101,7 @@ fn fixture() -> Fixture {
     let response = response_json(&release_hex, &decision_hex);
     Fixture {
         key,
+        trusted_keys,
         repository: [7; 16],
         target: b"refs/heads/main".to_vec(),
         policy_id: [8; 48],
@@ -108,6 +112,11 @@ fn fixture() -> Fixture {
         decision_hex,
         response,
     }
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(build_fixture)
 }
 
 impl Fixture {
@@ -134,8 +143,8 @@ impl Fixture {
         evaluate_hosted_policy_response(
             response,
             HostedPolicyTrustedKeys {
-                release: &[self.key.public().clone()],
-                decision: &[self.key.public().clone()],
+                release: &self.trusted_keys,
+                decision: &self.trusted_keys,
             },
             &self.expected(),
         )
@@ -369,7 +378,7 @@ fn signed_policy_digest_must_match_inline_policy_bytes() {
         &fixture.key,
     );
     let response = response_json(
-        &hex::encode(release_record_bytes(&fixture, wrong_digest)),
+        &hex::encode(release_record_bytes(fixture, wrong_digest)),
         &hex::encode(decision),
     );
     let error = fixture.evaluate(&response).unwrap_err();
