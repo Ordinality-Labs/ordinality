@@ -274,7 +274,7 @@ pub(crate) struct SelectedSigner {
     /// The active signer backend.
     pub signer: Box<dyn SignerBackend>,
     /// Where the key handle came from.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
     pub source: KeySource,
 }
 
