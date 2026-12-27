@@ -15,6 +15,7 @@ mod op;
 mod orphan_locks;
 mod provenance;
 mod range_diff;
+mod rev_order;
 mod status;
 mod status_lfs;
 mod status_snapshot_reuse;
