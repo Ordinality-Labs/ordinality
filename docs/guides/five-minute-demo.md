@@ -72,10 +72,13 @@ Key terms used in the walkthrough:
   `ORD_M5_OFFLINE_RUNNER`, or run the demo inside the Linux evaluation
   container (`--network=none`) documented in
   [README.md](../../README.md#evaluate-in-a-container).
-- On Windows, there is no built-in `unshare` equivalent, so you must supply an
-  isolation command via `--offline-runner` or `ORD_M5_OFFLINE_RUNNER` that
-  executes a command with network access actually removed (a proxy variable or
-  loopback-only check is not sufficient).
+- On Windows, `scripts/m5-demo-contract.ps1` automatically configures
+  `scripts/m7-offline.py run` (Windows Sandbox or a zero-network AppContainer)
+  when neither `--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. You
+  can still override that default via `--offline-runner` or
+  `ORD_M5_OFFLINE_RUNNER` with a command prefix that executes a command with
+  network access actually removed (a proxy variable or loopback-only check is
+  not sufficient).
 
 ## Running the demo
 
@@ -99,11 +102,12 @@ On Linux:
 bash scripts/m5-demo-contract.sh --ord target/debug/ord
 ```
 
-On native Windows PowerShell (with `$OfflineRunner` or `ORD_M5_OFFLINE_RUNNER`
-set to an isolation command prefix that removes network access):
+On native Windows PowerShell (`scripts/m5-demo-contract.ps1` automatically
+configures `scripts/m7-offline.py run` for Step 6 unless `--offline-runner` or
+`ORD_M5_OFFLINE_RUNNER` is provided):
 
 ```powershell
-pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner
+pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe
 ```
 
 Do not treat `--mode self-test` as proof that the compiled `ord` binary works:
@@ -127,7 +131,7 @@ On Windows PowerShell:
 
 ```powershell
 $DemoArchive = Join-Path $env:TEMP ("m5-demo-archive-" + [guid]::NewGuid())
-pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner --archive-dir $DemoArchive
+pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --archive-dir $DemoArchive
 ```
 
 A passing run writes three files inside the archive directory:
@@ -182,8 +186,9 @@ your normal key store.
 ### Step 4 — Fresh-process proof verification
 
 - **What happens:** In a separate process, the runner invokes
-  `ord proof verify <proof_path> --json` to verify the proof without relying on
-  in-memory state from the producer process.
+  `ord proof verify <proof_path> --trust-anchors <repo>/.ord/signers --json` to
+  verify the proof against the repository's public signer trust anchors without
+  relying on in-memory state from the producer process.
 - **What you see:** `4. Fresh-process proof verification: passed`. All eight
   evidence areas verify independently after the producing command exits.
 
@@ -204,11 +209,12 @@ your normal key store.
 
 ### Step 6 — Copied-bundle verification with network unavailable
 
-- **What happens:** The runner copies only the positive `.ocp` proof bundle to
-  a separate verifier-only directory as `copied-proof.ocp`—without copying
-  keys, object roots, repository configuration, or policy state—and runs
-  `ord proof verify copied-proof.ocp --json` in a fresh process with network
-  access removed. The offline verdict must match Step 4.
+- **What happens:** The runner copies the positive `.ocp` proof bundle to a
+  separate verifier-only directory as `copied-proof.ocp` alongside the public
+  signer trust anchors (`signers/`)—without copying private signing keys, object
+  roots, repository configuration, or policy state—and runs
+  `ord proof verify copied-proof.ocp --trust-anchors signers --json` in a fresh
+  process with network access removed. The offline verdict must match Step 4.
 - **What you see:**
   - `6. Copied-bundle verification with network unavailable: passed`
   - `Offline result identical to step 4: true`
