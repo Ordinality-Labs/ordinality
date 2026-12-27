@@ -318,6 +318,12 @@ codegen-units = 16
 debug-assertions = true
 overflow-checks = true
 
+# Align host build-dependencies with [profile.dev] so shared crates such as
+# `libc` and `shlex` compile once on native builds; override with
+# CARGO_PROFILE_DEV_BUILD_OVERRIDE_CODEGEN_UNITS if needed.
+[profile.dev.build-override]
+codegen-units = 16
+
 # Test and check builds skip debuginfo for external crates and optimize only the
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
 # Property tests sign and verify thousands of times, and an unoptimized AWS-LC
@@ -354,4 +360,10 @@ opt-level = 3
 # if [profile.dev] changes later.
 [profile.test]
 debug = "line-tables-only"
+codegen-units = 16
+
+# Pin host build-dependencies to codegen-units = 16 so test builds stay aligned
+# even if [profile.dev] changes later; override with
+# CARGO_PROFILE_TEST_BUILD_OVERRIDE_CODEGEN_UNITS if needed.
+[profile.test.build-override]
 codegen-units = 16
