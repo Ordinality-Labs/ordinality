@@ -23,6 +23,44 @@ for `Ordinality-Labs/ordinality`:
 > descriptions that claim FIPS validation, CNSA 2.0 compliance, hardware-backed
 > keys, cryptographic certification, or frozen file formats.
 
+## Quick start: declarative sync CLI and maintainer-gated workflow
+
+Instead of running ad-hoc `gh api` shell commands manually, maintainers can
+preview and apply storefront settings, safe remote branch pruning, and stale
+or superseded `google-labs-stitch[bot]` pull request cleanup with one
+declarative, idempotent tool:
+
+```bash
+# 1. Read-only dry-run preview (default mode; performs zero mutations).
+python3 scripts/automation/storefront_sync.py --dry-run
+
+# 2. Apply repository settings (GitHub Pages build_type=workflow, pages.yml
+#    dispatch, HTTP 200 walkthrough verification, agent-first description,
+#    curated preview-honest topics, homepage update only after HTTP 200,
+#    Discussions, and delete_branch_on_merge).
+python3 scripts/automation/storefront_sync.py --apply
+
+# 3. Optional: also close stale/superseded bot PRs and prune approved safe
+#    merged/closed-PR stale-prefix branches (never touches main, protected
+#    branches, open PR refs, stitch/pr-assets, gh-pages, or entire/*).
+python3 scripts/automation/storefront_sync.py --apply \
+  --close-stale-bot-prs --stale-days 7 \
+  --prune-branches --approve-candidates
+```
+
+To run the same reconciliation from GitHub Actions with an explicit approval
+gate, trigger **Actions -> Storefront Sync & Hygiene Remediation**
+(`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
+
+1. The `plan` job always runs read-only (`--dry-run`) first and writes the
+   preview to the job summary and dry-run artifact.
+2. When `apply: true` is selected, the `apply` job pauses at the
+   `storefront-remediation` GitHub Environment gate until a maintainer
+   approves execution and uses the environment-scoped
+   `STOREFRONT_SYNC_TOKEN` secret.
+
+---
+
 ## Prerequisites
 
 - GitHub CLI (`gh`) authenticated as a repository administrator with `repo`
@@ -147,7 +185,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with both `CODE_OF_CONDUCT.md` and a Markdown issue template (`.github/ISSUE_TEMPLATE/documentation.md`, alongside the structured YAML forms) detected on `main`
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), and the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`
 
 ---
 
@@ -344,11 +382,14 @@ To prevent future storefront regressions without granting CI any write scopes,
 - Remote branch count against the configurable threshold (default `50`),
   uploading a read-only dry-run branch candidate summary artifact when the
   threshold is exceeded
+- Open `google-labs-stitch[bot]` pull request backlog count against the
+  configurable threshold (default `25`)
 
 Run the audit locally (read-only):
 
 ```bash
 python3 scripts/automation/storefront_audit.py \
   --max-branches 50 \
+  --max-open-bot-prs 25 \
   --branch-report-dir /tmp/storefront-branch-report
 ```
