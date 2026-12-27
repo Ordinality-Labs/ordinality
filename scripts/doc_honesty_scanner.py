@@ -21,8 +21,9 @@ PUBLIC_DOC_FILES = tuple(
         "README.md",
         "CONTRIBUTING.md",
         "SECURITY.md",
-        "actions/verify-proof/README.md",
-        "actions/sign/README.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "SUPPORT.md",
     )
 )
 PUBLIC_HTML_FILES = (Path("docs/prototypes/TryIt.html"),)
@@ -32,7 +33,7 @@ PUBLIC_DOC_DIRS = tuple(
     for p in (
         "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "infra", "sidecars",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -46,13 +47,19 @@ INTERNAL_PLANNING_NOTE_RE = re.compile(
     r"\bName\s+pending\s+decision\s+D\d+\b|docs/m9/(?:corpus_tool\.py|schemas/)",
     re.IGNORECASE,
 )
+SPEC_PATH_CHECK_FILES = (Path("README.md"),)
 SPEC_PATH_CHECK_DIRS = tuple(
-    Path(p) for p in ("docs/format-spec", "docs/m2", "docs/m3", "docs/m4", "docs/m5")
+    Path(p)
+    for p in (
+        "docs/format-spec", "docs/guides", "docs/m2", "docs/m3", "docs/m4",
+        "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions",
+    )
 )
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
 MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 FORBIDDEN_SPEC_REF_RE = re.compile(r"(?:\.kiro/|docs/decisions-log\.md)")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+BRACE_GROUP_RE = re.compile(r"\{([^{}]+)\}")
 
 # Published NIST algorithm standards allowed as factual algorithm citations.
 # Intentionally excludes FIPS 140 / 140-2 / 140-3 (cryptographic module
@@ -121,16 +128,6 @@ INTEL_MACOS_UNSUPPORTED_RE = re.compile(
     re.IGNORECASE,
 )
 
-SOURCE_ONLY_CLAIM_RE = re.compile(
-    r"(?:"
-    r"\bsource-only\b"
-    r"|\bSOURCE\s+PREVIEW\b"
-    r"|\bno\s+published\s+release\s+binaries\b"
-    r"|\bprebuilt\s+binaries\s+are\s+not\s+(?:yet\s+)?(?:published|available|provided|offered)\b"
-    r")",
-    re.IGNORECASE,
-)
-
 # Prebuilt release binary and Homebrew distribution claims, rejected unless
 # negated or backed by the repository's release workflow / Homebrew template.
 UNQUALIFIED_PREBUILT_DIST_RE = re.compile(
@@ -142,6 +139,25 @@ UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(
     r"(?:"
     r"\bHomebrew\s+(?:formulae?|tap|package)\b"
     r"|\bbrew\s+install\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Inverse staleness claims when release distribution / Homebrew packaging exists.
+STALE_SOURCE_ONLY_RE = re.compile(
+    r"(?:"
+    r"\bsource-only\b"
+    r"|\bSOURCE\s+PREVIEW\b"
+    r"|\bno\s+(?:published\s+)?(?:release|prebuilt)\s+binaries\b"
+    r"|\bprebuilt\s+(?:release\s+)?binaries\s+are\s+not\s+(?:yet\s+)?(?:published|available|provided|offered|shipped)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+STALE_NO_HOMEBREW_RE = re.compile(
+    r"(?:"
+    r"\bno\s+Homebrew\s+(?:formulae?|tap|package)s?\b"
+    r"|\bHomebrew\s+(?:formulae?|tap|package)s?\s+(?:is|are)\s+not\s+(?:yet\s+)?(?:published|provided|offered|shipped)\b"
     r")",
     re.IGNORECASE,
 )
@@ -747,7 +763,7 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped"
                 )
 
-        # 3. Check unqualified platform support claims.
+        # 3. Check bidirectional platform support & release distribution claims.
         platform_patterns = [UNQUALIFIED_PLATFORM_RE]
         if "x86_64-apple-darwin" not in release_targets:
             platform_patterns.append(UNQUALIFIED_INTEL_MACOS_RE)
@@ -764,15 +780,23 @@ def scan_markdown_text(
                     )
                     break
 
-        # 3b. Inverse distribution checks: reject stale source-only or Intel-unsupported claims.
-        if release_distribution_present and SOURCE_ONLY_CLAIM_RE.search(joined):
-            lineno = _first_matching_line(block, SOURCE_ONLY_CLAIM_RE)
-            violations.append(
-                f"{rel_path}:{lineno}: stale source-only distribution claim while release workflows publish prebuilt binaries"
-            )
+        # 3b. Inverse distribution checks: reject stale source-only, no-Homebrew, or Intel-unsupported claims.
+        if release_distribution_present and not in_non_goal_section:
+            if STALE_SOURCE_ONLY_RE.search(joined):
+                lineno = _first_matching_line(block, STALE_SOURCE_ONLY_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: stale source-only or no-release-binaries claim while release workflows publish prebuilt binaries"
+                )
+        if homebrew_formula_present and not in_non_goal_section:
+            if STALE_NO_HOMEBREW_RE.search(joined):
+                lineno = _first_matching_line(block, STALE_NO_HOMEBREW_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: stale no-Homebrew claim while packaging/homebrew/ordinality.rb.tmpl exists"
+                )
         if (
             "x86_64-apple-darwin" in release_targets
             and not rel_path.startswith("sidecars/")
+            and not in_non_goal_section
             and INTEL_MACOS_UNSUPPORTED_RE.search(joined)
         ):
             lineno = _first_matching_line(block, INTEL_MACOS_UNSUPPORTED_RE)
@@ -889,17 +913,32 @@ def scan_repository(repo_root: Path) -> list[str]:
 
 
 def iter_spec_markdown_files(repo_root: Path) -> list[Path]:
-    """Return sorted M1-M5 spec markdown paths relative to repo_root."""
-    return [
+    """Return sorted root, guide, spec, deploy, and action markdown paths relative to repo_root."""
+    files = [rel for rel in SPEC_PATH_CHECK_FILES if (repo_root / rel).is_file()]
+    files.extend(
         path.relative_to(repo_root)
         for rel_dir in SPEC_PATH_CHECK_DIRS
         if (repo_root / rel_dir).is_dir()
         for path in sorted((repo_root / rel_dir).rglob("*.md"))
-    ]
+    )
+    return files
 
 
 def _is_placeholder_path(raw: str) -> bool:
     return "<" in raw or ">" in raw or "*" in raw
+
+
+def _expand_brace_path(raw: str) -> list[str]:
+    """Expand a single `{a,b}` brace group into candidate paths."""
+    match = BRACE_GROUP_RE.search(raw)
+    if not match:
+        return [raw]
+    prefix = raw[: match.start()]
+    suffix = raw[match.end() :]
+    parts = [item.strip() for item in match.group(1).split(",") if item.strip()]
+    if not parts:
+        return [raw]
+    return [f"{prefix}{part}{suffix}" for part in parts]
 
 
 def scan_spec_paths_in_text(repo_root: Path, rel_path: Path, text: str) -> list[str]:
@@ -930,8 +969,10 @@ def scan_spec_paths_in_text(repo_root: Path, rel_path: Path, text: str) -> list[
             if _is_placeholder_path(raw):
                 continue
             target = raw.split("#", 1)[0].rstrip(".,;:")
-            if not (repo_root / target).exists():
-                violations.append(f"{rel_posix}:{lineno}: unresolved crate path `{raw}`")
+            for candidate in _expand_brace_path(target):
+                if not (repo_root / candidate).exists():
+                    violations.append(f"{rel_posix}:{lineno}: unresolved crate path `{raw}`")
+                    break
 
         for match in MARKDOWN_LINK_RE.finditer(line):
             raw = match.group(1)
@@ -945,7 +986,7 @@ def scan_spec_paths_in_text(repo_root: Path, rel_path: Path, text: str) -> list[
 
 
 def scan_spec_paths(repo_root: Path) -> list[str]:
-    """Scan M1-M5 specification markdown files for dead paths, links, and forbidden refs."""
+    """Scan root, guide, spec, deploy, and action markdown files for dead paths, links, and forbidden refs."""
     return [
         violation
         for rel in iter_spec_markdown_files(repo_root)
