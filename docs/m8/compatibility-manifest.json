@@ -57,8 +57,8 @@
       "path": "docs/m8/wire-compatibility.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 18677,
-      "sha384": "sha384:045939756dd531703fdfe914a4eef2d482320941ce344cf0dc2e4fb7162bd527300b16ef2fddda5fef05f5613c3a3c02",
+      "bytes": 18670,
+      "sha384": "sha384:a5ee037113f977c545b1d69e2319162bf4daba6abea85116d221e6d984bd82b834858e5fe398fad7ddf474bf8a834b14",
       "notes": "M8 wire compatibility rules inventory source"
     },
     {
@@ -228,8 +228,8 @@
       "path": "docs/m7/m6-postfix-audit-ledger.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 17945,
-      "sha384": "sha384:2824ace2ef341dda70018f638f0d49b72772d0afd7f4bdc1b85f9eea2716805d144609540449f53ed2459dbdb958d4b4",
+      "bytes": 17964,
+      "sha384": "sha384:15888de5a2d2558ba81238563b539d99d100a765e6fd07e69e51e51ecd2d251dad37b4df31c888dbb974673fc2070923",
       "notes": "M6 postfix audit ledger reconciled by the dossier"
     },
     {
@@ -246,8 +246,8 @@
       "path": "docs/m7/independent-audit-m7.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 23982,
-      "sha384": "sha384:3940fb89a4cb3e65cd653283b1e58e60b0f335efa35f6b926c538afcc7439d626ade407f8666bf72fbd6cafdb53bda6e",
+      "bytes": 24017,
+      "sha384": "sha384:1df7453992e726f61fb97baf856bab5a45b028228817b869ce0ae0ee7de9639e38d774f5c27c31469c388735c27ef040",
       "notes": "independent M7 audit report reconciled by the dossier"
     },
     {
