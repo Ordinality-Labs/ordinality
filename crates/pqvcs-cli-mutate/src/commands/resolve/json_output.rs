@@ -9,6 +9,7 @@ use crate::json::{self, JsonObject};
 use crate::wc::checkout::CheckoutReport;
 use crate::wc::conflict;
 
+use super::super::dry_run::{write_wc_diff_fields, DryRunWcDiff};
 use super::{ResolutionMode, RESOLVE_JSON_SCHEMA};
 
 pub(super) fn format_list_json(
@@ -81,6 +82,7 @@ pub(super) fn format_apply_json(
             w.object(|obj| {
                 obj.field_str("schema", RESOLVE_JSON_SCHEMA);
                 obj.field_str("mode", mode_str);
+                obj.field_bool("dry_run", false);
                 obj.field_str("revision", &pre_rev_id.render());
                 obj.field_bool("is_working_copy", is_wc);
                 obj.field_str("op_id", &op_id.render());
@@ -108,6 +110,66 @@ pub(super) fn format_apply_json(
                     }),
                     None => obj.field_null("checkout"),
                 }
+            });
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn format_apply_dry_run_json(
+    mode: ResolutionMode,
+    pre_rev_id: &ObjectId,
+    is_wc: bool,
+    resolved_id: &ObjectId,
+    created: &[ObjectId],
+    replayed_descendants: usize,
+    replay_conflicts: &[(ObjectId, Vec<Vec<u8>>)],
+    resolved_details: &[(Vec<u8>, String)],
+    wc_diff: &DryRunWcDiff,
+) -> String {
+    let mode_str = match mode {
+        ResolutionMode::Take(_) => "take",
+        ResolutionMode::MarkResolved { .. } => "mark_resolved",
+    };
+    json::success_stream(
+        "resolve",
+        512usize.saturating_add(resolved_details.len().saturating_mul(96)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", RESOLVE_JSON_SCHEMA);
+                obj.field_str("mode", mode_str);
+                obj.field_bool("dry_run", true);
+                obj.field_str("revision", &pre_rev_id.render());
+                obj.field_bool("is_working_copy", is_wc);
+                obj.field_null("op_id");
+                obj.field_str("resolved_revision", &resolved_id.render());
+                obj.field_array("created_revisions", |arr| {
+                    for rev in created {
+                        arr.str(&rev.render());
+                    }
+                });
+                obj.field_u64("replayed_descendants", replayed_descendants as u64);
+                obj.field_array("replay_conflicts", |arr| {
+                    for (rev, paths) in replay_conflicts {
+                        arr.object(|c| {
+                            c.field_str("revision", &rev.render());
+                            c.field_array("paths", |p_arr| {
+                                for p in paths {
+                                    p_arr.str(&String::from_utf8_lossy(p));
+                                }
+                            });
+                        });
+                    }
+                });
+                obj.field_array("resolved", |arr| {
+                    for (path, how) in resolved_details {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(path));
+                            item.field_str("action", how);
+                        });
+                    }
+                });
+                write_wc_diff_fields(obj, wc_diff);
             });
         },
     )

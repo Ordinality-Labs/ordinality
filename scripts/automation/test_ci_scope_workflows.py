@@ -696,6 +696,244 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         ):
             self.assertIn(expected, config_lines)
 
+    def test_appliance_container_scope_and_workflow_contract(self) -> None:
+        from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
+
+        for path in (
+            "deploy/appliance/Dockerfile",
+            "deploy/appliance/docker-compose.yml",
+            "deploy/appliance/.env.example",
+            "deploy/appliance/README.md",
+        ):
+            with self.subTest(appliance_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["appliance_container"], "true")
+                self.assertEqual(out["automation"], "true")
+                for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+                    self.assertEqual(out[key], "false")
+
+                codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
+                for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+                    self.assertEqual(codeql_out[key], "false")
+
+        for trigger_path in (
+            "rust-toolchain.toml",
+            "Cargo.lock",
+            ".github/workflows/check.yml",
+            "crates/pqvcs-m8-production-service/src/lib.rs",
+            "crates/pqvcs-hosted-service/src/main.rs",
+            "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs",
+        ):
+            with self.subTest(trigger_path=trigger_path):
+                out = self.run_classify_stdin(f"{trigger_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["appliance_container"], "true")
+
+        self.assertEqual(
+            self.run_classify_stdin("rust-toolchain.toml\n", mode="check", include_metadata=True)["automation"],
+            "true",
+        )
+
+        for mode in ("check", "codeql"):
+            self.assertEqual(
+                self.run_classify_stdin("", mode=mode, include_metadata=True)["appliance_container"],
+                "true",
+            )
+
+        for unrelated_path in (
+            "README.md",
+            "docs/onramp/README.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "scripts/check.sh",
+            "infra/pulumi/index.ts",
+        ):
+            with self.subTest(unrelated_path=unrelated_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{unrelated_path}\n", mode="check", include_metadata=True)[
+                        "appliance_container"
+                    ],
+                    "false",
+                )
+
+        repo, base = self.init_repo()
+        appliance_df = repo / "deploy" / "appliance" / "Dockerfile"
+        appliance_df.parent.mkdir(parents=True, exist_ok=True)
+        appliance_df.write_text("# appliance smoke\n", encoding="utf-8")
+        git(repo, "add", "deploy/appliance/Dockerfile")
+        git(repo, "commit", "-m", "edit appliance dockerfile")
+        gha_out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": git(repo, "rev-parse", "HEAD")},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(gha_out["appliance_container"], "true")
+        self.assertEqual(gha_out["automation"], "true")
+        for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+            self.assertEqual(gha_out[key], "false")
+
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        self.assertIn(
+            "appliance_container: ${{ steps.scope.outputs.appliance_container }}",
+            job_body("scope"),
+        )
+        appliance_body = job_body("linux_appliance_container")
+        for snippet in (
+            "name: check (linux appliance container)",
+            "runs-on: ubuntu-latest",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
+            "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
+            "--file deploy/appliance/Dockerfile",
+            "/usr/local/bin/pqvcs-m8-production-service",
+            "/usr/local/bin/pqvcs-hosted-service",
+            "/usr/local/bin/pqvcs-appliance",
+        ):
+            self.assertIn(snippet, appliance_body)
+
+        linux_body = job_body("linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match)
+        assert needs_match is not None
+        self.assertIn(
+            "linux_appliance_container",
+            [item.strip() for item in needs_match.group(1).split(",")],
+        )
+        self.assertIn(
+            "SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}",
+            linux_body,
+        )
+        self.assertIn(
+            "LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}",
+            linux_body,
+        )
+
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+        def non_rust_env(**overrides: str) -> dict[str, str]:
+            env = {
+                "EVENT_NAME": "pull_request",
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_LINUX_RUST": "false",
+                "SCOPE_ACTIONS": "false",
+                "SCOPE_AUTOMATION": "false",
+                "SCOPE_M8_LAB": "false",
+                "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_VERIFY_PROOF_ACTION": "false",
+                "LINUX_AUTOMATION_RESULT": "skipped",
+                "LINUX_BUILD_RESULT": "skipped",
+                "LINUX_STATIC_RESULT": "skipped",
+                "LINUX_SECONDARY_RESULT": "skipped",
+                "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            }
+            env.update(overrides)
+            return env
+
+        def rust_env(**overrides: str) -> dict[str, str]:
+            env = non_rust_env(
+                SCOPE_LINUX_RUST="true",
+                SCOPE_FAULT="true",
+                SCOPE_NO_DEFAULT="true",
+                SCOPE_E5="true",
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
+                LINUX_AUTOMATION_RESULT="success",
+                LINUX_BUILD_RESULT="success",
+                LINUX_STATIC_RESULT="success",
+                LINUX_SECONDARY_RESULT="success",
+                LINUX_SHARD_RESULT="success",
+                LINUX_REFUSALS_RESULT="success",
+                LINUX_E5_RESULT="success",
+                LINUX_CLI_SMOKE_RESULT="success",
+            )
+            env.update(overrides)
+            return env
+
+        self.run_gate_script_cases(
+            gate_script,
+            [
+                (
+                    "non_rust_appliance_pr_passes_when_appliance_succeeds",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
+                    ),
+                    0,
+                    "verify=false",
+                ),
+                (
+                    "non_rust_appliance_pr_fails_when_appliance_skipped",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "non_rust_appliance_pr_fails_when_appliance_fails",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "rust_and_appliance_pr_passes_when_appliance_succeeds",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
+                    ),
+                    0,
+                    "verify=true",
+                ),
+                (
+                    "rust_and_appliance_pr_fails_when_appliance_fails",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "rust_and_appliance_pr_fails_when_appliance_skipped",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
+                    ),
+                    1,
+                    None,
+                ),
+            ],
+            base_env=LINUX_GATE_BASE_ENV,
+            use_github_output=True,
+            subtest_key="appliance_gate_case",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

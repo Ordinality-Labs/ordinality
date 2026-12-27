@@ -13,6 +13,8 @@ on:
       - 'actions/setup-rust-build-env/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'scripts/aws-lc-prefix.py'
+      - 'scripts/aws_lc_prefix.py'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
@@ -29,6 +31,8 @@ on:
       - 'actions/setup-rust-build-env/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
+      - 'scripts/aws-lc-prefix.py'
+      - 'scripts/aws_lc_prefix.py'
       - 'scripts/prune-target-cache.py'
       - 'scripts/prune_target_cache_units.py'
       - '.github/workflows/bencher.yml'
@@ -51,6 +55,8 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
+    outputs:
+      cache_saved: ${{ steps.save_target_cache.outcome == 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,6 +121,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json" --active-units "${RUNNER_TEMP}/cargo-active-units.jsonl"
       - name: Save target cache
+        id: save_target_cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -141,7 +148,7 @@ jobs:
   prune_caches:
     name: prune caches
     needs: [bench]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bench.result != 'skipped'
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.bench.result != 'skipped' && needs.bench.outputs.cache_saved == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
