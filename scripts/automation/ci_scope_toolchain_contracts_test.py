@@ -27,6 +27,7 @@ class CiScopeToolchainContractsMixin:
             "windows_sentry_sidecar",
             "macos_build",
             "macos_clippy",
+            "macos_extra_checks",
             "macos_secondary",
         )
         for job_name in compile_jobs:
