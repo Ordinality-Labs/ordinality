@@ -25,6 +25,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
@@ -52,7 +53,11 @@ use crate::verify::lpt_order;
 
 mod tlog_batch;
 
-use self::tlog_batch::{resolve_tlog_url, submit_and_publish_tlog_batch, TlogItem};
+use self::tlog_batch::{
+    join_pipelined_tlog_workers, publish_tlog_outcomes, resolve_tlog_url,
+    spawn_pipelined_tlog_workers, submit_and_publish_tlog_batch, PipelinedTlogJob, TlogItem,
+    TlogPipeline, TlogPublishTarget, TlogSubmissionOutcome,
+};
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -294,24 +299,28 @@ fn sign_with_backend(
                 }
             }
         }
+        if let Some(url) = tlog_url {
+            submit_and_publish_tlog_batch(
+                url,
+                &tlog_items,
+                args.ca_bundle.as_deref(),
+                mode,
+                &mut out,
+            )?;
+        }
     } else {
         sign_batch(
             &plans,
             key,
             args,
-            retain_sig_bytes,
+            tlog_url,
             mode,
             &key_id_hex,
             &mut out,
             &mut signed,
             &mut signatures,
-            &mut tlog_items,
             &mut json_files,
         )?;
-    }
-
-    if let Some(url) = tlog_url {
-        submit_and_publish_tlog_batch(url, &tlog_items, args.ca_bundle.as_deref(), mode, &mut out)?;
     }
 
     let upload_command = args.tag.as_ref().map(|tag| {
@@ -415,30 +424,32 @@ fn report_batch_failure(
     err
 }
 
-/// Parallel staging followed by sequential ordered publication and deduplicated
-/// directory synchronization on the main thread.
+/// Parallel staging (optionally pipelined with transparency log HTTP submission)
+/// followed by sequential ordered publication and deduplicated directory
+/// synchronization on the main thread.
 #[allow(clippy::too_many_arguments)]
 fn sign_batch<'a>(
     plans: &'a [BatchPlan<'a>],
     key: &dyn SignerBackend,
     args: &SignArgs,
-    retain_sig_bytes: bool,
+    tlog_url: Option<&str>,
     mode: OutputMode,
     key_id_hex: &str,
     out: &mut BatchOut,
     signed: &mut Vec<&'a Path>,
     signatures: &mut Vec<&'a Path>,
-    tlog_items: &mut Vec<TlogItem<'a>>,
     json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
-    let staged = stage_batch(plans, key, &parsed_key, args, retain_sig_bytes);
+    let tlog_pipeline = tlog_url.map(|url| TlogPipeline {
+        url,
+        ca_bundle: args.ca_bundle.as_deref(),
+    });
+    let (staged, tlog_outcomes) = stage_batch(plans, key, &parsed_key, args, tlog_pipeline);
 
     struct PublishedItem<'a> {
         plan: &'a Plan<'a>,
-        canonical_dir: &'a Path,
         digest: String,
-        sig_bytes: Option<Vec<u8>>,
         dir_group: usize,
     }
     struct DirGroup<'a> {
@@ -485,9 +496,7 @@ fn sign_batch<'a>(
         };
         published.push(PublishedItem {
             plan: &bp.plan,
-            canonical_dir: bp.canonical_dir.as_path(),
             digest: staged_item.digest,
-            sig_bytes: staged_item.sig_bytes,
             dir_group,
         });
     }
@@ -520,14 +529,6 @@ fn sign_batch<'a>(
             emit_signed(mode, out, json_files, item.plan, &item.digest, key_id_hex);
             signed.push(item.plan.input);
             signatures.push(&item.plan.out);
-            if let Some(bytes) = item.sig_bytes {
-                tlog_items.push(TlogItem {
-                    sig_path: &item.plan.out,
-                    dir: &item.plan.dir,
-                    canonical_dir: item.canonical_dir,
-                    sig_bytes: bytes,
-                });
-            }
         } else {
             uncertain.push(item.plan.input);
         }
@@ -565,6 +566,19 @@ fn sign_batch<'a>(
         ));
     }
 
+    if let Some(outcomes) = tlog_outcomes {
+        publish_tlog_outcomes(
+            plans.iter().map(|bp| TlogPublishTarget {
+                sig_path: &bp.plan.out,
+                dir: &bp.plan.dir,
+                canonical_dir: &bp.canonical_dir,
+            }),
+            outcomes,
+            mode,
+            out,
+        )?;
+    }
+
     Ok(())
 }
 
@@ -583,18 +597,23 @@ fn cleanup_remaining_staged<'a>(
     }
 }
 
+type StageBatchOutput = (
+    Vec<Result<StagedSignature, ToolError>>,
+    Option<Vec<TlogSubmissionOutcome>>,
+);
+
 fn stage_batch(
     plans: &[BatchPlan<'_>],
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
-    retain_sig_bytes: bool,
-) -> Vec<Result<StagedSignature, ToolError>> {
+    tlog: Option<TlogPipeline<'_>>,
+) -> StageBatchOutput {
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(plans.len());
-    stage_batch_with_workers(plans, key, parsed_key, args, retain_sig_bytes, workers)
+    stage_batch_with_workers(plans, key, parsed_key, args, tlog, workers)
 }
 
 fn stage_batch_with_workers(
@@ -602,37 +621,55 @@ fn stage_batch_with_workers(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
-    retain_sig_bytes: bool,
+    tlog: Option<TlogPipeline<'_>>,
     workers: usize,
-) -> Vec<Result<StagedSignature, ToolError>> {
+) -> StageBatchOutput {
     if plans.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let workers = workers.max(1).min(plans.len());
-    if workers <= 1 {
-        return stage_chunk(plans, key, parsed_key, args, retain_sig_bytes);
+    if workers <= 1 && tlog.is_none() {
+        let mut scratch = match VerifyScratch::new() {
+            Ok(s) => s,
+            Err(e) => {
+                return (
+                    plans
+                        .iter()
+                        .map(|_| Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))))
+                        .collect(),
+                    None,
+                );
+            }
+        };
+        let staged = plans
+            .iter()
+            .map(|bp| stage_one(&bp.plan, key, parsed_key, &mut scratch, args, false))
+            .collect();
+        return (staged, None);
     }
     let order = lpt_order(plans.iter().map(|bp| bp.size));
     let next = AtomicUsize::new(0);
-    let worker_results = std::thread::scope(|scope| {
+    let (worker_results, tlog_outcomes) = std::thread::scope(|scope| {
+        let (tlog_tx, tlog_handles) = match tlog {
+            Some(pipeline) => {
+                let (tx, handles) = spawn_pipelined_tlog_workers(scope, pipeline, plans.len());
+                (Some(tx), Some(handles))
+            }
+            None => (None, None),
+        };
         let handles: Vec<_> = (0..workers.saturating_sub(1))
             .map(|_| {
                 let order = &order;
                 let next = &next;
-                scope.spawn(move || {
-                    stage_worker(plans, order, next, key, parsed_key, args, retain_sig_bytes)
-                })
+                let tx = tlog_tx.clone();
+                scope.spawn(move || stage_worker(plans, order, next, key, parsed_key, args, tx))
             })
             .collect();
         let mut all = Vec::with_capacity(workers);
+        // Move the main thread's SyncSender into stage_worker so every sender
+        // clone is dropped once staging workers finish, closing the channel.
         all.push(stage_worker(
-            plans,
-            &order,
-            &next,
-            key,
-            parsed_key,
-            args,
-            retain_sig_bytes,
+            plans, &order, &next, key, parsed_key, args, tlog_tx,
         ));
         for handle in handles {
             match handle.join() {
@@ -640,7 +677,9 @@ fn stage_batch_with_workers(
                 Err(payload) => std::panic::resume_unwind(payload),
             }
         }
-        all
+        let outcomes =
+            tlog_handles.map(|handles| join_pipelined_tlog_workers(plans.len(), handles));
+        (all, outcomes)
     });
     let mut slots: Vec<Option<Result<StagedSignature, ToolError>>> =
         std::iter::repeat_with(|| None).take(plans.len()).collect();
@@ -651,14 +690,15 @@ fn stage_batch_with_workers(
             }
         }
     }
-    slots
+    let staged = slots
         .into_iter()
         .map(|slot| {
             slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
                 SigError::Malformed,
             ))))
         })
-        .collect()
+        .collect();
+    (staged, tlog_outcomes)
 }
 
 fn stage_worker(
@@ -668,9 +708,10 @@ fn stage_worker(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
-    retain_sig_bytes: bool,
+    tlog_tx: Option<mpsc::SyncSender<PipelinedTlogJob>>,
 ) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
     let mut results = Vec::new();
+    let retain_sig_bytes = tlog_tx.is_some();
     let mut scratch = match VerifyScratch::new() {
         Ok(s) => s,
         Err(e) => {
@@ -695,50 +736,25 @@ fn stage_worker(
         let Some(bp) = plans.get(orig_idx) else {
             continue;
         };
-        results.push((
-            orig_idx,
-            stage_one(
-                &bp.plan,
-                key,
-                parsed_key,
-                &mut scratch,
-                args,
-                retain_sig_bytes,
-            ),
-        ));
+        let mut outcome = stage_one(
+            &bp.plan,
+            key,
+            parsed_key,
+            &mut scratch,
+            args,
+            retain_sig_bytes,
+        );
+        if let (Some(tx), Ok(staged)) = (&tlog_tx, &mut outcome)
+            && let Some(sig_bytes) = staged.sig_bytes.take()
+        {
+            let _ = tx.send(PipelinedTlogJob {
+                orig_idx,
+                sig_bytes,
+            });
+        }
+        results.push((orig_idx, outcome));
     }
     results
-}
-
-fn stage_chunk(
-    chunk: &[BatchPlan<'_>],
-    key: &dyn SignerBackend,
-    parsed_key: &ParsedVerifyKey,
-    args: &SignArgs,
-    retain_sig_bytes: bool,
-) -> Vec<Result<StagedSignature, ToolError>> {
-    let mut scratch = match VerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            return chunk
-                .iter()
-                .map(|_| Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))))
-                .collect();
-        }
-    };
-    chunk
-        .iter()
-        .map(|bp| {
-            stage_one(
-                &bp.plan,
-                key,
-                parsed_key,
-                &mut scratch,
-                args,
-                retain_sig_bytes,
-            )
-        })
-        .collect()
 }
 
 fn stage_one(
