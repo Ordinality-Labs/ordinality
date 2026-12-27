@@ -298,9 +298,8 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
-        let mut prechecked = None;
         #[cfg(unix)]
-        if let Some(ft) = cached_ft {
+        let prechecked = if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
                 return self.entry_dir(abs, path, basename_start, ignored, true);
@@ -327,11 +326,18 @@ impl<'a> Scan<'a> {
                 {
                     return Ok(());
                 }
-                prechecked = Some((old_entry, old_rec));
+                Some((old_entry, old_rec))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         #[cfg(not(unix))]
-        let _ = cached_ft;
+        let prechecked = {
+            let _ = cached_ft;
+            None
+        };
         let meta = match cached_meta {
             Some(m) => m,
             None => match symlink_metadata(abs) {

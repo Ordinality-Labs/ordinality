@@ -675,7 +675,7 @@ fn scan_and_verify_do_not_descend_into_external_or_looping_junctions() {
         report.warnings
     );
 
-    let saved = WcState::load(&f.repo).unwrap().unwrap();
+    let saved = WcState::load(&f.repo).unwrap();
     let verified = pqvcs_cli::wc::scan::verify_wc_matches_state(
         &f.repo,
         &saved,
