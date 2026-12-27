@@ -258,13 +258,14 @@ fn restore_with_terminal_and_input(
         std::slice::from_ref(&restored),
         None,
     )?;
-    let (report, wc_state) = match checkout::checkout_with_state(
+    let (report, wc_state, cached_trees) = match checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &plan.current.tree,
         &plan.target_tree,
         bridge.take_wc_state(),
+        bridge.take_cached_trees(),
     ) {
         Ok(res) => res,
         Err(source) => {
@@ -275,6 +276,7 @@ fn restore_with_terminal_and_input(
         }
     };
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
     if ctx.is_json() {
         let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
         let out = json::success_stream("restore", 384, |w| {

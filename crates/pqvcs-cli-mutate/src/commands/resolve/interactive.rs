@@ -498,19 +498,15 @@ fn commit_wizard_resolution(
         None,
     )
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let (checkout_report, wc_state) = checkout::checkout_with_state(
+    let checkout_report = checkout_resolved_tree(
         &repo,
         &mut idx,
         &signer,
         &current.tree,
         &target_tree,
-        bridge.take_wc_state(),
-    )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
-    })?;
-    bridge.set_wc_state(wc_state);
+        &op,
+        &mut bridge,
+    )?;
     crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
         |source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -798,4 +794,31 @@ fn is_close_marker(line: &str) -> bool {
         || line == ">>>>>>> theirs"
         || line == ">>>>>>> theirs (rebased)"
         || line == ">>>>>>> conflict ends"
+}
+
+pub(super) fn checkout_resolved_tree(
+    repo: &crate::repo::Repo,
+    idx: &mut crate::ops::OpIndex,
+    signer: &(impl crate::keys::SignerProvider + ?Sized),
+    old_wc_tree: &ObjectId,
+    new_wc_tree: &ObjectId,
+    op: &ObjectId,
+    bridge: &mut crate::commands::BridgeContext,
+) -> Result<checkout::CheckoutReport, CliError> {
+    let (report, wc_state, cached_trees) = checkout::checkout_with_state(
+        repo,
+        idx,
+        signer,
+        old_wc_tree,
+        new_wc_tree,
+        bridge.take_wc_state(),
+        bridge.take_cached_trees(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(op),
+        source: Box::new(source),
+    })?;
+    bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
+    Ok(report)
 }

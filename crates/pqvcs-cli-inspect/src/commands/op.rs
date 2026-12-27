@@ -519,13 +519,21 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    let (_, wc_state) =
-        checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?;
+    let (_, wc_state, cached_trees) = checkout::checkout_with_state(
+        &repo,
+        &mut idx,
+        &signer,
+        &from,
+        &to,
+        bridge.take_wc_state(),
+        bridge.take_cached_trees(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
             print(

@@ -337,6 +337,7 @@ fn sample_apply_plan(with_conflicts: bool) -> super::ApplyPlan {
         conflicts,
         hunks_applied: 4,
         hunks_conflicted: usize::from(with_conflicts),
+        cached_trees: crate::wc::tree::CachedTrees::empty(),
     }
 }
 

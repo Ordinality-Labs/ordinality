@@ -803,20 +803,15 @@ fn apply_resolution(
     })()
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
+        Some(interactive::checkout_resolved_tree(
             &repo,
             &mut idx,
             &signer,
             &rewrite.old_wc_tree,
             &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-        bridge.set_wc_state(wc_state);
-        Some(report)
+            &op,
+            &mut bridge,
+        )?)
     } else {
         None
     };
@@ -1188,20 +1183,15 @@ fn commit_tool_resolution(
         None,
     )?;
     let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
+        Some(interactive::checkout_resolved_tree(
             &repo,
             &mut idx,
             &signer,
             &rewrite.old_wc_tree,
             &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-        bridge.set_wc_state(wc_state);
-        Some(report)
+            &op,
+            &mut bridge,
+        )?)
     } else {
         None
     };

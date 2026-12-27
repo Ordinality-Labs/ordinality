@@ -231,13 +231,21 @@ pub fn apply_undo_operation(
         Some(&target.op_id),
     )?;
     let is_redo = matches!(kind, UndoTargetKind::Redo);
-    let (checkout_report, wc_state) =
-        checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })?;
+    let (checkout_report, wc_state, cached_trees) = checkout::checkout_with_state(
+        &repo,
+        &mut idx,
+        &signer,
+        &from,
+        &to,
+        bridge.take_wc_state(),
+        bridge.take_cached_trees(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
     reconcile_head_after_undo(&repo, &view, &target.op_id, &op).map_err(|source| {
         CliError::RecordedThenFailed {
             op: id_prefix(&op),

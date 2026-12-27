@@ -30,7 +30,7 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::WcState;
-use pqvcs_cli_core::wc::tree::SnapshotTreeState;
+use pqvcs_cli_core::wc::tree::{CachedTrees, SnapshotTreeState};
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, HeadState};
@@ -232,6 +232,24 @@ impl BridgeContext {
     /// Clears the cached [`SnapshotTreeState`].
     pub fn invalidate_snapshot_tree(&mut self) {
         self.snapshot_tree = None;
+    }
+
+    /// Takes the cached [`CachedTrees`] from [`Self::snapshot_tree`], if any,
+    /// leaving an empty placeholder until restored via
+    /// [`Self::set_cached_trees`].
+    pub fn take_cached_trees(&mut self) -> Option<CachedTrees> {
+        self.snapshot_tree
+            .as_mut()
+            .map(|snapshot| std::mem::replace(&mut snapshot.cached_trees, CachedTrees::empty()))
+    }
+
+    /// Restores updated [`CachedTrees`] into [`Self::snapshot_tree`] when
+    /// present so downstream phases (such as colocated Git export) reuse trees
+    /// loaded during checkout.
+    pub fn set_cached_trees(&mut self, cached_trees: CachedTrees) {
+        if let Some(snapshot) = self.snapshot_tree.as_mut() {
+            snapshot.cached_trees = cached_trees;
+        }
     }
 
     /// Stores the decoded [`View`] and working-copy [`Change`] for `view_id`

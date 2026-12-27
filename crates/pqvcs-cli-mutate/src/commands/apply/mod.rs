@@ -121,6 +121,7 @@ struct ApplyPlan {
     conflicts: Vec<Vec<u8>>,
     hunks_applied: usize,
     hunks_conflicted: usize,
+    cached_trees: crate::wc::tree::CachedTrees,
 }
 
 /// Applies one or more unified diff patches to the working copy.
@@ -219,24 +220,19 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             "apply needs the init operation first",
         ))
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
-    let snapshot_tree = bridge
-        .take_snapshot_tree()
-        .filter(|snapshot| snapshot.view_id == view_id);
-    let (view, cached_trees) = match snapshot_tree {
-        Some(snapshot) => (snapshot.view, Some(snapshot.cached_trees)),
-        None => (
-            load_view(repo.store(), &view_id)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
-            None,
-        ),
+    let view = match bridge.view_change(&view_id) {
+        Some((view, _)) => view.clone(),
+        None => load_view(repo.store(), &view_id)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
     };
+    let cached_trees = bridge.take_cached_trees();
 
     let active_wc = repo
         .workspace_working_copy(&view)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
         .clone();
     let hash_alg = repo.config().hash;
-    let plan = repo
+    let mut plan = repo
         .with_store_batch(|batch| {
             plan_apply(
                 batch,
@@ -347,20 +343,28 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
         (op, None)
     };
 
+    let planned_trees = std::mem::replace(
+        &mut plan.cached_trees,
+        crate::wc::tree::CachedTrees::empty(),
+    );
     if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
+        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &old_tree,
             &new_tree,
             bridge.take_wc_state(),
+            Some(planned_trees),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
         bridge.set_wc_state(wc_state);
+        bridge.set_cached_trees(cached_trees);
+    } else {
+        bridge.set_cached_trees(planned_trees);
     }
 
     let write_res = if ctx.is_json() {

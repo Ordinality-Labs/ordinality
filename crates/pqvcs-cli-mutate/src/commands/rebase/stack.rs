@@ -232,19 +232,21 @@ pub(crate) fn execute_stack_rebase(
     )?;
 
     if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
+        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
             repo,
             idx,
             signer,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
             bridge.take_wc_state(),
+            bridge.take_cached_trees(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
         bridge.set_wc_state(wc_state);
+        bridge.set_cached_trees(cached_trees);
     }
 
     Ok(StackRebaseOutcome {

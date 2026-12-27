@@ -146,19 +146,21 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
         None,
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let (checkout_report, wc_state) = checkout::checkout_with_state(
+    let (checkout_report, wc_state, cached_trees) = checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &prepared.current_change.tree,
         &target.tree,
         bridge.take_wc_state(),
+        bridge.take_cached_trees(),
     )
     .map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
     bridge.set_wc_state(wc_state);
+    bridge.set_cached_trees(cached_trees);
 
     if ctx.is_json() {
         let out = render_plan_json(&PlanJson {

@@ -749,3 +749,79 @@ fn cached_trees_handoff_preserves_stats_and_conflict_summaries() {
         "restored TreeCache should reuse preserved trees, stats, and conflict_summaries with zero reads"
     );
 }
+
+#[test]
+fn with_cached_trees_and_blob_budget_reuses_trees_and_enforces_blob_budget() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |data: &[u8]| {
+        store
+            .put(
+                &pqvcs_kernel::object::Blob {
+                    content: data.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap()
+    };
+
+    let b1 = blob(b"123456"); // 6 bytes
+    let b2 = blob(b"abcdef"); // 6 bytes
+    let b3 = blob(b"0123456789"); // 10 bytes (exceeds max_blob_bytes = 8)
+
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"sub/a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: b1.clone(),
+        },
+    );
+    let root = build_tree(&store, &flat).unwrap();
+
+    let mut warm = TreeCache::with_max_entries(&store, 16);
+    let mut entries = crate::wc::state::FlatEntries::new();
+    warm.flatten_entries(&root, &mut entries, None, EmptyDirs::Keep)
+        .unwrap();
+    let exported = warm.into_cached_trees();
+    assert_eq!(exported.max_entries(), 16);
+
+    let counting = CountingStore::new(&store);
+    // blob_budget = 10, max_blob_bytes = 8
+    let mut seeded = TreeCache::with_cached_trees_and_blob_budget(&counting, exported, 10, 8);
+    assert_eq!(seeded.trees.max_entries, 16);
+
+    // Warm root and child directory trees hit memory with zero store reads.
+    let loaded_root = seeded.load(&root).unwrap();
+    let sub_id = loaded_root.entries()[0].target.clone();
+    let _ = seeded.try_load(&sub_id).unwrap().unwrap();
+    assert_eq!(
+        counting.read_ids().len(),
+        0,
+        "seeded TreeCache must hit warm trees without reading the store"
+    );
+
+    // Inspecting blobs respects max_blob_bytes (8) and total blob_budget (10).
+    let _ = seeded.inspect_object(&b1).unwrap();
+    assert_eq!(seeded.get_blob(&b1).as_deref(), Some(&b"123456"[..]));
+    assert_eq!(seeded.blob_bytes(), 6);
+
+    // b2 (6 bytes) would push total to 12 > 10, so it must not be retained.
+    let _ = seeded.inspect_object(&b2).unwrap();
+    assert!(seeded.get_blob(&b2).is_none());
+    assert_eq!(seeded.blob_bytes(), 6);
+
+    // b3 (10 bytes) exceeds max_blob_bytes (8), so it must not be retained.
+    let _ = seeded.inspect_object(&b3).unwrap();
+    assert!(seeded.get_blob(&b3).is_none());
+    assert_eq!(seeded.blob_bytes(), 6);
+
+    // Exporting CachedTrees drops decoded blob payloads while retaining trees.
+    let re_exported = seeded.into_cached_trees();
+    assert_eq!(re_exported.max_entries(), 16);
+    let mut after = TreeCache::with_cached_trees_and_blob_budget(&counting, re_exported, 10, 8);
+    assert_eq!(after.blob_bytes(), 0);
+    assert!(after.get_blob(&b1).is_none());
+    assert!(after.get_cached(&root).is_some());
+    assert!(after.get_cached(&sub_id).is_some());
+}

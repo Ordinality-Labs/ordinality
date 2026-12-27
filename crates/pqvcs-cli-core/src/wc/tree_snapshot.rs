@@ -11,7 +11,11 @@ use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
 use crate::wc::state::FlatEntries;
-use crate::wc::tree::{SubtreeConflictSummary, TreeCache, TreeStats};
+use crate::wc::tree::{
+    SubtreeConflictSummary, TreeCache, TreeStats, DEFAULT_BLOB_CACHE_BUDGET,
+    DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY, DEFAULT_MAX_CACHED_BLOB_BYTES,
+    DEFAULT_STATS_CACHE_CAPACITY, DEFAULT_TREE_CACHE_CAPACITY,
+};
 
 /// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
 #[derive(Clone)]
@@ -125,6 +129,15 @@ pub struct CachedTrees {
 }
 
 impl CachedTrees {
+    /// Creates an empty [`CachedTrees`] with default LRU capacities.
+    pub fn empty() -> Self {
+        Self {
+            trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
+            conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
+        }
+    }
+
     /// Number of cached [`Tree`] entries currently retained.
     pub fn len(&self) -> usize {
         self.trees.len()
@@ -280,13 +293,39 @@ impl<'a> TreeCache<'a> {
     /// subtree stats, and conflict summaries previously exported via
     /// [`Self::into_cached_trees`] while preserving their LRU bounds.
     pub fn with_cached_trees(store: &'a dyn ObjectStore, cached: CachedTrees) -> Self {
-        Self::from_cached_trees(store, cached)
+        Self::with_cached_trees_and_blob_budget(
+            store,
+            cached,
+            DEFAULT_BLOB_CACHE_BUDGET,
+            DEFAULT_MAX_CACHED_BLOB_BYTES,
+        )
+    }
+
+    /// Creates a [`TreeCache`] backed by `store` with explicit decoded-blob
+    /// budgets, seeded with decoded trees, subtree stats, and conflict
+    /// summaries previously exported via [`Self::into_cached_trees`] while
+    /// preserving their LRU bounds.
+    pub fn with_cached_trees_and_blob_budget(
+        store: &'a dyn ObjectStore,
+        cached: CachedTrees,
+        blob_budget: usize,
+        max_blob_bytes: usize,
+    ) -> Self {
+        let mut cache = Self::with_blob_budget(store, blob_budget, max_blob_bytes);
+        cache.trees = cached.trees;
+        cache.stats = cached.stats;
+        cache.conflict_summaries = cached.conflict_summaries;
+        cache
     }
 
     /// Exports the bounded decoded [`Tree`], [`TreeStats`], and conflict
     /// summary caches for reuse in a later phase of the same command invocation.
     pub fn into_cached_trees(self) -> CachedTrees {
-        self.into_cached_trees_inner()
+        CachedTrees {
+            trees: self.trees,
+            stats: self.stats,
+            conflict_summaries: self.conflict_summaries,
+        }
     }
 
     /// Returns a cached [`Tree`] without reading from the underlying store,

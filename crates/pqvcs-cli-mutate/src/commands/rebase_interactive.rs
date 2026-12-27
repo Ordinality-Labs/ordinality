@@ -299,19 +299,21 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )?;
     if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
+        let (_, wc_state, cached_trees) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &current_wc_tree,
             &original_wc_tree,
             bridge.take_wc_state(),
+            bridge.take_cached_trees(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
         bridge.set_wc_state(wc_state);
+        bridge.set_cached_trees(cached_trees);
     }
     remove_state(&repo)?;
     write_stdout(ctx, "aborted interactive rebase\n")
