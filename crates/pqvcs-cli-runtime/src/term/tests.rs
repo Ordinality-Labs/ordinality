@@ -827,3 +827,42 @@ fn style_format_error_and_warning_emit_ansi_when_colored_and_zero_escapes_when_p
     assert_eq!(plain_warn, "ord: warning: careful");
     assert!(!plain_warn.as_bytes().contains(&0x1b));
 }
+
+#[test]
+fn strip_ansi_handles_plain_sgr_standalone_esc_and_unterminated_csi() {
+    assert_eq!(strip_ansi(""), "");
+    assert_eq!(strip_ansi("plain text 123"), "plain text 123");
+
+    let styled = format!(
+        "{} {} {}",
+        Style::colored().change_id_unique("abcd"),
+        Style::colored().added_emphasis("+new"),
+        Style::colored().conflict("err")
+    );
+    assert!(styled.contains("\x1b["));
+    assert_eq!(strip_ansi(&styled), "abcd +new err");
+
+    // Standalone ESC (not followed by '[') is preserved verbatim, including any
+    // following character or end-of-string ESC.
+    assert_eq!(strip_ansi("a\x1bb"), "a\x1bb");
+    assert_eq!(strip_ansi("tail\x1b"), "tail\x1b");
+    assert_eq!(strip_ansi("\x1bX\x1b[31mred\x1b[0m"), "\x1bXred");
+
+    // Unterminated CSI sequences consume through the end of the string cleanly.
+    assert_eq!(strip_ansi("before\x1b[31"), "before");
+    assert_eq!(strip_ansi("before\x1b["), "before");
+}
+
+#[test]
+fn style_search_match_wraps_non_empty_text_only_when_colored() {
+    assert_eq!(
+        Style::colored().search_match("needle"),
+        "\x1b[1;31mneedle\x1b[0m"
+    );
+    assert_eq!(Style::colored().search_match(""), "");
+    assert_eq!(Style::plain().search_match("needle"), "needle");
+    assert!(!Style::plain()
+        .search_match("needle")
+        .as_bytes()
+        .contains(&0x1b));
+}

@@ -335,3 +335,187 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
     );
     assert_eq!(c7.settled_prepass_hits, 0);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_single_open_inspection_handles_modified_dirs_symlinks_and_set_record() {
+    let mut f = setup();
+    write(&f, "mod.txt", b"initial-content");
+    write(&f, "dir_entry/child.txt", b"child");
+    let link_created =
+        std::os::windows::fs::symlink_file(root(&f).join("mod.txt"), root(&f).join("link.txt"))
+            .is_ok();
+
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(snap(&mut f));
+
+    let state_before = WcState::load(&f.repo).unwrap();
+    let mod_rec = state_before
+        .records
+        .get(b"mod.txt".as_slice())
+        .expect("mod.txt must be recorded");
+    assert_eq!(mod_rec.size, b"initial-content".len() as u64);
+    assert!(mod_rec.mtime_ns > 0);
+    assert!(matches!(
+        mod_rec.fingerprint,
+        Some(WcFingerprint::Windows { .. })
+    ));
+    if link_created {
+        let link_rec = state_before
+            .records
+            .get(b"link.txt".as_slice())
+            .expect("link.txt must be recorded");
+        assert_eq!(
+            link_rec.fingerprint, None,
+            "symlinks must not record a regular-file Windows fingerprint"
+        );
+    }
+
+    // Modify `mod.txt` in-place so the single-open inspection misses settled
+    // prepass, reads from the same handle, rescues the modified bytes, and
+    // records the new target via `set_record`.
+    write(&f, "mod.txt", b"locally-modified-bytes");
+    let mut map = current_flat(&f);
+    map = with(map, "mod.txt", Some(file(&f, b"target-v2")));
+    let to = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let c = checkout_probe::counts();
+    assert_eq!(c.settled_prepass_hits, 0);
+    assert!(c.file_reads >= 1);
+    assert_eq!(r.rescues.len(), 1);
+    assert_eq!(
+        content_in(&f, &r.rescues[0].revision, "mod.txt").unwrap(),
+        b"locally-modified-bytes"
+    );
+    assert_eq!(read(&f, "mod.txt").unwrap(), b"target-v2");
+
+    let state_after = WcState::load(&f.repo).unwrap();
+    let mod_rec_after = state_after
+        .records
+        .get(b"mod.txt".as_slice())
+        .expect("mod.txt must remain recorded after checkout");
+    assert_eq!(mod_rec_after.size, b"target-v2".len() as u64);
+    assert!(mod_rec_after.mtime_ns > 0);
+    assert!(matches!(
+        mod_rec_after.fingerprint,
+        Some(WcFingerprint::Windows { .. })
+    ));
+
+    // Direct open-first inspection fallbacks for directories, missing paths,
+    // and symlinks.
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        state_after,
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+
+    let dir_disk = ctx.inspect(b"dir_entry", true).unwrap();
+    assert!(
+        matches!(dir_disk, Disk::Dir(_)),
+        "directory must fall back from open_regular_file_read_nofollow to Disk::Dir: {dir_disk:?}"
+    );
+    let missing_disk = ctx.inspect(b"no_such_entry.txt", true).unwrap();
+    assert!(
+        matches!(missing_disk, Disk::Absent),
+        "missing path must return Disk::Absent directly: {missing_disk:?}"
+    );
+    if link_created {
+        let link_disk = ctx.inspect(b"link.txt", true).unwrap();
+        assert!(
+            matches!(
+                link_disk,
+                Disk::Link {
+                    content: Some(_),
+                    dir_link: false,
+                    ..
+                }
+            ),
+            "symlink must fall back to Disk::Link with target content: {link_disk:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_single_open_inspection_handles_unreadable_file_fallback() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut f = setup();
+    write(&f, "locked.txt", b"locked-tracked-data");
+    assert!(snap(&mut f));
+    write(&f, "untracked_locked.txt", b"locked-untracked-data");
+
+    let old_state = WcState::load(&f.repo).unwrap();
+    let expected_id = old_state
+        .records
+        .get(b"locked.txt".as_slice())
+        .and_then(|r| r.state.disk_content())
+        .cloned()
+        .expect("locked.txt must have recorded content");
+
+    let locked_handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(root(&f).join("locked.txt"))
+        .unwrap();
+    let untracked_handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(root(&f).join("untracked_locked.txt"))
+        .unwrap();
+
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        old_state,
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+
+    let tracked_disk = ctx.inspect(b"locked.txt", true).unwrap();
+    assert!(
+        matches!(
+            tracked_disk,
+            Disk::File {
+                content: Some(ref id),
+                ..
+            } if id == &expected_id
+        ),
+        "unreadable tracked file must fall back to recorded_content_in: {tracked_disk:?}"
+    );
+
+    let untracked_disk = ctx.inspect(b"untracked_locked.txt", true).unwrap();
+    assert!(
+        matches!(untracked_disk, Disk::File { content: None, .. }),
+        "unreadable untracked file must report content: None: {untracked_disk:?}"
+    );
+
+    drop(untracked_handle);
+    drop(locked_handle);
+}
