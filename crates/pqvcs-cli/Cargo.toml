@@ -52,18 +52,10 @@ path = "tests/integration/fault_integration.rs"
 required-features = ["fault-injection"]
 
 [features]
-# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID,
-# and `hosted-client` is enabled so prebuilt `ord` binaries support optional
-# self-hosted appliance sync (`ord hosted login`, `policy-pull`, `proof-push`,
-# `sync-status`) while keeping all local commands strictly zero-network unless
-# explicitly enrolled.
-#
-# Air-gapped / offline-only build (compiles out all hosted client transport):
-#   cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context
-# --no-default-features gives the Interim_Build (interim algorithm ID, offline-only).
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
 default = [
     "mldsa-context",
-    "hosted-client",
     "pqvcs-cli-core/default",
     "pqvcs-cli-bridge-api/default",
     "pqvcs-cli-wc/default",

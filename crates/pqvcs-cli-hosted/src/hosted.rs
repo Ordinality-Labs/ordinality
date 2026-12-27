@@ -1,14 +1,5 @@
-//! `ord hosted`: explicit enrollment pins, signed policies, sync gate, and optional
-//! self-hosted appliance sync commands.
-//!
-//! Local subcommands (`preview` with inline flags or a local file, `enroll`,
-//! `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`,
-//! `enable-sync`) never contact a remote host. Online subcommands (`login`,
-//! `policy-pull`, `proof-push`, `sync-status`, and `--from-bundle https://...`)
-//! communicate with the pinned self-hosted appliance over TLS 1.3 only when the
-//! repository is enrolled and sync is enabled. `disable-sync` changes only the
-//! local transfer gate: it does not delete proofs, alter local policy, rewrite
-//! the active policy pin, or relax offline verification.
+//! `ord hosted`: local enrollment pins, signed policies, sync gate, and optional appliance sync.
+//! Local subcommands never contact a host; online subcommands use TLS 1.3 only when enrolled.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -85,13 +76,7 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
     EvidenceClass::ServiceAuditMetadata,
 ];
 
-/// Manage enrollment pins, signed policies, local sync gates, and optional
-/// self-hosted appliance sync.
-///
-/// Local pin, policy-import, and sync-gate subcommands never contact a host.
-/// Remote subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`)
-/// talk to the pinned self-hosted appliance over TLS 1.3 only when enrolled
-/// and sync is enabled.
+/// Manage enrollment pins, signed policies, sync gates, and optional appliance sync.
 #[derive(Debug, Subcommand)]
 pub enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.

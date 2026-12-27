@@ -27,7 +27,7 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
             cargo build --locked --profile release-dist -p pqvcs-cli --no-default-features --features mldsa-context --bin ord; \
             cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign; \
         else \
-            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign; \
+            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client; \
         fi \
     ' \
     && for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \

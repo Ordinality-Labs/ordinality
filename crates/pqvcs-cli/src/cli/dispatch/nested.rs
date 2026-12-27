@@ -25,8 +25,6 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
-#[cfg(feature = "hosted-client")]
-use crate::commands::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
 };
@@ -57,6 +55,8 @@ use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
 };
+#[cfg(feature = "hosted-client")]
+use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum NestedChild {

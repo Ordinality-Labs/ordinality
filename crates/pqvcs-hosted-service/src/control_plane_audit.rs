@@ -363,17 +363,6 @@ pub fn audit_event_to_siem_record(
     }
 }
 
-/// Exports a sequence of canonical [`AuditEvent`]s as newline-delimited JSON (JSONL).
-pub fn export_audit_chain_jsonl(events: &[AuditEvent], principal_identity: Option<&str>) -> String {
-    let mut out = String::new();
-    for event in events {
-        let rec = audit_event_to_siem_record(event, principal_identity);
-        out.push_str(&rec.to_json_line());
-        out.push('\n');
-    }
-    out
-}
-
 /// Append-only JSONL SIEM audit exporter backed by the control-plane audit chain.
 #[derive(Debug, Clone)]
 pub struct JsonlAuditExporter {

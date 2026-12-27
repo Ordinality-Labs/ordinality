@@ -103,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
-          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
           ./target/release-dist/ord --version
           ./target/release-dist/ord hosted --help | grep -Fq "login"
           ./target/release-dist/pqvcs-sign --version
@@ -162,7 +162,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
           ./target/release-dist/ord --version
           ./target/release-dist/ord hosted --help | grep -Fq "login"
           ./target/release-dist/pqvcs-sign --version

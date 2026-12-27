@@ -49,8 +49,7 @@ pub use control_plane::{kernel_proof_verifier, ControlPlaneService, ServerClock}
 #[doc(hidden)]
 pub use control_plane::{snap, Plane, EV_REVIEW, JOURNAL_HEAD_BYTES};
 pub use control_plane_audit::{
-    audit_event_to_siem_record, export_audit_chain_jsonl, hosted_scope_digest,
-    ControlPlaneOperationsAudit, JsonlAuditExporter, SiemAuditRecord, SIEM_AUDIT_SCHEMA,
+    hosted_scope_digest, ControlPlaneOperationsAudit, JsonlAuditExporter, SIEM_AUDIT_SCHEMA,
 };
 pub(crate) use lifecycle::decode_export_artifact;
 pub use lifecycle::{

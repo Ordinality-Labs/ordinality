@@ -107,7 +107,8 @@ jobs:
           cargo build --locked --profile release-dist \
             --target "$TARGET" \
             -p pqvcs-cli --bin ord \
-            -p pqvcs-sign --bin pqvcs-sign
+            -p pqvcs-sign --bin pqvcs-sign \
+            --features pqvcs-cli/hosted-client
 
       - name: Smoke-test release binaries
         shell: bash

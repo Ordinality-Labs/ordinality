@@ -124,11 +124,10 @@ fn tls13_http_request(
 
 #[test]
 fn multi_repo_oidc_rbac_revocation_and_siem_audit_end_to_end() {
-    use pqvcs_hosted_service::appliance::oidc::generate_es256_signing_key;
     use pqvcs_hosted_service::appliance::{
-        configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
-        revoke_user_credential, sign_es256_jwt, verify_oidc_jwt, OidcConfig, OidcExchangeServer,
-        OidcGroupBinding, RegisterRepoOptions,
+        configure_oidc, export_audit_jsonl, generate_es256_signing_key, load_iam_state,
+        register_repository, revoke_user_credential, sign_es256_jwt, verify_oidc_jwt, OidcConfig,
+        OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
     };
     use pqvcs_hosted_service::{JsonlAuditExporter, SIEM_AUDIT_SCHEMA};
     use serde_json::{json, Value};

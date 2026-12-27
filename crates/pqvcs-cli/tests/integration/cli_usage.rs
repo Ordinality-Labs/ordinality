@@ -241,14 +241,14 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     let hosted = ord.run(["hosted", "--help"]);
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
-    for needle in [
-        "enrollment pins",
-        "self-hosted appliance",
-        "login",
-        "policy-pull",
-        "proof-push",
-        "sync-status",
-    ] {
+    for needle in ["enrollment pins", "self-hosted appliance"] {
+        assert!(
+            hosted_stdout.contains(needle),
+            "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
+        );
+    }
+    #[cfg(feature = "hosted-client")]
+    for needle in ["login", "policy-pull", "proof-push", "sync-status"] {
         assert!(
             hosted_stdout.contains(needle),
             "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"

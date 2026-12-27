@@ -2,21 +2,19 @@
 //! recording, and offline-verifiable evidence export workflows.
 
 mod bootstrap;
-pub mod iam;
-pub mod oidc;
+mod iam;
+mod iam_types;
+mod oidc;
 mod ops;
 
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
-    configure_oidc, exchange_oidc_token, export_audit_jsonl, load_iam_state, register_repository,
-    revoke_user_credential, save_iam_state, ApplianceIamState, IssuedUserCredential,
-    OidcExchangeResult, RegisterRepoOptions, RegisteredRepository, RevokeUserResult,
-    IAM_STATE_SCHEMA,
+    configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
+    revoke_user_credential, RegisterRepoOptions,
 };
 pub use oidc::{
-    hosted_grant_name, parse_hosted_grant, resolve_grants_for_groups, sign_es256_jwt,
-    verify_oidc_jwt, JwkKey, OidcConfig, OidcExchangeServer, OidcExchangeServerHandle,
-    OidcGroupBinding, VerifiedOidcClaims,
+    generate_es256_signing_key, sign_es256_jwt, verify_oidc_jwt, JwkKey, OidcConfig,
+    OidcExchangeServer, OidcGroupBinding,
 };
 pub use ops::{export_evidence, publish_policy, record_witness};
 
