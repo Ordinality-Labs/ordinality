@@ -160,6 +160,8 @@ fn build_repository(
     ctx: &RunContext,
 ) -> Result<(ObjectId, Signer), CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
+    repo.store()
+        .write_loose_counter(pqvcs_kernel::store::LooseObjectStats::default());
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = ctx.stderr_writer();
     let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
@@ -205,6 +207,7 @@ fn finish_snapshot(
     as_json: bool,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
+    ctx.invalidate_repo_cache();
     let presentation = ctx.presentation();
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -212,6 +215,7 @@ fn finish_snapshot(
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
             import_git_identity(&repo, &config, presentation)?;
+            ctx.invalidate_repo_cache();
             bridge.set_git(git);
             bridge.set_config(config);
         }

@@ -21,6 +21,8 @@ mod console;
 pub mod json;
 pub mod op_resolve;
 pub mod run_context;
+#[cfg(test)]
+mod run_context_cache_tests;
 pub mod term;
 pub mod trust;
 

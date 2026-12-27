@@ -43,7 +43,7 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 /// Bytes of the length prefix and of the CRC.
-const PREFIX_LEN: u64 = 4;
+pub(super) const PREFIX_LEN: u64 = 4;
 const CRC_LEN: u64 = 4;
 
 /// Bytes a frame adds to its body: the length prefix and the CRC.
@@ -126,6 +126,19 @@ impl AppendState {
     }
 }
 
+/// A file opened by [`open_verified_chunked`] without retaining decoded bodies.
+#[derive(Debug)]
+pub(crate) struct OpenedFrames {
+    /// The file, open for reading and writing.
+    pub(crate) file: File,
+    /// Every good frame, in order.
+    pub(crate) frames: Vec<Frame>,
+    /// The end of the last good frame: where the next frame goes.
+    pub(crate) end: u64,
+    /// What happened to the tail.
+    pub(crate) report: OpenReport,
+}
+
 /// A file opened by [`open`].
 #[derive(Debug)]
 #[doc(hidden)]
@@ -200,6 +213,12 @@ fn all_zero_from(reader: &mut BufReader<&File>, pos: u64) -> io::Result<bool> {
             return Ok(false);
         }
     }
+}
+
+/// Whether every byte of `file` from `pos` to EOF is zero.
+pub(super) fn all_zero_from_file(file: &File, pos: u64) -> io::Result<bool> {
+    let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
+    all_zero_from(&mut reader, pos)
 }
 
 /// The result of reading every frame of a file.
@@ -470,7 +489,7 @@ pub fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
 }
 
 /// Whether the strict rule accepts the tail from `start` to `file_len`.
-fn strict_tail_ok(
+pub(super) fn strict_tail_ok(
     file: &File,
     start: u64,
     file_len: u64,
@@ -634,7 +653,7 @@ pub fn open<T>(
 }
 
 pub(crate) use super::frames_resume::{
-    open_from, open_verified, read_from, read_verified, refresh_from,
+    open_from, open_verified, open_verified_chunked, read_from, read_verified, refresh_from,
 };
 
 /// Opens the existing frame file at `path` for reading only and reads every

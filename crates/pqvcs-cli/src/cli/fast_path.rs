@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::{finish_exit_code, load_ui_preferences};
+use super::{finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
@@ -13,7 +13,6 @@ use crate::commands::{OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
-use pqvcs_cli_runtime::term::UiPreferences;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
@@ -382,10 +381,16 @@ pub(super) fn run_fast_path(
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
     pager_cmd: Option<String>,
+    preloaded_ctx: Option<RunContext>,
 ) -> Result<(), CliError> {
-    let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?,
-        None => RunContext::resolve(&fast.change_dir, fast.repository.as_deref())?,
+    let resolved = match preloaded_ctx {
+        Some(ctx) => ctx,
+        None => match caller_cwd {
+            Some(cwd) => {
+                RunContext::resolve_from(cwd, &fast.change_dir, fast.repository.as_deref())?
+            }
+            None => RunContext::resolve(&fast.change_dir, fast.repository.as_deref())?,
+        },
     };
     let base = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
@@ -478,7 +483,10 @@ pub(super) fn run_fast_path(
     }
 }
 
-pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+pub(super) fn execute_fast_path_binary(
+    fast: &FastPath,
+    startup_state: &mut StartupState,
+) -> ExitCode {
     if fast.command == FastPathCommand::Version
         && fast.change_dir.is_empty()
         && fast.repository.is_none()
@@ -497,10 +505,20 @@ pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
         return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
     }
     let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
+    let startup = if fast.command == FastPathCommand::Version {
+        StartupUiContext::default()
+    } else if is_json {
+        StartupUiContext {
+            ui_prefs: pqvcs_cli_runtime::term::UiPreferences::default(),
+            resolved_ctx: startup_state
+                .take_matching_context(&fast.change_dir, fast.repository.as_deref()),
+        }
     } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+        startup_state.load_ui_preferences(
+            &fast.change_dir,
+            fast.repository.as_deref(),
+            StartupPrefsMode::Repository,
+        )
     };
     let presentation = Presentation::resolve_with_prefs(
         fast.color,
@@ -508,20 +526,20 @@ pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
         None,
         is_json,
         fast.verbosity(),
-        &ui_prefs,
+        &startup.ui_prefs,
     );
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    let result = run_fast_path(
+        fast,
+        None,
+        None,
+        presentation,
+        startup.ui_prefs.pager,
+        startup.resolved_ctx,
+    );
     if result.is_ok() {
         return ExitCode::SUCCESS;
     }
-    let ctx = match RunContext::current() {
-        Ok(ctx) => ctx.with_presentation(presentation),
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
-        }
-    };
+    let ctx = RunContext::without_directory(presentation);
     ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
 }

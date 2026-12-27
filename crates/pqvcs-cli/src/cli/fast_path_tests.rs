@@ -713,6 +713,7 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
         Some((stdout_c.clone(), stderr_c)),
         crate::term::Presentation::json(),
         None,
+        None,
     )
     .expect("-C should resolve relative to caller_cwd");
     let out_c = String::from_utf8(stdout_c.take_bytes()).unwrap();
@@ -730,6 +731,7 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
         Some(dir.path()),
         Some((stdout_r.clone(), stderr_r)),
         crate::term::Presentation::json(),
+        None,
         None,
     )
     .expect("-R should resolve relative to caller_cwd");
@@ -753,6 +755,7 @@ fn run_with_sinks_reuses_caller_cwd_for_c_and_r_and_rejects_conflict() {
                     crate::commands::OutputBuffer::new(),
                 )),
                 crate::term::Presentation::json(),
+                None,
                 None,
             )
             .expect_err("-C combined with -R must be rejected");

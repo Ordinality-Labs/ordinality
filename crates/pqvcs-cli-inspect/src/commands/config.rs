@@ -21,10 +21,10 @@ use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
-    LayeredPreferences, PrefKey, PrefScope, Preferences,
+    PrefKey, PrefScope, Preferences,
 };
 use crate::repo::{
-    bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
+    bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
@@ -536,7 +536,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ConfigScope::Auto => {
             let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
             let cfg = repo.config();
-            let layered = LayeredPreferences::load(Some(repo.dir()))?;
+            let layered = ctx.layered_preferences(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
@@ -606,7 +606,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (value, PrefScope::Global)
         }
         ConfigScope::Local => {
-            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
             let prefs = read_preferences_if_exists(&local_preferences_path(&repo_dir))?;
             let value = prefs
                 .get(&pref_key)
@@ -615,8 +615,8 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (value, PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
-            let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+            let repo_dir = ctx.discover_repo_dir()?;
+            let layered = ctx.layered_preferences(repo_dir.as_deref())?;
             layered
                 .effective_get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?
@@ -782,6 +782,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
             prefs.set(pref_key.clone(), args.value.clone())?;
             write_preferences(&path, &prefs)?;
+            ctx.invalidate_preferences();
             (PrefScope::Global, args.value.clone())
         }
         ConfigScope::Local | ConfigScope::Auto => {
@@ -810,6 +811,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
             prefs.set(pref_key.clone(), args.value.clone())?;
             write_preferences(&path, &prefs)?;
+            ctx.invalidate_preferences();
             (PrefScope::Local, args.value.clone())
         }
     };
@@ -900,6 +902,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             let mut prefs: Preferences = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {
                 write_preferences(&path, &prefs)?;
+                ctx.invalidate_preferences();
             }
             PrefScope::Global
         }
@@ -909,6 +912,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             let mut prefs = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {
                 write_preferences(&path, &prefs)?;
+                ctx.invalidate_preferences();
             }
             PrefScope::Local
         }
@@ -934,11 +938,11 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (target_path, active_scope) = match scope {
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
-            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
             (local_preferences_path(&repo_dir), PrefScope::Local)
         }
         ConfigScope::Auto => {
-            let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+            let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
             (repo_dir.join("config"), PrefScope::Repo)
         }
     };

@@ -200,7 +200,11 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Workspace(cmd) => match cmd {
             WorkspaceCommand::Add(_) => "workspace add",
             WorkspaceCommand::List(_) => "workspace list",
+            WorkspaceCommand::Root(_) => "workspace root",
+            WorkspaceCommand::Rename(_) => "workspace rename",
+            WorkspaceCommand::Remove(_) => "workspace remove",
             WorkspaceCommand::Forget(_) => "workspace forget",
+            WorkspaceCommand::Prune(_) => "workspace prune",
             WorkspaceCommand::UpdateStale(_) => "workspace update-stale",
         },
         Command::Completions(_) => "completions",

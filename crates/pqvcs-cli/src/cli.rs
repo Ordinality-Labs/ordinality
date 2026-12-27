@@ -26,6 +26,9 @@ mod in_process;
 mod metadata;
 #[cfg(test)]
 mod shallow_help_tests;
+mod startup;
+#[cfg(test)]
+mod startup_cache_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -35,12 +38,13 @@ pub use binary::run_binary;
 use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
-use alias::expand_cli_aliases_from;
+use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
-use alias::scan_leading_for_alias;
+use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
+use startup::{StartupPrefsMode, StartupState, StartupUiContext};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -91,12 +95,9 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
-use crate::prefs::LayeredPreferences;
-use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
-use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{
     help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
@@ -339,26 +340,22 @@ fn is_json_mode(cli: &Cli) -> bool {
         )
 }
 
+fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
+    match command {
+        Command::Version(_) | Command::Completions(_) => StartupPrefsMode::None,
+        Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
+        _ => StartupPrefsMode::Repository,
+    }
+}
+
+#[cfg(test)]
 fn load_ui_preferences(
     caller_cwd: Option<&Path>,
     change_dir: &[PathBuf],
     repository: Option<&Path>,
-) -> UiPreferences {
-    if !change_dir.is_empty() && repository.is_some() {
-        return UiPreferences::default();
-    }
-    let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(cwd, change_dir, repository),
-        None => RunContext::resolve(change_dir, repository),
-    };
-    let repo_dir = match resolved {
-        Ok(ctx) => Repo::discover_dir(ctx.repo_dir()).ok().flatten(),
-        Err(_) => None,
-    };
-    match LayeredPreferences::load(repo_dir.as_deref()) {
-        Ok(layered) => UiPreferences::from_layered(&layered),
-        Err(_) => UiPreferences::default(),
-    }
+) -> StartupUiContext {
+    let mut state = StartupState::new(caller_cwd);
+    state.load_ui_preferences(change_dir, repository, StartupPrefsMode::Repository)
 }
 
 fn run_with_sinks(
@@ -367,6 +364,7 @@ fn run_with_sinks(
     sinks: Option<(OutputBuffer, OutputBuffer)>,
     presentation: Presentation,
     pager_cmd: Option<String>,
+    preloaded_ctx: Option<RunContext>,
 ) -> Result<(), CliError> {
     let is_json = is_json_mode(cli);
     if is_json && !supports_json(&cli.command) {
@@ -385,15 +383,19 @@ fn run_with_sinks(
             }
         };
         let base = if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
-            let resolved = match caller_cwd {
-                Some(cwd) => RunContext::resolve_from(
-                    cwd,
-                    &cli.global.change_dir,
-                    cli.global.repository.as_deref(),
-                )?,
-                None => {
-                    RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-                }
+            let resolved = match preloaded_ctx {
+                Some(ctx) => ctx,
+                None => match caller_cwd {
+                    Some(cwd) => RunContext::resolve_from(
+                        cwd,
+                        &cli.global.change_dir,
+                        cli.global.repository.as_deref(),
+                    )?,
+                    None => RunContext::resolve(
+                        &cli.global.change_dir,
+                        cli.global.repository.as_deref(),
+                    )?,
+                },
             };
             presentation.verbose(&format!(
                 "working directory: {}",
@@ -402,9 +404,12 @@ fn run_with_sinks(
             resolved
         } else {
             presentation.verbose("running command: version");
-            match caller_cwd {
-                Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
-                None => RunContext::current()?,
+            match preloaded_ctx {
+                Some(ctx) => ctx,
+                None => match caller_cwd {
+                    Some(cwd) => RunContext::resolve_from(cwd, &[], None)?,
+                    None => RunContext::without_directory(presentation),
+                },
             }
         };
         let ctx = match sinks {
@@ -415,13 +420,33 @@ fn run_with_sinks(
         .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
-    let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(
-            cwd,
-            &cli.global.change_dir,
-            cli.global.repository.as_deref(),
-        )?,
-        None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
+    if let Command::Completions(a) = &cli.command
+        && a.man_dir.is_none()
+        && cli.global.change_dir.is_empty()
+        && cli.global.repository.is_none()
+        && preloaded_ctx.is_none()
+        && caller_cwd.is_none()
+    {
+        let base = RunContext::without_directory(presentation);
+        let ctx = match sinks {
+            Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
+            None => base,
+        }
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive)
+        .with_command_label(command_label(&cli.command));
+        return completions::completions(a, &ctx);
+    }
+    let resolved = match preloaded_ctx {
+        Some(ctx) => ctx,
+        None => match caller_cwd {
+            Some(cwd) => RunContext::resolve_from(
+                cwd,
+                &cli.global.change_dir,
+                cli.global.repository.as_deref(),
+            )?,
+            None => RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?,
+        },
     };
     let ctx = match sinks {
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
