@@ -57,6 +57,15 @@ pub struct CloneArgs {
     /// Create a shallow clone with history truncated to the specified number of commits.
     #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
+    /// Create a partial clone omitting objects matching the Git filter spec (e.g. `blob:none`, `tree:0`).
+    #[arg(long, value_name = "SPEC")]
+    pub filter: Option<String>,
+    /// Initialize a sparse checkout with only root-level files populated initially.
+    #[arg(long)]
+    pub sparse: bool,
+    /// Clone only the history leading to the tip of a single branch.
+    #[arg(long = "single-branch")]
+    pub single_branch: bool,
     /// Initialize and clone submodules recursively.
     #[arg(long)]
     pub recursive: bool,
@@ -116,6 +125,19 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
     Ok(segment.to_owned())
 }
 
+fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
+    if spec.is_empty()
+        || spec.starts_with('-')
+        || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
+    {
+        return Err(KernelError::InvalidParams(
+            "filter spec must be non-empty, not start with '-', and contain no whitespace",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) fn clone_repo(
     args: &CloneArgs,
     ctx: &RunContext,
@@ -130,6 +152,9 @@ pub(super) fn clone_repo(
             branch,
             "branch name must be non-empty and not start with '-'",
         )?;
+    }
+    if let Some(filter) = &args.filter {
+        validate_filter_spec(filter)?;
     }
     let target_dir = match &args.directory {
         Some(dir) => ctx.resolve_external(dir),
@@ -148,6 +173,7 @@ pub(super) fn clone_repo(
     })?;
 
     let depth_str = args.depth.map(|d| d.to_string());
+    let filter_flag = args.filter.as_deref().map(|f| format!("--filter={f}"));
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("clone")];
     if let Some(branch) = &args.branch {
         git_args.push(OsStr::new("--branch"));
@@ -156,6 +182,15 @@ pub(super) fn clone_repo(
     if let Some(depth) = &depth_str {
         git_args.push(OsStr::new("--depth"));
         git_args.push(OsStr::new(depth.as_str()));
+    }
+    if let Some(filter) = &filter_flag {
+        git_args.push(OsStr::new(filter.as_str()));
+    }
+    if args.sparse {
+        git_args.push(OsStr::new("--sparse"));
+    }
+    if args.single_branch {
+        git_args.push(OsStr::new("--single-branch"));
     }
     if args.recursive {
         git_args.push(OsStr::new("--recursive"));
@@ -213,6 +248,9 @@ pub(super) fn clone_repo(
             &target_dir,
             args.branch.as_deref(),
             args.depth,
+            args.filter.as_deref(),
+            args.sparse,
+            args.single_branch,
             args.recursive,
         );
         return super::super::save::write_stdout(ctx, &out);
@@ -632,6 +670,9 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 insert_before: None,
                 interactive: false,
                 base: None,
+                exec: Vec::new(),
+                continue_rebase: false,
+                abort: false,
                 force: args.force,
                 dry_run: false,
             },
