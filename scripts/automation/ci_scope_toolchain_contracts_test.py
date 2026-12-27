@@ -164,5 +164,12 @@ class CiScopeToolchainContractsMixin:
                 )
                 self.assertEqual(
                     parse_kv(graph_proc.stdout),
-                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                    {
+                        "fault": "false",
+                        "no_default": "false",
+                        "e5": "false",
+                        "doctest": "false",
+                        "sign_action": "false",
+                        "verify_proof_action": "false",
+                    },
                 )

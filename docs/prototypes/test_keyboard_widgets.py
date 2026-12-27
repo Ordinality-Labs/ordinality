@@ -320,7 +320,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
 
             # ------------------------------------------------------------------
-            # 5. Home.html #diff-container keyboard horizontal scroll at 320x640
+            # 5. index.html#working-copy #diff-container keyboard horizontal scroll at 320x640
             # ------------------------------------------------------------------
             mobile_page = browser.new_page(viewport={"width": 320, "height": 640})
             mobile_page.on(
@@ -328,7 +328,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
             )
             mobile_page.on("pageerror", lambda err: page_errors.append(str(err)))
-            mobile_page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+            mobile_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
             assert mobile_page.evaluate("typeof window.OrdKeyboardWidgets === 'object'")
 
             diff_container = mobile_page.locator("#diff-container")
