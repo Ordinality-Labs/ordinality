@@ -1,12 +1,17 @@
-//! `ord completions <shell>`: generates shell completion scripts for `ord`
-//! without requiring a repository.
+//! `ord completions <shell>`: generates shell completion scripts (static or
+//! dynamic) and Unix manual pages (`*.1`) for `ord` or `ordinality` without
+//! requiring a repository, and supplies dynamic value completers for branches,
+//! revisions, and stashes when invoked via `COMPLETE=<shell>`.
 
+use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Command as ClapCommand, ValueEnum};
 use clap_complete::env::{Bash, EnvCompleter, Fish, Powershell, Zsh};
 use clap_complete::{generate, Shell};
+use clap_mangen::Man;
+use pqvcs_kernel::KernelError;
 
 use super::RunContext;
 use crate::error::CliError;
@@ -43,12 +48,14 @@ impl CompletionShell {
         }
     }
 
-    fn write_dynamic_registration(self, buf: &mut Vec<u8>) -> io::Result<()> {
+    fn write_dynamic_registration(self, cmd_name: &str, buf: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::Bash => Bash.write_registration("COMPLETE", "ord", "ord", "ord", buf),
-            Self::Zsh => Zsh.write_registration("COMPLETE", "ord", "ord", "ord", buf),
-            Self::Fish => Fish.write_registration("COMPLETE", "ord", "ord", "ord", buf),
-            Self::Powershell => Powershell.write_registration("COMPLETE", "ord", "ord", "ord", buf),
+            Self::Bash => Bash.write_registration("COMPLETE", cmd_name, cmd_name, cmd_name, buf),
+            Self::Zsh => Zsh.write_registration("COMPLETE", cmd_name, cmd_name, cmd_name, buf),
+            Self::Fish => Fish.write_registration("COMPLETE", cmd_name, cmd_name, cmd_name, buf),
+            Self::Powershell => {
+                Powershell.write_registration("COMPLETE", cmd_name, cmd_name, cmd_name, buf)
+            }
         }
     }
 }
@@ -56,32 +63,75 @@ impl CompletionShell {
 /// Arguments of `ord completions`.
 #[derive(Debug, Args)]
 pub struct CompletionsArgs {
-    /// Target shell to generate completions for.
-    #[arg(value_enum, value_name = "SHELL")]
-    pub shell: CompletionShell,
+    /// Target shell to generate completions for (omit when using `--man-dir`).
+    #[arg(value_enum, value_name = "SHELL", required_unless_present = "man_dir")]
+    pub shell: Option<CompletionShell>,
+    /// Executable name to embed in generated completion scripts or man pages
+    /// (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
+    #[arg(long = "command-name", value_name = "NAME")]
+    pub command_name: Option<String>,
     /// Emit a static-only completion script without dynamic repository queries.
-    #[arg(long = "static")]
+    #[arg(long = "static", conflicts_with_all = ["dynamic", "man_dir"])]
     pub static_script: bool,
+    /// Emit a dynamic completion registration script that queries `ord` at tab-completion time (default).
+    #[arg(long, conflicts_with_all = ["static_script", "man_dir"])]
+    pub dynamic: bool,
+    /// Write Unix manual pages (`*.1`) for the command and all visible subcommands into `<DIR>`.
+    #[arg(long = "man-dir", value_name = "DIR", conflicts_with = "shell")]
+    pub man_dir: Option<PathBuf>,
 }
 
-/// Generates shell completions for `ord` to standard output.
+/// Resolves the command name from `--command-name` or `argv[0]`, defaulting to
+/// `"ord"` for unrecognized names.
+fn resolve_command_name(explicit: Option<&str>) -> Result<String, CliError> {
+    if let Some(name) = explicit {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(KernelError::InvalidParams(
+                "command name must be non-empty ASCII alphanumeric, '-', or '_'",
+            )
+            .into());
+        }
+        return Ok(name.to_owned());
+    }
+    if let Some(arg0) = std::env::args_os().next()
+        && let Some(stem) = Path::new(&arg0).file_stem().and_then(|s| s.to_str())
+        && stem.eq_ignore_ascii_case("ordinality")
+    {
+        return Ok("ordinality".to_owned());
+    }
+    Ok("ord".to_owned())
+}
+
+/// Generates shell completions or Unix man pages to stdout or `--man-dir`.
 pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let cmd_name = resolve_command_name(args.command_name.as_deref())?;
+    if let Some(man_dir) = &args.man_dir {
+        return generate_man_pages(&cmd_name, man_dir, ctx);
+    }
+    let shell = args.shell.ok_or(KernelError::InvalidParams(
+        "either <SHELL> or --man-dir <DIR> must be specified",
+    ))?;
     let mode = if args.static_script {
         "static"
     } else {
         "dynamic"
     };
     ctx.presentation().verbose(&format!(
-        "generating {mode} {} shell completions for ord",
-        args.shell.as_str()
+        "generating {mode} {} shell completions for {cmd_name}",
+        shell.as_str()
     ));
+
     let mut buf = Vec::new();
     if args.static_script {
         let mut cmd = crate::cli::build_cli_command();
-        generate(args.shell.to_clap_shell(), &mut cmd, "ord", &mut buf);
+        generate(shell.to_clap_shell(), &mut cmd, &cmd_name, &mut buf);
     } else {
-        args.shell
-            .write_dynamic_registration(&mut buf)
+        shell
+            .write_dynamic_registration(&cmd_name, &mut buf)
             .map_err(|e| CliError::Io {
                 path: PathBuf::from("standard output"),
                 source: e,
@@ -96,4 +146,56 @@ pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliEr
         }),
         _ => Ok(()),
     }
+}
+
+/// Generates `<cmd_name>.1` and `<cmd_name>-<subcommand>.1` Unix man pages
+/// into `man_dir` using `clap_mangen`.
+fn generate_man_pages(cmd_name: &str, man_dir: &Path, ctx: &RunContext) -> Result<(), CliError> {
+    let target_dir = ctx.resolve_external(man_dir);
+    fs::create_dir_all(&target_dir).map_err(|e| CliError::Io {
+        path: target_dir.clone(),
+        source: e,
+    })?;
+
+    let mut root = crate::cli::build_cli_command().bin_name(cmd_name.to_owned());
+    root.build();
+    let mut written = 0usize;
+
+    write_man_file(&target_dir, &format!("{cmd_name}.1"), cmd_name, &root)?;
+    written = written.saturating_add(1);
+
+    for sub in root.get_subcommands() {
+        if sub.is_hide_set() || sub.get_name() == "help" {
+            continue;
+        }
+        let sub_name = sub.get_name();
+        let page_name = format!("{cmd_name}-{sub_name}");
+        let sub_cmd = sub.clone().bin_name(format!("{cmd_name} {sub_name}"));
+        write_man_file(&target_dir, &format!("{page_name}.1"), &page_name, &sub_cmd)?;
+        written = written.saturating_add(1);
+    }
+
+    ctx.presentation().verbose(&format!(
+        "generated {written} man page(s) in {}",
+        target_dir.display()
+    ));
+    Ok(())
+}
+
+fn write_man_file(
+    dir: &Path,
+    filename: &str,
+    title: &str,
+    cmd: &ClapCommand,
+) -> Result<(), CliError> {
+    let path = dir.join(filename);
+    let mut buf = Vec::new();
+    Man::new(cmd.clone())
+        .title(title.to_ascii_uppercase())
+        .render(&mut buf)
+        .map_err(|e| CliError::Io {
+            path: path.clone(),
+            source: e,
+        })?;
+    fs::write(&path, &buf).map_err(|e| CliError::Io { path, source: e })
 }
