@@ -2,8 +2,6 @@
 //! Microsoft list in `docs/research/m2-windows-working-copy.md` and without
 //! calling production code (Requirements 10.1, 10.2, 10.9, Property 9).
 
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -51,10 +49,11 @@ pub fn windows_problem(name: &[u8]) -> Option<Why> {
     {
         return Some(Why::BadCharacter);
     }
-    // Everything before the first period, with ASCII letters uppercased.
+    // Everything before the first period, with trailing ASCII spaces trimmed
+    // and ASCII letters uppercased.
     let stem: String = match text.find('.') {
-        Some(at) => text[..at].to_string(),
-        None => text.clone(),
+        Some(at) => text[..at].trim_end_matches(' '),
+        None => text.trim_end_matches(' '),
     }
     .chars()
     .map(|c| c.to_ascii_uppercase())

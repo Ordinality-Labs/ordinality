@@ -6,6 +6,8 @@ import re
 import textwrap
 from pathlib import Path
 
+from docs.prototypes.run_browser_tests import discover_playwright_suites
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHECK_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "check.yml"
 
@@ -18,10 +20,13 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "SCOPE_APPLIANCE_CONTAINER": "false",
+    "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
     "SCOPE_VERIFY_PROOF_ACTION": "false",
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "LINUX_CLI_SMOKE_RESULT": "skipped",
     "SCOPE_DOCTEST": "false",
 }
 
@@ -41,6 +46,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "SCOPE_ACTIONS": "false",
                 "SCOPE_SIGN_ACTION": "false",
                 "SCOPE_PULUMI": "false",
+                "SCOPE_APPLIANCE_CONTAINER": "false",
                 "SCOPE_FAULT": "false",
                 "SCOPE_NO_DEFAULT": "false",
                 "SCOPE_E5": "false",
@@ -51,12 +57,14 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_DOCS_STATIC_RESULT": docs_result,
                 "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
                 "LINUX_PULUMI_RESULT": "skipped",
+                "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             },
@@ -141,7 +149,144 @@ class CiScopeConformanceMixin:
             ),
             (
                 "docs/format-spec/index.md",
-                {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"},
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/format-spec/01-encoding.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m2/format.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m3/format.md",
+                {
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/approved-wire-table.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/operations-guide.md",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m4/standalone-format/registry.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m6/local_baseline.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m7/wire-vectors/manifest.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/m9/schemas/rehearsal-v1.schema.json",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "true",
+                    "linux_rust": "true",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                },
+            ),
+            (
+                "docs/wire_cursor_common.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "milestone-python",
+                },
+            ),
+            (
+                "docs/harness_common.py",
+                {
+                    "conformance_static": "true",
+                    "docs_static": "true",
+                    "rust": "false",
+                    "linux_rust": "false",
+                    "windows_rust": "false",
+                    "macos_rust": "false",
+                    "tier": "milestone-python",
+                },
             ),
             (
                 "docs/guides/proofs-and-hosted.md",
@@ -189,7 +334,24 @@ class CiScopeConformanceMixin:
                 out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 for key, val in expected.items():
                     self.assertEqual(out[key], val, f"{path}: {key}")
-        for path in ("docs/onramp/format.md", "scripts/onramp-action-test.sh"):
+        for path in (
+            "docs/onramp/format.md",
+            "docs/format-spec/index.md",
+            "docs/format-spec/01-encoding.md",
+            "docs/m2/format.md",
+            "docs/m3/format.md",
+            "docs/m4/approved-wire-table.json",
+            "docs/m4/operations-guide.md",
+            "docs/m4/standalone-format/registry.json",
+            "docs/m6/local_baseline.py",
+            "docs/m7/wire-tables.json",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
+            "docs/m9/schemas/rehearsal-v1.schema.json",
+            "docs/wire_cursor_common.py",
+            "docs/harness_common.py",
+            "scripts/onramp-action-test.sh",
+        ):
             with self.subTest(codeql_path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql")["rust"], "false"
@@ -251,9 +413,34 @@ class CiScopeConformanceMixin:
         self.assertIn("playwright==${PLAYWRIGHT_VERSION}", browser_block)
         self.assertIn('printf \'%s\\n\' "${PLAYWRIGHT_VENV}/bin" >> "$GITHUB_PATH"', browser_block)
         self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
-        self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_conflict_resolver_keyboard.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_action_log_cli_drawer.py", browser_block)
+        self.assertIn("python3 docs/prototypes/run_browser_tests.py", browser_block)
+        self.assertNotIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
+
+        discovered = [p.name for p in discover_playwright_suites()]
+        self.assertEqual(discovered, sorted(discovered))
+        expected_suites = {
+            "test_action_log_cli_drawer.py",
+            "test_conflict_resolver_keyboard.py",
+            "test_cross_view_state_sync.py",
+            "test_focus_manager.py",
+            "test_git_bridge_workbench.py",
+            "test_home_workbench.py",
+            "test_keyboard_widgets.py",
+            "test_more_views_workbench.py",
+            "test_offline_proofs_lab.py",
+            "test_pr_workbench_and_cli_coverage.py",
+            "test_sticky_header_focus.py",
+        }
+        self.assertTrue(
+            expected_suites.issubset(discovered),
+            f"Missing expected Playwright suites: {sorted(expected_suites - set(discovered))}",
+        )
+        for static_audit_mod in (
+            "test_prototype_audit.py",
+            "test_prototype_cli_audit.py",
+            "test_prototype_audit_parity.py",
+        ):
+            self.assertNotIn(static_audit_mod, discovered)
 
         linux_gate_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn("linux_prototype_browser", linux_gate_body)
@@ -314,6 +501,7 @@ class CiScopeConformanceMixin:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
                 "verify=false",

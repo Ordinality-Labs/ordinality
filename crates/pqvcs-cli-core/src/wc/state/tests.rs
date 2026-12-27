@@ -324,7 +324,7 @@ fn borrow_based_encode_matches_legacy_encoder_for_all_variants() {
     let legacy_encode = |state: &WcState| -> Vec<u8> {
         let mut e = Encoder::new(WcState::TAG);
         e.u64(state.written_ms);
-        let records: Vec<(&Vec<u8>, &WcRecord)> = state.records.iter().collect();
+        let records: Vec<(&[u8], &WcRecord)> = state.records.iter().collect();
         e.list(&records, |e, (path, rec)| {
             e.bytes(path);
             e.u64(rec.state.code());
@@ -443,6 +443,48 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
 }
 
 #[test]
+fn unix_fingerprint_settled_threshold_selects_margin_and_uses_max_timestamp() {
+    // Sub-second ctime_ns with whole-second mtime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 10_000_500_000),
+        Some(10_000_500_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Sub-second mtime_ns with whole-second nonzero ctime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_250_000, 10_000_000_000),
+        Some(12_000_250_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // When mtime_ns > ctime_ns and both are sub-second, threshold is anchored to mtime_ns.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(15_000_750_000, 14_000_250_000),
+        Some(15_000_750_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2 s) from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 11_000_000_000),
+        Some(11_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_000_000, 10_000_000_000),
+        Some(12_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    // Zero ctime_ns falls back to FAST_PATH_MARGIN_NS (2 s) even if mtime_ns is sub-second.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_123_456, 0),
+        Some(10_000_123_456 + FAST_PATH_MARGIN_NS)
+    );
+    // Overflow returns None.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(u64::MAX, 10_000_000_001),
+        None
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, u64::MAX),
+        None
+    );
+}
+
+#[test]
 fn fingerprints_round_trip_and_reject_malformed_trailers() {
     let mut s = WcState::new(9_000);
     s.records.insert(
@@ -519,7 +561,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
         records.insert(path, rec(PathState::Normal(entry(EntryKind::File, i))));
     }
     assert_eq!(records.len(), 40);
-    assert!(records.as_slice().windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(records.keys().is_sorted());
     assert!(records.contains_key(&b"dir/file_05.txt"[..]));
     assert!(!records.contains_key(&b"dir/missing.txt"[..]));
     assert_eq!(records.index_of(&b"dir/file_00.txt"[..]), Some(0));
@@ -564,7 +606,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
         ));
     }
     records.apply_delta(&big_upserts, &big_deletes);
-    assert!(records.as_slice().windows(2).all(|w| w[0].0 < w[1].0));
+    assert!(records.keys().is_sorted());
     // 10..20 deleted; 20..25 both deleted and upserted -> upsert wins.
     for i in 10..20u8 {
         assert!(!records.contains_key(format!("dir/file_{i:02}.txt").as_bytes()));

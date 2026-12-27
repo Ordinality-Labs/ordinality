@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Regression tests for prototype `ord` CLI command extraction and required-argument validation."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from docs.prototypes.prototype_content_audit import (
+    audit_cli_commands,
+    extract_ord_commands_from_text,
+    load_ord_cli_schema,
+    validate_ord_command,
+)
+
+
+class TestPrototypeCliAuditRegressions(unittest.TestCase):
+    def test_extracts_code_chip_quick_cmd_and_placeholder_from_html(self) -> None:
+        html = (
+            '<span class="code-chip">local-first</span>\n'
+            '<span class="code-chip" id="conflict-queue-count">2</span>\n'
+            '<button data-quick-cmd="ord log --actor agent">Bad log</button>\n'
+            '<input placeholder="Run ord command (e.g. ord status, ord undo op_91f4c2)...">\n'
+            '<span class="code-chip">ord op diff --stat</span>\n'
+            '<span class="code-chip">ord blame --json</span>\n'
+            '<span class="code-chip">ord op diff --from op_91f1d0 --to op_91f4c2 --stat</span>\n'
+        )
+        extracted = extract_ord_commands_from_text(Path("index.html"), html)
+        cmds = [cmd for _, cmd in extracted]
+        self.assertIn("ord log --actor agent", cmds)
+        self.assertIn("ord status", cmds)
+        self.assertIn("ord undo op_91f4c2", cmds)
+        self.assertIn("ord op diff --stat", cmds)
+        self.assertIn("ord blame --json", cmds)
+        self.assertIn("ord op diff --from op_91f1d0 --to op_91f4c2 --stat", cmds)
+        self.assertNotIn("local-first", cmds)
+        self.assertNotIn("2", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "index.html").write_text(html, encoding="utf-8")
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 4, report)
+            err_lines = {e["line"] for e in report["errors"]}
+            self.assertEqual(err_lines, {3, 4, 5, 6}, report)
+
+    def test_extracts_dollar_prefixed_and_help_strings_from_js(self) -> None:
+        bad_js = (
+            "appendCliLog('$ ord proof verify --offline .ord/proofs/' + bundleId + '.ocp', out);\n"
+            "var help = 'Local prototype commands: ord status | ord log [--actor all|human|agent] | "
+            "ord undo [--dry-run] [<op_id>|--op <op_id>] | ord proof verify --offline';\n"
+        )
+        extracted = extract_ord_commands_from_text(Path("app.js"), bad_js)
+        cmds = [cmd for _, cmd in extracted]
+        self.assertIn("ord proof verify --offline .ord/proofs/", cmds)
+        self.assertIn("ord status", cmds)
+        self.assertIn("ord log --actor all", cmds)
+        self.assertIn("ord undo --dry-run <op_id>", cmds)
+        self.assertIn("ord undo --dry-run --op <op_id>", cmds)
+        self.assertIn("ord proof verify --offline", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "app.js").write_text(bad_js, encoding="utf-8")
+            report = audit_cli_commands(tmp)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 4, report)
+
+        good_js = (
+            "appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', out);\n"
+            "var help = 'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | "
+            "ord undo [--dry-run] [--op <op_id>|--run <run_id>] | "
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp';\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "app.js").write_text(good_js, encoding="utf-8")
+            report = audit_cli_commands(tmp)
+            self.assertTrue(report["passed"], report)
+            self.assertGreaterEqual(report["checked_command_count"], 5)
+
+    def test_enforces_required_flags_and_required_positionals(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+
+        for bad_cmd in (
+            "ord op diff --stat",
+            "ord op diff --to op_91f4c2 --stat",
+            "ord proof verify --json",
+            "ord proof verify --trust-anchors .ord/signers",
+            "ord blame --json",
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                err = validate_ord_command(bad_cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{bad_cmd}` to fail required-arg validation")
+
+        for good_cmd in (
+            "ord op diff --from op_91f1d0 --to op_91f4c2 --stat",
+            "ord op diff --from op_91f1d0 --stat",
+            "ord op diff --help",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord proof verify --help",
+            "ord blame src/auth/token.rs --json",
+            "ord log --author agent",
+        ):
+            with self.subTest(good_cmd=good_cmd):
+                err = validate_ord_command(good_cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{good_cmd}` to pass validation, got: {err}")
+
+    def test_prototype_audit_readme_anchors_only_passes_and_detects_broken_anchor(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        ok_proc = subprocess.run(
+            [sys.executable, str(repo_root / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertIn("README ANCHORS:", ok_proc.stdout)
+        self.assertIn("errors=0", ok_proc.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp)
+            (fake_repo / "docs" / "prototypes").mkdir(parents=True)
+            for name in ("prototype_audit.py", "prototype_docs_audit.py"):
+                shutil.copy2(repo_root / "docs" / "prototypes" / name, fake_repo / "docs" / "prototypes" / name)
+            (fake_repo / "README.md").write_text(
+                "# Demo\n\n## Existing Heading\n",
+                encoding="utf-8",
+            )
+            (fake_repo / "docs" / "prototypes" / "Sample.html").write_text(
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/README.md#nonexistent-anchor-xyz">Broken</a>\n',
+                encoding="utf-8",
+            )
+            bad_proc = subprocess.run(
+                [sys.executable, str(fake_repo / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_proc.returncode, 0)
+            self.assertIn("nonexistent-anchor-xyz", bad_proc.stderr + bad_proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

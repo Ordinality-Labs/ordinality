@@ -490,8 +490,9 @@ impl Git {
     /// user's and repository's configured hooks directory while internal Git
     /// plumbing keeps hooks disabled.
     pub(crate) fn read_hooks_path(&self) -> Result<GitHooksPath, CliError> {
+        crate::git::colocate::validate_git_dir(&self.git_dir)?;
         crate::git::config::check_repo_config_regular(
-            &self.git_dir,
+            self.common_dir(),
             crate::git::colocate::is_colocated_at(&self.work_tree),
         )?;
         self.check_discovery()?;

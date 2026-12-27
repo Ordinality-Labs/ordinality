@@ -9,6 +9,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+use pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules_options;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
@@ -57,12 +58,12 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
-/// runs `portability_warnings` (skipped by `ord status`, which runs
-/// `portability_warnings` once over the full tree in `collect_status`).
+/// runs `portability_warnings` and whether [`SnapshotTreeState`] is retained in
+/// `ctx` (used by `ord status`).
 pub(crate) fn snapshot_with_context_options(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -70,6 +71,7 @@ pub(crate) fn snapshot_with_context_options(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
     check_portability: bool,
+    retain_snapshot_tree: bool,
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
@@ -82,6 +84,7 @@ pub(crate) fn snapshot_with_context_options(
         rules,
         cached_wc_state,
         check_portability,
+        retain_snapshot_tree,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -125,6 +128,7 @@ pub fn snapshot_preserving_conflicts_with_context(
         rules,
         cached_wc_state,
         true,
+        false,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -205,8 +209,9 @@ pub fn scan_revision_with_store_and_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
-    let rules = git_wc_rules(repo, ctx)?;
-    scan_revision_with_store_and_rules(
+    let rules = git_wc_rules(repo, ctx.as_deref_mut())?;
+    let retain_snapshot_tree = ctx.is_some();
+    let mut scan = scan_revision_with_store_and_rules_options(
         repo,
         idx,
         include,
@@ -215,7 +220,14 @@ pub fn scan_revision_with_store_and_context(
         None,
         rules,
         cached_wc_state,
-    )
+        retain_snapshot_tree,
+    )?;
+    if let Some(ctx) = ctx
+        && let Some(snapshot_tree) = scan.take_snapshot_tree()
+    {
+        ctx.set_snapshot_tree(snapshot_tree);
+    }
+    Ok(scan)
 }
 
 /// Fast stat-only verification that the working copy still matches `state`,

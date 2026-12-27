@@ -51,7 +51,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default_build",
+            "windows_secondary_no_default",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):
@@ -173,7 +173,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5", "linux_cli_smoke"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -190,8 +190,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_e5": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
-            "windows_secondary_no_default_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_no_default": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
             "windows_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
         }
         for job_name, expected_if in expected_windows_ifs.items():
@@ -299,7 +298,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         pr_cases = (
             ("docs-only-auto", "README.md", "docs update\n", "false", "false"),
             ("auto-only", "scripts/automation/dummy.py", "# automation\n", "true", "false"),
-            ("m8-lab-only", "scripts/m8-lab/m8_lab.py", "# m8 lab\n", "false", "true"),
+            ("m8-lab-only", "scripts/m8_lab/m8_lab.py", "# m8 lab\n", "false", "true"),
         )
         last_head = base
         for branch, rel_path, content, exp_auto, exp_m8 in pr_cases:
@@ -390,7 +389,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         m8_lab_lines = auto_step_lines("Test M8 lab harness")
         self.assertIn("if: needs.scope.outputs.m8_lab == 'true'", m8_lab_lines)
         self.assertIn(
-            "run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'",
+            "run: python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'",
             m8_lab_lines,
         )
 
@@ -418,7 +417,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default_build, windows_secondary_no_default_shard, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
@@ -453,6 +452,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -474,6 +474,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 LINUX_SHARD_RESULT="success",
                 LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
+                LINUX_CLI_SMOKE_RESULT="success",
             )
             base_env.update(overrides)
             return base_env
@@ -506,9 +507,45 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("rust_and_sign_action_pr_passes_when_all_succeed", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"), 0, "verify=true"),
             ("rust_and_sign_action_pr_fails_when_sign_action_fails", rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_fails", rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
+            ("rust_ready_pr_fails_when_cli_smoke_skipped", rust_env(LINUX_CLI_SMOKE_RESULT="skipped"), 1, None),
+            ("non_rust_ready_pr_fails_when_cli_smoke_fails", non_rust_env(LINUX_CLI_SMOKE_RESULT="failure"), 1, None),
         ]
 
         self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"}, use_github_output=True, subtest_key="case")
+
+    def test_check_workflow_linux_cli_smoke_parallel_job_contract(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        linux_build_body = self._extract_check_workflow_job_body(workflow_text, "linux_build")
+        self.assertNotIn("cargo build --locked --release -p pqvcs-cli --bin ord", linux_build_body)
+        self.assertNotIn("scripts/agent-workflows-doc-smoke.sh", linux_build_body)
+        self.assertNotIn("docs/prototypes/prototype_audit.py", linux_build_body)
+
+        cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
+        cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
+        self.assertIn("name: check (linux cli smoke)", cli_smoke_lines)
+        self.assertIn("needs: [scope, linux_build]", cli_smoke_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
+            cli_smoke_lines,
+        )
+        self.assertNotIn("uses: ./actions/setup-rust-toolchain", cli_smoke_body)
+        self.assertNotIn("cargo build", cli_smoke_body)
+        self.assertNotIn("cargo-nextest", cli_smoke_body)
+        self.assertIn("name: linux-nextest-archive", cli_smoke_body)
+        self.assertIn("target/debug/ord", cli_smoke_body)
+        self.assertIn('bash scripts/agent-workflows-doc-smoke.sh --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn('python3 docs/prototypes/prototype_audit.py --exec-ord-bin "$ORD_BIN"', cli_smoke_body)
+
+        linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "missing needs list in linux job")
+        assert needs_match is not None
+        needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("linux_cli_smoke", needs_jobs)
+        self.assertIn("LINUX_CLI_SMOKE_RESULT: ${{ needs.linux_cli_smoke.result }}", linux_body)
+        self.assertIn('"linux_cli_smoke:$LINUX_CLI_SMOKE_RESULT"', linux_body)
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -672,6 +709,244 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "- crates/pqvcs-evidence-gate-adapter/**",
         ):
             self.assertIn(expected, config_lines)
+
+    def test_appliance_container_scope_and_workflow_contract(self) -> None:
+        from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
+
+        for path in (
+            "deploy/appliance/Dockerfile",
+            "deploy/appliance/docker-compose.yml",
+            "deploy/appliance/.env.example",
+            "deploy/appliance/README.md",
+        ):
+            with self.subTest(appliance_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["appliance_container"], "true")
+                self.assertEqual(out["automation"], "true")
+                for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+                    self.assertEqual(out[key], "false")
+
+                codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
+                for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+                    self.assertEqual(codeql_out[key], "false")
+
+        for trigger_path in (
+            "rust-toolchain.toml",
+            "Cargo.lock",
+            ".github/workflows/check.yml",
+            "crates/pqvcs-m8-production-service/src/lib.rs",
+            "crates/pqvcs-hosted-service/src/main.rs",
+            "crates/pqvcs-hosted-service/src/bin/pqvcs_appliance.rs",
+        ):
+            with self.subTest(trigger_path=trigger_path):
+                out = self.run_classify_stdin(f"{trigger_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["appliance_container"], "true")
+
+        self.assertEqual(
+            self.run_classify_stdin("rust-toolchain.toml\n", mode="check", include_metadata=True)["automation"],
+            "true",
+        )
+
+        for mode in ("check", "codeql"):
+            self.assertEqual(
+                self.run_classify_stdin("", mode=mode, include_metadata=True)["appliance_container"],
+                "true",
+            )
+
+        for unrelated_path in (
+            "README.md",
+            "docs/onramp/README.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "scripts/check.sh",
+            "infra/pulumi/index.ts",
+        ):
+            with self.subTest(unrelated_path=unrelated_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{unrelated_path}\n", mode="check", include_metadata=True)[
+                        "appliance_container"
+                    ],
+                    "false",
+                )
+
+        repo, base = self.init_repo()
+        appliance_df = repo / "deploy" / "appliance" / "Dockerfile"
+        appliance_df.parent.mkdir(parents=True, exist_ok=True)
+        appliance_df.write_text("# appliance smoke\n", encoding="utf-8")
+        git(repo, "add", "deploy/appliance/Dockerfile")
+        git(repo, "commit", "-m", "edit appliance dockerfile")
+        gha_out = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": git(repo, "rev-parse", "HEAD")},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(gha_out["appliance_container"], "true")
+        self.assertEqual(gha_out["automation"], "true")
+        for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
+            self.assertEqual(gha_out[key], "false")
+
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        self.assertIn(
+            "appliance_container: ${{ steps.scope.outputs.appliance_container }}",
+            job_body("scope"),
+        )
+        appliance_body = job_body("linux_appliance_container")
+        for snippet in (
+            "name: check (linux appliance container)",
+            "runs-on: ubuntu-latest",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
+            "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
+            "--file deploy/appliance/Dockerfile",
+            "/usr/local/bin/pqvcs-m8-production-service",
+            "/usr/local/bin/pqvcs-hosted-service",
+            "/usr/local/bin/pqvcs-appliance",
+        ):
+            self.assertIn(snippet, appliance_body)
+
+        linux_body = job_body("linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match)
+        assert needs_match is not None
+        self.assertIn(
+            "linux_appliance_container",
+            [item.strip() for item in needs_match.group(1).split(",")],
+        )
+        self.assertIn(
+            "SCOPE_APPLIANCE_CONTAINER: ${{ needs.scope.outputs.appliance_container }}",
+            linux_body,
+        )
+        self.assertIn(
+            "LINUX_APPLIANCE_CONTAINER_RESULT: ${{ needs.linux_appliance_container.result }}",
+            linux_body,
+        )
+
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+        def non_rust_env(**overrides: str) -> dict[str, str]:
+            env = {
+                "EVENT_NAME": "pull_request",
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_LINUX_RUST": "false",
+                "SCOPE_ACTIONS": "false",
+                "SCOPE_AUTOMATION": "false",
+                "SCOPE_M8_LAB": "false",
+                "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_VERIFY_PROOF_ACTION": "false",
+                "LINUX_AUTOMATION_RESULT": "skipped",
+                "LINUX_BUILD_RESULT": "skipped",
+                "LINUX_STATIC_RESULT": "skipped",
+                "LINUX_SECONDARY_RESULT": "skipped",
+                "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            }
+            env.update(overrides)
+            return env
+
+        def rust_env(**overrides: str) -> dict[str, str]:
+            env = non_rust_env(
+                SCOPE_LINUX_RUST="true",
+                SCOPE_FAULT="true",
+                SCOPE_NO_DEFAULT="true",
+                SCOPE_E5="true",
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection"]',
+                LINUX_AUTOMATION_RESULT="success",
+                LINUX_BUILD_RESULT="success",
+                LINUX_STATIC_RESULT="success",
+                LINUX_SECONDARY_RESULT="success",
+                LINUX_SHARD_RESULT="success",
+                LINUX_REFUSALS_RESULT="success",
+                LINUX_E5_RESULT="success",
+                LINUX_CLI_SMOKE_RESULT="success",
+            )
+            env.update(overrides)
+            return env
+
+        self.run_gate_script_cases(
+            gate_script,
+            [
+                (
+                    "non_rust_appliance_pr_passes_when_appliance_succeeds",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
+                    ),
+                    0,
+                    "verify=false",
+                ),
+                (
+                    "non_rust_appliance_pr_fails_when_appliance_skipped",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "non_rust_appliance_pr_fails_when_appliance_fails",
+                    non_rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "rust_and_appliance_pr_passes_when_appliance_succeeds",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
+                    ),
+                    0,
+                    "verify=true",
+                ),
+                (
+                    "rust_and_appliance_pr_fails_when_appliance_fails",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
+                    ),
+                    1,
+                    None,
+                ),
+                (
+                    "rust_and_appliance_pr_fails_when_appliance_skipped",
+                    rust_env(
+                        SCOPE_APPLIANCE_CONTAINER="true",
+                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
+                    ),
+                    1,
+                    None,
+                ),
+            ],
+            base_env=LINUX_GATE_BASE_ENV,
+            use_github_output=True,
+            subtest_key="appliance_gate_case",
+        )
 
 
 if __name__ == "__main__":

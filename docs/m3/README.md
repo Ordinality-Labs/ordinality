@@ -35,7 +35,7 @@ To keep Git out of a new repository, run:
 ord init --no-git
 ```
 
-### `ord clone [--branch <branch>] [--depth <n>] [--recursive] [--json] <url> [<directory>]`
+### `ord clone [-b | --branch <branch>] [--depth <n>] [--recursive] [--json] <url> [<directory>]`
 
 Clones a Git repository and initializes Ordinality colocation in one step (equivalent to `ord git clone`):
 
@@ -47,7 +47,7 @@ ord clone --json <url> <directory>
 
 Pass `--recursive` to initialize and clone submodules, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/clone/v1`). If colocated initialization fails after `git clone`, `ord clone` removes the newly created directory before returning the error.
 
-### `ord pull [--rebase | --merge | --ff-only] [-n | --dry-run] [--json] [<remote>] [<branch>]`
+### `ord pull [--rebase | --merge | --ff-only] [--force] [-n | --dry-run] [--json] [<remote>] [<branch>]`
 
 Fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord git pull`; exclusive write lock):
 
@@ -58,25 +58,28 @@ ord pull --merge origin main
 ord pull --dry-run --json
 ```
 
-By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
+By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `--force` to allow pulling during an active Git operation or with unsaved working-copy edits, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
 
-### `ord git <colocate | sync | fetch | push | lfs | submodule | mapping>`
+### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping>`
 
-The `ord git` subcommands manage and inspect the colocated Git bridge:
+The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, and `mapping` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
 
-- `ord git colocate`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
+- `ord git colocate [--json]`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
 
   ```console
   ord git colocate
   ```
 
-- `ord git sync`: imports Git-side work and exports saved `ord` revisions once without doing other work (exclusive write lock):
+- `ord git sync [--allow-unavailable] [--json]`: imports Git-side work and exports saved `ord` revisions once without doing other work (exclusive write lock). Pass `--allow-unavailable` to exit `0` with a degraded status message when Git is unavailable or refuses repository ownership:
 
   ```console
   ord git sync
+  ord git sync --allow-unavailable
   ```
 
-- `ord git fetch [--prune] [--all | <remote>] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
+- `ord git clone [-b | --branch <branch>] [--depth <n>] [--recursive] [--json] <url> [<directory>]`: clones a Git repository and initializes Ordinality colocation in one step (equivalent to `ord clone`).
+
+- `ord git fetch [--prune] [--all | <remote>] [--json] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
 
   ```console
   ord git fetch
@@ -84,7 +87,9 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
   ord git fetch --all
   ```
 
-- `ord git push [--stack [--include-trunk]] [--force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
+- `ord git pull [--rebase | --merge | --ff-only] [--force] [-n | --dry-run] [--json] [<remote>] [<branch>]`: fetches from a Git remote and integrates upstream changes into the current branch (equivalent to `ord pull`; exclusive write lock).
+
+- `ord git push [--stack [--include-trunk]] [-f | --force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [--json] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `-f` / `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
 
   ```console
   ord git push
@@ -110,19 +115,22 @@ Colocation refuses a `.git` file, a bare repository, or a repository with `core.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
-### `ord pr <list | view | create | review | merge>`
+### `ord pr <check | list | view | create | review | merge>`
 
-The `ord pr` subcommands manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
+The `ord pr` subcommands run local read-only readiness checks (`check`) and manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
 
+- `ord pr check [--head <BRANCH> | --stack] [--base <BRANCH>] [--against <REV>]... [--compare <OLD_REVSET> | --predecessors] [--require-proof] [--proof <PATH>] [--overlay-cap-mib <MIB>] [--remote <REMOTE>] [--json]`: runs a strictly local, read-only readiness preflight under a shared read lock with zero network calls and zero repository mutations. Orchestrates offline repository verification, signed human/agent provenance (with an advisory note for unverified Git metadata), in-memory merge rehearsal against the base branch and optional `--against <REV>` sibling candidates, optional `Change_ID`-aware range-diff (`--compare` / `--predecessors`), and offline `.ocp` proof verification (`--proof` / `--require-proof`). Exits `0` (`ready`), `1` (`blocked`), or `2` (`incomplete`).
 - `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
 - `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
-- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
+- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--check] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--check` to run the read-only readiness preflight first and abort before pushing or invoking `gh`/`glab` if readiness is `blocked` or `incomplete`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
 - `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--dry-run] [--json]`: submits a review on a pull or merge request.
 - `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
 
 ```console
+ord pr check --json
+ord pr check --stack --require-proof
 ord pr list
-ord pr create --push --draft
+ord pr create --check --push --draft
 ord pr create --stack --attach-proof --dry-run
 ord pr review 42 --approve
 ord pr merge 42 --squash --delete-branch
@@ -145,7 +153,7 @@ Before the index is reset, staged content that is neither the old `HEAD` nor the
 
 The exported commit has Git's configured author and committer when they exist. Otherwise it uses a `ord` identity derived from the signing key. It records the change time in UTC and carries the change ID in a `ord-change` header. The commit message is the change description.
 
-`ord` synchronizes local branch refs (`refs/heads/*`), lightweight tags (`refs/tags/*`, managed with `ord tag`), remote-tracking refs (`refs/remotes/*`), its parked refs (`refs/ord/parked/*`), and `HEAD`. It does not manage Git notes, the stash, or other custom refs. Ordinary `ord` commands remain offline; `ord` contacts a Git remote only when you explicitly run remote-facing subcommands such as `ord git fetch`, `ord git push`, `ord git lfs <pull|fetch|push>`, or `ord git submodule <update|add>` (and you can still run `git fetch`, `git push`, or `git pull` directly and sync afterward).
+`ord` synchronizes local branch refs (`refs/heads/*`), lightweight tags (`refs/tags/*`, managed with `ord tag`), remote-tracking refs (`refs/remotes/*`), its parked refs (`refs/ord/parked/*`), and `HEAD`. It does not manage Git notes, the stash, or other custom refs. Ordinary `ord` commands remain offline; `ord` contacts a Git remote or forge only when you explicitly run remote-facing subcommands such as `ord clone`, `ord pull`, `ord git clone`, `ord git fetch`, `ord git pull`, `ord git push`, `ord git lfs <pull|fetch|push>`, `ord git submodule <update|add>`, or `ord pr` (and you can still run `git fetch`, `git push`, or `git pull` directly and sync afterward).
 
 If a Git command used by Export fails, `ord` reports the Git command, exit status and error output. The sync point is not advanced, so the next command retries. Wait for any other Git process to finish, then run:
 

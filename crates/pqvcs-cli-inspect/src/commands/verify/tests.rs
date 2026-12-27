@@ -223,7 +223,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
 
     let expected9 = format!("missing object {}", blob_ids[9].0.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
         assert_eq!(err, expected9);
     }
@@ -232,7 +232,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
     fs::write(&path9, &blob_ids[9].1).unwrap();
     let expected7 = format!("object {} doesn't hash to its ID", blob_ids[7].0.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk.walk(&tree_id, Expect::Tree, 0).unwrap().unwrap_err();
         assert_eq!(err, expected7);
     }
@@ -283,7 +283,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
 
     let expected_kind = format!("object {} is not a chunk", wrong_kind_blob.render());
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk
             .walk(&manifest_id, Expect::Any, 0)
             .unwrap()
@@ -303,7 +303,7 @@ fn parallel_batch_reports_deterministic_first_failure_in_frontier_order() {
         chunks[6].0.render()
     );
     for _ in 0..8 {
-        let mut walk = Walk::new(&repo);
+        let mut walk = Walk::with_workers(&repo, 4);
         let err = walk
             .walk(&manifest2_id, Expect::Any, 0)
             .unwrap()
@@ -441,28 +441,7 @@ child\n",
         vec![change2_id.clone(), change1_id],
     )
     .unwrap();
-    bad_walk.git_syncs.insert(sync_id, bad_sync);
-    let mut verify_bad = Verify::new(&repo);
-    verify_bad.check_bridge(&ops, &bad_walk).unwrap();
-    assert_eq!(
-        verify_bad.first,
-        Some((
-            1,
-            format!(
-                "git commit record {} has mapped parents that aren't the revision's parents in order",
-                commit2_id.render()
-            )
-        ))
-    );
-
-    // When the child revision claims no parents, validate_commit_record passes and
-    // the sync-order check catches child-before-parent from cache.
-    bad_walk
-        .changes
-        .get_mut(&change2_id)
-        .unwrap()
-        .parents
-        .clear();
+    bad_walk.git_syncs.insert(sync_id.clone(), bad_sync);
     let mut verify_order = Verify::new(&repo);
     verify_order.check_bridge(&ops, &bad_walk).unwrap();
     assert_eq!(
@@ -470,6 +449,28 @@ child\n",
         Some((
             1,
             "git sync record lists a child before its parent".to_string()
+        ))
+    );
+
+    // Restoring topological sync order while clearing the child revision's
+    // parents catches ParentMismatch from cached walk data.
+    bad_walk.git_syncs.insert(sync_id, sync);
+    bad_walk
+        .changes
+        .get_mut(&change2_id)
+        .unwrap()
+        .parents
+        .clear();
+    let mut verify_mismatch = Verify::new(&repo);
+    verify_mismatch.check_bridge(&ops, &bad_walk).unwrap();
+    assert_eq!(
+        verify_mismatch.first,
+        Some((
+            1,
+            format!(
+                "git commit record {} has mapped parents that aren't the revision's parents in order",
+                commit2_id.render()
+            )
         ))
     );
 }

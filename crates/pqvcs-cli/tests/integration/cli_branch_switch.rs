@@ -233,9 +233,15 @@ fn undo_and_redo_restore_branches_working_tree_and_head() {
     fs::write(ord.work().join("file.txt"), b"topic-v2\n").unwrap();
     ok(ord_command(&ord, &["save", "-m", "topic v2"]));
 
-    // Make an unsaved edit before switching back to `main`.
+    // Make an unsaved edit before switching back to `main`: default switch refuses, `--discard` succeeds.
     fs::write(ord.work().join("file.txt"), b"topic-unsaved\n").unwrap();
-    ok(ord_command(&ord, &["switch", "main"]));
+    let refused = run_ord(&ord, &["switch", "main"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("file.txt")).unwrap(),
+        "topic-unsaved\n"
+    );
+    ok(ord_command(&ord, &["switch", "main", "--discard"]));
     assert_eq!(
         fs::read_to_string(ord.work().join("file.txt")).unwrap(),
         "main-v1\n"
@@ -504,6 +510,182 @@ fn colocated_git_switch_and_branch_sync_without_parked_commits() {
     assert!(git_text(&ord, &["for-each-ref", "refs/heads/temp-del"])
         .trim()
         .is_empty());
+
+    ok(ord_command(&ord, &["verify"]));
+}
+
+fn ord_without_git(ord: &OrdHarness, args: &[&str]) -> Output {
+    let missing_git = std::env::temp_dir().join("ord-nonexistent-git-binary");
+    let mut cmd = ord_command(ord, args);
+    cmd.env("ORD_GIT", missing_git);
+    ok(cmd)
+}
+
+#[test]
+fn colocated_drift_preserves_local_head_and_reattaches_git_head_on_export() {
+    let ord = colocated_repo("branch-drift-preserves-head");
+
+    fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+
+    ok(ord_command(&ord, &["switch", "-c", "feature"]));
+    fs::write(ord.work().join("feat.txt"), b"feat-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat v1"]));
+
+    // Return to `main` so the sync point has Git HEAD on `main`.
+    ok(ord_command(&ord, &["switch", "main"]));
+    assert_eq!(
+        git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/main"
+    );
+
+    // Ordinality switches to and commits on `feature` while the Git bridge is offline.
+    ord_without_git(&ord, &["switch", "feature"]);
+    fs::write(ord.work().join("feat.txt"), b"feat-v2\n").unwrap();
+    ord_without_git(&ord, &["save", "-m", "feat v2"]);
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    // Meanwhile Git advances `main` independently (creating HEAD drift).
+    fs::write(ord.work().join("main-only.txt"), b"main-v2\n").unwrap();
+    git_ok(&ord, &["add", "main-only.txt"]);
+    git_ok(&ord, &["commit", "-m", "main drift"]);
+
+    // Colocated import must preserve `.ord/head` as `Attached("feature")`.
+    ok(ord_command(&ord, &["status"]));
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    // Subsequent export attaches Git HEAD to `refs/heads/feature`.
+    ok(ord_command(&ord, &["git", "sync"]));
+    assert_eq!(
+        git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/feature"
+    );
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    // A later `ord save` advances `feature` rather than detaching or moving `main`.
+    fs::write(ord.work().join("feat.txt"), b"feat-v3\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat v3"]));
+    assert_eq!(
+        git_text(&ord, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/feature"
+    );
+    assert_eq!(
+        git_text(&ord, &["log", "-1", "--format=%s", "refs/heads/feature"]).trim(),
+        "feat v3"
+    );
+
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[test]
+fn colocated_unrelated_git_ref_update_preserves_local_head() {
+    let ord = colocated_repo("branch-unrelated-ref-head");
+
+    fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+
+    // Ordinality creates and advances `feature` without exporting to Git, so
+    // Git HEAD stays on `main` (matching the last sync point).
+    ord_without_git(&ord, &["switch", "-c", "feature"]);
+    fs::write(ord.work().join("feat.txt"), b"feat-v1\n").unwrap();
+    ord_without_git(&ord, &["save", "-m", "feat v1"]);
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    // Git creates a tag and a non-HEAD branch without moving Git HEAD.
+    git_ok(&ord, &["tag", "v1.0"]);
+    git_ok(&ord, &["branch", "side-branch"]);
+
+    // Import runs for the new Git refs, but `git_head_changed` is false, so
+    // `.ord/head` must remain attached to `feature`.
+    ok(ord_command(&ord, &["status"]));
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[test]
+fn colocated_same_commit_git_switch_and_detach_update_local_head() {
+    let ord = colocated_repo("branch-same-commit-switch");
+
+    fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+    ok(ord_command(&ord, &["branch", "set", "other"]));
+    ok(ord_command(&ord, &["switch", "main"]));
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"main".to_vec()))
+    );
+
+    // Switching in Git to another branch pointing at the same commit must
+    // adopt Git HEAD and update `.ord/head`.
+    git_ok(&ord, &["switch", "-q", "other"]);
+    ok(ord_command(&ord, &["status"]));
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"other".to_vec()))
+    );
+
+    // Detaching Git HEAD at the same commit must also update `.ord/head`.
+    git_ok(&ord, &["checkout", "-q", "--detach"]);
+    ok(ord_command(&ord, &["status"]));
+    assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
+
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[test]
+fn colocated_deleted_branch_during_non_adopting_import_reconciles_local_head() {
+    let ord = colocated_repo("branch-deleted-drift-reconcile");
+
+    fs::write(ord.work().join("code.txt"), b"main-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "main v1"]));
+
+    ok(ord_command(&ord, &["switch", "-c", "feature"]));
+    fs::write(ord.work().join("feat.txt"), b"feat-v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat v1"]));
+
+    // Return to `main` so Git HEAD is on `main` while `feature` points to `feat v1`.
+    ok(ord_command(&ord, &["switch", "main"]));
+
+    // Ordinality switches to `feature` while Git bridge is offline (so `working_copy`
+    // parent is `feat v1` and `.ord/head` is `Attached("feature")`, while Git HEAD
+    // remains on `main`).
+    ord_without_git(&ord, &["switch", "feature"]);
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
+
+    // Git deletes `feature` without moving Git HEAD (`git_head_changed == false`).
+    git_ok(&ord, &["branch", "-D", "feature"]);
+
+    // Non-adopting import removes `feature` from `prepared.view` while keeping
+    // `working_copy` on `feat v1`, so `.ord/head` must reconcile to `Detached`
+    // rather than remaining a dangling `Attached("feature")`.
+    ok(ord_command(&ord, &["status"]));
+    assert_eq!(read_local_head(&ord), Some(LocalHead::Detached));
+
+    // Undoing the `GIT_IMPORT` op restores the recorded `.ord/head` transition.
+    ok(ord_command(&ord, &["undo"]));
+    assert_eq!(
+        read_local_head(&ord),
+        Some(LocalHead::Attached(b"feature".to_vec()))
+    );
 
     ok(ord_command(&ord, &["verify"]));
 }

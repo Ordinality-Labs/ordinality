@@ -143,6 +143,10 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
         ],
     ));
 
+    let ready1 = ord.dir().join("agent1.ready");
+    let ready2 = ord.dir().join("agent2.ready");
+    let go = ord.dir().join("agents.go");
+
     let dir1 = ord.work().to_path_buf();
     let dir2 = ws2.clone();
     let mut cmd1 = ord_in(
@@ -153,9 +157,14 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
             "--",
             "sh",
             "-c",
-            "sleep 0.2; echo from-default > default_file.txt",
+            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-default > default_file.txt",
         ],
     );
+    cmd1.env("ORD_TEST_READY", &ready1)
+        .env("ORD_TEST_GO", &go)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let mut cmd2 = ord_in(
         &ord,
         &dir2,
@@ -164,15 +173,45 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
             "--",
             "sh",
             "-c",
-            "sleep 0.2; echo from-agent2 > agent2_file.txt",
+            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-agent2 > agent2_file.txt",
         ],
     );
+    cmd2.env("ORD_TEST_READY", &ready2)
+        .env("ORD_TEST_GO", &go)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    let t1 = thread::spawn(move || cmd1.output().unwrap());
-    let t2 = thread::spawn(move || cmd2.output().unwrap());
+    let mut child1 = cmd1.spawn().unwrap();
+    let mut child2 = cmd2.spawn().unwrap();
 
-    let out1 = t1.join().unwrap();
-    let out2 = t2.join().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !(ready1.exists() && ready2.exists()) {
+        if let Some(status) = child1.try_wait().unwrap() {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child2.wait();
+            panic!("default agent exited before barrier ({status})");
+        }
+        if let Some(status) = child2.try_wait().unwrap() {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child1.wait();
+            panic!("ws2 agent exited before barrier ({status})");
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child1.kill();
+            let _ = child2.kill();
+            let _ = child1.wait();
+            let _ = child2.wait();
+            panic!("timed out waiting for concurrent agent workers to reach barrier");
+        }
+        thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    fs::write(&go, b"go\n").unwrap();
+
+    let out1 = child1.wait_with_output().unwrap();
+    let out2 = child2.wait_with_output().unwrap();
 
     assert!(
         out1.status.success(),

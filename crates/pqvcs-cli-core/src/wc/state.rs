@@ -40,7 +40,7 @@ mod journal;
 mod records;
 
 pub use journal::WcStateDelta;
-pub use records::WcRecords;
+pub use records::{FlatEntries, WcRecords};
 
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
@@ -70,11 +70,28 @@ pub mod reason {
 pub const FAST_PATH_MARGIN_NS: u64 = 2_000_000_000;
 
 /// Minimum margin (1 ms) that `written_ms` must be past both `mtime_ns` and
-/// `ctime_ns` before Snapshot trusts a matching sub-second Unix
+/// `ctime_ns` before Snapshot or Checkout trusts a matching sub-second Unix
 /// [`WcFingerprint`] without reading the file.
 pub const FINGERPRINT_FAST_PATH_MARGIN_NS: u64 = 1_000_000;
 
 const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// Computes the Unix settled threshold (`max(mtime_ns, ctime_ns) + margin`)
+/// for a regular file with strong Unix fingerprint metadata.
+///
+/// Uses [`FINGERPRINT_FAST_PATH_MARGIN_NS`] (1 ms) when `ctime_ns` is nonzero
+/// and either `mtime_ns` or `ctime_ns` has sub-second precision; otherwise
+/// falls back to [`FAST_PATH_MARGIN_NS`] (2 s). Returns `None` on overflow.
+pub fn unix_fingerprint_settled_threshold_ns(mtime_ns: u64, ctime_ns: u64) -> Option<u64> {
+    let margin = if ctime_ns != 0
+        && (!mtime_ns.is_multiple_of(NANOS_PER_SEC) || !ctime_ns.is_multiple_of(NANOS_PER_SEC))
+    {
+        FINGERPRINT_FAST_PATH_MARGIN_NS
+    } else {
+        FAST_PATH_MARGIN_NS
+    };
+    mtime_ns.max(ctime_ns).checked_add(margin)
+}
 
 /// A Tree_Entry without its name: what a path holds in a Tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -572,14 +589,8 @@ impl WcState {
                     return false;
                 }
                 match recorded {
-                    WcFingerprint::Unix { ctime_ns, .. }
-                        if ctime_ns != 0
-                            && (!rec.mtime_ns.is_multiple_of(NANOS_PER_SEC)
-                                || !ctime_ns.is_multiple_of(NANOS_PER_SEC)) =>
-                    {
-                        let latest = rec.mtime_ns.max(ctime_ns);
-                        latest
-                            .checked_add(FINGERPRINT_FAST_PATH_MARGIN_NS)
+                    WcFingerprint::Unix { ctime_ns, .. } => {
+                        unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns)
                             .is_some_and(|needed| taken >= needed)
                     }
                     _ => rec
@@ -707,13 +718,16 @@ impl Canonical for WcState {
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes, Self::TAG)?;
         let written_ms = d.u64()?;
-        let mut list = d.list(MIN_RECORD_LEN, |d| {
-            let path = d.bytes()?.to_vec();
-            check_path(&path)?;
+        let count = d.list_len(MIN_RECORD_LEN)?;
+        let mut records = WcRecords::with_capacity(count);
+        let mut order_ok = true;
+        for _ in 0..count {
+            let path = d.bytes()?;
+            check_path(path)?;
             let code = d.u64()?;
             let kind = d.u64()?;
-            let target = decode_opt_id(d)?;
-            let disk = decode_opt_id(d)?;
+            let target = decode_opt_id(&mut d)?;
+            let disk = decode_opt_id(&mut d)?;
             let size = d.u64()?;
             let mtime_ns = d.u64()?;
             let reason = d.bytes()?.to_vec();
@@ -723,7 +737,7 @@ impl Canonical for WcState {
                 _ => return Err(invalid("wc-state entry")),
             };
             let state = decode_state(code, entry, disk, reason)?;
-            Ok((
+            if !records.push_decoded(
                 path,
                 WcRecord {
                     state,
@@ -731,15 +745,17 @@ impl Canonical for WcState {
                     mtime_ns,
                     fingerprint: None,
                 },
-            ))
-        })?;
+            ) {
+                order_ok = false;
+            }
+        }
         if !d.is_empty() {
             let fp_count = d.list_len(Decoder::MIN_U64_LEN)?;
-            if fp_count != list.len() {
+            if fp_count != records.len() {
                 return Err(invalid("wc-state fingerprints"));
             }
             let mut any_some = false;
-            for (_, rec) in &mut list {
+            for rec in records.values_mut() {
                 let fp = match d.u64()? {
                     0 => None,
                     1 => {
@@ -780,12 +796,12 @@ impl Canonical for WcState {
             }
         }
         d.finish()?;
-        if !list.iter().zip(list.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
+        if !order_ok {
             return Err(invalid("wc-state path order"));
         }
         Ok(Self {
             written_ms,
-            records: WcRecords::from_sorted_unique(list),
+            records,
             journal_meta: None,
         })
     }
