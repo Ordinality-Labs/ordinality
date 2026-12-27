@@ -23,6 +23,7 @@ BASE_LINUX_GATE_ENV = {
     "SCOPE_APPLIANCE_CONTAINER": "false",
     "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
     "SCOPE_VERIFY_PROOF_ACTION": "false",
+    "SCOPE_ACTION_COLD": "false",
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
