@@ -69,6 +69,7 @@ use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::WhoArgs;
 use crate::commands::workspace::WorkspaceCommand;
+use pqvcs_cli_mutate::commands::absorb::AbsorbArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopCommand {
@@ -85,6 +86,7 @@ pub(super) enum TopCommand {
     Stash,
     Describe,
     Squash,
+    Absorb,
     Split,
     Abandon,
     Rebase,
@@ -124,7 +126,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 48] = [
+    pub(super) const ALL: [Self; 49] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -138,6 +140,7 @@ impl TopCommand {
         Self::Stash,
         Self::Describe,
         Self::Squash,
+        Self::Absorb,
         Self::Split,
         Self::Abandon,
         Self::Rebase,
@@ -190,6 +193,7 @@ impl TopCommand {
             "stash" => Some(Self::Stash),
             "describe" => Some(Self::Describe),
             "squash" => Some(Self::Squash),
+            "absorb" => Some(Self::Absorb),
             "split" => Some(Self::Split),
             "abandon" => Some(Self::Abandon),
             "rebase" => Some(Self::Rebase),
@@ -244,6 +248,7 @@ impl TopCommand {
             Self::Stash => "stash",
             Self::Describe => "describe",
             Self::Squash => "squash",
+            Self::Absorb => "absorb",
             Self::Split => "split",
             Self::Abandon => "abandon",
             Self::Rebase => "rebase",
@@ -355,6 +360,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Squash => cmd
                 .about("Fold changes from one revision into another")
+                .long_about(None),
+            Self::Absorb => cmd
+                .about("Conservatively fold unambiguous hunks into their originating ancestor revisions")
                 .long_about(None),
             Self::Split => cmd
                 .about("Partition a revision into two sequential revisions by path")
@@ -558,6 +566,19 @@ fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
     }
 }
 
+fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
+    args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
+        && args.get(idx.saturating_add(1)).and_then(|arg| arg.to_str()) == Some("--all")
+        && idx.saturating_add(2) == args.len()
+}
+
+fn is_top_level_help_all_request(args: &[OsString]) -> bool {
+    matches!(
+        scan_leading_global_flags(args, 1),
+        LeadingScan::Token(idx) if is_help_all_at(args, idx)
+    )
+}
+
 pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
     if args.len() <= 1 {
         return true;
@@ -566,7 +587,7 @@ pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
         LeadingScan::HelpFlag => true,
         LeadingScan::Token(idx) => {
             args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-                && idx.saturating_add(1) == args.len()
+                && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
         }
         LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
     }
@@ -633,6 +654,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Stash => StashArgs::augment_args(base),
             TopCommand::Describe => DescribeArgs::augment_args(base),
             TopCommand::Squash => SquashArgs::augment_args(base),
+            TopCommand::Absorb => AbsorbArgs::augment_args(base),
             TopCommand::Split => SplitArgs::augment_args(base),
             TopCommand::Abandon => AbandonArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
@@ -754,6 +776,7 @@ fn extract_top_command(
         TopCommand::Stash => Command::Stash(StashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Describe => Command::Describe(DescribeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Squash => Command::Squash(SquashArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Absorb => Command::Absorb(AbsorbArgs::from_arg_matches(sub_matches)?),
         TopCommand::Split => Command::Split(SplitArgs::from_arg_matches(sub_matches)?),
         TopCommand::Abandon => Command::Abandon(AbandonArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
@@ -825,7 +848,12 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     }
     if is_top_level_help_request(args) {
         let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
-        let _matches = cmd.try_get_matches_from(args)?;
+        let effective_args = if is_top_level_help_all_request(args) {
+            args.split_last().map_or(args, |(_, rest)| rest)
+        } else {
+            args
+        };
+        let _matches = cmd.try_get_matches_from(effective_args)?;
     }
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;

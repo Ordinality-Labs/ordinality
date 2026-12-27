@@ -22,6 +22,7 @@ BASE_LINUX_GATE_ENV = {
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
+    "LINUX_CLI_SMOKE_RESULT": "skipped",
     "SCOPE_DOCTEST": "false",
 }
 
@@ -57,6 +58,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
+                "LINUX_CLI_SMOKE_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             },
@@ -468,6 +470,7 @@ class CiScopeConformanceMixin:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
                 "verify=false",
