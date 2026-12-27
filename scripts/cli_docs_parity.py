@@ -12,8 +12,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-_STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
-_ENUM_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Z][A-Za-z0-9_]*)\s*\{")
+_STRUCT_DEF_RE = re.compile(r"struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
+_ENUM_DEF_RE = re.compile(r"enum\s+([A-Z][A-Za-z0-9_]*)\s*\{")
 _FIELD_DECL_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.+)$",
     re.DOTALL,
@@ -56,11 +56,18 @@ _NON_COMMAND_SECOND_TOKENS = frozenset({
 })
 
 
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
+_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_BRACE_RE = re.compile(r"[{}]")
+
+
 @dataclass
 class _StructSpec:
     flags: dict[str, bool]
     subcommand_enum: str | None
     flattened_structs: list[str]
+    primary_longs: list[str]
+    primary_shorts: list[str]
 
 
 @dataclass
@@ -69,24 +76,28 @@ class CommandFlagsSpec:
     hidden: bool
     flags: dict[str, bool]
     subcommands: dict[str, "CommandFlagsSpec"]
+    is_alias: bool = False
+    primary_longs: tuple[str, ...] = ()
+    primary_shorts: tuple[str, ...] = ()
 
 
 def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"//[^\n]*", "", text)
+    if "/*" in text:
+        text = _BLOCK_COMMENT_RE.sub("", text)
+    if "//" in text:
+        text = _LINE_COMMENT_RE.sub("", text)
     return text
 
 
 def _extract_brace_block(text: str, start_brace_idx: int) -> str:
     depth = 0
-    for idx in range(start_brace_idx, len(text)):
-        ch = text[idx]
-        if ch == "{":
+    for match in _BRACE_RE.finditer(text, start_brace_idx):
+        if match.group(0) == "{":
             depth += 1
-        elif ch == "}":
+        else:
             depth -= 1
             if depth == 0:
-                return text[start_brace_idx + 1 : idx]
+                return text[start_brace_idx + 1 : match.start()]
     return ""
 
 
@@ -96,9 +107,19 @@ def _pascal_to_kebab(name: str) -> str:
 
 
 def _parse_struct_body(body: str) -> _StructSpec:
+    if "#[" not in body:
+        return _StructSpec(
+            flags={},
+            subcommand_enum=None,
+            flattened_structs=[],
+            primary_longs=[],
+            primary_shorts=[],
+        )
     flags: dict[str, bool] = {}
     subcommand_enum: str | None = None
     flattened: list[str] = []
+    primary_longs: list[str] = []
+    primary_shorts: list[str] = []
     attrs: list[str] = []
     idx = 0
     n = len(body)
@@ -166,6 +187,24 @@ def _parse_struct_body(body: str) -> _StructSpec:
         longs: set[str] = set()
         shorts: set[str] = set()
         if combined_arg:
+            first_long = _ARG_LONG_VAL_RE.search(combined_arg)
+            if first_long:
+                pflag = "--" + first_long.group(1)
+                if pflag not in primary_longs:
+                    primary_longs.append(pflag)
+            elif _ARG_LONG_FLAG_RE.search(combined_arg):
+                pflag = "--" + field_name.replace("_", "-")
+                if pflag not in primary_longs:
+                    primary_longs.append(pflag)
+            first_short = _ARG_SHORT_VAL_RE.search(combined_arg)
+            if first_short:
+                psflag = "-" + first_short.group(1)
+                if psflag not in primary_shorts:
+                    primary_shorts.append(psflag)
+            elif _ARG_SHORT_FLAG_RE.search(combined_arg):
+                psflag = "-" + field_name[0]
+                if psflag not in primary_shorts:
+                    primary_shorts.append(psflag)
             for lm in _ARG_LONG_VAL_RE.finditer(combined_arg):
                 longs.add("--" + lm.group(1))
             if _ARG_LONG_FLAG_RE.search(combined_arg):
@@ -190,123 +229,154 @@ def _parse_struct_body(body: str) -> _StructSpec:
         flags=flags,
         subcommand_enum=subcommand_enum,
         flattened_structs=flattened,
+        primary_longs=primary_longs,
+        primary_shorts=primary_shorts,
     )
 
 
-def load_clap_cli_schema(
+def load_clap_cli_schema_details(
     entry_files: Sequence[Path],
     source_dirs: Sequence[Path] = (),
     *,
     root_enum: str = "Command",
     cli_struct: str = "Cli",
-) -> tuple[dict[str, bool], dict[str, CommandFlagsSpec]]:
-    """Parse clap Parser/Args structs and Subcommand enums into (global_flags, commands)."""
+    global_primary_structs: Sequence[str] = ("GlobalArgs", "Cli"),
+) -> tuple[dict[str, bool], dict[str, CommandFlagsSpec], list[str], list[str]]:
+    """Parse clap Parser/Args structs and Subcommand enums into (global_flags, commands, global_primary_longs, global_primary_shorts)."""
     rust_files: list[Path] = []
     seen_paths: set[Path] = set()
     for p in entry_files:
-        if p.is_file() and p.resolve() not in seen_paths:
-            seen_paths.add(p.resolve())
-            rust_files.append(p)
+        if p.is_file():
+            resolved = p.resolve()
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                rust_files.append(p)
     for d in source_dirs:
         if d.is_dir():
             for rs in sorted(d.rglob("*.rs")):
                 if rs.name == "tests.rs" or "/tests/" in rs.as_posix():
                     continue
-                if rs.resolve() not in seen_paths:
-                    seen_paths.add(rs.resolve())
+                resolved = rs.resolve()
+                if resolved not in seen_paths:
+                    seen_paths.add(resolved)
                     rust_files.append(rs)
 
-    structs: dict[str, list[_StructSpec]] = {}
-    enums: dict[str, dict[str, tuple[str | None, bool, bool, _StructSpec | None]]] = {}
+    raw_structs: dict[str, list[str]] = {}
+    raw_enums: dict[str, str] = {}
 
     for rs_path in rust_files:
-        text = _strip_rust_comments(rs_path.read_text(encoding="utf-8"))
+        raw_text = rs_path.read_text(encoding="utf-8")
+        if "struct " not in raw_text and "enum " not in raw_text:
+            continue
+        text = _strip_rust_comments(raw_text)
         for sm in _STRUCT_DEF_RE.finditer(text):
-            struct_name = sm.group(1)
-            body = _extract_brace_block(text, sm.end() - 1)
-            structs.setdefault(struct_name, []).append(_parse_struct_body(body))
-
-        for em in _ENUM_DEF_RE.finditer(text):
-            enum_name = em.group(1)
-            if enum_name in enums:
+            if sm.start() > 0 and (text[sm.start() - 1].isalnum() or text[sm.start() - 1] == "_"):
                 continue
-            body = _extract_brace_block(text, em.end() - 1)
-            variants: dict[str, tuple[str | None, bool, bool, _StructSpec | None]] = {}
-            attrs: list[str] = []
-            idx = 0
-            n = len(body)
-            while idx < n:
-                while idx < n and body[idx].isspace():
-                    idx += 1
-                if idx >= n:
-                    break
-                if body.startswith("#[", idx):
-                    depth = 0
-                    start = idx
-                    while idx < n:
-                        if body[idx] == "[":
-                            depth += 1
-                        elif body[idx] == "]":
-                            depth -= 1
-                            if depth == 0:
-                                idx += 1
-                                break
-                        idx += 1
-                    attrs.append(body[start:idx])
-                    continue
+            raw_structs.setdefault(sm.group(1), []).append(_extract_brace_block(text, sm.end() - 1))
+        for em in _ENUM_DEF_RE.finditer(text):
+            if em.start() > 0 and (text[em.start() - 1].isalnum() or text[em.start() - 1] == "_"):
+                continue
+            enum_name = em.group(1)
+            if enum_name not in raw_enums:
+                raw_enums[enum_name] = _extract_brace_block(text, em.end() - 1)
+
+    parsed_structs: dict[str, list[_StructSpec]] = {}
+    parsed_enums: dict[str, dict[str, tuple[str | None, bool, bool, _StructSpec | None, bool]]] = {}
+
+    def get_struct_specs(struct_name: str) -> list[_StructSpec]:
+        cached = parsed_structs.get(struct_name)
+        if cached is not None:
+            return cached
+        bodies = raw_structs.get(struct_name)
+        if not bodies:
+            return []
+        specs = [_parse_struct_body(body) for body in bodies]
+        parsed_structs[struct_name] = specs
+        return specs
+
+    def get_enum_variants(enum_name: str) -> dict[str, tuple[str | None, bool, bool, _StructSpec | None, bool]]:
+        cached = parsed_enums.get(enum_name)
+        if cached is not None:
+            return cached
+        body = raw_enums.get(enum_name)
+        if body is None:
+            return {}
+        variants: dict[str, tuple[str | None, bool, bool, _StructSpec | None, bool]] = {}
+        attrs: list[str] = []
+        idx = 0
+        n = len(body)
+        while idx < n:
+            while idx < n and body[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            if body.startswith("#[", idx):
+                depth = 0
                 start = idx
-                paren = 0
-                brace = 0
                 while idx < n:
-                    ch = body[idx]
-                    if ch == "(":
-                        paren += 1
-                    elif ch == ")":
-                        paren = max(0, paren - 1)
-                    elif ch == "{":
-                        brace += 1
-                    elif ch == "}":
-                        brace = max(0, brace - 1)
-                    elif ch == "," and paren == 0 and brace == 0:
-                        idx += 1
-                        break
+                    if body[idx] == "[":
+                        depth += 1
+                    elif body[idx] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            idx += 1
+                            break
                     idx += 1
-                variant_decl = body[start:idx].strip().rstrip(",").strip()
-                attr_blob = "\n".join(attrs)
-                attrs = []
-                vm = _VARIANT_DECL_RE.match(variant_decl)
-                if not vm:
-                    continue
-                ident = vm.group(1)
-                tuple_payload = (vm.group(2) or "").strip()
-                struct_payload = vm.group(3)
-                name_override = _CMD_NAME_RE.search(attr_blob) if attr_blob else None
-                cmd_name = name_override.group(1) if name_override else _pascal_to_kebab(ident)
-                hidden = bool(attr_blob and _CMD_HIDE_RE.search(attr_blob))
-                is_subcmd = bool(attr_blob and _CMD_SUBCOMMAND_RE.search(attr_blob))
-                payload_type: str | None = None
-                inline_spec: _StructSpec | None = None
-                if tuple_payload:
-                    pm = _BOX_TYPE_RE.search(tuple_payload)
-                    if pm:
-                        payload_type = pm.group(1)
-                elif struct_payload is not None:
-                    inline_spec = _parse_struct_body(struct_payload)
-                variants[cmd_name] = (payload_type, is_subcmd, hidden, inline_spec)
-                if attr_blob and "alias" in attr_blob:
-                    for am in _CMD_ALIAS_RE.finditer(attr_blob):
-                        variants[am.group(1)] = (payload_type, is_subcmd, True, inline_spec)
-            if variants:
-                enums[enum_name] = variants
+                attrs.append(body[start:idx])
+                continue
+            start = idx
+            paren = 0
+            brace = 0
+            while idx < n:
+                ch = body[idx]
+                if ch == "(":
+                    paren += 1
+                elif ch == ")":
+                    paren = max(0, paren - 1)
+                elif ch == "{":
+                    brace += 1
+                elif ch == "}":
+                    brace = max(0, brace - 1)
+                elif ch == "," and paren == 0 and brace == 0:
+                    idx += 1
+                    break
+                idx += 1
+            variant_decl = body[start:idx].strip().rstrip(",").strip()
+            attr_blob = "\n".join(attrs)
+            attrs = []
+            vm = _VARIANT_DECL_RE.match(variant_decl)
+            if not vm:
+                continue
+            ident = vm.group(1)
+            tuple_payload = (vm.group(2) or "").strip()
+            struct_payload = vm.group(3)
+            name_override = _CMD_NAME_RE.search(attr_blob) if attr_blob else None
+            cmd_name = name_override.group(1) if name_override else _pascal_to_kebab(ident)
+            hidden = bool(attr_blob and _CMD_HIDE_RE.search(attr_blob))
+            is_subcmd = bool(attr_blob and _CMD_SUBCOMMAND_RE.search(attr_blob))
+            payload_type: str | None = None
+            inline_spec: _StructSpec | None = None
+            if tuple_payload:
+                pm = _BOX_TYPE_RE.search(tuple_payload)
+                if pm:
+                    payload_type = pm.group(1)
+            elif struct_payload is not None:
+                inline_spec = _parse_struct_body(struct_payload)
+            variants[cmd_name] = (payload_type, is_subcmd, hidden, inline_spec, False)
+            if attr_blob and "alias" in attr_blob:
+                for am in _CMD_ALIAS_RE.finditer(attr_blob):
+                    variants[am.group(1)] = (payload_type, is_subcmd, True, inline_spec, True)
+        parsed_enums[enum_name] = variants
+        return variants
 
     def resolve_struct(struct_name: str, seen: set[str] | None = None) -> tuple[dict[str, bool], str | None]:
         visited = set() if seen is None else set(seen)
-        if struct_name in visited or struct_name not in structs:
+        if struct_name in visited or struct_name not in raw_structs:
             return {}, None
         visited.add(struct_name)
         merged: dict[str, bool] = {}
         sub_enum: str | None = None
-        for spec in structs[struct_name]:
+        for spec in get_struct_specs(struct_name):
             merged.update(spec.flags)
             if sub_enum is None and spec.subcommand_enum:
                 sub_enum = spec.subcommand_enum
@@ -317,38 +387,101 @@ def load_clap_cli_schema(
                     sub_enum = fsub
         return merged, sub_enum
 
+    def direct_struct_primary_flags(struct_name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        longs: list[str] = []
+        shorts: list[str] = []
+        for spec in get_struct_specs(struct_name):
+            for f in spec.primary_longs:
+                if f not in longs:
+                    longs.append(f)
+            for f in spec.primary_shorts:
+                if f not in shorts:
+                    shorts.append(f)
+        return tuple(longs), tuple(shorts)
+
     global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
-    if cli_struct in structs:
+    if cli_struct in raw_structs:
         cflags, _ = resolve_struct(cli_struct)
         global_flags.update(cflags)
 
+    global_primary_longs: list[str] = []
+    global_primary_shorts: list[str] = []
+    for sname in global_primary_structs:
+        plongs, pshorts = direct_struct_primary_flags(sname)
+        for f in plongs:
+            if f not in global_primary_longs:
+                global_primary_longs.append(f)
+        for f in pshorts:
+            if f not in global_primary_shorts:
+                global_primary_shorts.append(f)
+
     def build_enum(enum_name: str, seen_enums: set[str] | None = None) -> dict[str, CommandFlagsSpec]:
         visited = set() if seen_enums is None else set(seen_enums)
-        if enum_name in visited or enum_name not in enums:
+        if enum_name in visited or enum_name not in raw_enums:
             return {}
         visited.add(enum_name)
         out: dict[str, CommandFlagsSpec] = {}
-        for cmd_name, (payload_type, is_subcmd, hidden, inline_spec) in enums[enum_name].items():
+        for cmd_name, (payload_type, is_subcmd, hidden, inline_spec, is_alias) in get_enum_variants(enum_name).items():
             if inline_spec is not None:
                 flags = dict(inline_spec.flags)
                 for flat in inline_spec.flattened_structs:
                     fflags, _ = resolve_struct(flat)
                     flags.update(fflags)
                 subs = build_enum(inline_spec.subcommand_enum, visited) if inline_spec.subcommand_enum else {}
-                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, flags, subs)
+                out[cmd_name] = CommandFlagsSpec(
+                    cmd_name, hidden, flags, subs, is_alias=is_alias,
+                    primary_longs=tuple(inline_spec.primary_longs),
+                    primary_shorts=tuple(inline_spec.primary_shorts),
+                )
             elif payload_type is None:
-                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {})
-            elif is_subcmd and payload_type in enums:
-                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, build_enum(payload_type, visited))
-            elif payload_type in structs:
+                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {}, is_alias=is_alias)
+            elif is_subcmd and payload_type in raw_enums:
+                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, build_enum(payload_type, visited), is_alias=is_alias)
+            elif payload_type in raw_structs:
                 sflags, ssub = resolve_struct(payload_type)
                 subs = build_enum(ssub, visited) if ssub else {}
-                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, sflags, subs)
+                plongs, pshorts = direct_struct_primary_flags(payload_type)
+                out[cmd_name] = CommandFlagsSpec(
+                    cmd_name, hidden, sflags, subs, is_alias=is_alias,
+                    primary_longs=plongs, primary_shorts=pshorts,
+                )
             else:
-                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {})
+                out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {}, is_alias=is_alias)
         return out
 
-    return global_flags, build_enum(root_enum)
+    return global_flags, build_enum(root_enum), global_primary_longs, global_primary_shorts
+
+
+def build_sign_surface(
+    commands: dict[str, CommandFlagsSpec],
+    global_longs: list[str],
+    global_shorts: list[str],
+) -> tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]]:
+    """Build the (global_longs, global_shorts, cmd -> (longs, shorts)) tuple from parsed clap specs."""
+    cmd_flags: dict[str, tuple[list[str], list[str]]] = {}
+    for cname, cspec in commands.items():
+        if cspec.hidden or cspec.is_alias:
+            continue
+        cmd_flags[cname] = (list(cspec.primary_longs), list(cspec.primary_shorts))
+        for sname, sspec in cspec.subcommands.items():
+            if sspec.hidden or sspec.is_alias:
+                continue
+            cmd_flags[f"{cname} {sname}"] = (list(sspec.primary_longs), list(sspec.primary_shorts))
+    return global_longs, global_shorts, cmd_flags
+
+
+def load_clap_cli_schema(
+    entry_files: Sequence[Path],
+    source_dirs: Sequence[Path] = (),
+    *,
+    root_enum: str = "Command",
+    cli_struct: str = "Cli",
+) -> tuple[dict[str, bool], dict[str, CommandFlagsSpec]]:
+    """Parse clap Parser/Args structs and Subcommand enums into (global_flags, commands)."""
+    global_flags, commands, _, _ = load_clap_cli_schema_details(
+        entry_files, source_dirs, root_enum=root_enum, cli_struct=cli_struct
+    )
+    return global_flags, commands
 
 
 def check_duplicate_guide_headings(
@@ -652,23 +785,27 @@ def check_pqvcs_sign_docs(
     sign_src_dir: Path,
     onramp_readme: Path,
     root: Path,
+    *,
+    sign_schema: tuple[dict[str, bool], dict[str, CommandFlagsSpec]] | None = None,
 ) -> list[str]:
     """Verify `pqvcs-sign` CLI subcommands and documented flags against `docs/onramp/README.md`."""
     errors: list[str] = []
     if not sign_src_dir.exists() or not onramp_readme.is_file():
         return errors
 
-    if sign_src_dir.is_file():
-        entry_files: Sequence[Path] = (sign_src_dir,)
-        source_dirs: Sequence[Path] = ()
+    if sign_schema is not None:
+        global_flags, commands = sign_schema
     else:
-        cli_mod = sign_src_dir / "cli" / "mod.rs"
-        main_rs = sign_src_dir / "main.rs"
-        entry_files = tuple(p for p in (cli_mod, main_rs) if p.is_file())
-        source_dirs = (sign_src_dir,)
-
-    global_flags, commands = load_clap_cli_schema(entry_files, source_dirs)
-    visible_cmds = [name for name, spec in commands.items() if not spec.hidden]
+        if sign_src_dir.is_file():
+            entry_files: Sequence[Path] = (sign_src_dir,)
+            source_dirs: Sequence[Path] = ()
+        else:
+            cli_mod = sign_src_dir / "cli" / "mod.rs"
+            main_rs = sign_src_dir / "main.rs"
+            entry_files = tuple(p for p in (cli_mod, main_rs) if p.is_file())
+            source_dirs = (sign_src_dir,)
+        global_flags, commands = load_clap_cli_schema(entry_files, source_dirs)
+    visible_cmds = [name for name, spec in commands.items() if not spec.hidden and not spec.is_alias]
 
     text = onramp_readme.read_text(encoding="utf-8")
     try:
