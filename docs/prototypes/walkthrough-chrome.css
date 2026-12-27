@@ -104,21 +104,25 @@
   margin-right: 4px;
 }
 
-.ord-walkthrough-link {
+.ord-walkthrough-link,
+.ord-walkthrough-repo {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--hairline);
   background: var(--panel);
-  color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.35;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
+}
+
+.ord-walkthrough-link {
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid var(--hairline);
+  color: var(--ink-secondary);
 }
 
 .ord-walkthrough-link:hover {
@@ -136,20 +140,10 @@
 }
 
 .ord-walkthrough-repo {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: var(--radius-md);
   border: 1px solid var(--control-border);
-  background: var(--panel);
   color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.35;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
 }
 
 .ord-walkthrough-repo:hover {
