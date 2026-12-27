@@ -195,6 +195,9 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
         partial_clone_remote: None,
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        remote_fetches: std::collections::BTreeMap::new(),
     }
 }
 
@@ -378,4 +381,5 @@ mod packed_head_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod plumbing_consolidation_tests;
 mod worktree_tests;

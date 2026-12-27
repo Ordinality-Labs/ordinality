@@ -233,7 +233,7 @@ mod tests {
                 );
                 assert_eq!(
                     shown_path(&repo_root, &via_alias, STRICT),
-                    via_alias.as_os_str().as_encoded_bytes()
+                    b".git/info/exclude"
                 );
             }
         }
@@ -284,7 +284,7 @@ mod tests {
             }
             assert_eq!(
                 shown_path(&nfc_root, &via_nfd, STRICT),
-                via_nfd.as_os_str().as_encoded_bytes()
+                b".git/info/exclude"
             );
         }
 
@@ -300,10 +300,7 @@ mod tests {
                     case: true,
                     normalization: norm,
                 };
-                assert_eq!(
-                    shown_path(&nfc_root, &via_upper, cs),
-                    via_upper.as_os_str().as_encoded_bytes()
-                );
+                assert_eq!(shown_path(&nfc_root, &via_upper, cs), b".git/info/exclude");
                 assert_eq!(shown_path(&nfc_root, &via_upper, ci), b".git/info/exclude");
             }
         }

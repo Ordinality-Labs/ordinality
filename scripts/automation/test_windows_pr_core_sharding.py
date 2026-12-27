@@ -110,7 +110,8 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
         self.assertIn("uses: ./actions/setup-ci-tools", build_body)
         self.assertIn("- name: Restore packed Cargo registry cache", build_body)
-        self.assertIn("- name: Restore AWS-LC static prefix cache", build_body)
+        self.assertIn("- name: Restore AWS-LC static prefix", build_body)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", build_body)
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn(
             './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
