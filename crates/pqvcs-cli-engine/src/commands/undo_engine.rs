@@ -12,10 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{
-    Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
-};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+#[cfg(test)]
+use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::history::{Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -30,7 +30,9 @@ use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::state::Entry;
-use crate::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache};
+#[cfg(test)]
+use crate::wc::tree::{build_tree, flatten, EmptyDirs};
+use crate::wc::tree::{TreeCache, TreePatch};
 
 /// A Tree's entries by `/`-separated path, with ordinary directories expanded.
 pub type FlatTree = BTreeMap<Vec<u8>, Entry>;
@@ -254,12 +256,14 @@ fn is_descendant(path: &[u8], ancestor: &[u8]) -> bool {
         && path.get(ancestor.len()) == Some(&b'/')
 }
 
+#[cfg(test)]
 fn descendant_prefix(path: &[u8]) -> Vec<u8> {
     let mut prefix = path.to_vec();
     prefix.push(b'/');
     prefix
 }
 
+#[cfg(test)]
 fn remove_at_and_below(flat: &mut FlatTree, path: &[u8]) {
     flat.remove(path);
     let prefix = descendant_prefix(path);
@@ -276,6 +280,7 @@ fn remove_at_and_below(flat: &mut FlatTree, path: &[u8]) {
     }
 }
 
+#[cfg(test)]
 fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
     remove_at_and_below(flat, path);
     if let Some(entry) = entry {
@@ -462,6 +467,7 @@ fn next_collision(
     Ok(best)
 }
 
+#[cfg(test)]
 fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliError> {
     let root = Tree::decode(&store.get(tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
@@ -475,6 +481,71 @@ mod preview;
 use preview::{build_plan_diffs, confirm_in};
 pub use preview::{confirm, render_preview, render_preview_diffs, PlanDiffCache};
 
+fn build_target_tree(
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
+    base_tree: &ObjectId,
+    plans: &[Plan],
+    refuse_error: impl Fn(String) -> CliError,
+) -> Result<(ObjectId, bool), CliError> {
+    let mut patches = Vec::with_capacity(plans.len());
+    let mut has_non_text_conflict = false;
+    for plan in plans {
+        match plan.action {
+            Action::Conflict => {
+                let conflict = Conflict {
+                    origin: ConflictOrigin::UndoRun,
+                    base: conflict_side(plan.after.as_ref())?,
+                    current: conflict_side(plan.current.as_ref())?,
+                    other: conflict_side(plan.before.as_ref())?,
+                };
+                if !crate::wc::conflict::classify(store, &conflict)?.is_text() {
+                    has_non_text_conflict = true;
+                }
+                let id = store.put(&conflict.encode()?)?;
+                patches.push((
+                    plan.path.clone(),
+                    TreePatch::Set(Entry {
+                        kind: EntryKind::Conflict,
+                        target: id,
+                    }),
+                ));
+            }
+            Action::Merge => {
+                let bytes =
+                    plan.merged
+                        .as_deref()
+                        .ok_or(CliError::Kernel(KernelError::InvalidParams(
+                            "merge plan is missing merged content",
+                        )))?;
+                let kind = plan
+                    .current
+                    .as_ref()
+                    .map(|entry| entry.kind)
+                    .unwrap_or(EntryKind::File);
+                let id = store_file(store, hash, bytes, &ChunkerParams::default())?;
+                patches.push((
+                    plan.path.clone(),
+                    TreePatch::Set(Entry { kind, target: id }),
+                ));
+            }
+            Action::Revert | Action::Remove | Action::Restore => {
+                let patch = match plan.before.clone() {
+                    Some(entry) => TreePatch::Set(entry),
+                    None => TreePatch::Remove,
+                };
+                patches.push((plan.path.clone(), patch));
+            }
+            Action::Refuse => {
+                return Err(refuse_error(escape(&plan.path)));
+            }
+        }
+    }
+    let mut cache = TreeCache::new(store);
+    let tree = cache.splice_into(store, base_tree, &patches)?;
+    Ok((tree, has_non_text_conflict))
+}
+
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
@@ -486,56 +557,13 @@ pub fn build_target(
     refuse_error: impl Fn(String) -> CliError,
 ) -> Result<Target, CliError> {
     repo.with_store_batch(|batch| {
-        let mut target_flat = load_flat(batch, &current_change.tree)?;
-        let mut has_non_text_conflict = false;
-        for plan in plans {
-            match plan.action {
-                Action::Conflict => {
-                    let conflict = Conflict {
-                        origin: ConflictOrigin::UndoRun,
-                        base: conflict_side(plan.after.as_ref())?,
-                        current: conflict_side(plan.current.as_ref())?,
-                        other: conflict_side(plan.before.as_ref())?,
-                    };
-                    if !crate::wc::conflict::classify(batch, &conflict)?.is_text() {
-                        has_non_text_conflict = true;
-                    }
-                    let id = batch.put(&conflict.encode()?)?;
-                    apply_shape(
-                        &mut target_flat,
-                        &plan.path,
-                        Some(Entry {
-                            kind: EntryKind::Conflict,
-                            target: id,
-                        }),
-                    );
-                }
-                Action::Merge => {
-                    let bytes = plan.merged.as_deref().ok_or(CliError::Kernel(
-                        KernelError::InvalidParams("merge plan is missing merged content"),
-                    ))?;
-                    let kind = plan
-                        .current
-                        .as_ref()
-                        .map(|entry| entry.kind)
-                        .unwrap_or(EntryKind::File);
-                    let id =
-                        store_file(batch, repo.config().hash, bytes, &ChunkerParams::default())?;
-                    apply_shape(
-                        &mut target_flat,
-                        &plan.path,
-                        Some(Entry { kind, target: id }),
-                    );
-                }
-                Action::Revert | Action::Remove | Action::Restore => {
-                    apply_shape(&mut target_flat, &plan.path, plan.before.clone());
-                }
-                Action::Refuse => {
-                    return Err(refuse_error(escape(&plan.path)));
-                }
-            }
-        }
-        let tree = build_tree(batch, &target_flat)?;
+        let (tree, has_non_text_conflict) = build_target_tree(
+            batch,
+            repo.config().hash,
+            &current_change.tree,
+            plans,
+            refuse_error,
+        )?;
         let revision_change = Change {
             id: current_change.id,
             parents: current_change.parents.clone(),

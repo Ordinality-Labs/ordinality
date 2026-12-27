@@ -557,6 +557,7 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
 }
 
 mod filter_reuse_tests;
+mod flatten_tree_tests;
 mod lazy_tests;
 mod overlay_tree_tests;
 mod part_1;
