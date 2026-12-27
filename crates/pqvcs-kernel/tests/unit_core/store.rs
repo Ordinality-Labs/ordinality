@@ -101,9 +101,10 @@ fn fs_corruption_is_an_integrity_error_and_put_does_not_rewrite() {
     *corrupt.last_mut().unwrap() ^= 1;
     std::fs::write(&path, &corrupt).unwrap();
     assert!(matches!(store.get(&id), Err(KernelError::Integrity(ref i)) if *i == id));
-    // The store never overwrites an existing object file.
+    // A corrupt loose object at a colliding path is atomically repaired on put.
     store.put(&blob).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    assert_eq!(std::fs::read(&path).unwrap(), blob);
+    assert_eq!(store.get(&id).unwrap(), blob);
 }
 
 #[test]

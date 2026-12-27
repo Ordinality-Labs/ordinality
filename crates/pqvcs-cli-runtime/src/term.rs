@@ -930,18 +930,6 @@ pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliErro
     pager::print_paged_with_cmd_impl(text, presentation, None)
 }
 
-/// Writes `text` through a pager when `presentation.pager` is true, consulting
-/// `ORD_PAGER`, `PAGER`, `configured_pager` (`ui.pager`), and finally the
-/// built-in default pager. Falls back cleanly to direct standard output if
-/// paging is disabled or the pager binary cannot be spawned.
-pub(crate) fn print_paged_with_cmd(
-    text: &str,
-    presentation: Presentation,
-    configured_pager: Option<&str>,
-) -> Result<(), CliError> {
-    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
-}
-
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {

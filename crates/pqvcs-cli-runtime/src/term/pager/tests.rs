@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn paged_writer_streams_to_buffer_and_respects_quiet() {
     let buf = OutputBuffer::new();
-    let mut writer = PagedWriter::buffer(buf.clone());
+    let mut writer = PagedWriter::buffered(buf.clone());
     assert!(writer.write_chunk("line 1\n").unwrap());
     assert!(writer.write_chunk("").unwrap());
     assert!(writer.write_chunk("line 2\n").unwrap());
@@ -27,7 +27,7 @@ fn paged_writer_handles_early_pager_exit_as_clean_broken_pipe() {
     };
     // `true` exits immediately without reading stdin, triggering BrokenPipe
     // once the pipe buffer fills or closes.
-    let mut writer = PagedWriter::paged(presentation, Some("true"));
+    let mut writer = PagedWriter::stdout_or_pager(presentation, Some("true"));
     let chunk = "x".repeat(4096);
     let mut stopped = false;
     for _ in 0..256 {
@@ -47,7 +47,7 @@ fn paged_writer_does_not_spawn_pager_when_no_chunks_written() {
         pager: true,
         ..Presentation::plain()
     };
-    let writer = PagedWriter::paged(presentation, Some("/nonexistent-ord-pager-binary"));
-    assert!(matches!(writer.sink, PagedSink::PendingPager { .. }));
+    let writer = PagedWriter::stdout_or_pager(presentation, Some("/nonexistent-ord-pager-binary"));
+    assert!(matches!(writer.target, PagedTarget::PendingPager { .. }));
     writer.finish().unwrap();
 }
