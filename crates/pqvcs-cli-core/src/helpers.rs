@@ -17,6 +17,23 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::wc::portable::fold_key;
 
+/// Non-following classification of a filesystem entry from `fs::symlink_metadata`
+/// (or Windows `DirEntry::metadata`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsEntryKind {
+    /// A real directory (not a symlink or Windows reparse point).
+    RealDir,
+    /// A real regular file (not a symlink or Windows reparse point).
+    RealFile,
+    /// A symbolic link.
+    Symlink,
+    /// A Windows reparse point that is not reported as a symlink (such as an
+    /// NTFS directory junction or mount point).
+    ReparsePoint,
+    /// Any other filesystem entry (socket, FIFO, device node, etc.).
+    Other,
+}
+
 /// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
 /// reparse point (such as a symlink or directory junction).
 #[cfg(windows)]
@@ -33,10 +50,74 @@ pub fn is_reparse_point(_meta: &fs::Metadata) -> bool {
     false
 }
 
+/// Classifies `meta` (from `fs::symlink_metadata` or Windows `DirEntry::metadata`)
+/// without following symlinks or Windows reparse points.
+///
+/// Note: on Windows, Rust's `FileType::is_symlink()` returns `true` for all
+/// name-surrogate reparse points (including NTFS directory junctions), so
+/// `classify_metadata` alone reports junctions as [`FsEntryKind::Symlink`].
+/// Callers that only distinguish `RealDir`/`RealFile` from links can use this
+/// zero-syscall helper; callers that distinguish true symlinks from junctions
+/// must use [`classify_metadata_at`] or [`classify_path`].
+pub fn classify_metadata(meta: &fs::Metadata) -> FsEntryKind {
+    let ft = meta.file_type();
+    if ft.is_symlink() {
+        FsEntryKind::Symlink
+    } else if is_reparse_point(meta) {
+        FsEntryKind::ReparsePoint
+    } else if ft.is_dir() {
+        FsEntryKind::RealDir
+    } else if ft.is_file() {
+        FsEntryKind::RealFile
+    } else {
+        FsEntryKind::Other
+    }
+}
+
+/// Classifies `meta` at `path` without following symlinks or Windows reparse
+/// points, distinguishing true Windows symlinks (`IO_REPARSE_TAG_SYMLINK`) from
+/// NTFS directory junctions and other reparse points.
+///
+/// On Windows, the extra Win32 reparse-tag query is performed only when
+/// `meta` is already classified as [`FsEntryKind::Symlink`], incurring zero
+/// extra syscalls for regular files and real directories.
+pub fn classify_metadata_at(path: &Path, meta: &fs::Metadata) -> FsEntryKind {
+    let kind = classify_metadata(meta);
+    #[cfg(windows)]
+    if kind == FsEntryKind::Symlink {
+        return match crate::windows_file_info::is_true_symlink_reparse_point(path) {
+            Ok(true) => FsEntryKind::Symlink,
+            Ok(false) | Err(_) => FsEntryKind::ReparsePoint,
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    kind
+}
+
+/// Classifies `path` via `fs::symlink_metadata` without following symlinks or
+/// Windows reparse points. Returns `Ok(None)` when `path` does not exist.
+pub fn classify_path(path: &Path) -> Result<Option<FsEntryKind>, CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(classify_metadata_at(path, &meta))),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(CliError::io(path, source)),
+    }
+}
+
+/// Returns whether `meta` (from `fs::symlink_metadata`) describes a symlink or
+/// a Windows reparse point (such as an NTFS directory junction).
+pub fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    matches!(
+        classify_metadata(meta),
+        FsEntryKind::Symlink | FsEntryKind::ReparsePoint
+    )
+}
+
 /// Returns whether `meta` (from `fs::symlink_metadata`) describes a real
 /// directory and not a symlink or Windows reparse point.
 pub fn is_real_dir_metadata(meta: &fs::Metadata) -> bool {
-    meta.is_dir() && !is_reparse_point(meta)
+    classify_metadata(meta) == FsEntryKind::RealDir
 }
 
 /// Returns whether `path` is a real directory without following symlinks or
@@ -48,7 +129,134 @@ pub fn is_real_dir(path: &Path) -> bool {
 /// Returns whether `path` is a real regular file without following symlinks or
 /// Windows reparse points.
 pub fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta))
+    fs::symlink_metadata(path).is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealFile)
+}
+
+#[cfg(windows)]
+fn is_windows_dir_link_or_reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::{FileTypeExt, MetadataExt};
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    meta.file_type().is_symlink_dir()
+        || (is_reparse_point(meta) && (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0))
+}
+
+#[cfg(not(windows))]
+fn is_windows_dir_link_or_reparse(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Unlinks one non-directory entry (regular file, symlink, Windows junction, or
+/// other special file) without descending into any link target, returning
+/// regular-file bytes removed.
+fn remove_non_dir_entry(path: &Path, meta: &fs::Metadata) -> Result<u64, CliError> {
+    let len = if classify_metadata(meta) == FsEntryKind::RealFile {
+        meta.len()
+    } else {
+        0
+    };
+    let res = if is_windows_dir_link_or_reparse(meta) {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match res {
+        Ok(()) => Ok(len),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(CliError::io(path, source)),
+    }
+}
+
+/// Recursively deletes `root` without ever following symlinks or Windows
+/// reparse points (such as NTFS directory junctions), returning total
+/// regular-file bytes removed.
+pub fn remove_dir_tree_no_follow(root: &Path) -> Result<u64, CliError> {
+    let root_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(CliError::io(root, source)),
+    };
+    if classify_metadata(&root_meta) != FsEntryKind::RealDir {
+        return remove_non_dir_entry(root, &root_meta);
+    }
+
+    let mut removed_bytes: u64 = 0;
+    let mut stack: Vec<(PathBuf, bool)> = vec![(root.to_path_buf(), false)];
+    while let Some((dir, ready_to_remove)) = stack.pop() {
+        if ready_to_remove {
+            match fs::remove_dir(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(CliError::io(dir.as_path(), source)),
+            }
+            continue;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(CliError::io(dir.as_path(), source)),
+        };
+        stack.push((dir.clone(), true));
+        for entry in entries {
+            let entry = entry.map_err(|source| CliError::io(dir.as_path(), source))?;
+            let child = entry.path();
+            let meta = match fs::symlink_metadata(&child) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(CliError::io(child.as_path(), source)),
+            };
+            if classify_metadata(&meta) == FsEntryKind::RealDir {
+                stack.push((child, false));
+            } else {
+                let len = remove_non_dir_entry(&child, &meta)?;
+                removed_bytes = removed_bytes.saturating_add(len);
+            }
+        }
+    }
+    Ok(removed_bytes)
+}
+
+/// Recursively counts regular files and total bytes under `root` without
+/// following symlinks or Windows reparse points.
+///
+/// Returns `(total_bytes, total_files)`.
+pub fn dir_usage_no_follow(root: &Path) -> Result<(u64, u64), CliError> {
+    let root_meta = match fs::symlink_metadata(root) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(source) => return Err(CliError::io(root, source)),
+    };
+    if classify_metadata(&root_meta) != FsEntryKind::RealDir {
+        return Ok((0, 0));
+    }
+
+    let mut total_bytes: u64 = 0;
+    let mut total_files: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(CliError::io(dir.as_path(), source)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| CliError::io(dir.as_path(), source))?;
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(CliError::io(path.as_path(), source)),
+            };
+            match classify_metadata(&meta) {
+                FsEntryKind::RealDir => stack.push(path),
+                FsEntryKind::RealFile => {
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                    total_files = total_files.saturating_add(1);
+                }
+                FsEntryKind::Symlink | FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
+            }
+        }
+    }
+    Ok((total_bytes, total_files))
 }
 
 /// Loads one [`View`] object from `store`.
@@ -578,5 +786,118 @@ mod tests {
             "canonicalized path should have verbatim prefix stripped: {text}"
         );
         assert_eq!(std::fs::canonicalize(simplified.as_ref()).unwrap(), canon);
+    }
+
+    #[test]
+    fn classify_dir_usage_and_remove_tree_handle_real_entries_and_missing_paths() {
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+        let tree = base.join("tree");
+        let nested = tree.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        let file_a = tree.join("a.bin");
+        let file_b = nested.join("b.bin");
+        fs::write(&file_a, b"hello").unwrap();
+        fs::write(&file_b, b"world!").unwrap();
+
+        assert_eq!(classify_path(&tree).unwrap(), Some(FsEntryKind::RealDir));
+        assert_eq!(classify_path(&file_a).unwrap(), Some(FsEntryKind::RealFile));
+        assert_eq!(classify_path(&base.join("missing")).unwrap(), None);
+        assert!(!is_symlink_or_reparse(
+            &fs::symlink_metadata(&tree).unwrap()
+        ));
+
+        assert_eq!(dir_usage_no_follow(&tree).unwrap(), (11, 2));
+        assert_eq!(dir_usage_no_follow(&base.join("missing")).unwrap(), (0, 0));
+
+        let removed = remove_dir_tree_no_follow(&tree).unwrap();
+        assert_eq!(removed, 11);
+        assert!(!tree.exists());
+        assert_eq!(remove_dir_tree_no_follow(&tree).unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_dir_usage_and_remove_tree_do_not_follow_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+        let external = base.join("external");
+        fs::create_dir_all(&external).unwrap();
+        let external_file = external.join("secret.txt");
+        fs::write(&external_file, b"do-not-delete").unwrap();
+
+        let tree = base.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("local.txt"), b"1234").unwrap();
+        let link = tree.join("ext-link");
+        symlink(&external, &link).unwrap();
+
+        let link_meta = fs::symlink_metadata(&link).unwrap();
+        assert_eq!(classify_metadata(&link_meta), FsEntryKind::Symlink);
+        assert!(is_symlink_or_reparse(&link_meta));
+        assert!(!is_real_dir_metadata(&link_meta));
+
+        assert_eq!(dir_usage_no_follow(&tree).unwrap(), (4, 1));
+        assert_eq!(dir_usage_no_follow(&link).unwrap(), (0, 0));
+
+        let removed = remove_dir_tree_no_follow(&tree).unwrap();
+        assert_eq!(removed, 4);
+        assert!(!tree.exists());
+        assert!(
+            external_file.exists(),
+            "symlink target must not be deleted by remove_dir_tree_no_follow"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn classify_dir_usage_and_remove_tree_do_not_follow_windows_junctions() {
+        use std::process::Command;
+
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+        let external = base.join("external");
+        fs::create_dir_all(&external).unwrap();
+        let external_file = external.join("secret.txt");
+        fs::write(&external_file, b"do-not-delete").unwrap();
+
+        let tree = base.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("local.txt"), b"1234").unwrap();
+        let junction = tree.join("ext-junction");
+        let output = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&external)
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            return;
+        }
+
+        let j_meta = fs::symlink_metadata(&junction).unwrap();
+        assert_eq!(
+            classify_metadata_at(&junction, &j_meta),
+            FsEntryKind::ReparsePoint
+        );
+        assert_eq!(
+            classify_path(&junction).unwrap(),
+            Some(FsEntryKind::ReparsePoint)
+        );
+        assert!(is_symlink_or_reparse(&j_meta));
+        assert!(!is_real_dir_metadata(&j_meta));
+
+        assert_eq!(dir_usage_no_follow(&tree).unwrap(), (4, 1));
+        assert_eq!(dir_usage_no_follow(&junction).unwrap(), (0, 0));
+
+        let removed = remove_dir_tree_no_follow(&tree).unwrap();
+        assert_eq!(removed, 4);
+        assert!(!tree.exists());
+        assert!(
+            external_file.exists(),
+            "junction target must not be deleted by remove_dir_tree_no_follow"
+        );
     }
 }

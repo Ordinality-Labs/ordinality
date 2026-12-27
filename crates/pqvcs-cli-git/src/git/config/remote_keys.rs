@@ -61,3 +61,30 @@ pub(super) fn apply_remote_or_branch_entry(config: &mut GitConfig, entry: &Confi
     }
     false
 }
+
+/// Whether `key` names a `filter.<name>.clean`, `.smudge`, or `.process`
+/// command, preserving the case-sensitive `<name>` subsection.
+pub(super) fn is_filter_command_key(key: &[u8]) -> bool {
+    if key.contains(&b'=') {
+        return false;
+    }
+    let Some(rest) = key.strip_prefix(b"filter.") else {
+        return false;
+    };
+    let name = rest
+        .strip_suffix(b".clean")
+        .or_else(|| rest.strip_suffix(b".smudge"))
+        .or_else(|| rest.strip_suffix(b".process"));
+    name.is_some_and(|name| !name.is_empty())
+}
+
+/// Extracts the case-sensitive `<name>` subsection from a `filter.<name><suffix>`
+/// boolean key.
+pub(super) fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    if key.contains(&b'=') {
+        return None;
+    }
+    let rest = key.strip_prefix(b"filter.")?;
+    let name = rest.strip_suffix(suffix)?;
+    (!name.is_empty()).then_some(name)
+}
