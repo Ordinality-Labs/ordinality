@@ -1,12 +1,15 @@
 //! Top-level `ord pr` command: multi-forge pull request and merge request
-//! workflows (`list`, `view`, `create`, `review`, `merge`).
+//! workflows (`list`, `view`, `create`, `sync`, `checkout`, `checks`, `edit`,
+//! `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
 //!
 //! All network transport and authentication are delegated to `gh` (`ORD_GH`)
 //! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
 //! Repository locks are always released before invoking external forge CLIs.
 
+mod lifecycle;
 mod proof;
 mod stack;
+mod sync;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -15,26 +18,39 @@ use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
+use pqvcs_cli_engine::commands::{finish_sync_with_context, open_index_write, prepare_sync};
+use pqvcs_cli_git::git::remotes::{
+    branches_needing_export, collect_stack_branches, current_attached_branch, resolve_remote_trunk,
+};
+use pqvcs_cli_git::git::GitUnavailablePolicy;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 
-use self::proof::{append_proof_summary, load_and_verify_proof_for_branch};
+pub use self::lifecycle::{
+    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs,
+    PrStatusArgs,
+};
+use self::proof::{
+    append_proof_summary, load_and_verify_proof_for_branch, upsert_proof_summary,
+    ProofReceiptSummary,
+};
 use self::stack::{
     branch_revision_and_description, collect_ordered_stack, git_rev_parse_head, split_description,
+    upsert_stack_section, StackLink,
 };
+pub use self::sync::PrSyncArgs;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::remote::{resolve_explicit_target, resolve_from_git, ForgeOverrides};
 use crate::forge::{
-    adapter_for, validate_branch_name, validate_list_state, validate_pr_number,
-    ChangeRequestSummary, CreateChangeRequest, ForgeKind, ForgeTarget, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+    adapter_for, validate_branch_name, validate_line_number, validate_list_state,
+    validate_pr_number, validate_review_path, ChangeRequestSummary, CreateChangeRequest,
+    EditChangeRequest, ForgeKind, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp,
+    ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
 use crate::json::{self, Json};
 use crate::repo::LockMode;
-use pqvcs_cli_git::git::remotes::{
-    collect_stack_branches, current_attached_branch, resolve_remote_trunk,
-};
 
 const DEFAULT_LIST_LIMIT: usize = 30;
 const MAX_LIST_LIMIT: usize = 1000;
@@ -48,7 +64,25 @@ pub enum PrCommand {
     View(PrViewArgs),
     /// Create a single or stacked pull request / merge request.
     Create(PrCreateArgs),
-    /// Submit a review (approve, comment, or request changes) on a request.
+    /// Sync a local PR/MR stack after upstream merges (fetch, prune, rebase, push, retarget).
+    Sync(PrSyncArgs),
+    /// Check out a pull request or merge request branch locally.
+    Checkout(PrCheckoutArgs),
+    /// Show CI check or pipeline statuses for a pull request or merge request.
+    Checks(PrChecksArgs),
+    /// Edit title, body, base branch, or labels on a pull request or merge request.
+    Edit(PrEditArgs),
+    /// Close an open pull request or merge request.
+    Close(PrCloseArgs),
+    /// Reopen a closed pull request or merge request.
+    Reopen(PrReopenArgs),
+    /// Mark a draft pull request or merge request ready for review (or convert back to draft).
+    Ready(PrReadyArgs),
+    /// Print the unified diff for a pull request or merge request.
+    Diff(PrDiffArgs),
+    /// Show pull/merge request status for the current branch and authenticated user.
+    Status(PrStatusArgs),
+    /// Submit a review (approve, comment, request changes, or inline comment) on a request.
     Review(PrReviewArgs),
     /// Merge a pull request or merge request.
     Merge(PrMergeArgs),
@@ -168,6 +202,12 @@ pub struct PrReviewArgs {
     /// Review comment body.
     #[arg(short = 'b', long, value_name = "TEXT")]
     pub body: Option<String>,
+    /// Repository-relative file path for an inline review comment (requires `--line`).
+    #[arg(long, alias = "file", value_name = "PATH", requires = "line")]
+    pub path: Option<String>,
+    /// 1-based line number for an inline review comment (requires `--path`).
+    #[arg(long, value_name = "LINE", requires = "path")]
+    pub line: Option<u64>,
     /// Print the planned forge command without contacting the network.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -212,6 +252,15 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::List(args) => list(args, ctx),
         PrCommand::View(args) => view(args, ctx),
         PrCommand::Create(args) => create(args, ctx),
+        PrCommand::Sync(args) => sync::sync(args, ctx),
+        PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
+        PrCommand::Checks(args) => lifecycle::checks(args, ctx),
+        PrCommand::Edit(args) => lifecycle::edit(args, ctx),
+        PrCommand::Close(args) => lifecycle::close(args, ctx),
+        PrCommand::Reopen(args) => lifecycle::reopen(args, ctx),
+        PrCommand::Ready(args) => lifecycle::ready(args, ctx),
+        PrCommand::Diff(args) => lifecycle::diff(args, ctx),
+        PrCommand::Status(args) => lifecycle::status(args, ctx),
         PrCommand::Review(args) => review(args, ctx),
         PrCommand::Merge(args) => merge(args, ctx),
     }
@@ -366,6 +415,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
 struct PlannedBranchRequest {
     request: CreateChangeRequest,
     proof_digest: Option<String>,
+    proof_summary: Option<ProofReceiptSummary>,
 }
 
 /// Result of executing or planning one branch request in `ord pr create`.
@@ -382,10 +432,72 @@ struct CreateOutcome {
     command: Option<Vec<String>>,
 }
 
+/// Exports stale Ordinality revisions to colocated Git under `LockMode::Write`
+/// and releases the repository lock before returning.
+fn export_colocated_git(ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Write)?;
+    let mut idx = open_index_write(&repo)?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let (_report, _import_summary, mut bridge) = prepare_sync(
+        &repo,
+        &mut idx,
+        &signer,
+        &signer,
+        GitUnavailablePolicy::Fail,
+    )?;
+    let _ = finish_sync_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        Some(&mut bridge),
+        GitUnavailablePolicy::Fail,
+    )?;
+    drop(signer);
+    drop(idx);
+    drop(repo);
+    Ok(())
+}
+
 fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let attach_proof = args.attach_proof || args.proof.is_some();
     let explicit_proof_path = args.proof.as_deref().map(|p| ctx.resolve_external(p));
+
+    // Pre-export check for `--push`: when Ordinality has unexported commits on
+    // any branch to be pushed, run the `pqvcs-cli-git` export flow under
+    // `LockMode::Write` and release the lock before any network / forge CLI.
+    if args.push && !args.dry_run {
+        let needs_export = {
+            let repo = ctx.open_repo(LockMode::Read)?;
+            if !crate::git::colocate::is_colocated(&repo) {
+                return Err(CliError::NotColocated);
+            }
+            let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
+                command: "git".to_owned(),
+                status: None,
+                stderr: reason.0.to_owned(),
+            })?;
+            let (_target, remote_opt) = resolve_from_git(&git, &overrides)?;
+            let remote = remote_opt.unwrap_or_else(|| "origin".to_owned());
+            let idx = super::open_index_read_only(&repo)?;
+            let candidate_branches = if args.stack {
+                collect_stack_branches(&repo, &idx, &git, &remote, false)?
+            } else if let Some(head) = args.head.as_deref() {
+                validate_branch_name(head)?;
+                vec![head.to_owned()]
+            } else if let Some(head) = current_attached_branch(&git) {
+                vec![head]
+            } else {
+                Vec::new()
+            };
+            let stale = branches_needing_export(&repo, &idx, &git, &candidate_branches)?;
+            !stale.is_empty() || crate::git::sync::has_pending_export(&repo)
+        };
+        if needs_export {
+            export_colocated_git(ctx)?;
+        }
+    }
 
     // Phase 1: open repository under LockMode::Read, gather all local metadata
     // (target, trunk, stack order, descriptions, unpushed branches, verified
@@ -437,7 +549,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
                 default_title
             };
             let mut body = args.body.clone().unwrap_or(default_body);
-            let proof_digest = if attach_proof {
+            let (proof_digest, proof_summary) = if attach_proof {
                 let summary = load_and_verify_proof_for_branch(
                     &repo_root,
                     &entry.head_ref,
@@ -446,9 +558,10 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
                     explicit_proof_path.as_deref(),
                 )?;
                 append_proof_summary(&mut body, &summary);
-                Some(summary.proof_digest)
+                let digest = summary.proof_digest.clone();
+                (Some(digest), Some(summary))
             } else {
-                None
+                (None, None)
             };
             planned.push(PlannedBranchRequest {
                 request: CreateChangeRequest {
@@ -459,6 +572,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
                     draft: args.draft,
                 },
                 proof_digest,
+                proof_summary,
             });
         }
     } else {
@@ -485,7 +599,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
         let (default_title, default_body) = split_description(&desc, &head_ref);
         let title = args.title.clone().unwrap_or(default_title);
         let mut body = args.body.clone().unwrap_or(default_body);
-        let proof_digest = if attach_proof {
+        let (proof_digest, proof_summary) = if attach_proof {
             let summary = load_and_verify_proof_for_branch(
                 &repo_root,
                 &head_ref,
@@ -494,9 +608,10 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
                 explicit_proof_path.as_deref(),
             )?;
             append_proof_summary(&mut body, &summary);
-            Some(summary.proof_digest)
+            let digest = summary.proof_digest.clone();
+            (Some(digest), Some(summary))
         } else {
-            None
+            (None, None)
         };
         planned.push(PlannedBranchRequest {
             request: CreateChangeRequest {
@@ -507,6 +622,7 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
                 draft: args.draft,
             },
             proof_digest,
+            proof_summary,
         });
     }
 
@@ -555,74 +671,128 @@ fn create(args: &PrCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
         let _ = git.run(&git_args, b"")?;
     }
 
-    // For `--stack`, inspect existing open requests once so already-open stack
-    // branches can have their base branch updated instead of failing on duplicate creation.
-    let existing_by_head: BTreeMap<String, ChangeRequestSummary> = if args.stack {
-        adapter
-            .list(&target, "open", 100)?
-            .into_iter()
-            .map(|item| (item.head_ref.clone(), item))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
-
-    let mut outcomes = Vec::with_capacity(planned.len());
-    for item in planned {
-        if let Some(existing) = existing_by_head.get(&item.request.head_ref) {
-            if existing.base_ref != item.request.base_ref {
-                let updated =
-                    adapter.update_base(&target, existing.number, &item.request.base_ref)?;
-                let url = if updated.url.is_empty() {
-                    existing.url.clone()
-                } else {
-                    updated.url
-                };
-                outcomes.push(CreateOutcome {
-                    action: "updated",
-                    number: existing.number,
-                    head_ref: item.request.head_ref,
-                    base_ref: item.request.base_ref,
-                    title: if existing.title.is_empty() {
-                        item.request.title
-                    } else {
-                        existing.title.clone()
-                    },
-                    url,
-                    draft: item.request.draft,
-                    proof_digest: item.proof_digest,
-                    command: None,
-                });
-            } else {
-                outcomes.push(CreateOutcome {
-                    action: "unchanged",
-                    number: existing.number,
-                    head_ref: item.request.head_ref,
-                    base_ref: item.request.base_ref,
-                    title: if existing.title.is_empty() {
-                        item.request.title
-                    } else {
-                        existing.title.clone()
-                    },
-                    url: existing.url.clone(),
-                    draft: item.request.draft,
-                    proof_digest: item.proof_digest,
-                    command: None,
-                });
+    // For `--stack`, look up each head branch directly on the forge so
+    // repositories with >100 open PRs never miss existing PRs or create duplicates.
+    let mut existing_by_head: BTreeMap<String, ChangeRequestSummary> = BTreeMap::new();
+    if args.stack {
+        for item in &planned {
+            let matches = adapter.find_by_head(&target, &item.request.head_ref, "open")?;
+            if let Some(existing) = matches.into_iter().max_by_key(|pr| pr.number) {
+                existing_by_head.insert(item.request.head_ref.clone(), existing);
             }
+        }
+    }
+
+    // Pass 1: create missing PRs and record number/url for every branch in the stack.
+    let mut outcomes: Vec<CreateOutcome> = Vec::with_capacity(planned.len());
+    let mut created_flags: Vec<bool> = Vec::with_capacity(planned.len());
+    for item in &planned {
+        if let Some(existing) = existing_by_head.get(&item.request.head_ref) {
+            outcomes.push(CreateOutcome {
+                action: "unchanged",
+                number: existing.number,
+                head_ref: item.request.head_ref.clone(),
+                base_ref: item.request.base_ref.clone(),
+                title: if existing.title.is_empty() {
+                    item.request.title.clone()
+                } else {
+                    existing.title.clone()
+                },
+                url: existing.url.clone(),
+                draft: item.request.draft,
+                proof_digest: item.proof_digest.clone(),
+                command: None,
+            });
+            created_flags.push(false);
         } else {
             let created = adapter.create(&target, &item.request)?;
             outcomes.push(CreateOutcome {
                 action: "created",
                 number: created.number,
-                head_ref: item.request.head_ref,
-                base_ref: item.request.base_ref,
-                title: item.request.title,
+                head_ref: item.request.head_ref.clone(),
+                base_ref: item.request.base_ref.clone(),
+                title: item.request.title.clone(),
                 url: created.url,
                 draft: item.request.draft,
-                proof_digest: item.proof_digest,
+                proof_digest: item.proof_digest.clone(),
                 command: None,
             });
+            created_flags.push(true);
+        }
+    }
+
+    // Pass 2 (for `--stack`): synchronize base branches, deterministic stack
+    // navigation links, and `.ocp` proof summaries across all PRs in the stack.
+    if args.stack {
+        let links: Vec<StackLink> = outcomes
+            .iter()
+            .map(|o| StackLink {
+                number: o.number,
+                head_ref: o.head_ref.clone(),
+                base_ref: o.base_ref.clone(),
+                url: o.url.clone(),
+            })
+            .collect();
+
+        for (idx, item) in planned.iter().enumerate() {
+            let Some(outcome) = outcomes.get_mut(idx) else {
+                continue;
+            };
+            let was_created = created_flags.get(idx).copied().unwrap_or(false);
+            if was_created {
+                if links.len() > 1 && outcome.number > 0 {
+                    let mut body_with_stack = item.request.body.clone();
+                    upsert_stack_section(&mut body_with_stack, &links, &item.request.head_ref);
+                    let _ = adapter.edit(
+                        &target,
+                        &EditChangeRequest {
+                            number: outcome.number,
+                            body: Some(body_with_stack),
+                            ..EditChangeRequest::default()
+                        },
+                    )?;
+                }
+                continue;
+            }
+
+            let Some(existing) = existing_by_head.get(&item.request.head_ref) else {
+                continue;
+            };
+            let base_changed = existing.base_ref != item.request.base_ref;
+            let updated_body = if let Some(current_body) = existing.body.as_deref() {
+                let mut desired = args.body.clone().unwrap_or_else(|| current_body.to_owned());
+                if let Some(summary) = &item.proof_summary {
+                    upsert_proof_summary(&mut desired, summary);
+                }
+                upsert_stack_section(&mut desired, &links, &item.request.head_ref);
+                if desired != current_body {
+                    Some(desired)
+                } else {
+                    None
+                }
+            } else if args.body.is_some() || item.proof_summary.is_some() {
+                let mut desired = item.request.body.clone();
+                upsert_stack_section(&mut desired, &links, &item.request.head_ref);
+                Some(desired)
+            } else {
+                None
+            };
+
+            if base_changed || updated_body.is_some() {
+                let updated = adapter.edit(
+                    &target,
+                    &EditChangeRequest {
+                        number: existing.number,
+                        base_ref: base_changed.then(|| item.request.base_ref.clone()),
+                        body: updated_body,
+                        ..EditChangeRequest::default()
+                    },
+                )?;
+                if !updated.url.is_empty() {
+                    outcome.url = updated.url;
+                }
+                outcome.action = "updated";
+            }
         }
     }
 
@@ -732,11 +902,23 @@ fn render_create_output(
 
 fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_pr_number(args.number)?;
+    if let Some(path) = args.path.as_deref() {
+        validate_review_path(path)?;
+    }
+    if let Some(line) = args.line {
+        validate_line_number(line)?;
+    }
+    let is_inline = args.path.is_some() || args.line.is_some();
+    if is_inline && args.body.as_deref().is_none_or(|b| b.trim().is_empty()) {
+        return Err(CliError::Forge(
+            "inline review comments (--path/--line) require a non-empty --body <TEXT>".to_owned(),
+        ));
+    }
     let action = if args.approve {
         ReviewAction::Approve
     } else if args.request_changes {
         ReviewAction::RequestChanges
-    } else if args.comment || args.body.as_deref().is_some_and(|b| !b.is_empty()) {
+    } else if args.comment || is_inline || args.body.as_deref().is_some_and(|b| !b.is_empty()) {
         ReviewAction::Comment
     } else {
         return Err(CliError::Forge(
@@ -756,6 +938,8 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         number: args.number,
         action,
         body: args.body.clone(),
+        path: args.path.clone(),
+        line: args.line,
     };
     let planned_cmd = adapter.plan_command(&target, PlannedForgeOp::Review(&request));
 
@@ -771,6 +955,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("action", Json::text(action.as_str())),
             ("dry_run", Json::Bool(args.dry_run)),
         ];
+        if let Some(path) = &args.path {
+            fields.push(("path", Json::text(path)));
+        }
+        if let Some(line) = args.line {
+            fields.push(("line", Json::Number(line)));
+        }
         if args.dry_run {
             fields.push((
                 "command",
@@ -780,9 +970,13 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         ctx.print_stdout(&json::success("pr review", Json::Object(fields)))
     } else if args.dry_run {
         let mut out = String::new();
+        let loc = match (&args.path, args.line) {
+            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "Would review {} #{} ({}) in {}.",
+            "Would review {} #{} ({}){loc} in {}.",
             target.kind.short_label(),
             args.number,
             action.as_str(),
@@ -791,8 +985,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
         let _ = writeln!(out, "  command: {}", planned_cmd.join(" "));
         ctx.print_human(&out)
     } else {
+        let loc = match (&args.path, args.line) {
+            (Some(path), Some(line)) => format!(" at {path}:{line}"),
+            _ => String::new(),
+        };
         ctx.print_human(&format!(
-            "Reviewed {} #{} ({}) in {}.\n",
+            "Reviewed {} #{} ({}){loc} in {}.\n",
             target.kind.short_label(),
             args.number,
             action.as_str(),

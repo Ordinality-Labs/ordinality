@@ -32,7 +32,9 @@ use crate::commands::key::{
 };
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::pr::{
-    PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
+    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs, PrEditArgs,
+    PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs,
+    PrViewArgs,
 };
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
@@ -100,6 +102,15 @@ pub(in crate::cli) enum NestedChild {
     PrList,
     PrView,
     PrCreate,
+    PrSync,
+    PrCheckout,
+    PrChecks,
+    PrEdit,
+    PrClose,
+    PrReopen,
+    PrReady,
+    PrDiff,
+    PrStatus,
     PrReview,
     PrMerge,
     FileAnnotate,
@@ -194,6 +205,15 @@ impl NestedChild {
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
             (TopCommand::Pr, "create") => Some(Self::PrCreate),
+            (TopCommand::Pr, "sync") => Some(Self::PrSync),
+            (TopCommand::Pr, "checkout") => Some(Self::PrCheckout),
+            (TopCommand::Pr, "checks") => Some(Self::PrChecks),
+            (TopCommand::Pr, "edit") => Some(Self::PrEdit),
+            (TopCommand::Pr, "close") => Some(Self::PrClose),
+            (TopCommand::Pr, "reopen") => Some(Self::PrReopen),
+            (TopCommand::Pr, "ready") => Some(Self::PrReady),
+            (TopCommand::Pr, "diff") => Some(Self::PrDiff),
+            (TopCommand::Pr, "status") => Some(Self::PrStatus),
             (TopCommand::Pr, "review") => Some(Self::PrReview),
             (TopCommand::Pr, "merge") => Some(Self::PrMerge),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
@@ -293,6 +313,15 @@ impl NestedChild {
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
             Self::PrCreate => PrCreateArgs::augment_args(ClapCommand::new("create")),
+            Self::PrSync => PrSyncArgs::augment_args(ClapCommand::new("sync")),
+            Self::PrCheckout => PrCheckoutArgs::augment_args(ClapCommand::new("checkout")),
+            Self::PrChecks => PrChecksArgs::augment_args(ClapCommand::new("checks")),
+            Self::PrEdit => PrEditArgs::augment_args(ClapCommand::new("edit")),
+            Self::PrClose => PrCloseArgs::augment_args(ClapCommand::new("close")),
+            Self::PrReopen => PrReopenArgs::augment_args(ClapCommand::new("reopen")),
+            Self::PrReady => PrReadyArgs::augment_args(ClapCommand::new("ready")),
+            Self::PrDiff => PrDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::PrStatus => PrStatusArgs::augment_args(ClapCommand::new("status")),
             Self::PrReview => PrReviewArgs::augment_args(ClapCommand::new("review")),
             Self::PrMerge => PrMergeArgs::augment_args(ClapCommand::new("merge")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
@@ -440,6 +469,23 @@ impl NestedChild {
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
             Self::PrCreate => {
                 Command::Pr(PrCommand::Create(PrCreateArgs::from_arg_matches(matches)?))
+            }
+            Self::PrSync => Command::Pr(PrCommand::Sync(PrSyncArgs::from_arg_matches(matches)?)),
+            Self::PrCheckout => Command::Pr(PrCommand::Checkout(PrCheckoutArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::PrChecks => {
+                Command::Pr(PrCommand::Checks(PrChecksArgs::from_arg_matches(matches)?))
+            }
+            Self::PrEdit => Command::Pr(PrCommand::Edit(PrEditArgs::from_arg_matches(matches)?)),
+            Self::PrClose => Command::Pr(PrCommand::Close(PrCloseArgs::from_arg_matches(matches)?)),
+            Self::PrReopen => {
+                Command::Pr(PrCommand::Reopen(PrReopenArgs::from_arg_matches(matches)?))
+            }
+            Self::PrReady => Command::Pr(PrCommand::Ready(PrReadyArgs::from_arg_matches(matches)?)),
+            Self::PrDiff => Command::Pr(PrCommand::Diff(PrDiffArgs::from_arg_matches(matches)?)),
+            Self::PrStatus => {
+                Command::Pr(PrCommand::Status(PrStatusArgs::from_arg_matches(matches)?))
             }
             Self::PrReview => {
                 Command::Pr(PrCommand::Review(PrReviewArgs::from_arg_matches(matches)?))

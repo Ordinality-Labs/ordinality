@@ -95,6 +95,32 @@ pub struct ChangeRequestSummary {
     pub head_oid: String,
     /// Canonical web URL of the request.
     pub url: String,
+    /// Optional request description / body text when returned by the forge list query.
+    pub body: Option<String>,
+}
+
+/// One CI check or pipeline status entry returned by [`ForgeAdapter::checks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckStatus {
+    /// Check or pipeline job name.
+    pub name: String,
+    /// Raw or normalized status (`PASS`, `FAIL`, `PENDING`, `SKIPPED`, ...).
+    pub state: String,
+    /// Normalized category (`pass`, `fail`, `pending`, `skipping`, `cancel`, ...).
+    pub bucket: String,
+    /// Optional web URL for the check run or pipeline job.
+    pub url: String,
+}
+
+/// Aggregated pull/merge request status returned by [`ForgeAdapter::status`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForgeStatus {
+    /// Open pull/merge request associated with the current branch, if any.
+    pub current_branch: Option<ChangeRequestSummary>,
+    /// Pull/merge requests created by the authenticated user.
+    pub created_by_you: Vec<ChangeRequestSummary>,
+    /// Pull/merge requests awaiting review from the authenticated user.
+    pub review_requested: Vec<ChangeRequestSummary>,
 }
 
 /// Detailed metadata for one pull/merge request returned by [`ForgeAdapter::view`].
@@ -168,6 +194,56 @@ pub(crate) struct ReviewRequest {
     pub action: ReviewAction,
     /// Optional review body / comment.
     pub body: Option<String>,
+    /// Optional repository-relative file path for an inline review comment.
+    pub path: Option<String>,
+    /// Optional 1-based line number for an inline review comment.
+    pub line: Option<u64>,
+}
+
+/// Parameters for editing an existing pull/merge request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EditChangeRequest {
+    /// Request number.
+    pub number: u64,
+    /// Optional new request title.
+    pub title: Option<String>,
+    /// Optional new request description / body.
+    pub body: Option<String>,
+    /// Optional new target / base branch name.
+    pub base_ref: Option<String>,
+    /// Labels to add.
+    pub add_labels: Vec<String>,
+    /// Labels to remove.
+    pub remove_labels: Vec<String>,
+}
+
+/// Parameters for closing a pull/merge request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloseChangeRequest {
+    /// Request number.
+    pub number: u64,
+    /// Optional closing comment.
+    pub comment: Option<String>,
+    /// Delete the source/head branch after closing.
+    pub delete_branch: bool,
+}
+
+/// Parameters for reopening a closed pull/merge request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReopenChangeRequest {
+    /// Request number.
+    pub number: u64,
+    /// Optional comment when reopening.
+    pub comment: Option<String>,
+}
+
+/// Parameters for toggling draft / ready-for-review state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadyChangeRequest {
+    /// Request number.
+    pub number: u64,
+    /// When true, convert back to draft instead of marking ready.
+    pub undo: bool,
 }
 
 /// Merge strategy for [`ForgeAdapter::merge`].
@@ -219,6 +295,19 @@ pub(crate) enum PlannedForgeOp<'a> {
         /// New target/base branch name.
         base_ref: &'a str,
     },
+    /// Edit metadata (title, body, base, labels) on an existing pull/merge request.
+    Edit(&'a EditChangeRequest),
+    /// Check out a pull/merge request branch locally.
+    Checkout {
+        /// Request number.
+        number: u64,
+    },
+    /// Close a pull/merge request.
+    Close(&'a CloseChangeRequest),
+    /// Reopen a closed pull/merge request.
+    Reopen(&'a ReopenChangeRequest),
+    /// Mark a pull/merge request ready for review (or convert back to draft).
+    Ready(&'a ReadyChangeRequest),
     /// Submit a review on a pull/merge request.
     Review(&'a ReviewRequest),
     /// Merge a pull/merge request.
@@ -240,17 +329,38 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug {
         limit: usize,
     ) -> Result<Vec<ChangeRequestSummary>, CliError>;
 
+    /// Finds change requests matching `head_ref` in `state` (`open`, `closed`, `merged`, `all`).
+    fn find_by_head(
+        &self,
+        target: &ForgeTarget,
+        head_ref: &str,
+        state: &str,
+    ) -> Result<Vec<ChangeRequestSummary>, CliError>;
+
     /// Fetches metadata for a single change request.
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError>;
 
     /// Fetches the unified diff for a single change request.
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError>;
 
+    /// Checks out the source branch of a pull/merge request locally.
+    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
+
+    /// Fetches CI check / pipeline statuses for a pull/merge request.
+    fn checks(&self, target: &ForgeTarget, number: u64) -> Result<Vec<CheckStatus>, CliError>;
+
     /// Creates a new change request and returns its metadata.
     fn create(
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
+    ) -> Result<ChangeRequestView, CliError>;
+
+    /// Edits metadata (title, body, base branch, labels) of an existing change request.
+    fn edit(
+        &self,
+        target: &ForgeTarget,
+        request: &EditChangeRequest,
     ) -> Result<ChangeRequestView, CliError>;
 
     /// Updates the target/base branch of an existing change request.
@@ -260,6 +370,22 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug {
         number: u64,
         base_ref: &str,
     ) -> Result<ChangeRequestView, CliError>;
+
+    /// Closes an open change request.
+    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError>;
+
+    /// Reopens a closed change request.
+    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError>;
+
+    /// Marks a draft change request ready for review (or converts back to draft).
+    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError>;
+
+    /// Returns PR/MR status for the current branch and authenticated user.
+    fn status(
+        &self,
+        target: &ForgeTarget,
+        current_branch: Option<&str>,
+    ) -> Result<ForgeStatus, CliError>;
 
     /// Submits a review (approve, comment, or request changes) on a change request.
     fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError>;
@@ -417,6 +543,52 @@ pub(crate) fn validate_list_state(state: &str) -> Result<(), CliError> {
     }
 }
 
+/// Validates a repository-relative file path for an inline review comment
+/// to prevent flag injection and path traversal.
+pub(crate) fn validate_review_path(path: &str) -> Result<(), CliError> {
+    let bad = path.is_empty()
+        || path.starts_with('-')
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains("//")
+        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..");
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid review file path '{}'",
+            escape(path.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
+/// Validates that an inline review line number is strictly positive.
+pub(crate) fn validate_line_number(line: u64) -> Result<(), CliError> {
+    if line == 0 {
+        return Err(CliError::Forge(
+            "review line number must be a positive integer".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a forge label name to prevent flag injection.
+pub(crate) fn validate_label_name(label: &str) -> Result<(), CliError> {
+    let bad =
+        label.is_empty() || label.starts_with('-') || label.bytes().any(|b| b < 0x20 || b == 0x7f);
+    if bad {
+        return Err(CliError::Forge(format!(
+            "invalid label name '{}'",
+            escape(label.as_bytes())
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +626,22 @@ mod tests {
 
         assert!(validate_pr_number(0).is_err());
         assert!(validate_pr_number(42).is_ok());
+
+        assert!(validate_review_path("src/main.rs").is_ok());
+        assert!(validate_review_path("README.md").is_ok());
+        assert!(validate_review_path("").is_err());
+        assert!(validate_review_path("--evil").is_err());
+        assert!(validate_review_path("/etc/passwd").is_err());
+        assert!(validate_review_path("../secret").is_err());
+        assert!(validate_review_path("src/../secret").is_err());
+        assert!(validate_review_path("src\\main.rs").is_err());
+
+        assert!(validate_line_number(0).is_err());
+        assert!(validate_line_number(12).is_ok());
+
+        assert!(validate_label_name("bug").is_ok());
+        assert!(validate_label_name("needs review").is_ok());
+        assert!(validate_label_name("").is_err());
+        assert!(validate_label_name("--evil").is_err());
     }
 }

@@ -151,27 +151,8 @@ pub fn collect_stack_branches(
         if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
             continue;
         }
-        let local_ref = format!("refs/heads/{branch}");
-        let exported_hex = mapping
-            .git_for_revision(rev)
-            .map(|git_id| hex::encode(git_id.bytes()));
-        let local_head_hex = git
-            .run(
-                &[
-                    OsStr::new("rev-parse"),
-                    OsStr::new("--verify"),
-                    OsStr::new("--quiet"),
-                    OsStr::new(local_ref.as_str()),
-                ],
-                b"",
-            )
-            .ok()
-            .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
-        let needs_export = match (&exported_hex, &local_head_hex) {
-            (Some(expected), Some(actual)) => expected != actual,
-            _ => true,
-        };
-        if !needs_export {
+        if !branch_needs_export(&mapping, git, branch, rev) {
+            let local_ref = format!("refs/heads/{branch}");
             let remote_ref = format!("refs/remotes/{remote}/{branch}");
             // Skip branches that are already equal to or behind their remote-tracking ref.
             let remote_exists = git
@@ -204,4 +185,56 @@ pub fn collect_stack_branches(
         branches.push(branch.to_owned());
     }
     Ok(branches)
+}
+
+fn branch_needs_export(
+    mapping: &crate::git::mapping::Mapping,
+    git: &Git,
+    branch: &str,
+    rev: &ObjectId,
+) -> bool {
+    let local_ref = format!("refs/heads/{branch}");
+    let exported_hex = mapping
+        .git_for_revision(rev)
+        .map(|git_id| hex::encode(git_id.bytes()));
+    let local_head_hex = git
+        .run(
+            &[
+                OsStr::new("rev-parse"),
+                OsStr::new("--verify"),
+                OsStr::new("--quiet"),
+                OsStr::new(local_ref.as_str()),
+            ],
+            b"",
+        )
+        .ok()
+        .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
+    match (&exported_hex, &local_head_hex) {
+        (Some(expected), Some(actual)) => expected != actual,
+        _ => true,
+    }
+}
+
+/// Returns the subset of `branches` whose Ordinality `View` revision has not
+/// yet been exported to the corresponding local Git `refs/heads/<branch>`.
+pub fn branches_needing_export(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &Git,
+    branches: &[String],
+) -> Result<Vec<String>, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(Vec::new());
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
+    let mut stale = Vec::new();
+    for branch in branches {
+        if let Some(rev) = view.branch(branch.as_bytes())
+            && branch_needs_export(&mapping, git, branch, rev)
+        {
+            stale.push(branch.clone());
+        }
+    }
+    Ok(stale)
 }
