@@ -10,7 +10,7 @@ use crate::error::CliError;
 
 mod nfa;
 
-use nfa::Nfa;
+pub use nfa::Nfa;
 
 /// Number of leading bytes inspected for NUL bytes when classifying binary files.
 pub const BINARY_SNIFF_LEN: usize = 8_192;
