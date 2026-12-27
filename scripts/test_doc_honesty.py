@@ -67,6 +67,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         ):
             self.assertIn(Path(rel), files)
         self.assertTrue((REPO / "docs/prototypes/TryIt.html").is_file())
+        self.assertTrue((REPO / "docs/prototypes/index.html").is_file())
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
@@ -150,6 +151,16 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             self.assertIn(Path(rel), files)
         violations = scan_spec_paths(REPO)
         self.assertEqual(violations, [], "Spec path-integrity violations found:\n" + "\n".join(violations))
+
+    def test_entry_points_index_self_hosted_appliance_readme(self) -> None:
+        self.assertTrue((REPO / "deploy/appliance/README.md").is_file())
+        for rel in ("README.md", "docs/README.md", "docs/guides/proofs-and-hosted.md"):
+            content = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "deploy/appliance/README.md",
+                content,
+                f"{rel} must link to deploy/appliance/README.md",
+            )
 
 
 class DocHonestySyntheticTests(unittest.TestCase):
@@ -642,6 +653,63 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(scan_repository(root), [])
+
+    def test_rejects_blanket_ord_hosted_offline_claims_and_missing_appliance_links(self) -> None:
+        bad_md = (
+            "`ord hosted` commands operate strictly locally on repository metadata "
+            "and never contact a server or remote host.\n"
+        )
+        violations = scan_markdown_text("docs/guides/proofs-and-hosted.md", bad_md)
+        self.assertEqual(len(violations), 1, violations)
+        self.assertIn("ord hosted", violations[0])
+
+        good_md = (
+            "In default offline builds, `ord hosted` never contacts a remote server; "
+            "opt-in `--features hosted-client` builds add TLS appliance sync.\n"
+        )
+        self.assertEqual(scan_markdown_text("docs/guides/proofs-and-hosted.md", good_md), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("deploy/appliance", "docs/prototypes"):
+                (root / rel).mkdir(parents=True)
+            (root / "deploy/appliance/README.md").write_text("# Appliance\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                "`ord hosted` (strictly local; never contacts a remote server).\n",
+                encoding="utf-8",
+            )
+            (root / "docs/README.md").write_text("# Docs\n", encoding="utf-8")
+            (root / "docs/prototypes/index.html").write_text(
+                "<html><body><div class='notice-bar'>Strictly local. "
+                "<code>ord hosted</code> never contacts a remote server.</div></body></html>\n",
+                encoding="utf-8",
+            )
+            repo_violations = scan_repository(root)
+            self.assertTrue(
+                any(v.startswith("README.md:1:") and "ord hosted" in v for v in repo_violations),
+                repo_violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("README.md:1:") and "deploy/appliance/README.md" in v
+                    for v in repo_violations
+                ),
+                repo_violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("docs/README.md:1:") and "deploy/appliance/README.md" in v
+                    for v in repo_violations
+                ),
+                repo_violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("docs/prototypes/index.html:1:") and "ord hosted" in v
+                    for v in repo_violations
+                ),
+                repo_violations,
+            )
 
     def test_prefilter_matches_unfiltered_scan_across_repo_and_synthetic_inputs(self) -> None:
         sample_files = (
