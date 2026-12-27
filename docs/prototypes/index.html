@@ -1007,9 +1007,13 @@
                 <h2 class="section-label">CLI COMMAND OUTPUT</h2>
                 <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: 11px;">$ ord rehearse pairs --base main --json</span>
               </div>
-              <span class="mono badge badge-ok">exit 0</span>
+              <div class="cli-strip-actions">
+                <span class="mono badge badge-ok">exit 0</span>
+                <button type="button" class="btn btn-sm" id="rehearsal-copy-json-btn">Copy JSON</button>
+                <button type="button" class="btn btn-sm" id="rehearsal-toggle-json-btn" aria-expanded="false" aria-controls="rehearsal-cli-json">Expand JSON</button>
+              </div>
             </div>
-            <pre class="cli-strip-json" id="rehearsal-cli-json" tabindex="0" role="region" aria-label="Rehearsal JSON output"></pre>
+            <pre class="cli-strip-json is-collapsed" id="rehearsal-cli-json" tabindex="0" role="region" aria-label="Rehearsal JSON output"></pre>
           </section>
         </div>
       </section>
