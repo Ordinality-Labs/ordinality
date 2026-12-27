@@ -84,6 +84,10 @@ E5_STATIC_ROOTS = frozenset(
     }
 )
 
+# Crates whose Windows tests require a full workspace/toolchain environment
+# (for example, precomputed firewall graph) rather than lightweight PR shards.
+WINDOWS_PR_FULL_CRATES = frozenset({"pqvcs-build-firewall"})
+
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
     "Cargo.toml",
@@ -377,12 +381,16 @@ def _extract_workspace_deps(
     return resolved
 
 
-def load_workspace_closures(
+def _load_workspace_graph_parts(
     repo_root: Path,
     *,
     roots: Iterable[str] | None = None,
     include_root_dev: bool = True,
-) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
+) -> tuple[
+    dict[str, str],
+    dict[str, tuple[frozenset[str], frozenset[str]]],
+    dict[str, frozenset[str]],
+]:
     root_manifest = _load_toml(repo_root / "Cargo.toml")
     workspace = root_manifest.get("workspace")
     if not isinstance(workspace, dict):
@@ -470,10 +478,19 @@ def load_workspace_closures(
                     stack.append(dep)
         return closure_roots, frozenset(seen - closure_roots)
 
+    rev_map: dict[str, set[str]] = {pkg: set() for pkg in pkg_to_member_dir}
+    for pkg_name in pkg_to_member_dir:
+        _roots, non_root_deps = compute_closure(frozenset({pkg_name}), with_root_dev=True)
+        for dep in non_root_deps:
+            rev_map[dep].add(pkg_name)
+    reverse_dependents = {pkg: frozenset(deps) for pkg, deps in rev_map.items()}
+
     if custom_roots is not None:
-        return member_dir_to_pkg, {
-            "custom": compute_closure(custom_roots, with_root_dev=include_root_dev),
-        }
+        return (
+            member_dir_to_pkg,
+            {"custom": compute_closure(custom_roots, with_root_dev=include_root_dev)},
+            reverse_dependents,
+        )
 
     doctest_roots = frozenset(doctest_crates)
     closures = {
@@ -483,17 +500,110 @@ def load_workspace_closures(
         "e5": compute_closure(E5_STATIC_ROOTS),
         "doctest": compute_closure(doctest_roots),
     }
+    return member_dir_to_pkg, closures, reverse_dependents
+
+
+def load_workspace_closures(
+    repo_root: Path,
+    *,
+    roots: Iterable[str] | None = None,
+    include_root_dev: bool = True,
+) -> tuple[dict[str, str], dict[str, tuple[frozenset[str], frozenset[str]]]]:
+    member_dir_to_pkg, closures, _reverse_dependents = _load_workspace_graph_parts(
+        repo_root, roots=roots, include_root_dev=include_root_dev
+    )
     return member_dir_to_pkg, closures
 
 
 class WorkspaceGraph(NamedTuple):
     member_dir_to_pkg: dict[str, str]
     closures: dict[str, tuple[frozenset[str], frozenset[str]]]
+    reverse_dependents: dict[str, frozenset[str]]
 
 
 def load_workspace_graph(repo_root: Path) -> WorkspaceGraph:
-    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
-    return WorkspaceGraph(member_dir_to_pkg=member_dir_to_pkg, closures=closures)
+    member_dir_to_pkg, closures, reverse_dependents = _load_workspace_graph_parts(
+        repo_root
+    )
+    return WorkspaceGraph(
+        member_dir_to_pkg=member_dir_to_pkg,
+        closures=closures,
+        reverse_dependents=reverse_dependents,
+    )
+
+
+class WindowsPrScope(NamedTuple):
+    full: bool
+    crates: tuple[str, ...]
+
+
+def classify_windows_pr_scope_for_graph(
+    graph: WorkspaceGraph, paths: list[str]
+) -> WindowsPrScope:
+    member_dir_to_pkg = graph.member_dir_to_pkg
+
+    cleaned: list[str] = []
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm:
+            cleaned.append(norm)
+
+    if not cleaned:
+        return WindowsPrScope(full=True, crates=())
+
+    affected: set[str] = set()
+    for path in cleaned:
+        if _matches_any(path, FAIL_CLOSED_PATTERNS):
+            return WindowsPrScope(full=True, crates=())
+
+        if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
+            continue
+
+        fixture_crates = _match_fixture_crates(path)
+        if fixture_crates:
+            for fixture_crate in fixture_crates:
+                pkg = member_dir_to_pkg.get(f"crates/{fixture_crate}")
+                if pkg is None:
+                    return WindowsPrScope(full=True, crates=())
+                affected.add(pkg)
+            continue
+
+        if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            continue
+
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "crates":
+            member_dir = f"crates/{parts[1]}"
+            pkg = member_dir_to_pkg.get(member_dir)
+            if pkg is None:
+                return WindowsPrScope(full=True, crates=())
+            rel_path = "/".join(parts[2:])
+            is_dep_non_lib = rel_path.startswith(NON_LIB_DEP_PREFIXES)
+            affected.add(pkg)
+            if not is_dep_non_lib:
+                affected.update(graph.reverse_dependents.get(pkg, ()))
+            continue
+
+        # Any unknown or global path outside crates/<member>/** and the non-Rust
+        # allowlist fails closed to full Windows workspace coverage.
+        return WindowsPrScope(full=True, crates=())
+
+    if affected & WINDOWS_PR_FULL_CRATES:
+        return WindowsPrScope(full=True, crates=())
+
+    return WindowsPrScope(full=False, crates=tuple(sorted(affected)))
+
+
+def classify_windows_pr_scope(
+    repo_root: Path,
+    paths: list[str],
+    *,
+    graph: WorkspaceGraph | None = None,
+) -> WindowsPrScope:
+    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
+    return classify_windows_pr_scope_for_graph(resolved_graph, paths)
 
 
 def _classify_lanes_for_graph(
@@ -758,6 +868,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
     )
+    parser.add_argument(
+        "--windows-pr-scope",
+        action="store_true",
+        help="Also emit Windows PR scoping entries (windows_pr_full, windows_pr_crates).",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root)
@@ -769,6 +884,10 @@ def main(argv: list[str] | None = None) -> int:
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
     for key in ("fault", "no_default", "e5", "doctest"):
         print(f"{key}={'true' if lanes[key] else 'false'}")
+    if args.windows_pr_scope:
+        win_pr = classify_windows_pr_scope_for_graph(graph, raw_paths)
+        print(f"windows_pr_full={'true' if win_pr.full else 'false'}")
+        print(f"windows_pr_crates={','.join(win_pr.crates)}")
     if args.worker_plan:
         plan = compute_worker_plan(repo_root, raw_paths)
         print(f"FAIL_CLOSED={'1' if plan.fail_closed else '0'}")

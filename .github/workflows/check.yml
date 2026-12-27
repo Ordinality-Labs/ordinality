@@ -53,6 +53,8 @@ jobs:
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       doctest: ${{ steps.scope.outputs.doctest }}
+      windows_pr_full: ${{ steps.scope.outputs.windows_pr_full }}
+      windows_pr_crates: ${{ steps.scope.outputs.windows_pr_crates }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
       macos_secondary_lanes: ${{ steps.scope.outputs.macos_secondary_lanes }}
       windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
@@ -2709,7 +2711,7 @@ jobs:
   windows_build:
     name: check (windows build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -2896,7 +2898,7 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Upload Windows nextest archive
-        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nextest-archive
@@ -2993,7 +2995,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -4032,7 +4034,7 @@ jobs:
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
     needs: [scope, windows_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -4219,7 +4221,7 @@ jobs:
   windows_pr_core_build:
     name: check (windows pr core build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.windows_pr_full != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -4392,7 +4394,7 @@ jobs:
           tool: nextest@0.9.152
       - name: Build Windows PR core nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiPrCore -CiBuild -PrAffectedCrates "${{ needs.scope.outputs.windows_pr_crates }}" -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Upload Windows PR core nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -4417,7 +4419,7 @@ jobs:
   windows_pr_core_shard:
     name: check (windows pr core shard ${{ matrix.shard }}/3)
     needs: [scope, windows_pr_core_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.windows_pr_full != 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -4487,7 +4489,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run scripts/check.ps1 (-CiPrCore shard ${{ matrix.shard }}/3)
         shell: pwsh
-        run: ./scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json"
+        run: ./scripts/check.ps1 -CiPrCore -PrAffectedCrates "${{ needs.scope.outputs.windows_pr_crates }}" -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json"
 
   windows:
     name: check (windows)
@@ -4524,6 +4526,7 @@ jobs:
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
           SCOPE_DOCTEST: ${{ needs.scope.outputs.doctest }}
+          SCOPE_WINDOWS_PR_FULL: ${{ needs.scope.outputs.windows_pr_full }}
           WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -4686,7 +4689,8 @@ jobs:
             "fault:$SCOPE_FAULT" \
             "no_default:$SCOPE_NO_DEFAULT" \
             "e5:$SCOPE_E5" \
-            "doctest:$SCOPE_DOCTEST"; do
+            "doctest:$SCOPE_DOCTEST" \
+            "windows_pr_full:$SCOPE_WINDOWS_PR_FULL"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -4753,25 +4757,15 @@ jobs:
               failed=1
             fi
           fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
+          if [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then
+            echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT)."
+            failed=1
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_WINDOWS_PR_FULL" != "true" ]]; then
             if [[ "$WINDOWS_BUILD_RESULT" != "skipped" && "$WINDOWS_BUILD_RESULT" != "success" ]]; then
               echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
               failed=1
             fi
-          elif [[ "$WINDOWS_BUILD_RESULT" != "success" ]]; then
-            echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
-            failed=1
-          fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
-            if [[ "$WINDOWS_STATIC_RESULT" != "skipped" && "$WINDOWS_STATIC_RESULT" != "success" ]]; then
-              echo "windows_static failed, was cancelled, or did not complete (result=$WINDOWS_STATIC_RESULT)."
-              failed=1
-            fi
-          elif [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then
-            echo "windows_static failed, was cancelled, or did not complete (result=$WINDOWS_STATIC_RESULT)."
-            failed=1
-          fi
-          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
             for pair in \
               "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
               "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do
@@ -4787,6 +4781,10 @@ jobs:
               failed=1
             fi
           else
+            if [[ "$WINDOWS_BUILD_RESULT" != "success" ]]; then
+              echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
+              failed=1
+            fi
             for pair in \
               "windows_pr_core_build:$WINDOWS_PR_CORE_BUILD_RESULT" \
               "windows_pr_core_shard:$WINDOWS_PR_CORE_SHARD_RESULT"; do

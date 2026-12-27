@@ -379,6 +379,7 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "SCOPE_STATIC_SCRIPTS": "false",
             "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_CACHE_PRUNING": "false",
+            "SCOPE_WINDOWS_PR_FULL": "false",
             "FULL_CI": "false",
             "WINDOWS_BUILD_RESULT": "skipped",
             "WINDOWS_STATIC_RESULT": "skipped",

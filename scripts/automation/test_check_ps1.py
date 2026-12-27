@@ -169,7 +169,7 @@ class CheckPs1ActiveUnitsTest(
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
             'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
             "} elseif ($CiPrCore) {",
-            'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
+            'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E $prCoreFilterExpr }',
             '"-p", "pqvcs-kernel"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
             '"-p", "pqvcs-cli-core"', '"-p", "pqvcs-cli-wc"', '"-p", "pqvcs-cli-git"',
             '"-p", "pqvcs-cli"', '"-p", "pqvcs-proof-verifier"', '"-p", "pqvcs-test-git-shim"',

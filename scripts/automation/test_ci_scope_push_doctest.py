@@ -457,6 +457,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "SCOPE_NO_DEFAULT": "false",
                     "SCOPE_E5": "false",
                     "SCOPE_DOCTEST": "false",
+                    "SCOPE_WINDOWS_PR_FULL": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",

@@ -32,6 +32,8 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
             "doctest: ${{ steps.scope.outputs.doctest }}",
+            "windows_pr_full: ${{ steps.scope.outputs.windows_pr_full }}",
+            "windows_pr_crates: ${{ steps.scope.outputs.windows_pr_crates }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
         ):
@@ -56,7 +58,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
 
         windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true')",
             windows_build,
         )
         self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", windows_build)
@@ -71,7 +73,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         assert upload_archive_match is not None
         self.assertIn(
-            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true'",
             upload_archive_match.group(1),
         )
 
@@ -114,7 +116,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             workflow_text, "windows_static"
         )
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
             windows_static,
         )
         self.assertNotIn("-CiLane E5", windows_static)
@@ -403,6 +405,10 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}",
             windows_gate_body,
         )
+        self.assertIn(
+            "SCOPE_WINDOWS_PR_FULL: ${{ needs.scope.outputs.windows_pr_full }}",
+            windows_gate_body,
+        )
         windows_gate_match = re.search(
             r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
             windows_gate_body,
@@ -422,6 +428,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
             base_env={
                 "SCOPE_DOCTEST": "false",
+                "SCOPE_WINDOWS_PR_FULL": "false",
                 "WINDOWS_E5_RESULT": "skipped",
                 "WINDOWS_PR_CORE_BUILD_RESULT": "skipped",
                 "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",

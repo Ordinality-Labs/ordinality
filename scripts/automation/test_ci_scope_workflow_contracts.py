@@ -353,6 +353,83 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
                 {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
             )
 
+        with self.subTest(case="graph_cli_windows_pr_scope_leaf_crate"):
+            graph_pr = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--windows-pr-scope"],
+                input="crates/pqvcs-bench/src/lib.rs\nREADME.md\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                parse_kv(graph_pr.stdout),
+                {
+                    "fault": "false",
+                    "no_default": "false",
+                    "e5": "false",
+                    "doctest": "false",
+                    "windows_pr_full": "false",
+                    "windows_pr_crates": "pqvcs-bench",
+                },
+            )
+
+        with self.subTest(case="graph_cli_windows_pr_scope_transitive_dependents"):
+            scope_lib = self._ci_scope_graph.classify_windows_pr_scope_for_graph(
+                self._workspace_graph, ["crates/pqvcs-server-sim/src/lib.rs"]
+            )
+            self.assertFalse(scope_lib.full)
+            self.assertIn("pqvcs-server-sim", scope_lib.crates)
+            self.assertIn("pqvcs-hosted-service", scope_lib.crates)
+
+            # Integration test changes only affect the crate itself, not dependents.
+            scope_tests = self._ci_scope_graph.classify_windows_pr_scope_for_graph(
+                self._workspace_graph, ["crates/pqvcs-server-sim/tests/pr545.rs"]
+            )
+            self.assertFalse(scope_tests.full)
+            self.assertEqual(scope_tests.crates, ("pqvcs-server-sim",))
+
+        with self.subTest(case="graph_cli_windows_pr_scope_fail_closed"):
+            for fc_path in (
+                "Cargo.toml",
+                "Cargo.lock",
+                "scripts/check.ps1",
+                ".github/workflows/check.yml",
+                "crates/pqvcs-build-firewall/src/lib.rs",
+                "unknown-dir/file.txt",
+            ):
+                fc_scope = self._ci_scope_graph.classify_windows_pr_scope_for_graph(
+                    self._workspace_graph, [fc_path]
+                )
+                self.assertTrue(fc_scope.full, f"expected fail-closed full for {fc_path}")
+                self.assertEqual(fc_scope.crates, ())
+
+        with self.subTest(case="gha_mode_emits_windows_pr_scope_and_fails_closed"):
+            scoped_out = self.run_gha_mode(
+                self._workspace_template_repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": self._workspace_base_sha,
+                    "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"],
+                },
+                mode="check",
+                include_metadata=True,
+            )
+            self.assertEqual(scoped_out["windows_pr_full"], "false")
+            self.assertEqual(scoped_out["windows_pr_crates"], "pqvcs-server-sim")
+
+            fc_out = self.run_gha_mode(
+                self._workspace_template_repo,
+                {
+                    "EVENT_NAME": "pull_request",
+                    "BASE_SHA": self._workspace_base_sha,
+                    "HEAD_SHA": self._workspace_pr_shas["root_cargo_toml"],
+                },
+                mode="check",
+                include_metadata=True,
+            )
+            self.assertEqual(fc_out["windows_pr_full"], "true")
+            self.assertEqual(fc_out["windows_pr_crates"], "")
+
         with self.subTest(case="graph_cli_invalid_repo_root"):
             graph_err = subprocess.run(
                 [sys.executable, str(GRAPH_HELPER), "--repo-root", str(self.tmp_root / "missing")],

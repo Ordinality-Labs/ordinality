@@ -980,6 +980,8 @@ if [[ "$mode" == "check" && "$binary_replay" == "true" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
+    windows_pr_full="$gha_windows_rust"
+    windows_pr_crates=""
     if [[ "$gha_rust" != "true" ]]; then
         fault=false
         no_default=false
@@ -996,15 +998,10 @@ if [[ "$mode" == "check" ]]; then
             py_bin=""
             if command -v python3 >/dev/null 2>&1; then
                 py_bin="python3"
-            elif command -v python >/dev/null 2>&1; then
-                py_bin="python"
-            fi
+            elif command -v python >/dev/null 2>&1; then py_bin="python"; fi
             if [[ -n "$py_bin" && -f "$graph_helper" && -f "$PWD/Cargo.toml" ]]; then
-                if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" 2>/dev/null)"; then
-                    parsed_fault=""
-                    parsed_no_default=""
-                    parsed_e5=""
-                    parsed_doctest=""
+                if graph_out="$(printf '%s\n' "$changed" | "$py_bin" "$graph_helper" --repo-root "$PWD" --windows-pr-scope 2>/dev/null)"; then
+                    parsed_fault=""; parsed_no_default=""; parsed_e5=""; parsed_doctest=""; parsed_windows_pr_full=""; parsed_windows_pr_crates=""
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"
                         case "$k" in
@@ -1012,16 +1009,17 @@ if [[ "$mode" == "check" ]]; then
                             no_default) parsed_no_default="$v" ;;
                             e5) parsed_e5="$v" ;;
                             doctest) parsed_doctest="$v" ;;
+                            windows_pr_full) parsed_windows_pr_full="$v" ;;
+                            windows_pr_crates) parsed_windows_pr_crates="$v" ;;
                         esac
                     done <<< "$graph_out"
-                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) &&
-                          ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) &&
-                          ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) &&
-                          ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) ]]; then
-                        fault="$parsed_fault"
-                        no_default="$parsed_no_default"
-                        e5="$parsed_e5"
-                        doctest="$parsed_doctest"
+                    if [[ ( "$parsed_fault" == "true" || "$parsed_fault" == "false" ) && ( "$parsed_no_default" == "true" || "$parsed_no_default" == "false" ) && ( "$parsed_e5" == "true" || "$parsed_e5" == "false" ) && ( "$parsed_doctest" == "true" || "$parsed_doctest" == "false" ) ]]; then
+                        fault="$parsed_fault"; no_default="$parsed_no_default"; e5="$parsed_e5"; doctest="$parsed_doctest"
+                    fi
+                    if [[ "$gha_windows_rust" == "true" && "$parsed_windows_pr_full" == "false" ]]; then
+                        windows_pr_full=false; windows_pr_crates="$parsed_windows_pr_crates"
+                    elif [[ "$gha_windows_rust" == "true" && "$parsed_windows_pr_full" == "true" ]]; then
+                        windows_pr_full=true; windows_pr_crates=""
                     fi
                 fi
             fi
@@ -1045,7 +1043,7 @@ if [[ "$mode" == "check" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest windows_pr_full=$windows_pr_full windows_pr_crates=$windows_pr_crates linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
     echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action sentry_sidecar=$sentry_sidecar pulumi=$pulumi tier=$tier affected_crates=$affected_crates"
 fi
@@ -1076,6 +1074,8 @@ fault=$fault
 no_default=$no_default
 e5=$e5
 doctest=$doctest
+windows_pr_full=$windows_pr_full
+windows_pr_crates=$windows_pr_crates
 linux_secondary_lanes=$linux_secondary_lanes
 macos_secondary_lanes=$macos_secondary_lanes
 windows_secondary_lanes=$windows_secondary_lanes

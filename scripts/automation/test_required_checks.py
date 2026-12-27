@@ -549,6 +549,22 @@ class RequiredChecksContractTest(unittest.TestCase):
             "github.event.pull_request.draft == false",
         )
 
+    def test_windows_pr_gate_requires_always_on_static_and_scoped_or_full_shards(self) -> None:
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        full_cond = "needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.windows_pr_full == 'true')"
+        pr_cond = "needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.windows_pr_full != 'true'"
+        self.assertEqual(extract_job_property(extract_workflow_job_block(check_text, "windows_static"), "if"), "needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'")
+        self.assertEqual(extract_job_property(extract_workflow_job_block(check_text, "windows_build"), "if"), full_cond)
+        self.assertEqual(extract_job_property(extract_workflow_job_block(check_text, "windows_shard"), "if"), full_cond)
+        for job_id in ("windows_pr_core_build", "windows_pr_core_shard"):
+            blk = extract_workflow_job_block(check_text, job_id)
+            self.assertEqual(extract_job_property(blk, "if"), pr_cond)
+            self.assertIn('-PrAffectedCrates "${{ needs.scope.outputs.windows_pr_crates }}"', "\n".join(blk))
+        gate = "\n".join(extract_workflow_job_block(check_text, "windows"))
+        self.assertIn("SCOPE_WINDOWS_PR_FULL: ${{ needs.scope.outputs.windows_pr_full }}", gate)
+        self.assertIn('if [[ "$WINDOWS_STATIC_RESULT" != "success" ]]; then', gate)
+        self.assertIn('if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_WINDOWS_PR_FULL" != "true" ]]; then', gate)
+
 
 def _sample_compliant_ruleset() -> dict:
     return {

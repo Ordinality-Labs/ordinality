@@ -82,7 +82,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         build_body = _job_body(workflow_text, "windows_pr_core_build")
         self.assertIn("needs: [scope]", build_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.windows_pr_full != 'true'",
             build_body,
         )
         self.assertIn("uses: ./actions/setup-rust-toolchain", build_body)
@@ -93,7 +93,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("- name: Restore target cache", build_body)
         self.assertIn("- name: Restore cargo-nextest cache", build_body)
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -CiBuild -PrAffectedCrates "${{ needs.scope.outputs.windows_pr_crates }}" -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             build_body,
         )
         self.assertIn("name: windows-pr-core-archive", build_body)
@@ -105,7 +105,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
         self.assertIn("needs: [scope, windows_pr_core_build]", shard_body)
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.windows_pr_full != 'true'",
             shard_body,
         )
         self.assertIn("shard: [1, 2, 3]", shard_body)
@@ -115,7 +115,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("cargo-nextest nextest --version", shard_body)
         self.assertIn("name: windows-pr-core-archive", shard_body)
         self.assertIn(
-            './scripts/check.ps1 -CiPrCore -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
+            './scripts/check.ps1 -CiPrCore -PrAffectedCrates "${{ needs.scope.outputs.windows_pr_crates }}" -CiShard ${{ matrix.shard }} -CiShardCount 3 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\\windows-pr-core-list.json"',
             shard_body,
         )
         for forbidden_in_shard in (
@@ -166,6 +166,9 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn('-LogLabel "PR core shard"', text)
+        self.assertIn('[string]$PrAffectedCrates = ""', text)
+        self.assertIn('"(not test(/prop_/)) | ($affectedPredicates)"', text)
+        self.assertIn('$env:PROPTEST_CASES = "32"', text)
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_ci_build_pr_core_creates_archive_and_test_list_without_preflight(self) -> None:

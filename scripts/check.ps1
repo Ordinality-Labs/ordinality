@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-PrAffectedCrates <csv>] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -26,11 +26,10 @@
 #                 values).
 #   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
 #                 crates.
-#   -CiPrCore     build/run core Windows runtime tests for standard PRs (kernel, keystore,
-#                 sign, cli-core, cli-wc, cli-git, cli, proof-verifier, test-git-shim) with
-#                 PROPTEST_CASES=32. Combine with -CiBuild/-ArchiveFile/-TestListJson to
-#                 build a shared archive + list, or -CiShard/-CiShardCount/-ArchiveFile/
-#                 -TestListJson to run a weighted bin-packed archive shard.
+#   -CiPrCore     build/run core Windows runtime tests unioned with -PrAffectedCrates
+#                 (targeted proptests with PROPTEST_CASES=32). Combine with -CiBuild/
+#                 -ArchiveFile/-TestListJson or -CiShard/-CiShardCount/-ArchiveFile.
+#   -PrAffectedCrates comma-separated PR-affected crate names (requires -CiPrCore).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
 #                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
 #                 be combined with -CiBuild and -ArchiveFile to build a shared
@@ -63,6 +62,7 @@ param(
     [switch]$CiStatic,
     [switch]$CiDoctests,
     [switch]$CiPrCore,
+    [string]$PrAffectedCrates = "",
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
@@ -106,9 +106,8 @@ if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLan
 if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) {
     throw "-Worker cannot be combined with other mode flags."
 }
-if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) {
-    throw "-ScopeFault and -ScopeNoDefault require -CiStatic."
-}
+if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) { throw "-ScopeFault and -ScopeNoDefault require -CiStatic." }
+if ($PrAffectedCrates -ne "" -and -not $CiPrCore) { throw "-PrAffectedCrates requires -CiPrCore." }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
     exit 2
@@ -2509,6 +2508,17 @@ try {
         "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core",
         "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim"
     )
+    $prAffectedCrateNames = @()
+    if (-not [string]::IsNullOrWhiteSpace($PrAffectedCrates)) {
+        $seenAffected = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal); $seenPrPkg = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        for ($i = 1; $i -lt $prCorePackages.Count; $i += 2) { [void]$seenPrPkg.Add($prCorePackages[$i]) }
+        foreach ($rawCrate in ($PrAffectedCrates -split ",")) {
+            $crateName = $rawCrate.Trim(); if ($crateName -eq "") { continue }
+            if ($crateName -notmatch '^[A-Za-z0-9_-]+$') { throw "Invalid crate name in -PrAffectedCrates: '$crateName'." }
+            if ($seenAffected.Add($crateName)) { $prAffectedCrateNames += $crateName }; if ($seenPrPkg.Add($crateName)) { $prCorePackages += @("-p", $crateName) }
+        }
+    }
+    $prCoreFilterExpr = if ($prAffectedCrateNames.Count -gt 0) { $affectedPredicates = ($prAffectedCrateNames | ForEach-Object { "package(=$_)" }) -join " | "; "(not test(/prop_/)) | ($affectedPredicates)" } else { "not test(/prop_/)" }
     $e5ExcludeArgs = @(
         "--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment",
         "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance",
@@ -2595,24 +2605,18 @@ try {
     }
     if ($CiBuild) {
         $archiveParent = Split-Path -Parent $ArchiveFile
-        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
-            New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
-        }
+        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) { New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null }
         if ($CiLane -eq "FaultTests") {
             Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration } }
         } elseif ($CiLane -eq "NoDefaultTests") {
             Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration } }
         } elseif ($CiPrCore) {
             Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {
-                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @featureArgs -E $prCoreFilterExpr --message-format json | Out-String)
                     if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
                 }
             }
@@ -2636,14 +2640,10 @@ try {
             if ($FirewallGraphJson -ne "") {
                 $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
                 $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
-                foreach ($wrapperArg in $cargoWrapperArgs) {
-                    $genArgs += "--cargo-arg=$wrapperArg"
-                }
+                foreach ($wrapperArg in $cargoWrapperArgs) { $genArgs += "--cargo-arg=$wrapperArg" }
                 Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
             }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs } }
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run via -CiDoctests when scoped.
@@ -2667,13 +2667,13 @@ try {
                 -LogLabel "PR core shard" `
                 -StepLabel "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" `
                 -ListFailLabel "cargo nextest list (archive, Windows PR core crates)$prCoreShardSuffix" `
-                -ListFilterArgs @("-E", "not test(/prop_/)")
+                -ListFilterArgs @("-E", $prCoreFilterExpr)
         } elseif ($ArchiveFile -ne "") {
             if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) { throw "Nextest archive not found: $ArchiveFile" }
             $workspaceRoot = (Get-Location).Path
-            Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }
+            Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E $prCoreFilterExpr }
         } else {
-            Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @prCorePackages @featureArgs -E "not test(/prop_/)" }
+            Step-TestRun "cargo nextest run (Windows PR core crates)$prCoreShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @prCorePartitionArgs @prCorePackages @featureArgs -E $prCoreFilterExpr }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs } }
         }
     } elseif ($CiLane -ne "") {
