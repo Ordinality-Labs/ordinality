@@ -277,6 +277,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/install-ord.sh": ("test_install_ord", "test_release_distribution"),
     "scripts/install-ord.ps1": ("test_install_ord", "test_release_distribution"),
     "scripts/fetch-release-binary.sh": ("test_release_distribution",),
+    "scripts/repro-record.ps1": ("test_preview_release",),
     "scripts/render-homebrew-formula.py": ("test_release_distribution",),
     "scripts/render_homebrew_formula.py": ("test_release_distribution",),
     "actions/fetch-preview-binary.sh": ("test_preview_release",),
