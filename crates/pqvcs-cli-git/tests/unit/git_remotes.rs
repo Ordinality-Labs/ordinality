@@ -38,7 +38,7 @@ fn fail_after_marker_git(dir: &Path, real: &Path, marker: &Path) -> PathBuf {
     let unix = String::new();
     #[cfg(windows)]
     let windows = format!(
-        "@echo off\r\nif exist \"{}\" (\r\n  echo unexpected git spawn: %* 1>&2\r\n  exit /b 42\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        "@echo off\r\nif exist \"{}\" goto fail\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n:fail\r\necho unexpected git spawn 1>&2\r\nexit /b 42\r\n",
         batch_path(marker),
         batch_path(real)
     );
@@ -359,6 +359,13 @@ fn remote_context_url_instead_of_falls_back_to_git_remote_get_url() {
     );
 }
 
+fn file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('\\', "/");
+    format!("file:///{}", normalized.trim_start_matches('/'))
+}
+
 #[test]
 fn remote_context_shallow_clone_falls_back_to_git_merge_base() {
     let dir = TestDir::new("remote-ctx-shallow");
@@ -376,33 +383,19 @@ fn remote_context_shallow_clone_falls_back_to_git_merge_base() {
     commit_file(&upstream, "f.txt", "v2\n", "c2");
     commit_file(&upstream, "f.txt", "v3\n", "c3");
 
-    // Clone with --depth=1 into a scratch dir, then copy `.git` and worktree into fixture root.
-    let clone = dir.path().join("clone");
-    let upstream_url = format!("file://{}", upstream.display());
-    let out = real_git(
-        dir.path(),
-        &["clone", "--quiet", "--depth=1", &upstream_url, "clone"],
-    );
-    assert!(out.status.success(), "{out:?}");
-    assert!(
-        clone.join(".git").join("shallow").exists(),
-        "shallow clone must create .git/shallow"
-    );
-
+    // Populate the fixture repo via a shallow `--depth=1` fetch so `.git/shallow`
+    // exists without relying on platform-specific shell tools.
     let root = f.repo.root().to_path_buf();
-    let copy_status = Command::new("cp")
-        .args([
-            "-a",
-            clone.join(".git").to_str().unwrap(),
-            root.to_str().unwrap(),
-        ])
-        .status()
-        .unwrap();
-    assert!(copy_status.success());
-    fs::copy(clone.join("f.txt"), root.join("f.txt")).unwrap();
+    init_git_with_identity(&root, &[]);
+    let upstream_url = file_url(&upstream);
+    git_ok(&root, &["remote", "add", "origin", &upstream_url]);
+    git_ok(&root, &["fetch", "--quiet", "--depth=1", "origin", "main"]);
+    git_ok(&root, &["checkout", "--quiet", "-B", "main", "FETCH_HEAD"]);
+    assert!(
+        root.join(".git").join("shallow").exists(),
+        "shallow fetch must create .git/shallow"
+    );
 
-    git_ok(&root, &["config", "user.name", "Test User"]);
-    git_ok(&root, &["config", "user.email", "test@example.com"]);
     colocate::colocate(&f.repo).unwrap();
 
     git_ok(&root, &["checkout", "-q", "-b", "feat-shallow"]);
