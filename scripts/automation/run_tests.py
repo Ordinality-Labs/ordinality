@@ -95,6 +95,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_aws_lc_prefix",
         "test_ci_scope",
         "test_ci_scope_workflow_contracts",
         "test_required_checks",
