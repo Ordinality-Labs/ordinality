@@ -57,6 +57,8 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "README.md",
             "CONTRIBUTING.md",
             "SECURITY.md",
+            "deploy/appliance/README.md",
+            "deploy/appliance/Dockerfile",
             "docs/guides/integration-and-conflicts.md",
             "sidecars/sentry-telemetry/README.md",
             ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -88,6 +90,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         for audit_script in (
             "scripts/test_doc_honesty.py",
             "scripts/doc_honesty_scanner.py",
+            "scripts/doc_honesty_appliance.py",
             "scripts/check-cli-docs-coverage.py",
             "scripts/cli_docs_parity.py",
         ):
@@ -111,7 +114,10 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 
         for cli_src_path in (
             "crates/pqvcs-cli/src/cli.rs",
+            "crates/pqvcs-cli/src/cli/help.rs",
+            "crates/pqvcs-cli/src/cli/dispatch.rs",
             "crates/pqvcs-cli/src/commands/status.rs",
+            "crates/pqvcs-cli-hosted/src/hosted.rs",
             "crates/pqvcs-cli-mutate/src/commands/git/clone_pull.rs",
             "crates/pqvcs-cli-proof/src/commands/proof/mod.rs",
             "crates/pqvcs-sign/src/main.rs",
@@ -193,6 +199,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_SHARD_RESULT": "skipped",
             "LINUX_REFUSALS_RESULT": "skipped",
             "LINUX_E5_RESULT": "skipped",
+            "LINUX_CLI_SMOKE_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -212,6 +219,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                 },
                 0,
                 "verify=false",
@@ -251,7 +259,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
     "pre-push hook tests require git and sh",
 )
 class DocsStaticPrePushHookTest(unittest.TestCase):
-    def test_pre_push_runs_docs_guardrails_and_blocks_on_violation_without_rust(self) -> None:
+    def _setup_instrumented_hook_repo(self):
         try:
             from scripts.automation import githooks_test_support
         except ModuleNotFoundError:
@@ -263,7 +271,7 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         harness.setUp()
         self.addCleanup(harness.doCleanups)
 
-        base_sha = harness.init_hook_repo()
+        harness.init_hook_repo()
         bin_dir = harness.tmp_root / "docs_guard_bin"
         bin_dir.mkdir()
         githooks_test_support.write_executable(
@@ -288,6 +296,16 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
             "        if os.environ.get('HOOK_FAIL_STEP') == 'doc_honesty':\n"
             "            self.fail('synthetic doc honesty violation')\n",
         )
+        githooks_test_support.write_text(
+            harness.repo / "scripts" / "doc_honesty_scanner.py",
+            "import os, sys\n"
+            "paths = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]\n"
+            "with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write('doc_honesty_changed:' + ','.join(paths) + '\\n')\n"
+            "if os.environ.get('HOOK_FAIL_STEP') == 'doc_honesty':\n"
+            "    sys.stderr.write('synthetic changed doc honesty violation\\n')\n"
+            "    sys.exit(1)\n",
+        )
         for rel, marker, fail_key in (
             ("scripts/check-cli-docs-coverage.py", "cli_docs", "cli_docs"),
             ("docs/prototypes/prototype_audit.py", "prototype_audit", "prototype_audit"),
@@ -295,8 +313,9 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
             githooks_test_support.write_text(
                 harness.repo / rel,
                 "import os, sys\n"
+                "args = ' '.join(sys.argv[1:])\n"
                 "with open(os.environ['HOOK_TEST_DOCS_LOG'], 'a', encoding='utf-8') as f:\n"
-                f"    f.write('{marker}\\n')\n"
+                f"    f.write('{marker}' + (':' + args if args else '') + '\\n')\n"
                 f"if os.environ.get('HOOK_FAIL_STEP') == '{fail_key}':\n"
                 f"    sys.stderr.write('synthetic {marker} violation\\n')\n"
                 "    sys.exit(1)\n",
@@ -304,24 +323,64 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         githooks_test_support.git(harness.repo, "add", ".")
         githooks_test_support.git(harness.repo, "commit", "-m", "instrument docs guards")
         base_sha = githooks_test_support.git(harness.repo, "rev-parse", "HEAD")
+        return githooks_test_support, harness, base_sha, env, check_log, docs_log
 
-        githooks_test_support.git(harness.repo, "checkout", "-b", "docs-only-guard", base_sha)
-        githooks_test_support.write_text(harness.repo / "docs" / "guides" / "sample.md", "# Sample guide\n")
-        githooks_test_support.git(harness.repo, "add", "docs/guides/sample.md")
-        githooks_test_support.git(harness.repo, "commit", "-m", "docs update")
-        docs_sha = githooks_test_support.git(harness.repo, "rev-parse", "HEAD")
+    def test_pre_push_single_markdown_skips_unrelated_docs_checks(self) -> None:
+        gts, harness, base_sha, env, check_log, docs_log = self._setup_instrumented_hook_repo()
+        gts.git(harness.repo, "checkout", "-b", "contrib-only", base_sha)
+        gts.write_text(harness.repo / "CONTRIBUTING.md", "# Contributing\n")
+        gts.git(harness.repo, "add", "CONTRIBUTING.md")
+        gts.git(harness.repo, "commit", "-m", "update contributing")
+        docs_sha = gts.git(harness.repo, "rev-parse", "HEAD")
 
         ok_res = harness.run_hook(
             ".githooks/pre-push",
             env,
-            f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+            f"refs/heads/contrib-only {docs_sha} refs/heads/contrib-only {base_sha}\n",
             "origin",
         )
         self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
         self.assertFalse(check_log.exists(), "docs-only push must not invoke Rust check script")
         self.assertEqual(
+            docs_log.read_text(encoding="utf-8").splitlines(),
+            ["doc_honesty_changed:CONTRIBUTING.md"],
+        )
+
+        fail_env = env.copy()
+        fail_env["HOOK_FAIL_STEP"] = "doc_honesty"
+        fail_res = harness.run_hook(
+            ".githooks/pre-push",
+            fail_env,
+            f"refs/heads/contrib-only {docs_sha} refs/heads/contrib-only {base_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(fail_res.returncode, 0)
+        self.assertIn("FAILED [pre-push]: documentation honesty check", fail_res.stderr)
+        self.assertFalse(check_log.exists())
+
+    def test_pre_push_readme_runs_changed_honesty_cli_docs_and_readme_anchors_only(self) -> None:
+        gts, harness, base_sha, env, check_log, docs_log = self._setup_instrumented_hook_repo()
+        gts.git(harness.repo, "checkout", "-b", "readme-only", base_sha)
+        gts.write_text(harness.repo / "README.md", "# Ordinality\n")
+        gts.git(harness.repo, "add", "README.md")
+        gts.git(harness.repo, "commit", "-m", "update readme")
+        docs_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        ok_res = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/readme-only {docs_sha} refs/heads/readme-only {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+        self.assertFalse(check_log.exists(), "README-only push must not invoke Rust check script")
+        self.assertEqual(
             set(docs_log.read_text(encoding="utf-8").splitlines()),
-            {"test_doc_honesty", "cli_docs", "prototype_audit"},
+            {
+                "doc_honesty_changed:README.md",
+                "cli_docs",
+                "prototype_audit:--readme-anchors-only",
+            },
         )
         self.assertLess(
             ok_res.stdout.index("==> [pre-push] documentation honesty check"),
@@ -343,12 +402,80 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
                 fail_res = harness.run_hook(
                     ".githooks/pre-push",
                     fail_env,
-                    f"refs/heads/docs-only-guard {docs_sha} refs/heads/docs-only-guard {base_sha}\n",
+                    f"refs/heads/readme-only {docs_sha} refs/heads/readme-only {base_sha}\n",
                     "origin",
                 )
                 self.assertNotEqual(fail_res.returncode, 0)
                 self.assertIn(f"FAILED [pre-push]: {expected_step}", fail_res.stderr)
                 self.assertFalse(check_log.exists())
+
+    def test_pre_push_fail_open_on_full_env_and_scanner_edit(self) -> None:
+        gts, harness, base_sha, env, check_log, docs_log = self._setup_instrumented_hook_repo()
+        gts.git(harness.repo, "checkout", "-b", "contrib-full", base_sha)
+        gts.write_text(harness.repo / "CONTRIBUTING.md", "# Contributing\n")
+        gts.git(harness.repo, "add", "CONTRIBUTING.md")
+        gts.git(harness.repo, "commit", "-m", "update contributing")
+        docs_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        full_env = env.copy()
+        full_env["ORD_FULL_PREPUSH"] = "1"
+        full_res = harness.run_hook(
+            ".githooks/pre-push",
+            full_env,
+            f"refs/heads/contrib-full {docs_sha} refs/heads/contrib-full {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(full_res.returncode, 0, full_res.stdout + full_res.stderr)
+        self.assertEqual(
+            set(docs_log.read_text(encoding="utf-8").splitlines()),
+            {"test_doc_honesty", "cli_docs", "prototype_audit"},
+        )
+
+        docs_log.unlink()
+        gts.git(harness.repo, "checkout", "-b", "scanner-edit", base_sha)
+        scanner_path = harness.repo / "scripts" / "doc_honesty_scanner.py"
+        gts.write_text(scanner_path, scanner_path.read_text(encoding="utf-8") + "# touched\n")
+        gts.git(harness.repo, "add", "scripts/doc_honesty_scanner.py")
+        gts.git(harness.repo, "commit", "-m", "touch doc honesty scanner")
+        scanner_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        scanner_res = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/scanner-edit {scanner_sha} refs/heads/scanner-edit {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(scanner_res.returncode, 0, scanner_res.stdout + scanner_res.stderr)
+        self.assertEqual(
+            set(docs_log.read_text(encoding="utf-8").splitlines()),
+            {"test_doc_honesty", "cli_docs", "prototype_audit"},
+        )
+
+    def test_pre_push_hygiene_failure_flushes_first_and_exits_before_docs_checks(self) -> None:
+        gts, harness, base_sha, env, _check_log, _docs_log = self._setup_instrumented_hook_repo()
+        gts.write_text(
+            harness.repo / "scripts" / "privacy-guard.py",
+            "import sys\nsys.stderr.write('synthetic privacy violation\\n')\nsys.exit(1)\n",
+        )
+        gts.git(harness.repo, "add", "scripts/privacy-guard.py")
+        gts.git(harness.repo, "commit", "-m", "fail privacy guard")
+        fail_base = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        gts.git(harness.repo, "checkout", "-b", "readme-hygiene-fail", fail_base)
+        gts.write_text(harness.repo / "README.md", "# Ordinality\n")
+        gts.git(harness.repo, "add", "README.md")
+        gts.git(harness.repo, "commit", "-m", "update readme")
+        head_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        res = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/readme-hygiene-fail {head_sha} refs/heads/readme-hygiene-fail {fail_base}\n",
+            "origin",
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", res.stderr)
+        self.assertNotIn("==> [pre-push] documentation honesty check", res.stdout)
 
 
 if __name__ == "__main__":
