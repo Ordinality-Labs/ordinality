@@ -290,7 +290,7 @@ fn scan_revision_with_store_and_rules_configured(
                         .then_some(old_state.base_tree_stats)
                         .flatten()
                 });
-            tree_cache.persist_local_stats(repo);
+            let pending_tree_stats = tree_cache.take_dirty_stats();
             let (changed, snapshot_tree) = match changed_parts {
                 Some((new_view_id, new_view, rev, change)) => (
                     Some((new_view.clone(), rev)),
@@ -338,6 +338,7 @@ fn scan_revision_with_store_and_rules_configured(
                 state_delta,
                 report,
                 snapshot_tree,
+                pending_tree_stats,
             });
         }
     }
@@ -472,7 +473,7 @@ fn scan_revision_with_store_and_rules_configured(
     let new_base_tree_stats = new_base_tree
         .as_ref()
         .and_then(|id| tree_cache.cached_root_stats(id));
-    tree_cache.persist_local_stats(repo);
+    let pending_tree_stats = tree_cache.take_dirty_stats();
     // Step 6.
     let added_paths =
         collect_added_paths(check_portability, &entry_delta, OldTree::Flattened(&old));
@@ -531,6 +532,7 @@ fn scan_revision_with_store_and_rules_configured(
         state_delta,
         report,
         snapshot_tree,
+        pending_tree_stats,
     })
 }
 

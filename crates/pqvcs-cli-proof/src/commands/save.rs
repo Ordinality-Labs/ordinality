@@ -243,15 +243,7 @@ fn save_with_terminal_and_input(
             let saved_tree = if let Some(ref sel) = hunk_selection {
                 let mut cache = TreeCache::new(&overlay);
                 cache.load_local_stats(&repo);
-                let tree = materialize_selected_tree(
-                    &mut cache,
-                    &overlay,
-                    repo.config().hash,
-                    base_tree,
-                    sel,
-                )?;
-                cache.persist_local_stats(&repo);
-                tree
+                materialize_selected_tree(&mut cache, &overlay, repo.config().hash, base_tree, sel)?
             } else {
                 build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?
             };
@@ -504,7 +496,7 @@ fn save_with_terminal_and_input(
                 "cannot amend: no parent revision (@-) to amend",
             ))?;
         let prev_change = load_change(&batch, &prev_rev)?;
-        let amended_tree = if let Some(ref sel) = hunk_selection {
+        let (amended_tree, amend_cache) = if let Some(ref sel) = hunk_selection {
             let mut cache = TreeCache::new(&batch);
             cache.load_local_stats(&repo);
             let tree = materialize_selected_tree(
@@ -514,10 +506,12 @@ fn save_with_terminal_and_input(
                 &prev_change.tree,
                 sel,
             )?;
-            cache.persist_local_stats(&repo);
-            tree
+            (tree, Some(cache))
         } else {
-            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?
+            (
+                build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?,
+                None,
+            )
         };
         let description = match &message {
             Some(msg) => msg.as_bytes().to_vec(),
@@ -525,8 +519,12 @@ fn save_with_terminal_and_input(
         };
         let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
         if unchanged && !args.allow_empty {
+            drop(amend_cache);
             drop(batch);
             return Err(CliError::NothingToSave);
+        }
+        if let Some(cache) = amend_cache {
+            cache.persist_local_stats(&repo);
         }
         let grandparent_tree = prev_change
             .parents
@@ -576,19 +574,25 @@ fn save_with_terminal_and_input(
             .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
             .transpose()?;
         let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
-        let saved_tree = if let Some(ref sel) = hunk_selection {
+        let (saved_tree, save_cache) = if let Some(ref sel) = hunk_selection {
             let mut cache = TreeCache::new(&batch);
             cache.load_local_stats(&repo);
             let tree =
                 materialize_selected_tree(&mut cache, &batch, repo.config().hash, base_tree, sel)?;
-            cache.persist_local_stats(&repo);
-            tree
+            (tree, Some(cache))
         } else {
-            build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?
+            (
+                build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?,
+                None,
+            )
         };
         if saved_tree == *base_tree && !args.allow_empty {
+            drop(save_cache);
             drop(batch);
             return Err(CliError::NothingToSave);
+        }
+        if let Some(cache) = save_cache {
+            cache.persist_local_stats(&repo);
         }
         let diff = diff_trees(&batch, Some(base_tree), &saved_tree, &empty_tree)?;
         let description = message.as_deref().unwrap_or("").as_bytes().to_vec();

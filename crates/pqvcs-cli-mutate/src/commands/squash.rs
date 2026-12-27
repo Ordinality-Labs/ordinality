@@ -405,7 +405,6 @@ fn compute_squash(
                 selection,
             )?;
             if squashed == source_parent_tree {
-                cache.persist_local_stats(repo);
                 return Err(CliError::Integrate(
                     "no hunks selected to squash".to_owned(),
                 ));

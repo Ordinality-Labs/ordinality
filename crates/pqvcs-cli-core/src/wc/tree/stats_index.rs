@@ -238,6 +238,24 @@ impl TreeStatsIndex {
         }
     }
 
+    /// Merges `entries` (ordered oldest-to-newest) into `.ord/tree-stats.cache`
+    /// and writes it atomically. No-op when `entries` is empty.
+    pub fn persist_entries(repo: &Repo, entries: &[(ObjectId, TreeStats)]) {
+        Self::persist_entries_to(repo.dir(), entries);
+    }
+
+    fn persist_entries_to(dir: &Path, entries: &[(ObjectId, TreeStats)]) {
+        if entries.is_empty() {
+            return;
+        }
+        let path = dir.join(TREE_STATS_CACHE_FILE);
+        let mut index = Self::load_from(&path, MAX_PERSISTED_TREE_STATS_ENTRIES);
+        for (id, stats) in entries {
+            index.insert(id.clone(), *stats);
+        }
+        index.save_to(dir);
+    }
+
     fn ordered_entries(&self) -> Vec<(u64, &ObjectId, TreeStats)> {
         let mut items: Vec<(u64, &ObjectId, TreeStats)> = self
             .entries
@@ -372,6 +390,25 @@ impl TreeCache<'_> {
         }
     }
 
+    /// Extracts newly computed verified [`TreeStats`] entries in LRU recency
+    /// order if this cache computed any new stats, or an empty `Vec` otherwise.
+    pub fn take_dirty_stats(&self) -> Vec<(ObjectId, TreeStats)> {
+        if !self.stats_dirty {
+            return Vec::new();
+        }
+        let mut items: Vec<(u64, ObjectId, TreeStats)> = self
+            .stats
+            .entries
+            .iter()
+            .filter_map(|(id, &(opt_stats, tick))| opt_stats.map(|s| (tick, id.clone(), s)))
+            .collect();
+        items.sort_unstable_by_key(|&(tick, _, _)| tick);
+        items
+            .into_iter()
+            .map(|(_, id, stats)| (id, stats))
+            .collect()
+    }
+
     /// Persists any newly computed verified [`TreeStats`] entries to
     /// `.ord/tree-stats.cache` via an atomic write-and-rename.
     pub fn persist_local_stats(&self, repo: &Repo) {
@@ -384,21 +421,7 @@ impl TreeCache<'_> {
     /// Persists newly computed verified [`TreeStats`] entries into
     /// `dir/tree-stats.cache`, merging with any existing valid index on disk.
     pub fn persist_local_stats_to(&self, dir: &Path) {
-        if !self.stats_dirty {
-            return;
-        }
-        let path = dir.join(TREE_STATS_CACHE_FILE);
-        let mut index = TreeStatsIndex::load_from(&path, MAX_PERSISTED_TREE_STATS_ENTRIES);
-        let mut items: Vec<(u64, &ObjectId, TreeStats)> = self
-            .stats
-            .entries
-            .iter()
-            .filter_map(|(id, &(opt_stats, tick))| opt_stats.map(|s| (tick, id, s)))
-            .collect();
-        items.sort_unstable_by_key(|&(tick, _, _)| tick);
-        for (_, id, stats) in items {
-            index.insert(id.clone(), stats);
-        }
-        index.save_to(dir);
+        let entries = self.take_dirty_stats();
+        TreeStatsIndex::persist_entries_to(dir, &entries);
     }
 }

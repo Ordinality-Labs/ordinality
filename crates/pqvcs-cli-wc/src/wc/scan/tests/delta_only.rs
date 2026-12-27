@@ -667,7 +667,7 @@ fn scan_persists_and_derives_root_stats_and_recovers_from_corrupt_stats_cache() 
         inner: f.repo.store(),
         tree_gets: std::cell::RefCell::new(Vec::new()),
     };
-    let scan = scan_revision_with_store_and_rules_inner(
+    let mut scan = scan_revision_with_store_and_rules_inner(
         &f.repo,
         &f.idx,
         &[],
@@ -692,9 +692,15 @@ fn scan_persists_and_derives_root_stats_and_recovers_from_corrupt_stats_cache() 
         scan.state.base_tree_stats.is_some(),
         "scan must repopulate verified base_tree_stats"
     );
+    assert_eq!(
+        fs::read(&stats_cache_path).unwrap(),
+        b"corrupt-non-authoritative-cache",
+        "read-only scan_revision must not mutate .ord/tree-stats.cache before persist_state"
+    );
+    scan.persist_state(&f.repo).unwrap();
     let recovered_index = pqvcs_cli_core::wc::tree::TreeStatsIndex::load(&f.repo);
     assert!(
         !recovered_index.is_empty(),
-        "scan must overwrite corrupt .ord/tree-stats.cache with valid stats"
+        "persist_state must overwrite corrupt .ord/tree-stats.cache with valid stats"
     );
 }
