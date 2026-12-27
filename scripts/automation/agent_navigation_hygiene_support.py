@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from pathlib import Path
 from typing import Any, Sequence
 
-HYGIENE_SCAN_DIRS: tuple[str, ...] = ("docs", "artifacts", "supply-chain")
+HYGIENE_SCAN_DIRS: tuple[str, ...] = (
+    "docs",
+    "artifacts",
+    "supply-chain",
+    ".config",
+    "editors",
+    "infra",
+    "sidecars",
+)
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
+LOCKFILE_NAMES = frozenset(
+    {
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    }
+)
+HYGIENE_PRUNED_DIRS = frozenset(
+    {
+        ".git",
+        ".worktrees",
+        "node_modules",
+        "target",
+        "__pycache__",
+    }
+)
 SPANNERCG_IGNORE_FILE_RE = re.compile(r"^\s*SPANNERCG_IGNORE_FILE\s*:\s*(.*?)\s*$")
 
 TOOL_HOOK_EVENTS = frozenset({"pretooluse", "posttooluse", "preinvocation"})
@@ -239,27 +265,61 @@ def find_large_unignored_data_files(
     scan_dirs: Sequence[str] = HYGIENE_SCAN_DIRS,
     max_bytes: int = MAX_UNIGNORED_DOCS_BYTES,
     max_data_bytes: int = MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
     Files under scan_dirs with .json or .toml extensions are checked against
-    max_data_bytes; all other files are checked against max_bytes.
+    max_data_bytes; all other files are checked against max_bytes. Untracked
+    build/vendor directories in pruned_dirs are skipped during traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
         root_dir = repo_root / scan_dir
         if not root_dir.is_dir():
             continue
-        for path in sorted(root_dir.rglob("*")):
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
+            dir_path = Path(dirpath)
+            for filename in sorted(filenames):
+                path = dir_path / filename
+                if not path.is_file():
+                    continue
+                rel_path = path.relative_to(repo_root).as_posix()
+                if is_ignored_by_patterns(rel_path, patterns):
+                    continue
+                size = path.stat().st_size
+                limit = (
+                    max_data_bytes
+                    if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS
+                    else max_bytes
+                )
+                if size > limit:
+                    offenders.append((rel_path, size))
+    return sorted(offenders)
+
+
+def find_unignored_lockfiles(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    lockfile_names: frozenset[str] = LOCKFILE_NAMES,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> list[str]:
+    """Return sorted relative POSIX paths for any unignored lockfiles in the repository."""
+    offenders: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
+        dir_path = Path(dirpath)
+        for filename in sorted(filenames):
+            if filename not in lockfile_names:
+                continue
+            path = dir_path / filename
             if not path.is_file():
                 continue
             rel_path = path.relative_to(repo_root).as_posix()
-            if is_ignored_by_patterns(rel_path, patterns):
-                continue
-            size = path.stat().st_size
-            limit = max_data_bytes if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS else max_bytes
-            if size > limit:
-                offenders.append((rel_path, size))
+            if not is_ignored_by_patterns(rel_path, patterns):
+                offenders.append(rel_path)
     return sorted(offenders)
 
 
