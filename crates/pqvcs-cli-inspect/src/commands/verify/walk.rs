@@ -1,6 +1,6 @@
 //! Bounded parallel single-pass reachability walk for `ord verify`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
@@ -84,6 +84,8 @@ const OBJECT_VERIFY_BATCH_SIZE: usize = 64;
 pub(super) struct SeenObject {
     pub(super) kind: Option<ObjectKind>,
     chunk_len: Option<u64>,
+    first_pos: usize,
+    has_children: bool,
 }
 
 enum RetainedObject {
@@ -112,10 +114,16 @@ pub(super) struct Walk<'a> {
     pub(super) not_decoded: u64,
     pub(super) git_commits: Vec<(usize, ObjectId)>,
     pub(super) git_links: Vec<(usize, ObjectId)>,
+    git_commit_first_pos: HashMap<ObjectId, (usize, usize)>,
+    git_link_first_pos: HashMap<ObjectId, (usize, usize)>,
     pub(super) git_syncs: HashMap<ObjectId, GitSyncRecord>,
     pub(super) git_commit_records: HashMap<ObjectId, GitCommitRecord>,
     pub(super) git_link_records: HashMap<ObjectId, GitLink>,
     pub(super) changes: HashMap<ObjectId, Change>,
+    #[cfg(test)]
+    pub(super) parallel_batches_dispatched: usize,
+    #[cfg(test)]
+    pub(super) max_batch_size: usize,
 }
 
 impl<'a> Walk<'a> {
@@ -136,46 +144,148 @@ impl<'a> Walk<'a> {
             not_decoded: 0,
             git_commits: Vec::new(),
             git_links: Vec::new(),
+            git_commit_first_pos: HashMap::new(),
+            git_link_first_pos: HashMap::new(),
             git_syncs: HashMap::new(),
             git_commit_records: HashMap::new(),
             git_link_records: HashMap::new(),
             changes: HashMap::new(),
+            #[cfg(test)]
+            parallel_batches_dispatched: 0,
+            #[cfg(test)]
+            max_batch_size: 0,
+        }
+    }
+
+    fn record_git_commit(&mut self, id: &ObjectId, position: usize) {
+        if let Some((min_pos, idx)) = self.git_commit_first_pos.get_mut(id) {
+            if position < *min_pos {
+                *min_pos = position;
+                if let Some(entry) = self.git_commits.get_mut(*idx) {
+                    entry.0 = position;
+                }
+            }
+        } else {
+            let idx = self.git_commits.len();
+            self.git_commits.push((position, id.clone()));
+            self.git_commit_first_pos
+                .insert(id.clone(), (position, idx));
+        }
+    }
+
+    fn record_git_link(&mut self, id: &ObjectId, position: usize) {
+        if let Some((min_pos, idx)) = self.git_link_first_pos.get_mut(id) {
+            if position < *min_pos {
+                *min_pos = position;
+                if let Some(entry) = self.git_links.get_mut(*idx) {
+                    entry.0 = position;
+                }
+            }
+        } else {
+            let idx = self.git_links.len();
+            self.git_links.push((position, id.clone()));
+            self.git_link_first_pos.insert(id.clone(), (position, idx));
         }
     }
 
     /// Checks `root` and everything it reaches that wasn't checked before.
     /// The inner error is the failure reason; the outer one an I/O failure.
+    #[cfg(test)]
     pub(super) fn walk(
         &mut self,
         root: &ObjectId,
         expect: Expect,
         position: usize,
     ) -> Result<Result<(), String>, CliError> {
+        match self.walk_roots([(root.clone(), expect, position)])? {
+            Ok(()) => Ok(Ok(())),
+            Err((_, reason)) => Ok(Err(reason)),
+        }
+    }
+
+    /// Checks all `roots` and everything they reach across multiple operations
+    /// in batched frontiers. Preserves earliest-operation attribution for both
+    /// object failures and bridge records (`git_commits` / `git_links`), and
+    /// deterministic LIFO frontier ordering within each operation.
+    pub(super) fn walk_roots(
+        &mut self,
+        roots: impl IntoIterator<Item = (ObjectId, Expect, usize)>,
+    ) -> Result<Result<(), (usize, String)>, CliError> {
         let alg = self.repo.config().hash;
         let store = self.repo.store();
-        // An explicit stack: a hostile repository can nest Trees deeply.
-        let mut stack = vec![(root.clone(), expect)];
-        let mut pending: Vec<(ObjectId, Expect)> = Vec::new();
+        // Per-operation explicit LIFO stacks keyed by operation index so we
+        // always prioritize lower operation indices while batching across
+        // operations up to `OBJECT_VERIFY_BATCH_SIZE`, and never overflow the
+        // call stack on deeply nested trees.
+        let mut frontier: BTreeMap<usize, Vec<(ObjectId, Expect)>> = BTreeMap::new();
+        for (root, expect, pos) in roots {
+            frontier.entry(pos).or_default().push((root, expect));
+        }
+        // Reverse each operation's initial root list so popping LIFO visits
+        // roots in their original declaration order (primary view first).
+        for stack in frontier.values_mut() {
+            stack.reverse();
+        }
+
+        let mut first_failure: Option<(usize, String)> = None;
+        let mut failed_objects: HashMap<ObjectId, String> = HashMap::new();
+        let mut pending: Vec<(ObjectId, Expect, usize)> = Vec::new();
         let mut to_fetch: Vec<ObjectId> = Vec::new();
         let mut fetch_index: HashMap<ObjectId, usize> = HashMap::new();
 
-        while !stack.is_empty() {
+        loop {
+            let limit = first_failure.as_ref().map_or(usize::MAX, |(p, _)| *p);
+            // Discard any queued work at or after an already-recorded failure.
+            frontier.retain(|&pos, stack| pos < limit && !stack.is_empty());
+            if frontier.is_empty() {
+                break;
+            }
+
             pending.clear();
             to_fetch.clear();
             fetch_index.clear();
 
-            while to_fetch.len() < OBJECT_VERIFY_BATCH_SIZE {
-                let Some((id, expect)) = stack.pop() else {
+            'fill: while to_fetch.len() < OBJECT_VERIFY_BATCH_SIZE {
+                let Some((&pos, stack)) = frontier.iter_mut().next() else {
                     break;
                 };
-                if id.alg() != alg {
-                    pending.push((id, expect));
+                if pos >= limit {
                     break;
                 }
-                if let Some(seen) = self.seen.get(&id).copied() {
-                    if check_seen(&id, expect, seen).is_err() {
-                        pending.push((id, expect));
-                        break;
+                let Some((id, expect)) = stack.pop() else {
+                    frontier.remove(&pos);
+                    continue;
+                };
+                if stack.is_empty() {
+                    frontier.remove(&pos);
+                }
+
+                if id.alg() != alg || failed_objects.contains_key(&id) {
+                    pending.push((id, expect, pos));
+                    break 'fill;
+                }
+                if let Some(seen) = self.seen.get_mut(&id) {
+                    let seen_copy = *seen;
+                    if check_seen(&id, expect, seen_copy).is_err() {
+                        pending.push((id, expect, pos));
+                        break 'fill;
+                    }
+                    if pos < seen_copy.first_pos {
+                        if seen_copy.has_children {
+                            if !fetch_index.contains_key(&id) {
+                                let idx = to_fetch.len();
+                                fetch_index.insert(id.clone(), idx);
+                                to_fetch.push(id.clone());
+                            }
+                            pending.push((id, expect, pos));
+                        } else {
+                            seen.first_pos = pos;
+                            if seen_copy.kind == Some(ObjectKind::GitCommit) {
+                                self.record_git_commit(&id, pos);
+                            } else if seen_copy.kind == Some(ObjectKind::GitLink) {
+                                self.record_git_link(&id, pos);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -184,12 +294,22 @@ impl<'a> Walk<'a> {
                     fetch_index.insert(id.clone(), idx);
                     to_fetch.push(id.clone());
                 }
-                pending.push((id, expect));
+                pending.push((id, expect, pos));
             }
 
             if pending.is_empty() {
                 continue;
             }
+
+            let batch_len = to_fetch.len();
+            #[cfg(test)]
+            {
+                self.max_batch_size = self.max_batch_size.max(batch_len);
+                if batch_len >= PARALLEL_OBJECT_THRESHOLD && self.pool.max_workers() > 1 {
+                    self.parallel_batches_dispatched += 1;
+                }
+            }
+            let _ = batch_len;
 
             let mut fetched: Vec<Option<FetchOutcome>> =
                 fetch_and_inspect_batch(&self.pool, store, std::mem::take(&mut to_fetch))?
@@ -197,50 +317,131 @@ impl<'a> Walk<'a> {
                     .map(Some)
                     .collect();
 
-            for (id, expect) in pending.drain(..) {
+            for (id, expect, pos) in pending.drain(..) {
+                if first_failure.as_ref().is_some_and(|(p, _)| pos >= *p) {
+                    continue;
+                }
                 if id.alg() != alg {
-                    return Ok(Err(format!(
-                        "object {} uses another hash algorithm",
-                        id.render()
-                    )));
+                    record_failure(
+                        &mut first_failure,
+                        pos,
+                        format!("object {} uses another hash algorithm", id.render()),
+                    );
+                    continue;
+                }
+                if let Some(reason) = failed_objects.get(&id) {
+                    record_failure(&mut first_failure, pos, reason.clone());
+                    continue;
                 }
                 if let Some(seen) = self.seen.get(&id).copied() {
                     if let Err(reason) = check_seen(&id, expect, seen) {
-                        return Ok(Err(reason));
+                        record_failure(&mut first_failure, pos, reason);
+                        continue;
                     }
+                    if pos >= seen.first_pos {
+                        continue;
+                    }
+                    if !seen.has_children {
+                        if let Some(entry) = self.seen.get_mut(&id) {
+                            entry.first_pos = pos;
+                        }
+                        if seen.kind == Some(ObjectKind::GitCommit) {
+                            self.record_git_commit(&id, pos);
+                        } else if seen.kind == Some(ObjectKind::GitLink) {
+                            self.record_git_link(&id, pos);
+                        }
+                        continue;
+                    }
+                    // Rare case: a non-leaf object previously seen at a later
+                    // operation is now reached at an earlier operation. Re-expand
+                    // its children at `pos` so descendants inherit `pos`.
+                    let outcome = fetch_index
+                        .get(&id)
+                        .copied()
+                        .and_then(|idx| fetched.get_mut(idx))
+                        .and_then(Option::take);
+                    let Some(outcome) = outcome else {
+                        let reason = format!("missing object {}", id.render());
+                        failed_objects.insert(id, reason.clone());
+                        record_failure(&mut first_failure, pos, reason);
+                        continue;
+                    };
+                    let entry = match outcome? {
+                        Ok(entry) => entry,
+                        Err(reason) => {
+                            failed_objects.insert(id, reason.clone());
+                            record_failure(&mut first_failure, pos, reason);
+                            continue;
+                        }
+                    };
+                    let children = match entry.children {
+                        Ok(children) => children,
+                        Err(reason) => {
+                            let full = format!("object {} {reason}", id.render());
+                            failed_objects.insert(id, full.clone());
+                            record_failure(&mut first_failure, pos, full);
+                            continue;
+                        }
+                    };
+                    if let Some(entry_seen) = self.seen.get_mut(&id) {
+                        entry_seen.first_pos = pos;
+                    }
+                    if seen.kind == Some(ObjectKind::GitCommit) {
+                        self.record_git_commit(&id, pos);
+                    } else if seen.kind == Some(ObjectKind::GitLink) {
+                        self.record_git_link(&id, pos);
+                    }
+                    frontier.entry(pos).or_default().extend(children);
                     continue;
                 }
+
                 let outcome = fetch_index
                     .get(&id)
                     .copied()
                     .and_then(|idx| fetched.get_mut(idx))
                     .and_then(Option::take);
                 let Some(outcome) = outcome else {
-                    return Ok(Err(format!("missing object {}", id.render())));
+                    let reason = format!("missing object {}", id.render());
+                    failed_objects.insert(id, reason.clone());
+                    record_failure(&mut first_failure, pos, reason);
+                    continue;
                 };
                 let entry = match outcome? {
                     Ok(entry) => entry,
-                    Err(reason) => return Ok(Err(reason)),
+                    Err(reason) => {
+                        failed_objects.insert(id, reason.clone());
+                        record_failure(&mut first_failure, pos, reason);
+                        continue;
+                    }
                 };
+                let has_children = entry.children.as_ref().is_ok_and(|c| !c.is_empty());
                 let seen = SeenObject {
                     kind: entry.kind,
                     chunk_len: entry.chunk_len,
+                    first_pos: pos,
+                    has_children,
                 };
                 if let Err(reason) = check_seen(&id, expect, seen) {
-                    return Ok(Err(reason));
+                    record_failure(&mut first_failure, pos, reason);
+                    continue;
                 }
                 let children = match entry.children {
                     Ok(children) => children,
-                    Err(reason) => return Ok(Err(format!("object {} {reason}", id.render()))),
+                    Err(reason) => {
+                        let full = format!("object {} {reason}", id.render());
+                        failed_objects.insert(id, full.clone());
+                        record_failure(&mut first_failure, pos, full);
+                        continue;
+                    }
                 };
                 if entry.kind.is_none() {
                     self.not_decoded = self.not_decoded.saturating_add(1);
                 }
                 if entry.kind == Some(ObjectKind::GitCommit) {
-                    self.git_commits.push((position, id.clone()));
+                    self.record_git_commit(&id, pos);
                 }
                 if entry.kind == Some(ObjectKind::GitLink) {
-                    self.git_links.push((position, id.clone()));
+                    self.record_git_link(&id, pos);
                 }
                 if let Some(retained) = entry.retained {
                     match retained {
@@ -260,11 +461,21 @@ impl<'a> Walk<'a> {
                 }
                 self.seen.insert(id, seen);
                 // Every reference is pushed, so each one's expected kind is
-                // compared; an object is read and expanded only once.
-                stack.extend(children);
+                // compared; an object is read and expanded only once per
+                // earliest reaching operation.
+                frontier.entry(pos).or_default().extend(children);
             }
         }
-        Ok(Ok(()))
+        match first_failure {
+            Some(failure) => Ok(Err(failure)),
+            None => Ok(Ok(())),
+        }
+    }
+}
+
+fn record_failure(first_failure: &mut Option<(usize, String)>, pos: usize, reason: String) {
+    if first_failure.as_ref().is_none_or(|(p, _)| pos < *p) {
+        *first_failure = Some((pos, reason));
     }
 }
 

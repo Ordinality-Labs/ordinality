@@ -644,3 +644,6 @@ fn verify_repo_reports_corrupt_frame_bad_signature_and_broken_chain_positions() 
         "expected Verify failure at position 1 for corrupt frame, got {err:?}"
     );
 }
+
+#[path = "tests_batch.rs"]
+mod tests_batch;

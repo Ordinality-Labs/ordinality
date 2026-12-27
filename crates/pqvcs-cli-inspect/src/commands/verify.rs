@@ -178,9 +178,7 @@ pub(crate) fn diagnose_repo_with_len(
     } = v.open_log_with_prefix()?;
     let corrupted = corruption_info.is_some();
     let keys = v.load_signers(&ops, corrupted)?;
-    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
-    v.check_chain(&ops);
-    let walk = v.check_objects(&ops)?;
+    let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
     v.check_bridge(&ops, &walk)?;
 
@@ -268,15 +266,12 @@ pub(crate) fn verify_repo_with_progress(
     // Step 2.
     progress("loading signers...", None);
     let keys = v.load_signers(&ops, corrupted)?;
-    // Steps 3 and 4.
-    progress("verifying signatures...", Some(to_u64(ops.len())));
-    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
-    // Step 5.
-    progress("verifying view chain...", Some(to_u64(ops.len())));
-    v.check_chain(&ops);
-    // Step 6.
-    progress("verifying objects...", None);
-    let walk = v.check_objects(&ops)?;
+    // Steps 3–6: overlap signature verification with chain and object checks.
+    progress(
+        "verifying signatures and objects...",
+        Some(to_u64(ops.len())),
+    );
+    let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     // Agent delegation path-scope checks after objects are verified.
     v.check_agent_scopes(&ops, &agent_delegations)?;
     // The M3 bridge checks, after M2's object checks.
@@ -333,6 +328,10 @@ struct Verify<'a> {
 impl<'a> Verify<'a> {
     fn new(repo: &'a Repo) -> Self {
         Self { repo, first: None }
+    }
+
+    fn with_first(repo: &'a Repo, first: Option<(usize, String)>) -> Self {
+        Self { repo, first }
     }
 
     /// Notes a failure at `position` if it is earlier than any so far.
@@ -926,12 +925,14 @@ impl<'a> Verify<'a> {
         }
     }
 
-    /// Step 6: everything reachable from each Operation's outputs, in log
-    /// order, so a bad object fails at the first Operation that reaches it
-    /// (Requirement 16.5).
+    /// Step 6: everything reachable from each Operation's outputs, batched
+    /// across operations while preserving earliest-operation attribution so a
+    /// bad object fails at the first Operation that reaches it (Req 16.5).
     fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
         let mut walk = Walk::new(self.repo);
-        for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
+        let limit = self.limit(ops.len());
+        let mut roots = Vec::with_capacity(limit.saturating_mul(2));
+        for (k, op) in ops.iter().enumerate().take(limit) {
             let secondary = if matches!(
                 op.rec.operation_type,
                 op_type::GIT_IMPORT | op_type::GIT_EXPORT
@@ -941,17 +942,15 @@ impl<'a> Verify<'a> {
                 Expect::Change
             };
             let mut outputs = op.rec.outputs.iter();
-            let roots = outputs
-                .next()
-                .map(|v| (v, Expect::View))
-                .into_iter()
-                .chain(outputs.map(|r| (r, secondary)));
-            for (root, expect) in roots {
-                if let Err(reason) = walk.walk(root, expect, k)? {
-                    self.fail(k, reason);
-                    return Ok(walk);
-                }
+            if let Some(view) = outputs.next() {
+                roots.push((view.clone(), Expect::View, k));
             }
+            for id in outputs {
+                roots.push((id.clone(), secondary, k));
+            }
+        }
+        if let Err((position, reason)) = walk.walk_roots(roots)? {
+            self.fail(position, reason);
         }
         Ok(walk)
     }
