@@ -415,7 +415,7 @@ cat "{caches_file.as_posix()}"
             ):
                 self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
-        self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
+        self.assertEqual(text.count("steps.lane_cache_key.outputs.manifest_hash"), 5)
 
         tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
@@ -467,6 +467,9 @@ cat "{caches_file.as_posix()}"
             (ws / "Cargo.toml").write_text(
                 f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n', encoding="utf-8"
             )
+            (ws / "Cargo.lock").write_text("# lock v1\n", encoding="utf-8")
+            (ws / ".cargo").mkdir(parents=True)
+            (ws / ".cargo" / "config.toml").write_text("[build]\n", encoding="utf-8")
             for m in members:
                 crate_dir = ws / "crates" / m
                 (crate_dir / "src").mkdir(parents=True)
@@ -477,25 +480,94 @@ cat "{caches_file.as_posix()}"
                 )
                 (crate_dir / "src" / "lib.rs").write_text("pub fn v() -> u32 { 1 }\n", encoding="utf-8")
                 (crate_dir / "tests" / "it.rs").write_text("#[test] fn t() {}\n", encoding="utf-8")
+                if m in {"pqvcs-kernel", "pqvcs-sign", "pqvcs-e5-test-adapter", "pqvcs-unrelated"}:
+                    (crate_dir / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
 
-            base_fault, base_no_default = run_hash(ws, "FaultInjection"), run_hash(ws, "NoDefaultBackend")
+            base_fault = run_hash(ws, "FaultInjection")
+            base_fault_tests = run_hash(ws, "FaultTests")
+            base_no_default = run_hash(ws, "NoDefaultBackend")
+            base_no_default_tests = run_hash(ws, "NoDefaultTests")
+            base_e5 = run_hash(ws, "E5")
+            self.assertEqual(base_fault, base_fault_tests)
+            self.assertEqual(base_no_default, base_no_default_tests)
+
             cli_res = subprocess.run(
                 [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ws), "--lane-cache-hash", "FaultInjection"],
                 capture_output=True, text=True, check=True,
             )
             self.assertEqual(cli_res.stdout.strip(), base_fault)
-            (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text(
-                "pub fn v() -> u32 { 2 }\n", encoding="utf-8"
+
+            # General .rs source and test edits must leave all secondary lane hashes unchanged.
+            for crate in ("pqvcs-unrelated", "pqvcs-kernel", "pqvcs-cli", "pqvcs-sign", "pqvcs-e5-test-adapter"):
+                (ws / "crates" / crate / "src" / "lib.rs").write_text(
+                    "pub fn v() -> u32 { 2 }\n", encoding="utf-8"
+                )
+                (ws / "crates" / crate / "tests" / "it.rs").write_text(
+                    "#[test] fn t2() {}\n", encoding="utf-8"
+                )
+            for lane_name, expected in (
+                ("FaultInjection", base_fault),
+                ("FaultTests", base_fault_tests),
+                ("NoDefaultBackend", base_no_default),
+                ("NoDefaultTests", base_no_default_tests),
+                ("E5", base_e5),
+            ):
+                self.assertEqual(run_hash(ws, lane_name), expected)
+
+            # Unrelated crate manifest and build.rs edits must not invalidate any secondary lane.
+            (ws / "crates" / "pqvcs-unrelated" / "Cargo.toml").write_text(
+                '[package]\nname = "pqvcs-unrelated"\nversion = "0.2.0"\nedition = "2021"\n', encoding="utf-8"
+            )
+            (ws / "crates" / "pqvcs-unrelated" / "build.rs").write_text(
+                'fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n', encoding="utf-8"
             )
             self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
             self.assertEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
-            (ws / "crates" / "pqvcs-kernel" / "tests" / "it.rs").write_text("#[test] fn t2() {}\n", encoding="utf-8")
-            self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
-            self.assertNotEqual(run_hash(ws, "NoDefaultBackend"), base_no_default)
-            (ws / "crates" / "pqvcs-kernel" / "src" / "lib.rs").write_text(
-                "pub fn v() -> u32 { 3 }\n", encoding="utf-8"
+            self.assertEqual(run_hash(ws, "E5"), base_e5)
+
+            # In-closure manifest edit in NoDefault-only crate rotates NoDefault only.
+            (ws / "crates" / "pqvcs-sign" / "Cargo.toml").write_text(
+                '[package]\nname = "pqvcs-sign"\nversion = "0.2.0"\nedition = "2021"\n', encoding="utf-8"
             )
-            self.assertNotEqual(run_hash(ws, "FaultInjection"), base_fault)
+            after_sign_manifest_no_default = run_hash(ws, "NoDefaultBackend")
+            self.assertNotEqual(after_sign_manifest_no_default, base_no_default)
+            self.assertEqual(run_hash(ws, "FaultInjection"), base_fault)
+            self.assertEqual(run_hash(ws, "E5"), base_e5)
+
+            # In-closure build.rs edit in transitive dependency (pqvcs-kernel) rotates Fault and NoDefault, not E5.
+            (ws / "crates" / "pqvcs-kernel" / "build.rs").write_text(
+                'fn main() { println!("cargo:rustc-cfg=updated"); }\n', encoding="utf-8"
+            )
+            after_kernel_build_fault = run_hash(ws, "FaultInjection")
+            after_kernel_build_no_default = run_hash(ws, "NoDefaultBackend")
+            self.assertNotEqual(after_kernel_build_fault, base_fault)
+            self.assertNotEqual(after_kernel_build_no_default, after_sign_manifest_no_default)
+            self.assertEqual(run_hash(ws, "E5"), base_e5)
+
+            # In-closure manifest/build.rs edit in E5-only crate rotates E5 only.
+            (ws / "crates" / "pqvcs-e5-test-adapter" / "build.rs").write_text(
+                'fn main() { println!("cargo:rustc-cfg=e5"); }\n', encoding="utf-8"
+            )
+            after_e5_build = run_hash(ws, "E5")
+            self.assertNotEqual(after_e5_build, base_e5)
+            self.assertEqual(run_hash(ws, "FaultInjection"), after_kernel_build_fault)
+            self.assertEqual(run_hash(ws, "NoDefaultBackend"), after_kernel_build_no_default)
+
+            # Workspace Cargo.toml, Cargo.lock, and .cargo/config.toml edits rotate all lanes.
+            (ws / "Cargo.lock").write_text("# lock v2\n", encoding="utf-8")
+            after_lock_fault = run_hash(ws, "FaultInjection")
+            after_lock_e5 = run_hash(ws, "E5")
+            self.assertNotEqual(after_lock_fault, after_kernel_build_fault)
+            self.assertNotEqual(after_lock_e5, after_e5_build)
+
+            (ws / ".cargo" / "config.toml").write_text("[build]\njobs = 4\n", encoding="utf-8")
+            after_cfg_fault = run_hash(ws, "FaultInjection")
+            self.assertNotEqual(after_cfg_fault, after_lock_fault)
+
+            (ws / "Cargo.toml").write_text(
+                f'[workspace]\nresolver = "2"\nmembers = [{members_toml}]\n# updated\n', encoding="utf-8"
+            )
+            self.assertNotEqual(run_hash(ws, "FaultInjection"), after_cfg_fault)
 
     def test_check_workflow_gates_tool_npm_and_sidecar_cache_saves_to_main(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
