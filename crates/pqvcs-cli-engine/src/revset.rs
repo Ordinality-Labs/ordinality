@@ -365,6 +365,15 @@ fn load_change_cached<'a>(
         .ok_or_else(|| KernelError::NotFound(id.clone()).into())
 }
 
+/// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
+pub fn current_remote_branches(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
+    pqvcs_cli_bridge_api::current_remote_branches(repo, store, idx)
+}
+
 /// Metadata lookup used by revset predicates such as `author(...)`, `mine()`,
 /// and `agent(...)`.
 pub trait RevsetContext {

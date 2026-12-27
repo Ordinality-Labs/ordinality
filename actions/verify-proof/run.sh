@@ -238,6 +238,10 @@ for f in "${files[@]}"; do
     out_file="$tmp_dir/stdout.txt"
     err_file="$tmp_dir/stderr.txt"
     rc=0
+    # Explicitly opt into the documented ORD_LEGACY_PROOF_JSON=1 compatibility
+    # mode (docs/m2/README.md, docs/m5/verifier-contract.md) so results-json
+    # preserves the direct pqvcs/proof-*-/v1 stdout schemas for action callers.
+    # Exit code 3 still signals ProofVerdict::Incomplete in this mode.
     ORD_LEGACY_PROOF_JSON=1 "$bin" "${base_args[@]}" -- "$f" >"$out_file" 2>"$err_file" || rc=$?
 
     file_status="error"
@@ -247,10 +251,15 @@ for f in "${files[@]}"; do
         verified_count=$((verified_count + 1))
         ;;
     1)
-        file_status="refused"
-        has_refused=true
+        if jq -e '.schema == "pqvcs/proof-refusal/v1"' "$out_file" >/dev/null 2>&1; then
+            file_status="refused"
+            has_refused=true
+        else
+            file_status="error"
+            has_error=true
+        fi
         ;;
-    2 | 3)
+    3)
         if jq -e '.schema == "pqvcs/proof-incomplete/v1"' "$out_file" >/dev/null 2>&1; then
             file_status="incomplete"
             has_incomplete=true

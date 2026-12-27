@@ -19,7 +19,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::difftool;
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::load_change;
 use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
@@ -29,6 +28,7 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_scoped;
+use pqvcs_cli_core::prefs::{resolve_diff_context, LayeredPreferences, PrefKey};
 
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]
@@ -47,14 +47,9 @@ pub struct DiffArgs {
     /// Ending revision for a comparison (defaults to `@`).
     #[arg(long = "to", value_name = "REV")]
     pub to: Option<String>,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub context: Option<usize>,
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long, conflicts_with_all = ["name_only", "name_status"])]
     pub stat: bool,
@@ -111,17 +106,21 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let effective_tool =
         if ctx.is_json() || args.stat || args.name_only || args.name_status || args.word_diff {
             None
         } else {
-            difftool::resolve_effective_tool(args.tool.as_deref())
+            let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
+            let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
+            difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
         };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
+    let context = resolve_diff_context(args.context, &prefs)?;
 
-    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
@@ -182,7 +181,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let include_patch = detail == DiffDetail::FullPatch;
     let options = DiffOptions {
-        context: args.context,
+        context,
         detail,
         word_diff: args.word_diff,
         find_renames: args.find_renames,

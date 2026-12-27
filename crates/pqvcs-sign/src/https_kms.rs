@@ -10,14 +10,14 @@ use zeroize::Zeroizing;
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::error::ToolError;
 use crate::https::{https_get_utf8, https_post_json_utf8};
-use crate::json::Json;
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, Json, JsonValue};
 
-/// Maximum response size from an HTTPS KMS endpoint (64 KiB).
+/// Maximum response size from a custom HTTPS KMS proxy endpoint (64 KiB).
 const MAX_KMS_RESPONSE_BYTES: usize = 64 * 1024;
 
-/// HTTPS cloud KMS [`SignerBackend`] that signs payloads remotely over TLS
-/// without ever holding private key material in `pqvcs-sign` memory.
+/// Custom HTTPS cloud KMS proxy [`SignerBackend`] (`PQVCS_KMS_ENDPOINT`; not a
+/// native cloud SDK) that signs payloads remotely over TLS without ever holding
+/// private key material in `pqvcs-sign` memory.
 #[derive(Debug)]
 pub(crate) struct HttpsKmsSigner {
     uri: String,

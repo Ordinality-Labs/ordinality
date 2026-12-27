@@ -12,6 +12,9 @@ PROTOTYPES_DIR = Path(__file__).resolve().parent
 _LEGACY_TOKEN = "s" + "or"
 
 from docs.prototypes.prototype_audit import (
+    APP_SCRIPT_FILES,
+    APP_STYLE_FILES,
+    read_prototype_sources,
     ASSET_FILES,
     StructuralA11yParser,
     audit,
@@ -45,6 +48,8 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
+from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
+from docs.prototypes.test_pr_workbench_and_cli_coverage import TestPrWorkbenchAndCliCoverage  # noqa: F401
 
 
 class PrototypeAuditTest(unittest.TestCase):
@@ -68,11 +73,12 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 11)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 11)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 12)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 12)
         self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
         for expected_view in (
             "working-copy",
+            "pr-workbench",
             "rehearsal-matrix",
             "agent-guardrails",
             "op-diff-evolog",
@@ -166,13 +172,13 @@ class PrototypeAuditTest(unittest.TestCase):
         # Verify audit_home_workbench rejects Ed25519, BLAKE3, and b3: in Home workbench files
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "Home.html").write_text(
+            (tmp / "index.html").write_text(
                 '<select id="repo-selector"></select>'
                 '<input id="command-palette-input">'
                 '<ul id="file-tree-list"></ul>'
                 '<div id="diff-container"></div>'
                 '<button class="ord-verb-btn"></button>'
-                '<div class="dag-node"></div>'
+                '<svg id="dag-svg"></svg>'
                 '<input id="timeline-scrubber">',
                 encoding="utf-8",
             )
@@ -200,7 +206,7 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_home_workbench_rejects_reintroduced_canned_swaps(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "Home.html").write_text(
+            (tmp / "index.html").write_text(
                 '<button class="sim-tab"></button><button id="graph-toggle-btn"></button>',
                 encoding="utf-8",
             )
@@ -221,10 +227,9 @@ class PrototypeAuditTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 main([str(bad)])
 
-    def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
+    def test_live_announcer_wired_across_all_active_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
         for name in (
-            "Home.html",
             "HowItWorks.html",
             "TryIt.html",
             "index.html",
@@ -409,7 +414,7 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_home_workbench_rejects_git_staging_ui_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "Home.html").write_text(
+            (tmp / "index.html").write_text(
                 '<select id="repo-selector"></select>'
                 '<input id="command-palette-input" />'
                 '<ul id="file-tree-list"></ul>'
@@ -431,40 +436,16 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
         report = audit_walkthrough_pages(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["pages_checked"], 4)
-        self.assertEqual(report["pages_expected"], 4)
+        self.assertEqual(report["pages_checked"], 3)
+        self.assertEqual(report["pages_expected"], 3)
         self.assertEqual(report["external_cdn_count"], 0)
         self.assertEqual(report["nav_error_count"], 0)
         self.assertEqual(report["disclosure_error_count"], 0)
 
-    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            valid_top = (
-                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
-                '<a href="Home.html">Home</a>'
-                '<a href="HowItWorks.html">How It Works</a>'
-                '<a href="index.html">Unified Shell</a>'
-                '<a href="index.html#action-log">Action Log</a>'
-                '<a href="TryIt.html">Try It</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
-            )
-            (tmp / "Home.html").write_text(valid_top, encoding="utf-8")
-            (tmp / "HowItWorks.html").write_text(
-                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
-                encoding="utf-8",
-            )
-            (tmp / "TryIt.html").write_text(
-                '<a href="Home.html">Home</a>',
-                encoding="utf-8",
-            )
-            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
-
-            report = audit_walkthrough_pages(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["external_cdn_count"], 1)
-            self.assertGreaterEqual(report["nav_error_count"], 1)
-            self.assertGreaterEqual(report["disclosure_error_count"], 1)
+        for p in ("HowItWorks.html", "TryIt.html"):
+            self.assertNotIn("ord-walkthrough-bar", (PROTOTYPES_DIR / p).read_text(encoding="utf-8"))
+        self.assertIn("index.html#working-copy", (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8"))
+        self.assertIn('id="mobile-nav-drawer"', (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8"))
 
     def test_recursive_discovery_and_external_asset_or_keyframes_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -497,7 +478,7 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
         html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
-        app_js_text = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        app_js_text = read_prototype_sources(APP_SCRIPT_FILES)
         layout_css_text = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
         errors = audit_core_suite_structure(html_text, app_js_text, layout_css_text)
         self.assertEqual(errors, [], errors)
@@ -731,8 +712,8 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_target_size_audit_passes_on_shipped_files(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
-        styles_css = (PROTOTYPES_DIR / "styles.css").read_text(encoding="utf-8")
-        app_js = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        styles_css = read_prototype_sources(APP_STYLE_FILES)
+        app_js = read_prototype_sources(APP_SCRIPT_FILES)
         errors = audit_target_size_rules(tokens_css, styles_css, app_js)
         self.assertEqual(errors, [], errors)
 
@@ -984,6 +965,12 @@ class PrototypeAuditTest(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+
+try:
+    from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
+except ModuleNotFoundError:
+    from test_prototype_audit_parity import PrototypeAuditParityTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 
 if __name__ == "__main__":

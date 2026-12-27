@@ -672,3 +672,318 @@ fn bisect_run_resolves_work_dir_relative_script_and_aborts_on_128_to_255() {
     assert!(err.contains("abort code 139 (128..=255)"), "{err}");
     assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
 }
+
+#[test]
+fn bisect_rejects_hfs_alias_in_untrusted_commit_without_touching_store() {
+    let ord = OrdHarness::new("bisect-hfs-alias");
+    let _ = key_store(&ord);
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    fs::write(ord.work().join("app.txt"), "v1\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "good"]).status.code(), Some(0));
+    let good_rev = last_saved_rev(&ord);
+
+    // Craft an untrusted middle commit with an HFS+ ignorable `.g\u{200c}it`
+    // directory entry and a bad child commit directly in the store.
+    let bad_rev = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = key_store(&ord);
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let good_oid = pqvcs_kernel::hash::ObjectId::parse(&good_rev).unwrap();
+        let good_change = Change::decode(&repo.store().get(&good_oid).unwrap()).unwrap();
+
+        let blob = pqvcs_kernel::chunk::store_file(
+            repo.store(),
+            repo.config().hash,
+            b"evil\n",
+            &pqvcs_kernel::chunk::ChunkerParams::default(),
+        )
+        .unwrap();
+        let mut flat = BTreeMap::new();
+        flat.insert(
+            b"app.txt".to_vec(),
+            pqvcs_cli::wc::state::Entry {
+                kind: pqvcs_kernel::history::EntryKind::File,
+                target: blob.clone(),
+            },
+        );
+        flat.insert(
+            ".g\u{200c}it/hook".as_bytes().to_vec(),
+            pqvcs_cli::wc::state::Entry {
+                kind: pqvcs_kernel::history::EntryKind::File,
+                target: blob,
+            },
+        );
+        let evil_tree = pqvcs_cli::wc::tree::build_tree(repo.store(), &flat).unwrap();
+
+        let mid_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![good_oid],
+            predecessors: vec![],
+            tree: evil_tree,
+            description: b"untrusted hfs alias".to_vec(),
+            time: SystemClock.now(),
+        };
+        let mid_oid = repo.store().put(&mid_change.encode().unwrap()).unwrap();
+
+        let bad_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![mid_oid.clone()],
+            predecessors: vec![],
+            tree: good_change.tree,
+            description: b"bad tip".to_vec(),
+            time: SystemClock.now(),
+        };
+        let bad_oid = repo.store().put(&bad_change.encode().unwrap()).unwrap();
+        let view = current_view(&repo, &idx);
+        record(
+            &repo,
+            &mut idx,
+            &device,
+            op_type::SAVE,
+            &view,
+            &[mid_oid, bad_oid.clone()],
+            None,
+        )
+        .unwrap();
+        bad_oid.render()
+    };
+
+    let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
+    let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
+
+    // In-place bisect start must reject the candidate containing `.g\u{200c}it`.
+    let start_inplace = ord.run(["bisect", "start", "--bad", &bad_rev, "--good", &good_rev]);
+    assert_ne!(start_inplace.status.code(), Some(0));
+    assert!(
+        stderr(&start_inplace).contains("HFS+"),
+        "expected HFS+ rejection, got: {}",
+        stderr(&start_inplace)
+    );
+
+    // Isolated bisect run must also reject it.
+    let start_no_co = ord.run([
+        "bisect",
+        "start",
+        "--no-checkout",
+        "--bad",
+        &bad_rev,
+        "--good",
+        &good_rev,
+    ]);
+    assert_eq!(
+        start_no_co.status.code(),
+        Some(0),
+        "{}",
+        stderr(&start_no_co)
+    );
+    let run_iso = ord.run(["bisect", "run", "--isolated", "--", "true"]);
+    assert_ne!(run_iso.status.code(), Some(0));
+    assert!(
+        stderr(&run_iso).contains("HFS+"),
+        "expected HFS+ rejection in isolated run, got: {}",
+        stderr(&run_iso)
+    );
+    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/oplog")),
+        oplog_before
+    );
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/objects")),
+        objects_before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bisect_refuses_existing_ancestor_symlink_without_writing_outside_root() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::new("bisect-symlink-escape");
+    let _ = key_store(&ord);
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    fs::write(ord.work().join("app.txt"), "v1\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "c1"]).status.code(), Some(0));
+    let c1 = last_saved_rev(&ord);
+
+    fs::create_dir_all(ord.work().join("sub")).unwrap();
+    fs::write(ord.work().join("sub/file.txt"), "from-commit-2\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "c2"]).status.code(), Some(0));
+
+    fs::remove_dir_all(ord.work().join("sub")).unwrap();
+    fs::write(ord.work().join("app.txt"), "v3\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "c3"]).status.code(), Some(0));
+    let c3 = last_saved_rev(&ord);
+
+    let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
+    let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
+
+    let start = ord.run([
+        "bisect",
+        "start",
+        "--no-checkout",
+        "--bad",
+        &c3,
+        "--good",
+        &c1,
+    ]);
+    assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
+
+    // Plant an ancestor symlink pointing outside the working copy before
+    // `bisect run` materializes commit 2 (`sub/file.txt`).
+    let outside = ord.work().parent().unwrap().join("outside-target");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("file.txt"), "outside-original\n").unwrap();
+    symlink(&outside, ord.work().join("sub")).unwrap();
+
+    let run = ord.run(["bisect", "run", "--", "/bin/sh", "-c", "exit 0"]);
+    assert_ne!(run.status.code(), Some(0));
+    let err = stderr(&run);
+    assert!(
+        err.contains("symlink") || err.contains("non-directory"),
+        "expected symlink ancestor refusal, got: {err}"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("file.txt")).unwrap(),
+        "outside-original\n"
+    );
+
+    fs::remove_file(ord.work().join("sub")).unwrap();
+    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/oplog")),
+        oplog_before
+    );
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/objects")),
+        objects_before
+    );
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn bisect_isolated_materializes_valid_non_utf8_unix_paths() {
+    let ord = OrdHarness::new("bisect-non-utf8");
+    let _ = key_store(&ord);
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    fs::write(ord.work().join("app.txt"), "ok\n").unwrap();
+    assert_eq!(ord.run(["save", "-m", "good"]).status.code(), Some(0));
+    let good_rev = last_saved_rev(&ord);
+
+    let (culprit_rev, bad_rev) = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (mut idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = key_store(&ord);
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        let good_oid = pqvcs_kernel::hash::ObjectId::parse(&good_rev).unwrap();
+
+        let ok_blob = pqvcs_kernel::chunk::store_file(
+            repo.store(),
+            repo.config().hash,
+            b"ok\n",
+            &pqvcs_kernel::chunk::ChunkerParams::default(),
+        )
+        .unwrap();
+        let broken_blob = pqvcs_kernel::chunk::store_file(
+            repo.store(),
+            repo.config().hash,
+            b"BROKEN\n",
+            &pqvcs_kernel::chunk::ChunkerParams::default(),
+        )
+        .unwrap();
+        let mut flat = BTreeMap::new();
+        flat.insert(
+            b"app.txt".to_vec(),
+            pqvcs_cli::wc::state::Entry {
+                kind: pqvcs_kernel::history::EntryKind::File,
+                target: ok_blob,
+            },
+        );
+        flat.insert(
+            b"dir_\xff/file_\xfe.bin".to_vec(),
+            pqvcs_cli::wc::state::Entry {
+                kind: pqvcs_kernel::history::EntryKind::File,
+                target: broken_blob,
+            },
+        );
+        let culprit_tree = pqvcs_cli::wc::tree::build_tree(repo.store(), &flat).unwrap();
+
+        let culprit_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![good_oid],
+            predecessors: vec![],
+            tree: culprit_tree.clone(),
+            description: b"add non-utf8 broken file".to_vec(),
+            time: SystemClock.now(),
+        };
+        let culprit_oid = repo.store().put(&culprit_change.encode().unwrap()).unwrap();
+
+        let bad_change = Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![culprit_oid.clone()],
+            predecessors: vec![],
+            tree: culprit_tree,
+            description: b"tip after culprit".to_vec(),
+            time: SystemClock.now(),
+        };
+        let bad_oid = repo.store().put(&bad_change.encode().unwrap()).unwrap();
+        let view = current_view(&repo, &idx);
+        record(
+            &repo,
+            &mut idx,
+            &device,
+            op_type::SAVE,
+            &view,
+            &[culprit_oid.clone(), bad_oid.clone()],
+            None,
+        )
+        .unwrap();
+        (culprit_oid.render(), bad_oid.render())
+    };
+
+    let oplog_before = snapshot_tree_bytes(&ord.work().join(".ord/oplog"));
+    let objects_before = snapshot_tree_bytes(&ord.work().join(".ord/objects"));
+
+    let start = ord.run([
+        "bisect",
+        "start",
+        "--no-checkout",
+        "--bad",
+        &bad_rev,
+        "--good",
+        &good_rev,
+    ]);
+    assert_eq!(start.status.code(), Some(0), "{}", stderr(&start));
+
+    let run = ord.run([
+        "bisect",
+        "run",
+        "--isolated",
+        "--",
+        "/bin/sh",
+        "-c",
+        "if grep -q BROKEN dir_*/file_*.bin 2>/dev/null; then exit 1; fi; exit 0",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let out = stdout(&run);
+    assert!(
+        out.contains(&culprit_rev),
+        "expected culprit {culprit_rev} in output:\n{out}"
+    );
+    assert_eq!(ord.run(["bisect", "reset"]).status.code(), Some(0));
+
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/oplog")),
+        oplog_before
+    );
+    assert_eq!(
+        snapshot_tree_bytes(&ord.work().join(".ord/objects")),
+        objects_before
+    );
+}
