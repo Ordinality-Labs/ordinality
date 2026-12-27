@@ -98,7 +98,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             visible_surface["branch"], ["list", "create", "set", "delete"]
         )
         self.assertEqual(
-            visible_surface["stash"], ["push", "pop", "list", "drop"]
+            visible_surface["stash"], ["push", "pop", "list", "show", "drop"]
         )
         self.assertEqual(
             visible_surface["shelve"],

@@ -910,6 +910,8 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
         if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
             check_cli_help = True
+        if rel == _appliance.DEMO_CONTRACT_REL_PATH:
+            violations.extend(_appliance.scan_demo_contract_stdout(repo_root))
         rel_posix = rel.as_posix()
         suffix = rel.suffix.lower()
         is_public_md = rel in PUBLIC_DOC_FILES or (suffix == ".md" and _is_under_any(rel, PUBLIC_DOC_DIRS))

@@ -119,7 +119,7 @@ To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Evaluate in a container
 
-Run the published Linux evaluation container from GHCR without installing Rust locally:
+Run the published Linux evaluation container from GHCR without installing Rust locally (built with default features only, so `pqvcs-sign` is offline-only for HTTPS unless rebuilt with `--features https-transport`):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -145,7 +145,7 @@ The `ord` CLI ships 48 visible local commands across five workflow groups (see t
 
 - **Local-first preview only:** No server, background daemon, network sync, multi-user landing service, numbered stable release, crates.io package, or GitHub Marketplace listing is offered. File formats are drafts and not frozen.
 - **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
-- **Signer backends (`pqvcs-sign`):** Ships no native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS keychain integration: PKCS#11 delegates to `PQVCS_PKCS11_HELPER`, cloud KMS delegates to `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy, and native OS keychain lookup works on macOS and Linux only. No hosted public transparency log service is operated by default.
+- **Signer backends (`pqvcs-sign`):** Published archives, Homebrew packages, the GHCR container, installers, GitHub Actions, and default source builds compile `pqvcs-sign` with default features only and are offline-only for HTTPS (`--tlog-url`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source with `--features https-transport`; for offline OIDC verification, pass `--oidc-jwks` or `--offline`). It ships no native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS keychain integration: PKCS#11 delegates to `PQVCS_PKCS11_HELPER`, cloud KMS delegates to `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy (requires `--features https-transport`), and native OS keychain lookup works on macOS and Linux only. No hosted public transparency log service is operated by default.
 - **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
 - **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 
