@@ -41,7 +41,14 @@ fn verify_batch_chunk(
         }
     };
     for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(input, ctx, args, verifier, &mut scratch));
+        *slot = Some(verify_one_with(
+            input,
+            ctx,
+            args,
+            verifier,
+            &mut scratch,
+            true,
+        ));
     }
 }
 
@@ -92,7 +99,7 @@ fn verify_batch_worker(
         };
         results.push((
             orig_idx,
-            verify_one_with(input, ctx, args, verifier, &mut scratch),
+            verify_one_with(input, ctx, args, verifier, &mut scratch, false),
         ));
     }
     results
