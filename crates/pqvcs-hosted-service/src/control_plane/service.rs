@@ -13,13 +13,15 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_review::{
+use pqvcs_server_hosted_ops::hosted_operations::{
+    verify_audit_checkpoint, AuditChain, AuditCheckpoint,
+};
+use pqvcs_server_hosted_runtime::hosted_review::{
     FailureProjection, IngestOutcome, QueueItem, RefusalReportSubmission, ReviewPolicyPin,
     ServiceProjection,
 };
-use pqvcs_server_hosted::hosted_scope::{HostedScopeService, ScopedPolicyRelease};
-use pqvcs_server_ops::hosted_operations::{verify_audit_checkpoint, AuditChain, AuditCheckpoint};
-use pqvcs_server_proofs::change_proof::{self, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostedScopeService, ScopedPolicyRelease};
+use pqvcs_server_proofs_change::change_proof::{self, RecordKind};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;

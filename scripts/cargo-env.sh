@@ -48,6 +48,22 @@ case "$_cargo_env_os" in
                 fi
             fi
         fi
+        if [ "${CARGO_PROFILE_DEV_DEBUG:-}" = "0" ] || [ "${CARGO_PROFILE_TEST_DEBUG:-}" = "0" ]; then
+            _cargo_env_msvc_rustflags="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:-}"
+            _cargo_env_msvc_rustflags="${_cargo_env_msvc_rustflags#"${_cargo_env_msvc_rustflags%%[![:space:]]*}"}"
+            _cargo_env_msvc_rustflags="${_cargo_env_msvc_rustflags%"${_cargo_env_msvc_rustflags##*[![:space:]]}"}"
+            case " $_cargo_env_msvc_rustflags " in
+                *[[:space:]=]/[dD][eE][bB][uU][gG]:*|*[[:space:]=]/[dD][eE][bB][uU][gG][[:space:]]*)
+                    ;;
+                *)
+                    if [ -n "$_cargo_env_msvc_rustflags" ]; then
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$_cargo_env_msvc_rustflags -C link-arg=/DEBUG:NONE"
+                    else
+                        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/DEBUG:NONE"
+                    fi
+                    ;;
+            esac
+        fi
         ;;
 esac
 
@@ -161,5 +177,5 @@ if [ -z "${AWS_LC_SYS_CC+x}" ]; then
 fi
 
 unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin \
-    _cargo_env_sccache_opt_out _cargo_env_sccache _cargo_env_cc_first
+    _cargo_env_msvc_rustflags _cargo_env_sccache_opt_out _cargo_env_sccache _cargo_env_cc_first
 unset -f _cargo_env_mold_link_works _cargo_env_sccache_live

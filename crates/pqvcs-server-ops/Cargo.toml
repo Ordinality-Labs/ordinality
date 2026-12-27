@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-server-ops"
-description = "Sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident and operations"
+description = "Sans-I/O server foundation-only operations facade re-exporting ops-core, hosted-ops and ops-workflows"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -13,17 +13,9 @@ bench = false
 doctest = false
 
 [dependencies]
-crc32c.workspace = true
-pqvcs-server-error.workspace = true
-pqvcs-server-foundation.workspace = true
-pqvcs-wire.workspace = true
-
-[dev-dependencies]
-pqvcs-wire-test-support.workspace = true
-
-[[test]]
-name = "unit"
-path = "tests/unit/main.rs"
+pqvcs-server-hosted-ops.workspace = true
+pqvcs-server-ops-core.workspace = true
+pqvcs-server-ops-workflows.workspace = true
 
 [lints]
 workspace = true

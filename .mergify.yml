@@ -1,5 +1,5 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
-# Every non-draft PR targeting main that passes all four required checks auto-queues
+# Every non-draft PR targeting main that passes all five required checks auto-queues
 # (add the `hold` label or convert to Draft to pause a PR). Mergify batches queued PRs,
 # tests them speculatively on top of main plus everything ahead of them, auto-bisects
 # on failure, and merges when all required checks pass.
@@ -17,11 +17,13 @@ queue_rules:
       - -label=hold
       - check-success=check (linux)
       - check-success=check (windows)
+      - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
     merge_conditions:
       - check-success=check (linux)
       - check-success=check (windows)
+      - check-success=check (macos apple silicon)
       - check-success=Gitleaks secret scan
       - "check-success=Privacy & hygiene guard"
     merge_method: merge
@@ -44,5 +46,6 @@ merge_protections:
     success_conditions:
       - check-success = check (linux)
       - check-success = check (windows)
+      - check-success = check (macos apple silicon)
       - check-success = Gitleaks secret scan
       - "check-success = Privacy & hygiene guard"
