@@ -47,7 +47,6 @@ use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
 use crate::repo::Repo;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
 
 /// All 17 built-in revset function names, used for typo hints and help.
 pub const REVSET_FUNCTIONS: &[&str] = &[
@@ -1788,12 +1787,13 @@ impl<C: RevsetContext> Evaluator<'_, C> {
             }
             RevsetExpr::Conflicts => {
                 let universe = self.all()?;
+                let mut tree_cache = TreeCache::new(self.store);
                 let mut matched = HashSet::new();
                 for id in universe {
                     let tree = load_change_cached(self.store, &id, self.changes)?
                         .tree
                         .clone();
-                    if tree_merge::first_conflict_path(self.store, &tree)?.is_some() {
+                    if tree_cache.has_conflict(&tree)? {
                         matched.insert(id);
                     }
                 }

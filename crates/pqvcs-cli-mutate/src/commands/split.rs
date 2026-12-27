@@ -3,7 +3,7 @@
 //! the original `ChangeId` with the selected paths and the second receives a
 //! new `ChangeId` with the remaining changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
@@ -119,10 +119,8 @@ fn split_with_terminal_and_input(
             let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
             let target_change = load_change(&overlay, &target_id)?;
             let mut cache = TreeCache::new(&overlay);
-            let mut clean_trees = HashSet::new();
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 &target_id,
                 &target_change,
                 repo.workspace_working_copy(&view)?,
@@ -225,28 +223,13 @@ fn compute_split(
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &target_id,
-        &target_change,
-        active_wc,
-        "split",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
     let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            desc_id,
-            desc_change,
-            active_wc,
-            "split",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, desc_id, desc_change, active_wc, "split")?;
     }
 
     let parent_tree = parents_tree(

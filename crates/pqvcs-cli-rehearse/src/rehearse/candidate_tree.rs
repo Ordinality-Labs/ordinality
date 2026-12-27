@@ -15,7 +15,7 @@ use crate::error::CliError;
 use crate::git::import::{convert_git_tree, Converted, OverlayTreeCaches};
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 /// A candidate integrated onto the base.
 pub(super) struct Integrated {
@@ -133,7 +133,11 @@ impl<'a> Loader<'a> {
 
     /// Integrates `head` onto the base: its own merge base with the base is
     /// the common ancestor, as the Trail did with `git merge-tree`.
-    pub(super) fn integrate(&mut self, head: &str) -> Result<Integrated, CliError> {
+    pub(super) fn integrate(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+        head: &str,
+    ) -> Result<Integrated, CliError> {
         let (merge_base_tree_id, candidate_tree) = match &mut self.side {
             Side::Ord => {
                 if !head.contains(':') {
@@ -142,8 +146,7 @@ impl<'a> Loader<'a> {
                 let rev = ObjectId::parse(head)?;
                 let candidate_tree = load_change(self.out, &rev)?.tree;
                 let base_rev = ObjectId::parse(&self.base_head)?;
-                let mut cache = TreeCache::new(self.out);
-                let base = merge_base_tree(&mut cache, self.hash, &base_rev, &rev)?;
+                let base = merge_base_tree(cache, self.hash, &base_rev, &rev)?;
                 (base, candidate_tree)
             }
             Side::Git(git) => {
@@ -196,8 +199,8 @@ impl<'a> Loader<'a> {
                 (base, converted.tree)
             }
         };
-        let merged = merge_trees(
-            self.out,
+        let merged = merge_trees_with_cache(
+            cache,
             self.hash,
             &merge_base_tree_id,
             &self.base_tree,
