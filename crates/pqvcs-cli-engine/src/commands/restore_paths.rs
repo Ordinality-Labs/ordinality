@@ -2,7 +2,6 @@
 //! `ord restore`, `ord save`, `ord split`, and `ord squash`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -15,7 +14,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 use crate::wc::tree::{join, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 
@@ -534,18 +532,6 @@ pub fn apply_restore_paths(
         patches.push((path.clone(), patch));
     }
     cache.splice(current_root, &patches)
-}
-
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    crate::helpers::paths_for_repo(repo, cwd, paths)
 }
 
 #[cfg(test)]

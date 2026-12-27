@@ -191,6 +191,118 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertEqual(set(flattened), set(test_ids))
         self.assertEqual(len(flattened), len(test_ids))
 
+    def test_module_name_extracts_leaf_segment_for_prefixed_bare_and_short_ids(self) -> None:
+        self.assertEqual(
+            run_tests._module_name(
+                "scripts.automation.test_githooks_pre_commit.PreCommitHooksTest.test_case_00"
+            ),
+            "test_githooks_pre_commit",
+        )
+        self.assertEqual(
+            run_tests._module_name("a.b.c.test_ci_scope.CiScopeTest.test_case"),
+            "test_ci_scope",
+        )
+        self.assertEqual(
+            run_tests._module_name("test_githooks_pre_commit.PreCommitHooksTest.test_case_00"),
+            "test_githooks_pre_commit",
+        )
+        self.assertEqual(
+            run_tests._module_name("test_githooks_pre_commit.test_short"),
+            "test_githooks_pre_commit",
+        )
+        self.assertEqual(
+            run_tests._module_name("test_githooks_pre_commit"),
+            "test_githooks_pre_commit",
+        )
+
+    def test_prefixed_and_bare_ids_produce_identical_weights_singletons_and_chunking(self) -> None:
+        prefix = "scripts.automation."
+        bare_ids = [
+            *(
+                f"test_githooks_pre_commit.PreCommitHooksTest.test_case_{idx:02d}"
+                for idx in range(16)
+            ),
+            *(f"test_fast_suite.FastSuiteTest.test_case_{idx:02d}" for idx in range(16)),
+            "test_ci_scope_treeless_fallback.CiScopeTreelessFallbackTest.test_treeless_git_fallback_on_300_file_compare_ceiling",
+            "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests",
+            "test_required_checks.RulesetSyncContractTest.test_check_gate_jobs_preserve_prior_status_on_unrelated_labeled_events",
+            "test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config",
+            "test_githooks_pre_push.PrePushHooksTest.test_pre_push_targets_owning_automation_module_and_fails_open",
+            "test_worker_overlap.WorkerOverlapBehaviorTests.test_check_sh_worker_overlaps_static_with_clippy_propagates_failures_and_skips_naming_guard",
+            "test_githooks_pre_push.PrePushHooksTest.test_pre_push_advances_base_for_rebased_and_merged_docs_branch",
+        ]
+        prefixed_ids = [f"{prefix}{tid}" for tid in bare_ids]
+
+        max_module_weight = max(run_tests._MODULE_TEST_WEIGHTS.values())
+        for bare_tid, prefixed_tid in zip(bare_ids, prefixed_ids):
+            self.assertEqual(
+                run_tests._test_weight(prefixed_tid),
+                run_tests._test_weight(bare_tid),
+                f"weight mismatch for {prefixed_tid}",
+            )
+            self.assertEqual(
+                run_tests._is_singleton_test(prefixed_tid),
+                run_tests._is_singleton_test(bare_tid),
+                f"singleton mismatch for {prefixed_tid}",
+            )
+
+        bare_batches = run_tests._build_batches(bare_ids, workers=4)
+        prefixed_batches = run_tests._build_batches(prefixed_ids, workers=4)
+
+        stripped_prefixed_batches = [
+            [tid.removeprefix(prefix) for tid in batch] for batch in prefixed_batches
+        ]
+        self.assertEqual(stripped_prefixed_batches, bare_batches)
+
+        # Heavy prefixed module tests are chunked into 4-test batches, not 16-test mega-batches.
+        heavy_non_singleton_batches = [
+            batch
+            for batch in prefixed_batches
+            if run_tests._module_name(batch[0]) == "test_githooks_pre_commit"
+            and not run_tests._is_singleton_test(batch[0])
+        ]
+        self.assertEqual([len(batch) for batch in heavy_non_singleton_batches], [4, 4, 4, 4])
+
+        # Fast prefixed module tests still use the 16-test chunk limit.
+        fast_batches = [
+            batch
+            for batch in prefixed_batches
+            if run_tests._module_name(batch[0]) == "test_fast_suite"
+        ]
+        self.assertEqual([len(batch) for batch in fast_batches], [16])
+
+        # All 7 newly added slow methods are isolated as singletons with weights above module weights.
+        for tid in prefixed_ids[32:]:
+            self.assertTrue(run_tests._is_singleton_test(tid))
+            self.assertGreater(run_tests._test_weight(tid), max_module_weight)
+            self.assertIn([tid], prefixed_batches)
+
+    def test_live_discovery_matches_module_test_weights(self) -> None:
+        repo_root = AUTOMATION_DIR.parents[1]
+        loader = unittest.TestLoader()
+        suite = loader.discover(
+            start_dir=str(AUTOMATION_DIR),
+            pattern="test_*.py",
+            top_level_dir=str(repo_root),
+        )
+        discovered_ids = [
+            case.id()
+            for case in run_tests._iter_test_cases(suite)
+            if not run_tests._is_failed_discovery_test(case)
+        ]
+        self.assertGreater(len(discovered_ids), 0)
+        matched_ids = [
+            tid
+            for tid in discovered_ids
+            if run_tests._module_name(tid) in run_tests._MODULE_TEST_WEIGHTS
+        ]
+        self.assertGreater(len(matched_ids), 0)
+        for tid in matched_ids:
+            self.assertGreaterEqual(
+                run_tests._test_weight(tid),
+                run_tests._MODULE_TEST_WEIGHTS[run_tests._module_name(tid)],
+            )
+
     def test_runner_cli_paths_stdin_and_failure_reporting_intact(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             suite_dir = Path(tmp)
