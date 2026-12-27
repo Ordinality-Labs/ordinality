@@ -147,9 +147,9 @@ impl OrdClient {
         self.call_json(&["file", "list"])
     }
 
-    /// Line-level blame (`ord blame <path> --json`).
+    /// Line-level blame (`ord blame -- <path> --json`).
     pub fn blame(&self, path: &str) -> Result<BlameData, ClientError> {
-        self.call_json(&["blame", path])
+        self.call_json(&["blame", "--", path])
     }
 
     /// Evolution log for a revision (`ord evolog -r <rev> --json`).
@@ -187,10 +187,10 @@ impl OrdClient {
         self.call_json(&["verify"])
     }
 
-    /// Diagnostic inspection of an `.ocp` proof bundle (`ord proof show <path> --json`).
+    /// Diagnostic inspection of an `.ocp` proof bundle (`ord proof show -- <path> --json`).
     pub fn proof_show(&self, path: &Path) -> Result<ProofShowData, ClientError> {
         let p = path.to_string_lossy();
-        self.call_json(&["proof", "show", &p])
+        self.call_json(&["proof", "show", "--", &p])
     }
 
     /// M9a read-only rehearsal plan (`ord rehearse plan --json`).
