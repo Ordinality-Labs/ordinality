@@ -28,7 +28,6 @@ fn shallow_top_level_help_has_no_subcommands_and_matches_full_cli() {
         0,
         "shallow top-level help command should hold only GlobalArgs with 0 subcommands"
     );
-
     for yes in [
         &["ord"][..],
         &["ord", "-h"],

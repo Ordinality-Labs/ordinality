@@ -648,13 +648,13 @@ fn lookup_native_os_keychain(
 ) -> Result<Zeroizing<String>, KeyStoreError> {
     #[cfg(windows)]
     {
-        return pqvcs_platform_signers::win_cred::read_generic_credential(service, account)
+        pqvcs_platform_signers::win_cred::read_generic_credential(service, account)
             .map_err(|e| KeyStoreError::Backend {
                 backend: "os-keychain",
                 reason: format!(
                     "Windows Credential Manager lookup failed for '{service}/{account}' ({e}); store the key under target '{service}/{account}' or set {KEYCHAIN_HELPER_VAR} / {KEYCHAIN_STORE_DIR_VAR}"
                 ),
-            });
+            })
     }
 
     #[cfg(not(windows))]
