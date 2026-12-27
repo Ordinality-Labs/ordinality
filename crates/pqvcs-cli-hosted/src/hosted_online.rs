@@ -366,12 +366,12 @@ pub(crate) fn proof_push(
             ]),
         ))?;
     } else {
-        ctx.print_human(&format!(
-            "hosted proof pushed: {} (proof_id={}, outcome={}, receipt_digest={})\n",
-            name,
-            hex::encode(proof_id),
-            response.outcome,
-            hex::encode(receipt_digest),
+        ctx.print_human(&proof_push_text(
+            &name,
+            proof_id,
+            &response.outcome,
+            receipt_digest,
+            ctx.presentation().style(),
         ))?;
     }
     Ok(())
@@ -459,9 +459,11 @@ pub(crate) fn sync_status(
             ]),
         ))?;
     } else {
-        ctx.print_human(&format!(
-            "hosted sync status\nsync_enabled = {}\nremote_reachable = true\nremote_outcome = {}\npolicy_sync = {}\n",
-            pin.sync_enabled, response.outcome, policy_sync_state
+        ctx.print_human(&sync_status_text(
+            pin.sync_enabled,
+            &response.outcome,
+            policy_sync_state,
+            ctx.presentation().style(),
         ))?;
     }
     Ok(())
@@ -780,4 +782,120 @@ fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
         return None;
     }
     digits.parse::<u64>().ok()
+}
+
+fn proof_push_text(
+    name: &str,
+    proof_id: [u8; 48],
+    outcome: &str,
+    receipt_digest: [u8; 48],
+    style: crate::term::Style,
+) -> String {
+    format!(
+        "{} {} ({}={}, {}={}, {}={})\n",
+        style.ok("hosted proof pushed:"),
+        crate::display::escape(name.as_bytes()),
+        style.header("proof_id"),
+        style.revision_id_unique(&hex::encode(proof_id)),
+        style.header("outcome"),
+        style.ok(&crate::display::escape(outcome.as_bytes())),
+        style.header("receipt_digest"),
+        style.dim(&hex::encode(receipt_digest)),
+    )
+}
+
+fn sync_status_text(
+    sync_enabled: bool,
+    remote_outcome: &str,
+    policy_sync_state: &str,
+    style: crate::term::Style,
+) -> String {
+    let styled_enabled = if sync_enabled {
+        style.ok("true")
+    } else {
+        style.warning("false")
+    };
+    let styled_sync_state = match policy_sync_state {
+        "in-sync" => style.ok(policy_sync_state),
+        "update-available" => style.warning(policy_sync_state),
+        "local-only" => style.modified(policy_sync_state),
+        "no-policy-published" => style.dim(policy_sync_state),
+        other => crate::display::escape(other.as_bytes()),
+    };
+    format!(
+        "{}\n{} = {styled_enabled}\n{} = {}\n{} = {}\n{} = {styled_sync_state}\n",
+        style.header("hosted sync status"),
+        style.header("sync_enabled"),
+        style.header("remote_reachable"),
+        style.ok("true"),
+        style.header("remote_outcome"),
+        crate::display::escape(remote_outcome.as_bytes()),
+        style.header("policy_sync"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term::Style;
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut bytes = s.bytes().peekable();
+        while let Some(b) = bytes.next() {
+            if b == 0x1b && bytes.peek() == Some(&b'[') {
+                bytes.next();
+                for c in bytes.by_ref() {
+                    if (0x40..=0x7e).contains(&c) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(b as char);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn proof_push_text_escapes_fields_and_preserves_strip_ansi_parity() {
+        let plain = proof_push_text(
+            "proof-\x1b[31mname.ocp",
+            [0xaa; 48],
+            "host-accepted",
+            [0xbb; 48],
+            Style::plain(),
+        );
+        let colored = proof_push_text(
+            "proof-\x1b[31mname.ocp",
+            [0xaa; 48],
+            "host-accepted",
+            [0xbb; 48],
+            Style::colored(),
+        );
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&colored), plain);
+        assert!(plain.contains("proof-\\x1b[31mname.ocp"));
+        assert!(plain.contains(&hex::encode([0xaa; 48])));
+        assert!(plain.contains(&hex::encode([0xbb; 48])));
+    }
+
+    #[test]
+    fn sync_status_text_styles_all_sync_states_and_preserves_strip_ansi_parity() {
+        for state in [
+            "in-sync",
+            "update-available",
+            "local-only",
+            "no-policy-published",
+        ] {
+            let plain = sync_status_text(true, "host-accepted\x1b[1m", state, Style::plain());
+            let colored = sync_status_text(true, "host-accepted\x1b[1m", state, Style::colored());
+            assert!(!plain.contains('\x1b'));
+            assert!(colored.contains('\x1b'));
+            assert_eq!(strip_ansi(&colored), plain);
+            assert!(plain.contains("remote_outcome = host-accepted\\x1b[1m\n"));
+            assert!(plain.contains(&format!("policy_sync = {state}\n")));
+        }
+    }
 }

@@ -24,8 +24,6 @@
 //! "Signature-bytes rule"): the RFC 10073 vectors themselves are high-S.
 
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::rand::SystemRandom;
@@ -38,6 +36,7 @@ use super::backend::{backend_of, default_backend, MlDsaBackend, MLDSA87_SIGNATUR
 use super::keys::{KeyId, KeyPair, PublicKey, SigAlgorithm};
 #[cfg(feature = "mldsa-context")]
 use super::mldsa_ctx::{MlDsa87PublicKey, MlDsa87VerifyCtx};
+use super::verify_pool::VerifyWorkerPool;
 use crate::error::{KernelError, SigError};
 use crate::hash::HashAlgorithm;
 
@@ -197,9 +196,6 @@ pub fn verify_with_bytes(
         }
     }
 }
-
-/// Minimum number of queued signatures before spawning scoped worker threads.
-const PARALLEL_THRESHOLD: usize = 4;
 
 /// Per-worker reusable verification scratch state.
 ///
@@ -428,57 +424,22 @@ fn digest_matches(alg: HashAlgorithm, data: &[u8], expected: &[u8]) -> bool {
     digest::digest(aws_alg, data).as_ref() == expected
 }
 
-fn parallel_worker_count(task_count: usize) -> usize {
-    if task_count < PARALLEL_THRESHOLD {
-        1
-    } else {
-        std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
-            .min(task_count)
-    }
-}
-
-/// Runs `f` across `tasks` using dynamic `AtomicUsize` work-stealing over
-/// `std::thread::scope` workers, with one reusable [`VerifyScratch`] per worker.
-/// Falls back to inline execution for small batches or single-core hosts.
+/// Runs `f` across `tasks` using the persistent process-global
+/// [`VerifyWorkerPool`], reusing per-worker [`VerifyScratch`] contexts and
+/// falling back to inline execution for batches of 0 or 1 task, single-core
+/// hosts, or re-entrant calls.
 fn verify_parallel_work_stealing<T, R, F>(tasks: &[T], f: F) -> Vec<R>
 where
     T: Sync,
-    R: Send + Sync,
+    R: Send,
     F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R + Sync,
 {
-    if tasks.is_empty() {
-        return Vec::new();
-    }
-    let workers = parallel_worker_count(tasks.len());
-    if workers <= 1 {
-        let mut scratch = VerifyScratch::new();
-        return tasks.iter().map(|task| f(task, &mut scratch)).collect();
-    }
-    let next = AtomicUsize::new(0);
-    let slots: Vec<OnceLock<R>> = (0..tasks.len()).map(|_| OnceLock::new()).collect();
-    let run_worker = || {
-        let mut scratch = VerifyScratch::new();
-        loop {
-            let idx = next.fetch_add(1, Ordering::Relaxed);
-            let (Some(task), Some(slot)) = (tasks.get(idx), slots.get(idx)) else {
-                break;
-            };
-            let _ = slot.set(f(task, &mut scratch));
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..workers {
-            scope.spawn(run_worker);
-        }
-        run_worker();
-    });
-    slots.into_iter().filter_map(OnceLock::into_inner).collect()
+    VerifyWorkerPool::global().run_batch_with_scratch(tasks, f)
 }
 
-/// Verifies `tasks` in parallel using `std::thread::scope` work-stealing when
-/// beneficial, falling back to inline execution for small batches or single-core hosts.
+/// Verifies `tasks` in parallel using the persistent process-global
+/// [`VerifyWorkerPool`], falling back to inline execution for batches of 0 or 1
+/// task, single-core hosts, or re-entrant calls.
 pub(crate) fn verify_signatures_parallel(tasks: &[SigTask<'_>]) -> Vec<Result<(), SigError>> {
     verify_parallel_work_stealing(tasks, |task, scratch_res| match scratch_res {
         Ok(scratch) => task

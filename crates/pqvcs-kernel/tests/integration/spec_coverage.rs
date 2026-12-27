@@ -1,8 +1,12 @@
-//! Open format specification coverage checks for `DomainTag::ALL`.
+//! Open format specification coverage checks for `DomainTag::ALL` and
+//! `localop::op_type`.
 //!
 //! Ensures every tag in [`DomainTag::ALL`] is listed in
-//! `docs/format-spec/01-encoding.md` and every signed record tag links to a
-//! relative specification document whose target section heading exists.
+//! `docs/format-spec/01-encoding.md`, every signed record tag links to a
+//! relative specification document whose target section heading exists, and
+//! every `op_type` constant in `crates/pqvcs-kernel/src/record/localop.rs` is
+//! documented in `docs/m2/format.md` or `docs/m3/format.md` with an up-to-date
+//! upper bound in `docs/format-spec/04-signed-records.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -332,5 +336,218 @@ fn spec_coverage_rejects_missing_link_and_missing_heading() {
     assert!(
         err.iter().any(|msg| msg.contains("missing from")),
         "expected missing-tag error, got: {err:?}"
+    );
+}
+
+/// Parses every `pub const <NAME>: u64 = <CODE>;` inside `pub mod op_type` from
+/// `crates/pqvcs-kernel/src/record/localop.rs`.
+fn parse_op_type_consts(localop_rs: &str) -> BTreeMap<u64, String> {
+    let mut map = BTreeMap::new();
+    let mut in_mod = false;
+    for raw_line in localop_rs.lines() {
+        let line = raw_line.trim();
+        if !in_mod {
+            if line == "pub mod op_type {" {
+                in_mod = true;
+            }
+            continue;
+        }
+        if line == "}" {
+            break;
+        }
+        let Some(rest) = line.strip_prefix("pub const ") else {
+            continue;
+        };
+        let Some((name, rhs)) = rest.split_once(": u64 = ") else {
+            continue;
+        };
+        let Some((code_str, _)) = rhs.split_once(';') else {
+            continue;
+        };
+        let code: u64 = code_str
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("invalid op_type code `{code_str}` for `{name}`: {e}"));
+        let prev = map.insert(code, name.trim().to_string());
+        assert!(
+            prev.is_none(),
+            "duplicate op_type code {code} in localop.rs"
+        );
+    }
+    assert!(in_mod, "could not find `pub mod op_type {{` in localop.rs");
+    assert!(
+        !map.is_empty(),
+        "parsed zero op_type constants from localop.rs"
+    );
+    map
+}
+
+/// Extracts the lines of a Markdown section starting at `heading` up to the
+/// next heading of the same or shallower level (outside code fences).
+fn markdown_section<'a>(markdown: &'a str, heading: &str) -> &'a str {
+    let start = markdown
+        .find(heading)
+        .unwrap_or_else(|| panic!("missing Markdown heading `{heading}`"));
+    let level = heading.bytes().take_while(|&b| b == b'#').count();
+    let rest = &markdown[start..];
+    let mut offset = 0usize;
+    let mut in_fence = false;
+    for (idx, line) in rest.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+        } else if idx > 0 && !in_fence && trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if hashes <= level && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+                return &rest[..offset];
+            }
+        }
+        offset = offset.saturating_add(line.len());
+    }
+    rest
+}
+
+/// Parses operation type codes from the `### Operation types` table in
+/// `docs/m2/format.md`.
+fn parse_m2_op_type_codes(m2_md: &str) -> BTreeSet<u64> {
+    let sec = markdown_section(m2_md, "### Operation types");
+    let mut codes = BTreeSet::new();
+    for line in sec.lines().map(str::trim) {
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+        if let Some(first_col) = cols.get(1)
+            && let Ok(code) = first_col.parse::<u64>()
+        {
+            let inserted = codes.insert(code);
+            assert!(
+                inserted,
+                "duplicate op_type code {code} in docs/m2/format.md"
+            );
+        }
+    }
+    codes
+}
+
+/// Parses operation type codes from the `## 8. Operation types` table in
+/// `docs/m3/format.md`.
+fn parse_m3_op_type_codes(m3_md: &str) -> BTreeSet<u64> {
+    let sec = markdown_section(m3_md, "## 8. Operation types");
+    let mut codes = BTreeSet::new();
+    for line in sec.lines().map(str::trim) {
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+        if let Some(first_col) = cols.get(1)
+            && let Some(first_tok) = first_col.split_whitespace().next()
+            && let Ok(code) = first_tok.parse::<u64>()
+        {
+            let inserted = codes.insert(code);
+            assert!(
+                inserted,
+                "duplicate op_type code {code} in docs/m3/format.md"
+            );
+        }
+    }
+    codes
+}
+
+/// Validates that every `op_type` code appears in either `docs/m2/format.md` or
+/// `docs/m3/format.md`, and that `docs/format-spec/04-signed-records.md`
+/// Section 4.9 states the highest defined operation code number.
+fn verify_op_type_spec_coverage(
+    op_types: &BTreeMap<u64, String>,
+    m2_md: &str,
+    m3_md: &str,
+    signed_records_md: &str,
+) -> Result<(), Vec<String>> {
+    let mut documented = parse_m2_op_type_codes(m2_md);
+    documented.extend(parse_m3_op_type_codes(m3_md));
+
+    let mut errors = Vec::new();
+    for (code, name) in op_types {
+        if !documented.contains(code) {
+            errors.push(format!(
+                "op_type::{name} ({code}) is missing from docs/m2/format.md and docs/m3/format.md"
+            ));
+        }
+    }
+
+    if let Some(&max_code) = op_types.keys().next_back() {
+        let localop_sec = markdown_section(signed_records_md, "## 4.9 Local operation record");
+        let expected_range = format!("operation codes 1 through {max_code}");
+        if !localop_sec.contains(&expected_range) {
+            errors.push(format!(
+                "docs/format-spec/04-signed-records.md section 4.9 does not state `{expected_range}`"
+            ));
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+#[test]
+fn all_localop_types_are_documented_in_format_specs() {
+    let root = repo_root();
+    let localop_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel/src/record/localop.rs")).unwrap();
+    let m2_md = fs::read_to_string(root.join("docs/m2/format.md")).unwrap();
+    let m3_md = fs::read_to_string(root.join("docs/m3/format.md")).unwrap();
+    let signed_records_md =
+        fs::read_to_string(root.join("docs/format-spec/04-signed-records.md")).unwrap();
+
+    let op_types = parse_op_type_consts(&localop_rs);
+    assert!(
+        op_types.len() >= 24,
+        "expected at least 24 op_type constants in localop.rs, found {}",
+        op_types.len()
+    );
+
+    if let Err(errors) = verify_op_type_spec_coverage(&op_types, &m2_md, &m3_md, &signed_records_md)
+    {
+        panic!(
+            "format spec coverage check failed for localop::op_type:\n- {}",
+            errors.join("\n- ")
+        );
+    }
+}
+
+#[test]
+fn op_type_spec_coverage_rejects_missing_code() {
+    let root = repo_root();
+    let localop_rs =
+        fs::read_to_string(root.join("crates/pqvcs-kernel/src/record/localop.rs")).unwrap();
+    let m2_md = fs::read_to_string(root.join("docs/m2/format.md")).unwrap();
+    let m3_md = fs::read_to_string(root.join("docs/m3/format.md")).unwrap();
+    let signed_records_md =
+        fs::read_to_string(root.join("docs/format-spec/04-signed-records.md")).unwrap();
+
+    let mut op_types = parse_op_type_consts(&localop_rs);
+    let synthetic_code = op_types
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1);
+    op_types.insert(synthetic_code, "SYNTHETIC_FUTURE_OP".to_string());
+
+    let err =
+        verify_op_type_spec_coverage(&op_types, &m2_md, &m3_md, &signed_records_md).unwrap_err();
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains("SYNTHETIC_FUTURE_OP")
+                && msg.contains(&synthetic_code.to_string())),
+        "expected missing-code error for synthetic op_type, got: {err:?}"
+    );
+    assert!(
+        err.iter()
+            .any(|msg| msg.contains(&format!("operation codes 1 through {synthetic_code}"))),
+        "expected stale upper-bound error in 04-signed-records.md, got: {err:?}"
     );
 }

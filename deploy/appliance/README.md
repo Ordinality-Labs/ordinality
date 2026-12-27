@@ -37,6 +37,63 @@ operations CLI.
 - **Portable Offline Exit**: All `.ocp` proofs remain independently verifiable
   offline via `ord proof verify`, even after the appliance is stopped or
   decommissioned.
+- **Offline ML-DSA-87 Commercial Licensing**: Enterprise appliance daemons
+  (`witness-operator`, `backup-custody`, `telemetry-server`) and enterprise
+  write admission verify canonical ML-DSA-87 signed license files locally using
+  `pqvcs-kernel` and `aws-lc-rs` with zero outbound network traffic and zero
+  phone-home telemetry.
+
+## Community vs. Enterprise Licensing
+
+| Component | Tier | Behavior Without Active License |
+| --- | --- | --- |
+| `ord`, `pqvcs-sign`, `pqvcs-kernel`, `ord proof verify` | Community (Apache-2.0) | Always free and zero-network |
+| Read-only audit inspection & `pqvcs-appliance export` | Permanently unlocked | Always unlocked, including after license expiration |
+| `witness-operator`, `backup-custody`, `telemetry-server` daemons | Enterprise (Commercial) | Fail closed on startup if license is missing, tampered, or expired past grace |
+| Enterprise governance writes (`policy-publish`, `witness-submit`, `archive`, retention mutations) | Enterprise (Commercial) | Fail closed at `ScopedServiceAdmission` with actionable `ERR_LICENSE_*` error |
+
+### Activating and Inspecting an Offline License
+
+`pqvcs-appliance bootstrap` provisions a 30-day self-hosted evaluation pilot
+license (`license.txt` + `keys/license-issuer.pub`) by default, or you can
+install a commercial license issued through the private enterprise pilot channel
+in [SUPPORT.md](../../SUPPORT.md):
+
+```sh
+# Bootstrap using a pre-issued offline ML-DSA-87 license and pinned issuer key:
+pqvcs-appliance bootstrap \
+  --output-dir /var/lib/ordinality \
+  --license-file /path/to/license.txt \
+  --license-issuer-key /path/to/license-issuer.pub \
+  --postgres-url "$PQVCS_POSTGRES_URL"
+```
+
+Inspect license status, expiry date, grace window, active entitlements, and
+renewal instructions completely offline at any time:
+
+```sh
+docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
+  pqvcs-appliance license-status \
+    --license /var/lib/ordinality/license.txt \
+    --issuer-key /var/lib/ordinality/keys/license-issuer.pub
+```
+
+Add `--json` for machine-readable output. To renew an expiring license, obtain a
+freshly signed `license.txt` via `enterprise@ordinality-labs.org` (see
+[SUPPORT.md](../../SUPPORT.md)), replace `/var/lib/ordinality/license.txt`, and
+restart the appliance services.
+
+### Expiration and Portable Evidence Retention
+
+- **Grace period**: After `expires_at_ms`, the appliance continues operating
+  through `grace_window_ms` while `pqvcs-appliance license-status` reports
+  `grace-period` with renewal instructions.
+- **Post-grace fail-closed writes**: Once the grace period ends, enterprise
+  write operations and enterprise daemons fail closed with `ERR_LICENSE_EXPIRED`.
+- **Permanent offline exit**: Even after license expiration or appliance
+  shutdown, `pqvcs-appliance export` and read-only audit inspection remain
+  permanently unlocked, and developers can verify exported `.ocp` proofs
+  offline forever with `ord proof verify`.
 
 ## Quick Start
 

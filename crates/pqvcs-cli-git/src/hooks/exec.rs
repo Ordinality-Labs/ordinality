@@ -234,11 +234,15 @@ pub(super) fn run_shell_command(
         cmd
     };
     #[cfg(windows)]
-    let mut command = {
-        let _ = extra_args;
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(shell_command);
-        cmd
+    let (_wrapper, mut command) = if extra_args.is_empty() {
+        (
+            None,
+            build_windows_shell_command(shell_command, stage, label)?,
+        )
+    } else {
+        let wrapper = TempHookCmdWrapper::write(shell_command, stage, label)?;
+        let cmd = build_windows_batch_hook_command(wrapper.path(), extra_args, stage, label)?;
+        (Some(wrapper), cmd)
     };
     prepare_hook_command(&mut command, repo_root, stage, signer_kind, extra_env);
     run_prepared_command(&mut command, stage, label, timeout)
@@ -256,8 +260,7 @@ pub(super) fn run_hook_file(
     timeout: Option<Duration>,
 ) -> Result<(), CliError> {
     verify_no_symlink_components(repo_root, hook_path, stage, label)?;
-    let mut command = build_hook_file_command(hook_path, stage, label)?;
-    command.args(extra_args);
+    let mut command = build_hook_file_command(hook_path, extra_args, stage, label)?;
     prepare_hook_command(&mut command, repo_root, stage, signer_kind, extra_env);
     run_prepared_command(&mut command, stage, label, timeout)
 }
@@ -269,35 +272,38 @@ pub(super) struct TempHookMessageFile {
     file: PathBuf,
 }
 
-impl TempHookMessageFile {
-    pub(super) fn write(message: &str, stage: &str, label: &str) -> Result<Self, CliError> {
-        let base_tmp = std::env::temp_dir();
-        let mut dir = None;
-        for _ in 0..16u8 {
-            let nonce = ChangeId::random()?.render();
-            let candidate = base_tmp.join(format!("ord-hookmsg-{}-{nonce}", std::process::id()));
-            match create_private_dir(&candidate) {
-                Ok(()) => {
-                    dir = Some(candidate);
-                    break;
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => {
-                    return Err(hook_failed(
-                        stage,
-                        label,
-                        format!("cannot create temporary message dir: {err}"),
-                    ));
-                }
+fn create_private_temp_dir(
+    prefix: &str,
+    kind: &str,
+    stage: &str,
+    label: &str,
+) -> Result<PathBuf, CliError> {
+    let base_tmp = std::env::temp_dir();
+    for _ in 0..16u8 {
+        let nonce = ChangeId::random()?.render();
+        let candidate = base_tmp.join(format!("{prefix}-{}-{nonce}", std::process::id()));
+        match create_private_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(hook_failed(
+                    stage,
+                    label,
+                    format!("cannot create temporary {kind} dir: {err}"),
+                ));
             }
         }
-        let dir = dir.ok_or_else(|| {
-            hook_failed(
-                stage,
-                label,
-                "could not create a unique temporary directory for hook message".to_owned(),
-            )
-        })?;
+    }
+    Err(hook_failed(
+        stage,
+        label,
+        format!("could not create a unique temporary directory for hook {kind}"),
+    ))
+}
+
+impl TempHookMessageFile {
+    pub(super) fn write(message: &str, stage: &str, label: &str) -> Result<Self, CliError> {
+        let dir = create_private_temp_dir("ord-hookmsg", "message", stage, label)?;
         let file = dir.join("COMMIT_EDITMSG");
         let mut content = message.to_owned();
         if !content.is_empty() && !content.ends_with('\n') {
@@ -343,6 +349,199 @@ impl Drop for TempHookMessageFile {
     }
 }
 
+/// Private temporary `.cmd` wrapper script for Windows configured shell hooks
+/// that receive positional `extra_args` (`%1`, `%*`), cleaned up on drop.
+#[cfg(any(windows, debug_assertions))]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TempHookCmdWrapper {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+#[cfg(any(windows, debug_assertions))]
+impl TempHookCmdWrapper {
+    /// Writes `shell_command` into a private temporary `hook.cmd` wrapper.
+    pub fn write(shell_command: &str, stage: &str, label: &str) -> Result<Self, CliError> {
+        validate_windows_shell_command(shell_command, stage, label)?;
+        let dir = create_private_temp_dir("ord-hookcmd", "wrapper", stage, label)?;
+        let file = dir.join("hook.cmd");
+        let content = format!("@echo off\r\n{shell_command}\r\n");
+        if let Err(err) = write_private_file(&file, content.as_bytes()) {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("cannot write temporary wrapper file: {err}"),
+            ));
+        }
+        Ok(Self { dir, file })
+    }
+
+    /// Returns the path to the temporary `.cmd` wrapper script.
+    pub fn path(&self) -> &Path {
+        &self.file
+    }
+}
+
+#[cfg(any(windows, debug_assertions))]
+impl Drop for TempHookCmdWrapper {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(any(windows, debug_assertions))]
+fn validate_windows_shell_command(
+    shell_command: &str,
+    stage: &str,
+    label: &str,
+) -> Result<(), CliError> {
+    for byte in shell_command.bytes() {
+        if byte == 0 {
+            return Err(hook_failed(
+                stage,
+                label,
+                "hook shell command contains NUL byte".to_owned(),
+            ));
+        }
+        if (byte < 0x20 && byte != b'\t') || byte == 0x7f {
+            return Err(hook_failed(
+                stage,
+                label,
+                "hook shell command contains unsafe control character".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, debug_assertions))]
+fn validate_windows_batch_arg(
+    value: &OsStr,
+    kind: &str,
+    stage: &str,
+    label: &str,
+) -> Result<(), CliError> {
+    for &byte in value.as_encoded_bytes() {
+        if byte == 0 {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("{kind} contains NUL byte"),
+            ));
+        }
+        if (byte < 0x20 && byte != b'\t') || byte == 0x7f {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("{kind} contains unsafe control character"),
+            ));
+        }
+        if byte == b'"' {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("{kind} contains unsupported double quote"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, debug_assertions))]
+fn needs_windows_batch_quoting(value: &OsStr) -> bool {
+    let bytes = value.as_encoded_bytes();
+    bytes.is_empty()
+        || bytes.iter().any(|&b| {
+            matches!(
+                b,
+                b' ' | b'\t'
+                    | b'&'
+                    | b'<'
+                    | b'>'
+                    | b'('
+                    | b')'
+                    | b'^'
+                    | b'|'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b'!'
+                    | b'%'
+            )
+        })
+}
+
+#[cfg(any(windows, debug_assertions))]
+fn format_windows_batch_command_line(
+    batch_path: &Path,
+    extra_args: &[OsString],
+    stage: &str,
+    label: &str,
+) -> Result<OsString, CliError> {
+    validate_windows_batch_arg(batch_path.as_os_str(), "hook path", stage, label)?;
+    let mut line = OsString::new();
+    // Outer quotes ensure `cmd /D /C` strips only the outer pair and preserves
+    // inner quoting when both the batch path and arguments contain spaces.
+    line.push("\"\"");
+    line.push(batch_path.as_os_str());
+    line.push("\"");
+    for arg in extra_args {
+        validate_windows_batch_arg(arg.as_os_str(), "hook argument", stage, label)?;
+        line.push(" ");
+        if needs_windows_batch_quoting(arg.as_os_str()) {
+            line.push("\"");
+            line.push(arg);
+            line.push("\"");
+        } else {
+            line.push(arg);
+        }
+    }
+    line.push("\"");
+    Ok(line)
+}
+
+/// Builds a `cmd /D /C` [`Command`] for a Windows `.bat` or `.cmd` hook with
+/// outer quoting that preserves spaced hook paths and spaced `extra_args`.
+#[cfg(any(windows, debug_assertions))]
+#[doc(hidden)]
+pub fn build_windows_batch_hook_command(
+    hook_path: &Path,
+    extra_args: &[OsString],
+    stage: &str,
+    label: &str,
+) -> Result<Command, CliError> {
+    let command_line = format_windows_batch_command_line(hook_path, extra_args, stage, label)?;
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/D").arg("/C");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(command_line);
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.arg(command_line);
+    }
+    Ok(cmd)
+}
+
+/// Builds a direct `cmd /D /C` [`Command`] for a configured Windows shell hook
+/// with no `extra_args`, rejecting NUL bytes and unsafe control characters.
+#[cfg(any(windows, debug_assertions))]
+#[doc(hidden)]
+pub fn build_windows_shell_command(
+    shell_command: &str,
+    stage: &str,
+    label: &str,
+) -> Result<Command, CliError> {
+    validate_windows_shell_command(shell_command, stage, label)?;
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/D").arg("/C").arg(shell_command);
+    Ok(cmd)
+}
+
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -374,10 +573,13 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(not(windows))]
 fn build_hook_file_command(
     hook_path: &Path,
+    extra_args: &[OsString],
     _stage: &str,
     _label: &str,
 ) -> Result<Command, CliError> {
-    Ok(Command::new(hook_path))
+    let mut cmd = Command::new(hook_path);
+    cmd.args(extra_args);
+    Ok(cmd)
 }
 
 /// Builds a [`Command`] to execute a `.ps1` hook via the shared PowerShell
@@ -397,6 +599,7 @@ pub fn build_powershell_hook_command(
 #[cfg(windows)]
 fn build_hook_file_command(
     hook_path: &Path,
+    extra_args: &[OsString],
     stage: &str,
     label: &str,
 ) -> Result<Command, CliError> {
@@ -406,25 +609,35 @@ fn build_hook_file_command(
         .map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("bat" | "cmd") => {
-            let mut cmd = Command::new("cmd");
-            cmd.arg("/C").arg(hook_path);
+            build_windows_batch_hook_command(hook_path, extra_args, stage, label)
+        }
+        Some("exe" | "com") => {
+            let mut cmd = Command::new(hook_path);
+            cmd.args(extra_args);
             Ok(cmd)
         }
-        Some("exe" | "com") => Ok(Command::new(hook_path)),
-        Some("ps1") => build_powershell_hook_command(hook_path, stage, label),
-        _ => match super::shebang::read_shebang_line(hook_path, stage, label)? {
-            Some(line) => {
-                let target = super::shebang::parse_shebang(&line, stage, label)?;
-                super::shebang::resolve_shebang_command_with(
-                    &target,
-                    hook_path,
-                    stage,
-                    label,
-                    super::shebang::find_windows_sh,
-                )
-            }
-            None => Ok(Command::new(hook_path)),
-        },
+        Some("ps1") => {
+            let mut cmd = build_powershell_hook_command(hook_path, stage, label)?;
+            cmd.args(extra_args);
+            Ok(cmd)
+        }
+        _ => {
+            let mut cmd = match super::shebang::read_shebang_line(hook_path, stage, label)? {
+                Some(line) => {
+                    let target = super::shebang::parse_shebang(&line, stage, label)?;
+                    super::shebang::resolve_shebang_command_with(
+                        &target,
+                        hook_path,
+                        stage,
+                        label,
+                        super::shebang::find_windows_sh,
+                    )?
+                }
+                None => Command::new(hook_path),
+            };
+            cmd.args(extra_args);
+            Ok(cmd)
+        }
     }
 }
 

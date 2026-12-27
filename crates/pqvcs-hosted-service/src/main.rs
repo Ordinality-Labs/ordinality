@@ -238,17 +238,9 @@ fn required(args: &[String], name: &str) -> Result<String, TransportError> {
 
 #[cfg(feature = "postgres")]
 fn hex16(text: &str) -> Result<[u8; 16], TransportError> {
-    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(TransportError::Rejected(
-            "expected 16 lowercase hex bytes".into(),
-        ));
-    }
     let mut out = [0u8; 16];
-    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let hi = (pair[0] as char).to_digit(16).unwrap_or(0) as u8;
-        let lo = (pair[1] as char).to_digit(16).unwrap_or(0) as u8;
-        out[index] = (hi << 4) | lo;
-    }
+    hex::decode_to_slice(text, &mut out)
+        .map_err(|_| TransportError::Rejected("expected 16 lowercase hex bytes".into()))?;
     Ok(out)
 }
 

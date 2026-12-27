@@ -722,3 +722,267 @@ fn crash_before_idx_during_consolidate_packs_preserves_old_packs() {
     // The unpublished consolidated .pack is discoverable as an orphan for GC cleanup.
     assert_eq!(list_orphaned_packs(&store.packs_dir()).unwrap().len(), 1);
 }
+
+#[test]
+fn comp_raw_empty_small_and_incompressible_round_trip() {
+    let dir = TestDir::new("pack-comp-raw-roundtrip");
+    let packs = dir.path().join("packs");
+
+    let empty = Vec::new();
+    let id_empty = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty);
+
+    let one_byte = vec![0x42];
+    let id_one = ObjectId::of_encoded(HashAlgorithm::Sha384, &one_byte);
+
+    let small = b"short-raw".to_vec();
+    let id_small = ObjectId::of_encoded(HashAlgorithm::Sha384, &small);
+
+    let mut incompressible = vec![0u8; 4096];
+    aws_lc_rs::rand::fill(&mut incompressible).unwrap();
+    let id_incompressible = ObjectId::of_encoded(HashAlgorithm::Sha384, &incompressible);
+
+    let objects = vec![
+        (id_empty.clone(), empty),
+        (id_one.clone(), one_byte),
+        (id_small.clone(), small),
+        (id_incompressible.clone(), incompressible),
+    ];
+
+    let summary = write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let pack_bytes = fs::read(&summary.pack_path).unwrap();
+    let body_len = pack_bytes.len() - TRAILER_LEN;
+    let mut pos = HEADER_LEN;
+    let mut raw_count = 0usize;
+    while pos < body_len {
+        assert_eq!(pack_bytes[pos], COMP_RAW, "expected COMP_RAW entry");
+        let stored_len =
+            u32::from_be_bytes(pack_bytes[pos + 5..pos + 9].try_into().unwrap()) as usize;
+        pos += ENTRY_HEADER_LEN + stored_len + ENTRY_CRC_LEN;
+        raw_count += 1;
+    }
+    assert_eq!(pos, body_len);
+    assert_eq!(raw_count, objects.len());
+
+    let cache = pqvcs_kernel::store::pack_cache::PackCache::new(packs.clone());
+    for (id, expected) in &objects {
+        assert_eq!(get_from_packs(&packs, id).unwrap(), Some(expected.clone()));
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+}
+
+#[test]
+fn comp_raw_corrupt_crc_trailer_returns_integrity_error() {
+    let dir = TestDir::new("pack-comp-raw-bad-crc");
+    let packs = dir.path().join("packs");
+
+    let mut raw_bytes = vec![0u8; 256];
+    aws_lc_rs::rand::fill(&mut raw_bytes).unwrap();
+    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &raw_bytes);
+
+    let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), raw_bytes)]).unwrap();
+    let mut pack_bytes = fs::read(&summary.pack_path).unwrap();
+    assert_eq!(pack_bytes[HEADER_LEN], COMP_RAW);
+    let stored_len = u32::from_be_bytes(
+        pack_bytes[HEADER_LEN + 5..HEADER_LEN + 9]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let crc_offset = HEADER_LEN + ENTRY_HEADER_LEN + stored_len;
+    pack_bytes[crc_offset] ^= 0x01;
+    fs::write(&summary.pack_path, &pack_bytes).unwrap();
+
+    assert!(matches!(
+        get_from_packs(&packs, &id),
+        Err(KernelError::Integrity(ref got)) if *got == id
+    ));
+}
+
+#[test]
+fn comp_raw_mismatched_lengths_returns_integrity_error() {
+    let dir = TestDir::new("pack-comp-raw-len-mismatch");
+    let packs = dir.path().join("packs");
+    fs::create_dir_all(&packs).unwrap();
+
+    let payload = b"raw-body".to_vec();
+    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &payload);
+    let stored_len = u32::try_from(payload.len()).unwrap();
+    let mismatched_uncompressed_len = stored_len + 4;
+
+    let mut pack_buf = Vec::new();
+    let mut pack_hdr = [0u8; HEADER_LEN];
+    pack_hdr[..8].copy_from_slice(b"ORDPACK\x02");
+    pack_hdr[8] = 1; // SHA-384
+    pack_hdr[12..16].copy_from_slice(&1u32.to_be_bytes());
+    pack_buf.extend_from_slice(&pack_hdr);
+
+    let entry_offset = pack_buf.len() as u64;
+    let mut entry_hdr = [0u8; ENTRY_HEADER_LEN];
+    entry_hdr[0] = COMP_RAW;
+    entry_hdr[1..5].copy_from_slice(&mismatched_uncompressed_len.to_be_bytes());
+    entry_hdr[5..9].copy_from_slice(&stored_len.to_be_bytes());
+    let mut entry_crc = crc32c::crc32c(&entry_hdr);
+    entry_crc = crc32c::crc32c_append(entry_crc, &payload);
+    pack_buf.extend_from_slice(&entry_hdr);
+    pack_buf.extend_from_slice(&payload);
+    pack_buf.extend_from_slice(&entry_crc.to_be_bytes());
+    let pack_crc = crc32c::crc32c(&pack_buf);
+    pack_buf.extend_from_slice(&pack_crc.to_be_bytes());
+    fs::write(packs.join("pack-mismatch.pack"), &pack_buf).unwrap();
+
+    let mut idx_buf = Vec::new();
+    let mut idx_hdr = [0u8; HEADER_LEN];
+    idx_hdr[..8].copy_from_slice(b"ORDPIDX\x01");
+    idx_hdr[8] = 1; // SHA-384
+    idx_hdr[9] = 48;
+    idx_hdr[12..16].copy_from_slice(&1u32.to_be_bytes());
+    idx_buf.extend_from_slice(&idx_hdr);
+    idx_buf.extend_from_slice(id.digest());
+    idx_buf.extend_from_slice(&entry_offset.to_be_bytes());
+    idx_buf.extend_from_slice(&stored_len.to_be_bytes());
+    idx_buf.extend_from_slice(&mismatched_uncompressed_len.to_be_bytes());
+    let idx_crc = crc32c::crc32c(&idx_buf);
+    idx_buf.extend_from_slice(&idx_crc.to_be_bytes());
+    fs::write(packs.join("pack-mismatch.idx"), &idx_buf).unwrap();
+
+    assert!(matches!(
+        get_from_packs(&packs, &id),
+        Err(KernelError::Integrity(ref got)) if *got == id
+    ));
+}
+
+#[test]
+fn load_index_binary_search_unreachable_and_zero_entry_index() {
+    use std::collections::HashSet;
+
+    let dir = TestDir::new("pack-idx-bsearch");
+    let packs = dir.path().join("packs");
+
+    let objects: Vec<(ObjectId, Vec<u8>)> = (0..17u8)
+        .map(|i| {
+            let bytes = format!("bsearch-entry-{i:02}").into_bytes();
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            (id, bytes)
+        })
+        .collect();
+
+    write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+
+    // Also add a valid zero-entry .idx file to verify checked HEADER_LEN slicing.
+    let mut zero_idx = Vec::with_capacity(HEADER_LEN + TRAILER_LEN);
+    let mut zero_hdr = [0u8; HEADER_LEN];
+    zero_hdr[..8].copy_from_slice(b"ORDPIDX\x01");
+    zero_hdr[8] = 1; // SHA-384
+    zero_hdr[9] = 48;
+    zero_hdr[12..16].copy_from_slice(&0u32.to_be_bytes());
+    zero_idx.extend_from_slice(&zero_hdr);
+    let zero_crc = crc32c::crc32c(&zero_idx);
+    zero_idx.extend_from_slice(&zero_crc.to_be_bytes());
+    fs::write(
+        packs.join("pack-00000000000000000000000000000000.idx"),
+        &zero_idx,
+    )
+    .unwrap();
+
+    let cache = pqvcs_kernel::store::pack_cache::PackCache::new(packs.clone());
+    for (id, expected) in &objects {
+        assert!(contains_in_packs(&packs, id).unwrap());
+        assert_eq!(get_from_packs(&packs, id).unwrap(), Some(expected.clone()));
+        assert!(cache.contains(id).unwrap());
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+
+    // Misses at low, mid, and high digest boundaries.
+    let low_miss = ObjectId::from_digest(HashAlgorithm::Sha384, &[0x00; 48]).unwrap();
+    let mid_miss = ObjectId::from_digest(HashAlgorithm::Sha384, &[0x80; 48]).unwrap();
+    let high_miss = ObjectId::from_digest(HashAlgorithm::Sha384, &[0xFF; 48]).unwrap();
+    for miss in [&low_miss, &mid_miss, &high_miss] {
+        assert!(!contains_in_packs(&packs, miss).unwrap());
+        assert_eq!(get_from_packs(&packs, miss).unwrap(), None);
+        assert!(!cache.contains(miss).unwrap());
+    }
+
+    // Verify count_unreachable slices past HEADER_LEN across both non-empty and zero-entry indexes.
+    let reachable: HashSet<ObjectId> = objects.iter().take(5).map(|(id, _)| id.clone()).collect();
+    assert_eq!(
+        cache
+            .snapshot()
+            .unwrap()
+            .count_unreachable(&reachable)
+            .unwrap(),
+        12
+    );
+}
+
+#[test]
+fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {
+    let dir = TestDir::new("pack-v2-frame-windows");
+    let packs = dir.path().join("packs");
+
+    // Small (< 4 KiB) incompressible base + delta, and large (> 4 KiB) incompressible base + delta.
+    let mut small_base = vec![0u8; 512];
+    aws_lc_rs::rand::fill(&mut small_base).unwrap();
+    let mut small_child = small_base.clone();
+    small_child.extend_from_slice(b"-small-tail");
+
+    let mut large_base = vec![0u8; 10_240];
+    aws_lc_rs::rand::fill(&mut large_base).unwrap();
+    let mut large_child = large_base.clone();
+    large_child.extend_from_slice(b"-large-tail");
+
+    let objects: Vec<(ObjectId, Vec<u8>)> = [small_base, small_child, large_base, large_child]
+        .into_iter()
+        .map(|content| {
+            let encoded = Blob { content }.encode().unwrap();
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
+            (id, encoded)
+        })
+        .collect();
+
+    let summary = write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = pqvcs_kernel::store::pack_cache::PackCache::new(packs.clone());
+    for (id, expected) in &objects {
+        assert_eq!(get_from_packs(&packs, id).unwrap(), Some(expected.clone()));
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+
+    // Near-EOF tiny pack (< 4 KiB total file size) and truncated-frame rejection.
+    let near_dir = TestDir::new("pack-v2-near-eof");
+    let near_packs = near_dir.path().join("packs");
+    let base_tiny = Blob {
+        content: vec![b'N'; 128],
+    }
+    .encode()
+    .unwrap();
+    let mut child_tiny = vec![b'N'; 128];
+    child_tiny.extend_from_slice(b"!");
+    let child_tiny = Blob {
+        content: child_tiny,
+    }
+    .encode()
+    .unwrap();
+    let base_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &base_tiny);
+    let child_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &child_tiny);
+    let near_sum = write_pack(
+        &near_packs,
+        HashAlgorithm::Sha384,
+        vec![
+            (base_id.clone(), base_tiny.clone()),
+            (child_id.clone(), child_tiny.clone()),
+        ],
+    )
+    .unwrap();
+    assert!(near_sum.pack_bytes < 4096);
+    assert_eq!(
+        get_from_packs(&near_packs, &child_id).unwrap(),
+        Some(child_tiny)
+    );
+
+    // Truncate inside the first entry header (< ENTRY_HEADER_LEN bytes after HEADER_LEN).
+    let orig = fs::read(&near_sum.pack_path).unwrap();
+    fs::write(&near_sum.pack_path, &orig[..HEADER_LEN + 4]).unwrap();
+    assert!(matches!(
+        get_from_packs(&near_packs, &base_id),
+        Err(KernelError::Integrity(ref got)) if *got == base_id
+    ));
+    let _ = summary;
+}

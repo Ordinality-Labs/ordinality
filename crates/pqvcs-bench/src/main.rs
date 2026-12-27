@@ -56,17 +56,21 @@ fn run(args: Args) -> Result<(), BenchError> {
         chunking_file_mib: args.chunking_file_mib,
         out: args.out,
     };
-    // Log files go in a scratch directory under --out, removed afterwards.
+    // Log files and chunking FsStore trials go in a scratch directory under --out,
+    // removed afterwards.
     let scratch = config
         .out
         .join(format!(".bench-scratch-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
-    let results = run_all(&config, &scratch, &mut |line| eprintln!("running {line}"));
+    let bench_result = (|| -> Result<_, BenchError> {
+        let results = run_all(&config, &scratch, &mut |line| eprintln!("running {line}"))?;
+        eprintln!("running chunking report ({} MiB)", config.chunking_file_mib);
+        let chunking = run_chunking(config.seed, config.chunking_file_mib, Some(&scratch))?;
+        Ok((results, chunking))
+    })();
     // Only files this run created are removed.
     let _ = std::fs::remove_dir_all(&scratch);
-    let results = results?;
-    eprintln!("running chunking report ({} MiB)", config.chunking_file_mib);
-    let chunking = run_chunking(config.seed, config.chunking_file_mib)?;
+    let (results, chunking) = bench_result?;
     write_results(
         &config.out,
         &Environment::detect(config.seed),

@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . .
 
 ENV LC_ALL=C
-RUN cargo build --release --locked \
+RUN RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
     -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
     -p pqvcs-hosted-service --features postgres \
     --bin pqvcs-hosted-service \

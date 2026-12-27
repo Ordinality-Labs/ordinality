@@ -7,6 +7,8 @@
 //! - `policy-publish`: Sign and publish a `HostedPolicyRelease` over mTLS.
 //! - `witness-record`: Submit a witness challenge to `witness_operator` over mTLS.
 //! - `export`: Export archived `.ocp` proofs and audit manifest for offline use.
+//! - `license-status`: Inspect offline ML-DSA-87 license status, expiry, active
+//!   entitlements, and renewal instructions.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -18,6 +20,7 @@ use pqvcs_hosted_service::appliance::{
     record_witness, register_repository, revoke_user_credential, BootstrapOptions, BootstrapOutput,
     JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
 };
+use pqvcs_hosted_service::license::{current_time_ms, inspect_license_file};
 
 fn main() {
     if let Err(err) = run() {
@@ -38,7 +41,8 @@ Subcommands:\n\
   audit-export     Export the tamper-evident SIEM JSONL audit log\n\
   policy-publish   Sign and publish a HostedPolicyRelease to the appliance over mTLS\n\
   witness-record   Submit a witness challenge to a witness_operator daemon over mTLS\n\
-  export           Export archived .ocp proofs and audit manifest for offline verification"
+  export           Export archived .ocp proofs and audit manifest for offline verification\n\
+  license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions"
     );
 }
 
@@ -73,6 +77,7 @@ fn run() -> Result<(), String> {
         "policy-publish" => run_policy_publish(&args[1..]),
         "witness-record" => run_witness_record(&args[1..]),
         "export" => run_export(&args[1..]),
+        "license-status" => run_license_status(&args[1..]),
         other => Err(format!("unknown subcommand `{other}` (use --help)")),
     }
 }
@@ -156,6 +161,16 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
             "--operator-identity" => {
                 opts.operator_identity = next_arg(args, &mut i, "--operator-identity")?;
             }
+            "--license-file" => {
+                opts.license_file = Some(PathBuf::from(next_arg(args, &mut i, "--license-file")?));
+            }
+            "--license-issuer-key" => {
+                opts.license_issuer_public_key = Some(PathBuf::from(next_arg(
+                    args,
+                    &mut i,
+                    "--license-issuer-key",
+                )?));
+            }
             other => return Err(format!("unknown bootstrap flag `{other}`")),
         }
         i += 1;
@@ -171,6 +186,11 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
     println!(
         "  publisher_public_key: {}",
         out.publisher_public_key.display()
+    );
+    println!("  license_file:         {}", out.license_file.display());
+    println!(
+        "  license_issuer_key:   {}",
+        out.license_issuer_public_key.display()
     );
     println!(
         "  client_credentials:   {}",
@@ -604,6 +624,57 @@ fn run_audit_export(args: &[String]) -> Result<(), String> {
         );
     } else {
         print!("{content}");
+    }
+    Ok(())
+}
+
+fn run_license_status(args: &[String]) -> Result<(), String> {
+    let mut license_path: Option<PathBuf> = None;
+    let mut issuer_key_path: Option<PathBuf> = None;
+    let mut now_ms: Option<u64> = None;
+    let mut json_output = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!(
+                    "pqvcs-appliance license-status --license <FILE> --issuer-key <PUBKEY_FILE> [--now-ms <EPOCH_MS>] [--json]"
+                );
+                return Ok(());
+            }
+            "--license" => {
+                license_path = Some(PathBuf::from(next_arg(args, &mut i, "--license")?));
+            }
+            "--issuer-key" => {
+                issuer_key_path = Some(PathBuf::from(next_arg(args, &mut i, "--issuer-key")?));
+            }
+            "--now-ms" => {
+                let raw = next_arg(args, &mut i, "--now-ms")?;
+                now_ms = Some(
+                    raw.parse::<u64>()
+                        .map_err(|_| format!("invalid --now-ms `{raw}`"))?,
+                );
+            }
+            "--json" => json_output = true,
+            other => return Err(format!("unknown license-status flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let license_path = license_path.ok_or("--license is required")?;
+    let issuer_key_path = issuer_key_path.ok_or("--issuer-key is required")?;
+    let report = inspect_license_file(
+        &license_path,
+        &issuer_key_path,
+        now_ms.unwrap_or_else(current_time_ms),
+    );
+    if json_output {
+        let formatted = serde_json::to_string_pretty(&report.to_json())
+            .map_err(|err| format!("serialize license status JSON: {err}"))?;
+        println!("{formatted}");
+    } else {
+        println!("{}", report.render_text());
     }
     Ok(())
 }

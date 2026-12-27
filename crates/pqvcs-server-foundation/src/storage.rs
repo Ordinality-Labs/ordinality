@@ -695,7 +695,7 @@ pub fn read_bounded_object_with_scratch<S: StorageFs + ?Sized>(
         }
 
         if scratch.len() < buf_len {
-            if scratch.is_empty() && scratch.capacity() == 0 {
+            if scratch.capacity() < buf_len {
                 *scratch = vec![0u8; buf_len];
             } else {
                 scratch.resize(buf_len, 0);
