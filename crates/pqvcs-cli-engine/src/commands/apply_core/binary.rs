@@ -9,7 +9,7 @@ use crate::error::CliError;
 
 /// Maximum decoded byte size accepted for a single binary patch payload or
 /// reconstructed target file (64 MiB).
-pub const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum Huffman code bit length permitted by RFC 1951.
 const MAX_BITS: usize = 15;
@@ -58,7 +58,7 @@ impl BinaryPatch {
 
 /// Decodes one Git base85-encoded zlib block and verifies its declared
 /// uncompressed length.
-pub fn decode_git_binary_block(
+pub(crate) fn decode_git_binary_block(
     kind: BinaryBlockKind,
     expected_len: usize,
     encoded_lines: &[&[u8]],
