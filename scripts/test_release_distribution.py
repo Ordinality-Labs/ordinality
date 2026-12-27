@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -983,6 +984,14 @@ exit 1
             "aarch64-pc-windows-msvc",
         ):
             self.assertIn(target, ps1_text)
+
+    def test_release_dist_profile_cold_crate_overrides(self) -> None:
+        packages = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["profile"]["release-dist"]["package"]
+        for crate in ("clap", "clap_complete", "clap_builder", "anstream", "anstyle", "anstyle-parse", "anstyle-query", "clap_lex", "strsim",
+                      "pqvcs-cli-bridge-api", "pqvcs-wire", "pqvcs-wire-proofs", "pqvcs-server-error", "pqvcs-path-guard"):
+            self.assertEqual(packages.get(crate, {}).get("opt-level"), "s", crate)
+        for hot in ("pqvcs-kernel", "pqvcs-keystore", "pqvcs-proof-verifier", "aws-lc-rs", "aws-lc-sys", "fastcdc", "crc32c", "lz4_flex"):
+            self.assertNotIn(hot, packages, hot)
 
 
 if __name__ == "__main__":

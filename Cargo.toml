@@ -188,10 +188,16 @@ panic = "abort"
 # size in distribution builds while keeping hot compute crates (`pqvcs-kernel`,
 # `pqvcs-keystore`, `pqvcs-proof-verifier`, `aws-lc-rs`, `aws-lc-sys`,
 # `fastcdc`, `crc32c`, `lz4_flex`) at the default `opt-level = 3`.
+# Cargo per-package profile overrides do not propagate to transitive
+# dependencies, so `clap_builder`, its runtime formatting/parsing crates, and
+# cold workspace crates linked into `ord` are listed explicitly.
 [profile.release-dist.package.pqvcs-cli]
 opt-level = "s"
 
 [profile.release-dist.package.pqvcs-cli-core]
+opt-level = "s"
+
+[profile.release-dist.package.pqvcs-cli-bridge-api]
 opt-level = "s"
 
 [profile.release-dist.package.pqvcs-cli-wc]
@@ -227,10 +233,43 @@ opt-level = "s"
 [profile.release-dist.package.pqvcs-sign]
 opt-level = "s"
 
+[profile.release-dist.package.pqvcs-wire]
+opt-level = "s"
+
+[profile.release-dist.package.pqvcs-wire-proofs]
+opt-level = "s"
+
+[profile.release-dist.package.pqvcs-server-error]
+opt-level = "s"
+
+[profile.release-dist.package.pqvcs-path-guard]
+opt-level = "s"
+
 [profile.release-dist.package.clap]
 opt-level = "s"
 
 [profile.release-dist.package.clap_complete]
+opt-level = "s"
+
+[profile.release-dist.package.clap_builder]
+opt-level = "s"
+
+[profile.release-dist.package.anstream]
+opt-level = "s"
+
+[profile.release-dist.package.anstyle]
+opt-level = "s"
+
+[profile.release-dist.package.anstyle-parse]
+opt-level = "s"
+
+[profile.release-dist.package.anstyle-query]
+opt-level = "s"
+
+[profile.release-dist.package.clap_lex]
+opt-level = "s"
+
+[profile.release-dist.package.strsim]
 opt-level = "s"
 
 # Workspace dev builds keep debug assertions and overflow checks active and
