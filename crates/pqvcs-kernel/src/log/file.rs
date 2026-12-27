@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use super::frames::{self, frame_index, AppendIo, AppendState, Frame, OpenReport, TailRule};
-use super::{index_out_of_range, LogReader, LogStorage, StoredEntry};
+use super::{index_out_of_range, LogReader, LogStorage, StoredEntry, StoredEntryRef};
 use crate::encoding::Canonical;
 use crate::error::KernelError;
 use crate::regular_file;
@@ -164,8 +164,51 @@ impl FileLogStorage {
     pub fn open(path: impl AsRef<Path>) -> Result<(Self, OpenReport), KernelError> {
         let path = path.as_ref().to_path_buf();
         let opened = frames::open(&path, TailRule::M1, |body| {
-            StoredEntry::decode(body).ok().map(|_| ())
+            StoredEntry::decode_ref(body).ok().map(|_| ())
         })?;
+        Ok((
+            Self {
+                path,
+                file: Arc::new(opened.file),
+                frames: Arc::new(RwLock::new(opened.frames)),
+                end: opened.end,
+                append_state: AppendState::default(),
+            },
+            opened.report,
+        ))
+    }
+
+    /// Opens the log at `path` and streams verified frames in bounded batches
+    /// without retaining a full-log `Vec<StoredEntry>` in memory.
+    ///
+    /// `process_entry` runs per frame (in parallel for large batches) on a
+    /// zero-copy [`StoredEntryRef`], and `fold_entry` runs sequentially in
+    /// exact index order. Torn-tail sidecar creation, truncation, and
+    /// `sync_data` run only after all batches scan and fold cleanly.
+    pub(crate) fn open_streaming<T: Send + Sync>(
+        path: impl AsRef<Path>,
+        max_batch_entries: usize,
+        max_batch_bytes: usize,
+        process_entry: impl Fn(u64, StoredEntryRef<'_>) -> Result<T, KernelError> + Sync,
+        mut fold_entry: impl FnMut(u64, StoredEntryRef<'_>, T) -> Result<(), KernelError>,
+    ) -> Result<(Self, OpenReport), KernelError> {
+        let path = path.as_ref().to_path_buf();
+        let opened = frames::open_verified_chunked(
+            &path,
+            TailRule::M1,
+            max_batch_entries,
+            max_batch_bytes,
+            |_, _| Ok(()),
+            |index, body| match StoredEntry::decode_ref(body) {
+                Ok(entry) => process_entry(index, entry).map(Some),
+                Err(_) => Ok(None),
+            },
+            |index, body, processed| {
+                let entry =
+                    StoredEntry::decode_ref(body).map_err(|_| KernelError::Corrupt { index })?;
+                fold_entry(index, entry, processed)
+            },
+        )?;
         Ok((
             Self {
                 path,

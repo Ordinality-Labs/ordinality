@@ -909,13 +909,13 @@ try {
 
     $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
     function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
-        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER; $prevC = Test-Path Env:ORD_BUILD_COMMIT; $origC = $env:ORD_BUILD_COMMIT
         $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
         try {
-            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; if ([string]::IsNullOrWhiteSpace($origC)) { $env:ORD_BUILD_COMMIT = "static-check" }; & $cmd
         } finally {
             if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }; if ($prevC) { $env:ORD_BUILD_COMMIT = $origC } else { Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue }
         }
     }
     function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
@@ -2389,13 +2389,13 @@ try {
         if (-not $hadPrimitiveBoundary -or [string]::IsNullOrEmpty($env:PQVCS_PRIMITIVE_BOUNDARY)) {
             $boundaryTargetDir = Resolve-CargoTargetDir
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-bench --example aws_lc_primitive_boundary }
+                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary }
             } else {
-                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-bench --example aws_lc_primitive_boundary }
+                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary }
             }
             $boundaryExeName = if ($IsLinux -or $IsMacOS) { "aws_lc_primitive_boundary" } else { "aws_lc_primitive_boundary.exe" }
-            $boundaryCandidate = Join-Path (Join-Path (Join-Path $boundaryTargetDir "debug") "examples") $boundaryExeName
-            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-bench --example aws_lc_primitive_boundary." }
+            $boundaryCandidate = Join-Path (Join-Path $boundaryTargetDir "debug") $boundaryExeName
+            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary." }
             $boundaryEnvValue = $boundaryCandidate.Replace('\', '/')
             if ($boundaryEnvValue -match '\s') { $boundaryEnvValue = '"' + $boundaryEnvValue.Replace('"', '\"') + '"' }
             $localPrimitiveBoundary = $boundaryEnvValue

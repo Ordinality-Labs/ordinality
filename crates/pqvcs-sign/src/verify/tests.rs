@@ -818,164 +818,152 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
 }
 
 #[test]
-fn backend_verify_one_oidc_overlap_matches_serial_and_preserves_error_precedence() {
+fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
     use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
-    use pqvcs_kernel::clock::{Clock, SystemClock};
-    use pqvcs_kernel::crypto::{KeyPair, Profile, Signature};
+    use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
     use pqvcs_kernel::hash::HashAlgorithm;
 
-    let _pool_guard = OIDC_POOL_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    use crate::base64::encode_standard;
+    use crate::json::Json;
+    use crate::rekor::{
+        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+    };
 
-    let dir = std::env::temp_dir().join(format!(
-        "pqvcs-sign-verify-one-oidc-overlap-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-rekor-bind-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let issuer = "https://token.actions.githubusercontent.com";
-    let repo = "Ordinality-Labs/demo";
-    let eph = KeyPair::generate(Profile::Default).unwrap();
-    let other_key = KeyPair::generate(Profile::Default).unwrap();
-    let tlog_key = KeyPair::generate(Profile::Default).unwrap();
-    let now_ms = SystemClock.now();
-    let (jwks_json, att_json) = build_test_oidc_fixture(issuer, repo, &eph, now_ms);
+    let signer = KeyPair::generate(Profile::Default).unwrap();
+    let artifact = dir.join("release.bin");
+    let data = b"signed-release-payload";
+    fs::write(&artifact, data).unwrap();
+    let (digest, len) = ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+    let sig_file = SignatureFile::sign(
+        &signer,
+        digest,
+        len,
+        Claims::new(1_700_000_000).with_name(b"release.bin"),
+    )
+    .unwrap();
+    let stmt_id = sig_file.statement_id().unwrap().to_string();
+    let stmt_sha256_hex = hex::encode(sha256_digest(&sig_file.signed.payload));
+    let sig_path = dir.join("release.bin.pqsig");
+    fs::write(&sig_path, sig_file.encode().unwrap()).unwrap();
 
-    let write_signed =
-        |name: &str, signer: &KeyPair, data: &[u8]| -> (PathBuf, PathBuf, SignatureFile) {
-            let path = dir.join(name);
-            fs::write(&path, data).unwrap();
-            let (digest, length) =
-                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
-            let sig_file = SignatureFile::sign(
-                signer,
-                digest,
-                length,
-                Claims::new(now_ms).with_name(name.as_bytes()),
-            )
-            .unwrap();
-            let sig_path = dir.join(format!("{name}{SIGNATURE_SUFFIX}"));
-            fs::write(&sig_path, sig_file.encode().unwrap()).unwrap();
-            let mut att_path = sig_path.as_os_str().to_os_string();
-            att_path.push(".oidc.json");
-            fs::write(PathBuf::from(att_path), &att_json).unwrap();
-            (path, sig_path, sig_file)
-        };
+    let rekor_key = Ed25519SigningKey::generate().unwrap();
+    let rekor_pk = rekor_key.public_key_bytes();
+    let rekor_pk_hex = hex::encode(rekor_pk);
+    let origin = "rekor.sigstore.dev - 1234567890";
+    let rekor_log_id = rekor_log_id_for_public_key(&rekor_pk).unwrap();
+    let pinned_tlog_key = derive_rekor_key_id(&rekor_pk, origin);
 
-    let make_args = |path: &Path, tlog_key_id: Option<KeyId>| {
-        make_verify_args(
-            vec![path.to_path_buf()],
-            Vec::new(),
-            tlog_key_id,
-            Some(issuer),
-            Some(repo),
-        )
+    let rekor_body = format!(
+        r#"{{"apiVersion":"0.0.1","kind":"hashedrekord","spec":{{"data":{{"hash":{{"algorithm":"sha256","value":"{stmt_sha256_hex}"}}}}}}}}"#
+    );
+    let body_b64 = encode_standard(rekor_body.as_bytes());
+    let root = rfc6962_leaf_hash(rekor_body.as_bytes());
+    let root_hex = hex::encode(root);
+    let note_body = format!("{origin}\n1\n{}\n", encode_standard(&root));
+
+    let write_proof = |pk_hex: Option<&str>, log_id: &str, sig_raw: &[u8]| {
+        let checkpoint = format!(
+            "{note_body}\n\u{2014} {origin} {}\n",
+            encode_standard(sig_raw)
+        );
+        let mut fields = vec![
+            ("schema", Json::text(REKOR_PROOF_SCHEMA)),
+            ("statement_id", Json::text(&stmt_id)),
+            ("uuid", Json::text("uuid-1")),
+            ("log_id", Json::text(log_id)),
+            ("log_index", Json::Number(0)),
+            ("integrated_time", Json::Number(1_700_000_005)),
+            ("body", Json::text(&body_b64)),
+        ];
+        if let Some(pk) = pk_hex {
+            fields.push(("checkpoint_public_key", Json::text(pk)));
+        }
+        fields.push((
+            "inclusion_proof",
+            Json::Object(vec![
+                ("log_index", Json::Number(0)),
+                ("tree_size", Json::Number(1)),
+                ("root_hash", Json::text(&root_hex)),
+                ("hashes", Json::Array(Vec::new())),
+                ("checkpoint", Json::text(checkpoint)),
+            ]),
+        ));
+        let proof_path = dir.join("release.bin.pqsig.tlog.json");
+        fs::write(&proof_path, Json::Object(fields).render()).unwrap();
     };
 
-    let make_ctx = |with_jwks: bool, tlog_key_id: Option<KeyId>| {
-        make_verify_ctx(
-            Vec::new(),
-            with_jwks.then(|| make_test_jwks_resolver(issuer, &jwks_json)),
-            true,
-            tlog_key_id,
-        )
+    let make_verify_ctx = || VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(pinned_tlog_key),
+        tlog_root: None,
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+    let args = VerifyArgs {
+        files: vec![artifact.clone()],
+        keys: vec![signer.key_id()],
+        key_files: Vec::new(),
+        oidc_issuer: None,
+        oidc_repo: None,
+        oidc_subject: None,
+        oidc_jwks: None,
+        oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key: Some(pinned_tlog_key),
+        tlog_root: None,
+        tsa_cert: None,
+        revocation_file: None,
+        revocation_authorities: Vec::new(),
+        sig: None,
+        sig_dir: None,
+        digest: None,
+        profile: None,
+        name: None,
+        repo: None,
+        revision: None,
+        tag: None,
+        run: None,
     };
 
-    // 1. Valid OIDC-only and OIDC + tlog (small 64 KiB and large 300 KiB >= 256 KiB).
-    for (label, size) in [
-        ("oidc-small-64k", 64 * 1024usize),
-        ("oidc-large-300k", 300 * 1024usize),
-    ] {
-        let data = vec![0x5au8; size];
-        let (path, sig_path, sig_file) = write_signed(&format!("{label}.bin"), &eph, &data);
-        write_test_tlog_proof(&sig_path, &sig_file, &tlog_key, now_ms + 500);
+    // 1. Valid signed checkpoint with matching pinned --tlog-key passes.
+    let mut valid_sig = vec![0x01, 0x02, 0x03, 0x04];
+    valid_sig.extend_from_slice(&rekor_key.sign(note_body.as_bytes()));
+    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &valid_sig);
+    let (_, _, _, tlog) = verify_one(&artifact, &make_verify_ctx(), &args).unwrap();
+    assert_eq!(tlog.unwrap().log_key_id, pinned_tlog_key);
 
-        let oidc_args = make_args(&path, None);
-        let oidc_ctx = make_ctx(true, None);
-        let seq = verify_one_with_parallelism(&path, &oidc_ctx, &oidc_args, 1);
-        let par = verify_one_with_parallelism(&path, &oidc_ctx, &oidc_args, 4);
-        assert!(seq.is_ok(), "{label} oidc-only seq failed: {seq:?}");
-        assert_same_verify_outcome(seq, par, &format!("{label}-oidc-only"));
+    // 2. Omitting checkpoint_public_key with 5-byte zero signature fails closed.
+    write_proof(None, &rekor_log_id, &[0, 0, 0, 0, 0]);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
 
-        let tlog_args = make_args(&path, Some(tlog_key.key_id()));
-        let tlog_ctx = make_ctx(true, Some(tlog_key.key_id()));
-        let seq = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 1);
-        let par = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 4);
-        assert!(seq.is_ok(), "{label} oidc+tlog seq failed: {seq:?}");
-        assert_same_verify_outcome(seq, par, &format!("{label}-oidc-tlog"));
-    }
+    // 3. Invalid signature with checkpoint_public_key present fails closed.
+    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &[0, 0, 0, 0, 0]);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
 
-    // 2. OIDC key mismatch: KeyNotPinned wins over BadSignature/DigestMismatch; missing file wins over KeyNotPinned.
-    let mismatch_data = vec![0x6bu8; 64 * 1024];
-    let (mm_path, mm_sig_path, mut mm_sig) =
-        write_signed("oidc-mismatch.bin", &other_key, &mismatch_data);
-    let mut bad_sig_bytes = mm_sig.signed.signature.bytes().to_vec();
-    bad_sig_bytes[0] ^= 0xff;
-    mm_sig.signed.signature = Signature::new(mm_sig.signed.signature.alg(), bad_sig_bytes);
-    fs::write(&mm_sig_path, mm_sig.encode().unwrap()).unwrap();
-    fs::write(&mm_path, b"tampered").unwrap();
-
-    let mm_args = make_args(&mm_path, None);
-    let mm_ctx = make_ctx(true, None);
-    let seq = verify_one_with_parallelism(&mm_path, &mm_ctx, &mm_args, 1);
-    let par = verify_one_with_parallelism(&mm_path, &mm_ctx, &mm_args, 4);
-    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "key_not_pinned");
-    assert_same_verify_outcome(seq, par, "oidc-key-mismatch");
-
-    fs::remove_file(&mm_path).unwrap();
-    let seq = verify_one_with_parallelism(&mm_path, &mm_ctx, &mm_args, 1);
-    let par = verify_one_with_parallelism(&mm_path, &mm_ctx, &mm_args, 4);
-    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "io_error");
-    assert_same_verify_outcome(seq, par, "oidc-key-mismatch-missing-file");
-
-    // 3. Malformed .pqsig: Malformed wins when artifact exists; io_error wins when artifact is missing.
-    let (mal_path, mal_sig_path, _) = write_signed("oidc-malformed.bin", &eph, b"payload");
-    fs::write(&mal_sig_path, b"not-a-valid-pqsig").unwrap();
-    let mal_args = make_args(&mal_path, None);
-    let mal_ctx = make_ctx(true, None);
-    let seq = verify_one_with_parallelism(&mal_path, &mal_ctx, &mal_args, 1);
-    let par = verify_one_with_parallelism(&mal_path, &mal_ctx, &mal_args, 4);
-    assert_eq!(
-        seq.as_ref().unwrap_err().stable_kind(),
-        "malformed_signature"
-    );
-    assert_same_verify_outcome(seq, par, "oidc-malformed-pqsig");
-
-    fs::remove_file(&mal_path).unwrap();
-    let seq = verify_one_with_parallelism(&mal_path, &mal_ctx, &mal_args, 1);
-    let par = verify_one_with_parallelism(&mal_path, &mal_ctx, &mal_args, 4);
-    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "io_error");
-    assert_same_verify_outcome(seq, par, "oidc-malformed-pqsig-missing-file");
-
-    // 4. Simultaneous OIDC, tlog, and artifact failures: OIDC wins first, then tlog.
-    let mut mm_tlog_path = mm_sig_path.as_os_str().to_os_string();
-    mm_tlog_path.push(".tlog.json");
-    fs::write(PathBuf::from(&mm_tlog_path), "{bad json").unwrap();
-
-    let sim_args = make_args(&mm_path, Some(tlog_key.key_id()));
-    let bad_oidc_ctx = make_ctx(false, Some(tlog_key.key_id()));
-    let seq = verify_one_with_parallelism(&mm_path, &bad_oidc_ctx, &sim_args, 1);
-    let par = verify_one_with_parallelism(&mm_path, &bad_oidc_ctx, &sim_args, 4);
-    assert_eq!(
-        seq.as_ref().unwrap_err().stable_kind(),
-        "oidc_verification_failed"
-    );
-    assert_same_verify_outcome(seq, par, "simultaneous-oidc-tlog-artifact-oidc-wins");
-
-    let valid_oidc_bad_tlog_ctx = make_ctx(true, Some(tlog_key.key_id()));
-    let seq = verify_one_with_parallelism(&mm_path, &valid_oidc_bad_tlog_ctx, &sim_args, 1);
-    let par = verify_one_with_parallelism(&mm_path, &valid_oidc_bad_tlog_ctx, &sim_args, 4);
-    assert_eq!(
-        seq.as_ref().unwrap_err().stable_kind(),
-        "tlog_verification_failed"
-    );
-    assert_same_verify_outcome(
-        seq,
-        par,
-        "simultaneous-valid-oidc-bad-tlog-artifact-tlog-wins",
-    );
+    // 4. Attacker-controlled keypair copying pinned log_id and origin fails closed.
+    let attacker = Ed25519SigningKey::generate().unwrap();
+    let attacker_pk_hex = hex::encode(attacker.public_key_bytes());
+    let mut attacker_sig = vec![0x01, 0x02, 0x03, 0x04];
+    attacker_sig.extend_from_slice(&attacker.sign(note_body.as_bytes()));
+    write_proof(Some(&attacker_pk_hex), &rekor_log_id, &attacker_sig);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+mod oidc_overlap;
+mod probe_deferral;

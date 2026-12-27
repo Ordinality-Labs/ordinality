@@ -23,7 +23,7 @@ class CiScopeToolchainContractsMixin:
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
             "windows_sentry_sidecar",
             "macos_build",
             "macos_clippy",
@@ -60,6 +60,7 @@ class CiScopeToolchainContractsMixin:
             "linux_e5",
             "windows_shard",
             "windows_secondary_fault_shard",
+            "windows_secondary_no_default_shard",
             "windows_pr_core_shard",
             "macos_shard",
         ):
@@ -75,16 +76,23 @@ class CiScopeToolchainContractsMixin:
                 if job_name == "linux_e5":
                     self.assertIn(
                         "      - name: Setup pinned Rust toolchain (standalone binary replay)\n"
-                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
                         "        uses: ./actions/setup-rust-toolchain\n",
                         job_body,
                     )
                     self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 1)
+                    self.assertIn(
+                        "      - name: Restore AWS-LC static prefix cache\n"
+                        "        id: aws_lc_cache\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'\n",
+                        job_body,
+                    )
                 else:
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                    self.assertNotIn("actions/cache/restore@", job_body)
                 self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
-                self.assertNotIn("actions/cache/restore@", job_body)
                 self.assertIn("- name: Activate bundled cargo-nextest", job_body)
                 self.assertIn("nextest --version", job_body)
                 self.assertNotIn("cargo nextest --version", job_body)

@@ -623,7 +623,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", text)
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
-        self.assertIn("3145728", text)
+        self.assertIn("4456448", text)
 
         dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
@@ -633,7 +633,49 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
         self.assertIn("readelf -SW", dockerfile_text)
-        self.assertIn("3145728", dockerfile_text)
+        self.assertIn("4456448", dockerfile_text)
+
+    def test_preview_release_enables_hosted_client_and_smoke_tests_on_all_targets(self) -> None:
+        text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in preview-release.yml")
+            assert match is not None
+            return match.group(1)
+
+        hosted_subcommands = ("login", "policy-pull", "proof-push", "sync-status")
+
+        for unix_job in ("build_linux", "build_macos"):
+            body = job_body(unix_job)
+            self.assertIn("--features pqvcs-cli/hosted-client", body, unix_job)
+            self.assertIn("hosted --help", body, unix_job)
+
+        win_arm64_body = job_body("build_windows_arm64")
+        self.assertIn("--features pqvcs-cli/hosted-client", win_arm64_body)
+        self.assertIn("ord.exe hosted --help", win_arm64_body)
+        for sub in hosted_subcommands:
+            self.assertIn(sub, win_arm64_body)
+
+        win_x64_body = job_body("build_windows")
+        self.assertIn("-Features 'pqvcs-cli/hosted-client'", win_x64_body)
+        self.assertIn("ord.exe hosted --help", win_x64_body)
+        for sub in hosted_subcommands:
+            self.assertIn(sub, win_x64_body)
+
+        repro_script = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
+        self.assertIn("[string]$Features = ''", repro_script)
+        self.assertIn("'--features', $Features", repro_script)
+        self.assertEqual(
+            repro_script.count("@featureArgs"),
+            2,
+            "repro-record.ps1 must forward @featureArgs to both cargo build invocations",
+        )
+        self.assertNotIn("features=", repro_script)
 
     def test_release_dist_profile_and_linux_elf_contracts(self) -> None:
         import shutil
@@ -653,7 +695,9 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertNotIn(hot_pkg, pkgs)
 
         cargo_cfg = tomllib.loads((ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(cargo_cfg.get("env", {}).get("AWS_LC_SYS_SMALL"), "1")
+        cargo_env = cargo_cfg.get("env", {})
+        self.assertEqual(cargo_env.get("AWS_LC_SYS_NO_JITTER_ENTROPY"), "1")
+        self.assertNotIn("AWS_LC_SYS_SMALL", cargo_env)
         targets = cargo_cfg.get("target", {})
         for linux_target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
             self.assertIn(
@@ -679,7 +723,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             ).stdout
             self.assertIn("(RELR)", dyn)
             self.assertIn("(RELRSZ)", dyn)
-            self.assertLessEqual(sign_bin.stat().st_size, 3_145_728)
+            self.assertLessEqual(sign_bin.stat().st_size, 4_456_448)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")

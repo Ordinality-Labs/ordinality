@@ -1,0 +1,21 @@
+[package]
+name = "pqvcs-primitive-boundary"
+description = "Line-oriented AWS-LC primitive boundary helper for independent Python conformance checkers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aws_lc_primitive_boundary"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+aws-lc-rs.workspace = true
+pqvcs-kernel.workspace = true
+pqvcs-server-identity.workspace = true
+
+[lints]
+workspace = true

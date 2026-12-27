@@ -51,7 +51,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_e5",
             "windows_pr_core_build",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):
@@ -192,9 +192,10 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
             "windows_e5": "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
-            "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
-            "windows_secondary_no_default": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
+            "windows_secondary_no_default_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
         }
         for job_name, expected_if in expected_windows_ifs.items():
@@ -204,6 +205,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     self._extract_check_workflow_job_body(workflow_text, job_name),
                 )
         linux_static_body = self._extract_check_workflow_job_body(workflow_text, "linux_static")
+        self.assertIn("ORD_BUILD_COMMIT: static-check", linux_static_body)
         self.assertIn("SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}", linux_static_body)
         self.assertIn(
             'scripts/check.sh --ci-static --scope-linux-rust "${SCOPE_LINUX_RUST}" --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}"',
@@ -249,6 +251,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     f"linux_static step {step_name!r} must be guarded by needs.scope.outputs.linux_rust == 'true', got: {if_line!r}",
                 )
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
+        self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT"', windows_static_body)
 
         linux_gate = self._extract_check_workflow_job_body(workflow_text, "linux")
@@ -408,7 +411,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
 
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default, windows_shard, windows_sentry_sidecar]",
+            "needs: [scope, windows_build, windows_static, windows_e5, windows_pr_core_build, windows_pr_core_shard, windows_secondary_fault_build, windows_secondary_fault_shard, windows_secondary_no_default_build, windows_secondary_no_default_shard, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
@@ -485,8 +488,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             ("non_rust_verify_proof_action_pr_passes_when_cold_job_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 0, "verify=false"),
             ("non_rust_verify_proof_action_full_ci_pr_fails_when_cold_job_skipped", non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
             ("non_rust_verify_proof_action_full_ci_pr_passes_when_cold_job_succeeds", non_rust_env(FULL_CI="true", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
-            ("non_rust_verify_proof_action_push_fails_when_cold_job_skipped", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
-            ("non_rust_verify_proof_action_push_passes_when_cold_job_succeeds", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
+            ("non_rust_verify_proof_action_push_fails_when_cold_job_skipped", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="skipped"), 1, None),
+            ("non_rust_verify_proof_action_push_passes_when_cold_job_succeeds", non_rust_env(EVENT_NAME="push", SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success", LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success"), 0, "verify=false"),
             ("non_rust_verify_proof_action_pr_fails_when_skipped", non_rust_env(SCOPE_ACTIONS="true", SCOPE_VERIFY_PROOF_ACTION="true"), 1, None),
             ("non_rust_sign_action_pr_fails_when_sign_action_fails", non_rust_env(SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="failure"), 1, None),
             ("non_rust_ready_pr_fails_when_automation_fails", non_rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
@@ -798,7 +801,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "runs-on: ubuntu-latest",
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.appliance_container == 'true'",
             "docker compose -f deploy/appliance/docker-compose.yml config --quiet",
-            "--file deploy/appliance/Dockerfile",
+            "uses: docker/setup-buildx-action@",
+            "uses: docker/build-push-action@",
+            "file: deploy/appliance/Dockerfile",
+            "load: true",
+            "tags: ordinality-appliance:ci-smoke",
+            "cache-from: type=gha,scope=appliance-container",
+            "type=gha,mode=max,scope=appliance-container",
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             "/usr/local/bin/pqvcs-m8-production-service",
             "/usr/local/bin/pqvcs-hosted-service",
             "/usr/local/bin/pqvcs-appliance",

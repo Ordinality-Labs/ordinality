@@ -36,10 +36,15 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
 # allowlisted to share a serialized group (`cancel-in-progress: false`) so
-# deployments, security scans, and drift audits queue cleanly without aborting
-# in-progress runs.
+# CI validation, deployments, security scans, and drift audits queue cleanly
+# without aborting in-progress runs.
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
+        "check.yml",
+        "repro.yml",
+        "bencher.yml",
+        "gitleaks.yml",
+        "privacy-guard.yml",
         "pages.yml",
         "codeql.yml",
         "ruleset-drift.yml",
@@ -534,6 +539,26 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
 
+    def test_check_workflow_serializes_prune_target_caches(self) -> None:
+        text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
+        configs = extract_concurrency_configs(text)
+        push_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "5001",
+            "github.event.action": None,
+            "github.event.pull_request.draft": None,
+            "github.event.label.name": None,
+        }
+        push_b = {**push_a, "github.run_id": "5002"}
+
+        prune_configs = [c for c in configs if c.scope == "job:prune_target_caches"]
+        self.assertEqual(len(prune_configs), 1)
+        prune_cfg = prune_configs[0]
+        self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
+        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-refs/heads/main")
+        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-refs/heads/main")
+
     def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
@@ -561,6 +586,11 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
 
     def test_serialized_main_workflows_share_groups_without_cancellation(self) -> None:
         cases = (
+            ("check.yml", ("push",), "check-refs/heads/main"),
+            ("repro.yml", ("push",), "repro-refs/heads/main"),
+            ("bencher.yml", ("push",), "bencher-refs/heads/main"),
+            ("gitleaks.yml", ("push",), "gitleaks-refs/heads/main"),
+            ("privacy-guard.yml", ("push",), "privacy-guard-refs/heads/main"),
             ("pages.yml", ("push", "workflow_dispatch"), "pages"),
             (
                 "ruleset-drift.yml",
@@ -597,6 +627,54 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                     self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
                     self.assertEqual(eval_group(config.group, ctx_a), expected_group)
                     self.assertEqual(eval_group(config.group, ctx_b), expected_group)
+
+    def test_check_serializes_main_pushes_without_cancellation_and_isolates_dispatch(self) -> None:
+        cases = (
+            ("check.yml", "check", ("workflow_dispatch",)),
+            ("repro.yml", "repro", ("workflow_dispatch", "schedule")),
+            ("bencher.yml", "bencher", ("workflow_dispatch", "schedule")),
+            ("gitleaks.yml", "gitleaks", ("workflow_dispatch",)),
+            ("privacy-guard.yml", "privacy-guard", ("workflow_dispatch",)),
+        )
+        for filename, prefix, isolated_events in cases:
+            with self.subTest(workflow=filename):
+                text = (WORKFLOWS_DIR / filename).read_text(encoding="utf-8")
+                workflow_configs = [
+                    c for c in extract_concurrency_configs(text) if c.scope == "workflow"
+                ]
+                self.assertEqual(len(workflow_configs), 1)
+                config = workflow_configs[0]
+
+                main_push_a = {
+                    "github.event_name": "push",
+                    "github.ref": "refs/heads/main",
+                    "github.run_id": "5001",
+                    "github.event.action": None,
+                    "github.event.pull_request.draft": None,
+                    "github.event.label.name": None,
+                }
+                main_push_b = {**main_push_a, "github.run_id": "5002"}
+                other_branch_push = {
+                    **main_push_a,
+                    "github.ref": "refs/heads/release",
+                    "github.run_id": "5003",
+                }
+
+                self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, main_push_a))
+                self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, main_push_b))
+                self.assertEqual(eval_group(config.group, main_push_a), f"{prefix}-refs/heads/main")
+                self.assertEqual(eval_group(config.group, main_push_b), f"{prefix}-refs/heads/main")
+
+                self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, other_branch_push))
+                self.assertEqual(eval_group(config.group, other_branch_push), f"{prefix}-5003")
+
+                for event_name in isolated_events:
+                    ev_a = {**main_push_a, "github.event_name": event_name, "github.run_id": "5004"}
+                    ev_b = {**main_push_a, "github.event_name": event_name, "github.run_id": "5005"}
+                    self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ev_a))
+                    self.assertEqual(eval_group(config.group, ev_a), f"{prefix}-5004")
+                    self.assertEqual(eval_group(config.group, ev_b), f"{prefix}-5005")
+                    self.assertNotEqual(eval_group(config.group, ev_a), f"{prefix}-refs/heads/main")
 
     def test_contract_detects_main_push_cancellation_regressions(self) -> None:
         regressed_expr = (

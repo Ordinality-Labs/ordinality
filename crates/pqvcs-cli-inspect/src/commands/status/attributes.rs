@@ -1,5 +1,6 @@
 //! Lazy Git attributes loader for `ord status` using flattened snapshot entries.
 
+use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
@@ -44,6 +45,35 @@ impl<'a> LazyStatusAttributes<'a> {
             .as_ref()
             .and_then(|opt| opt.as_ref())
             .map(|attrs| (attrs, self.config)))
+    }
+
+    /// Loads attributes for the LFS missing-object check, skipping disk and
+    /// tree attribute reads when no regular/executable files exist or when no
+    /// `.gitattributes`, `core.attributesFile`, or `.git/info/attributes`
+    /// source is present.
+    pub(super) fn get_for_lfs(
+        &mut self,
+        store: &dyn ObjectStore,
+    ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
+        let already_loaded_or_external =
+            self.loaded.is_some() || self.config.has_external_attributes();
+        let mut has_file = false;
+        let mut has_gitattributes = false;
+        for (path, entry) in self.entries.iter() {
+            if matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+                has_file = true;
+                if path == b".gitattributes" || path.ends_with(b"/.gitattributes") {
+                    has_gitattributes = true;
+                }
+                if has_gitattributes || already_loaded_or_external {
+                    break;
+                }
+            }
+        }
+        if !has_file || (!already_loaded_or_external && !has_gitattributes) {
+            return Ok(None);
+        }
+        self.get(store)
     }
 }
 

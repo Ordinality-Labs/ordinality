@@ -63,17 +63,8 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         };
         return write_stdout(ctx, &out);
     }
-    let presentation = ctx.presentation();
     let text = match &args.path {
-        None => {
-            if !presentation.is_quiet()
-                && crate::git::colocate::is_colocated(&repo)
-                && let Ok(idx) = super::open_index_read_only(&repo)
-            {
-                super::warn_if_git_stale(ctx, &repo, &idx);
-            }
-            key_report(&repo, presentation.style())?
-        }
+        None => key_report(&repo, ctx.presentation().style())?,
         Some(path) => path_report(&repo, ctx, path, args.revision.as_deref(), limit)?,
     };
     print_paged(&text, ctx)

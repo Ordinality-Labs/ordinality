@@ -58,3 +58,304 @@ fn has_configured_branch_upstream_preserves_fast_path_and_detects_tracking() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use pqvcs_cli_core::env::EnvGuard;
+    use pqvcs_cli_core::ops::record;
+    use pqvcs_cli_core::ops::test_support::{fixture, init, revision};
+    use pqvcs_cli_git::git::binary::Git;
+    use pqvcs_cli_git::git::remotes::{branches_needing_export, filter_pushable_stack_branches};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::git::{
+        GitCommitRecord, GitId, GitSyncRecord, HeadState, ObjectFormat, Origin,
+    };
+    use pqvcs_kernel::history::{ChangeId, View};
+    use pqvcs_kernel::record::op_type;
+    use pqvcs_kernel::store::ObjectStore;
+
+    let mut f = fixture();
+    let wc = init(&mut f);
+    let root = f.repo.root().to_path_buf();
+
+    // Initialize a real Git repo in the fixture root with 3 branches:
+    // - feat/synced: exported and matches origin/feat/synced (OIDs equal -> no merge-base)
+    // - feat/ahead: exported and ahead of origin/feat/ahead (OIDs differ -> calls merge-base)
+    // - feat/stale: unexported in Git (OID mismatch -> needs export, no merge-base)
+    let run_real_git = |args: &[&str]| -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("run real git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    run_real_git(&["init", "--initial-branch=main"]);
+    run_real_git(&["config", "user.name", "Tester"]);
+    run_real_git(&["config", "user.email", "tester@example.invalid"]);
+    fs::write(root.join("a.txt"), "base\n").unwrap();
+    run_real_git(&["add", "a.txt"]);
+    run_real_git(&["commit", "-m", "initial"]);
+
+    run_real_git(&["checkout", "--orphan", "feat/synced"]);
+    run_real_git(&["rm", "-rf", "."]);
+    fs::write(root.join("synced.txt"), "synced\n").unwrap();
+    run_real_git(&["add", "synced.txt"]);
+    run_real_git(&["commit", "-m", "synced"]);
+    let synced_sha = run_real_git(&["rev-parse", "HEAD"]);
+    run_real_git(&["update-ref", "refs/remotes/origin/feat/synced", &synced_sha]);
+
+    run_real_git(&["checkout", "--orphan", "feat/ahead"]);
+    run_real_git(&["rm", "-rf", "."]);
+    fs::write(root.join("ahead1.txt"), "ahead1\n").unwrap();
+    run_real_git(&["add", "ahead1.txt"]);
+    run_real_git(&["commit", "-m", "ahead1"]);
+    let ahead_remote_sha = run_real_git(&["rev-parse", "HEAD"]);
+    run_real_git(&[
+        "update-ref",
+        "refs/remotes/origin/feat/ahead",
+        &ahead_remote_sha,
+    ]);
+    fs::write(root.join("ahead2.txt"), "ahead2\n").unwrap();
+    run_real_git(&["add", "ahead2.txt"]);
+    run_real_git(&["commit", "-m", "ahead2"]);
+    let ahead_local_sha = run_real_git(&["rev-parse", "HEAD"]);
+
+    run_real_git(&["checkout", "--orphan", "feat/stale"]);
+    run_real_git(&["rm", "-rf", "."]);
+    fs::write(root.join("stale.txt"), "stale\n").unwrap();
+    run_real_git(&["add", "stale.txt"]);
+    run_real_git(&["commit", "-m", "stale"]);
+
+    // Record Ordinality revisions and Git mapping records for synced & ahead (matching local SHAs),
+    // while leaving feat/stale mapped to an older root SHA.
+    let rev_synced = revision(&f.repo, ChangeId([1; 16]), None, b"synced");
+    let rev_ahead_base = revision(&f.repo, ChangeId([2; 16]), None, b"ahead1");
+    let rev_ahead = revision(&f.repo, ChangeId([3; 16]), Some(&rev_ahead_base), b"ahead2");
+    let rev_stale = revision(&f.repo, ChangeId([4; 16]), None, b"stale");
+
+    let parse_git_id = |hex_str: &str| -> GitId {
+        let bytes = hex::decode(hex_str).expect("valid hex sha");
+        GitId::new(ObjectFormat::Sha1, &bytes).expect("valid git id")
+    };
+
+    let read_commit_body = |sha: &str| -> Vec<u8> {
+        let out = Command::new("git")
+            .args(["cat-file", "commit", sha])
+            .current_dir(&root)
+            .output()
+            .expect("git cat-file commit");
+        assert!(out.status.success(), "git cat-file commit {sha} failed");
+        out.stdout
+    };
+
+    let synced_git_id = parse_git_id(&synced_sha);
+    let ahead_remote_git_id = parse_git_id(&ahead_remote_sha);
+    let ahead_local_git_id = parse_git_id(&ahead_local_sha);
+
+    let mut commit_obj_ids = Vec::new();
+    for (git_id, sha, rev) in [
+        (synced_git_id.clone(), synced_sha.as_str(), &rev_synced),
+        (
+            ahead_remote_git_id,
+            ahead_remote_sha.as_str(),
+            &rev_ahead_base,
+        ),
+        (ahead_local_git_id, ahead_local_sha.as_str(), &rev_ahead),
+    ] {
+        let rec = GitCommitRecord::new(
+            git_id,
+            read_commit_body(sha),
+            rev.clone(),
+            Origin::Observed,
+            vec![],
+        )
+        .unwrap();
+        let id = f.repo.store().put(&rec.encode().unwrap()).unwrap();
+        commit_obj_ids.push(id);
+    }
+
+    let next_view = View::new(
+        wc.clone(),
+        vec![
+            (b"feat/synced".to_vec(), rev_synced.clone()),
+            (b"feat/ahead".to_vec(), rev_ahead.clone()),
+            (b"feat/stale".to_vec(), rev_stale.clone()),
+        ],
+    )
+    .unwrap();
+    let sync_rec = GitSyncRecord::new(
+        ObjectFormat::Sha1,
+        HeadState::Detached(synced_git_id),
+        vec![],
+        commit_obj_ids,
+        vec![rev_synced.clone(), rev_ahead_base, rev_ahead.clone()],
+    )
+    .unwrap();
+    let sync_id = f.repo.store().put(&sync_rec.encode().unwrap()).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_IMPORT,
+        &next_view,
+        &[sync_id],
+        None,
+    )
+    .unwrap();
+
+    // Create a logging wrapper around real `git` and point `ORD_GIT` to it via thread-local EnvGuard.
+    let log_dir = std::env::temp_dir().join(format!(
+        "pqvcs-git-remotes-log-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&log_dir).unwrap();
+    let log_file = log_dir.join("git.log");
+    let wrapper = log_dir.join("git-wrapper.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec git \"$@\"\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.set("ORD_GIT", &wrapper);
+    let git = Git::find(&root).expect("find wrapped git");
+
+    // Clear discovery invocations from `Git::find`.
+    let _ = fs::remove_file(&log_file);
+
+    // 1. `branches_needing_export` across 3 branches -> 1 `for-each-ref`, 0 `rev-parse`.
+    let stale = branches_needing_export(
+        &f.repo,
+        &f.idx,
+        &git,
+        &[
+            "feat/synced".to_owned(),
+            "feat/ahead".to_owned(),
+            "feat/stale".to_owned(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(stale, vec!["feat/stale".to_owned()]);
+    let export_log = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_eq!(
+        export_log
+            .lines()
+            .filter(|l| l.contains("for-each-ref"))
+            .count(),
+        1,
+        "expected 1 for-each-ref in branches_needing_export, log={export_log}"
+    );
+    assert_eq!(
+        export_log
+            .lines()
+            .filter(|l| l.contains("rev-parse"))
+            .count(),
+        0,
+        "expected 0 rev-parse in branches_needing_export, log={export_log}"
+    );
+
+    // 2. `filter_pushable_stack_branches` with only matching-OID branch -> 1 `for-each-ref`,
+    //    0 `rev-parse`, 0 `merge-base`.
+    let _ = fs::remove_file(&log_file);
+    let pushable_synced_only = filter_pushable_stack_branches(
+        &f.repo,
+        &f.idx,
+        &git,
+        "origin",
+        &[("feat/synced".to_owned(), rev_synced.clone())],
+    )
+    .unwrap();
+    assert!(pushable_synced_only.is_empty());
+    let synced_log = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_eq!(
+        synced_log
+            .lines()
+            .filter(|l| l.contains("for-each-ref"))
+            .count(),
+        1,
+        "log={synced_log}"
+    );
+    assert_eq!(
+        synced_log
+            .lines()
+            .filter(|l| l.contains("rev-parse"))
+            .count(),
+        0,
+        "log={synced_log}"
+    );
+    assert_eq!(
+        synced_log
+            .lines()
+            .filter(|l| l.contains("merge-base"))
+            .count(),
+        0,
+        "merge-base must be skipped when local and remote OIDs match, log={synced_log}"
+    );
+
+    // 3. `filter_pushable_stack_branches` across all 3 branches -> 1 `for-each-ref`,
+    //    0 `rev-parse`, and 1 `merge-base` (only for `feat/ahead` whose local != remote OID).
+    let _ = fs::remove_file(&log_file);
+    let pushable_all = filter_pushable_stack_branches(
+        &f.repo,
+        &f.idx,
+        &git,
+        "origin",
+        &[
+            ("feat/synced".to_owned(), rev_synced),
+            ("feat/ahead".to_owned(), rev_ahead),
+            ("feat/stale".to_owned(), rev_stale),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        pushable_all,
+        vec!["feat/ahead".to_owned(), "feat/stale".to_owned()]
+    );
+    let all_log = fs::read_to_string(&log_file).unwrap_or_default();
+    assert_eq!(
+        all_log
+            .lines()
+            .filter(|l| l.contains("for-each-ref"))
+            .count(),
+        1,
+        "log={all_log}"
+    );
+    assert_eq!(
+        all_log.lines().filter(|l| l.contains("rev-parse")).count(),
+        0,
+        "log={all_log}"
+    );
+    assert_eq!(
+        all_log.lines().filter(|l| l.contains("merge-base")).count(),
+        1,
+        "expected merge-base only for differing-OID branch feat/ahead, log={all_log}"
+    );
+    assert!(
+        all_log.contains("refs/heads/feat/ahead refs/remotes/origin/feat/ahead"),
+        "log={all_log}"
+    );
+
+    drop(env_guard);
+    let _ = fs::remove_dir_all(&log_dir);
+}
