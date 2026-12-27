@@ -27,11 +27,11 @@ use std::fmt;
 
 use crate::stop_priority::OrdinaryInstallFence;
 use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StorageObjectMetadata};
-use pqvcs_server_ops::cas::{CasError, CasNonce, CasReference, CasStore, ObjectHasher};
-use pqvcs_server_ops::envelope_v2::NativeHash;
-use pqvcs_server_ops::group_boundary::{Hwm, StorageRole, Tuple};
-use pqvcs_server_ops::quota::{QuotaGenerations, QuotaScope, Reservation, ReservationId};
-use pqvcs_server_ops::unpublished_work::{
+use pqvcs_server_ops_core::cas::{CasError, CasNonce, CasReference, CasStore, ObjectHasher};
+use pqvcs_server_ops_core::envelope_v2::NativeHash;
+use pqvcs_server_ops_core::group_boundary::{Hwm, StorageRole, Tuple};
+use pqvcs_server_ops_workflows::quota::{QuotaGenerations, QuotaScope, Reservation, ReservationId};
+use pqvcs_server_ops_workflows::unpublished_work::{
     ObligationId, ObligationInput, ObligationKind, WorkReservation,
 };
 

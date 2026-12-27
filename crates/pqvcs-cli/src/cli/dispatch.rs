@@ -22,7 +22,9 @@ mod nested;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT};
+use super::help::{
+    with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
+};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -389,9 +391,7 @@ impl TopCommand {
             Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
             Self::Version => "Identify this Ordinality binary",
             Self::Agent => "Run a command (a coding agent) under its own key",
-            Self::Hosted => {
-                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync"
-            }
+            Self::Hosted => HOSTED_ABOUT,
             Self::Git => {
                 "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
             }
@@ -433,9 +433,7 @@ impl TopCommand {
     fn apply_about(self, cmd: ClapCommand) -> ClapCommand {
         let mut cmd = cmd.about(self.about()).long_about(None);
         if self == Self::Hosted {
-            cmd = cmd.long_about(
-                "Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.\n\nOffline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
-            );
+            cmd = cmd.long_about(HOSTED_LONG_ABOUT);
         }
         for &alias in self.visible_aliases() {
             cmd = cmd.visible_alias(alias);

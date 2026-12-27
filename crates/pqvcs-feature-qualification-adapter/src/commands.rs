@@ -24,6 +24,53 @@ pub(crate) fn feature_args(selection: FeatureSelection) -> Vec<String> {
     }
 }
 
+pub(crate) const NO_DEFAULT_LIB_PACKAGES: &[&str] = &[
+    "pqvcs-sign",
+    "pqvcs-keystore",
+    "pqvcs-cli-core",
+    "pqvcs-cli-agent",
+    "pqvcs-cli-engine",
+];
+
+pub(crate) const NO_DEFAULT_TEST_PACKAGES: &[&str] =
+    &["pqvcs-kernel", "pqvcs-sign", "pqvcs-keystore", "pqvcs-cli"];
+
+pub(crate) const NO_DEFAULT_LIB_TARGETS: &[&str] = &["--lib"];
+
+pub(crate) const NO_DEFAULT_TEST_TARGETS: &[&str] = &[
+    "--test",
+    "integration",
+    "--test",
+    "unit_backend",
+    "--test",
+    "backend_integration",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetPass {
+    pub(crate) scope: PackageScope,
+    pub(crate) targets: &'static [&'static str],
+}
+
+pub(crate) fn target_passes(kind: RunKind, scope: PackageScope) -> Vec<TargetPass> {
+    match kind {
+        RunKind::NoDefaultBackend => vec![
+            TargetPass {
+                scope: PackageScope::Packages(NO_DEFAULT_LIB_PACKAGES),
+                targets: NO_DEFAULT_LIB_TARGETS,
+            },
+            TargetPass {
+                scope: PackageScope::Packages(NO_DEFAULT_TEST_PACKAGES),
+                targets: NO_DEFAULT_TEST_TARGETS,
+            },
+        ],
+        _ => vec![TargetPass {
+            scope,
+            targets: target_args(kind),
+        }],
+    }
+}
+
 pub(crate) fn target_args(kind: RunKind) -> &'static [&'static str] {
     match kind {
         RunKind::NoDefaultBackend => &[
@@ -145,9 +192,9 @@ pub(crate) fn run_command_with_options(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_command_with_config_override(
+pub(crate) fn run_command_for_pass(
     kind: RunKind,
-    scope: PackageScope,
+    pass: TargetPass,
     features: FeatureSelection,
     selector: &str,
     cargo_args: &[String],
@@ -175,9 +222,9 @@ pub(crate) fn run_command_with_config_override(
         } else if ci_profile {
             args.extend(os_args(&["--profile", nextest_ci_profile(kind)]));
         }
-        args.extend(package_args(scope).into_iter().map(OsString::from));
+        args.extend(package_args(pass.scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
+        args.extend(os_args(pass.targets));
         args.extend(cargo_args.iter().map(OsString::from));
     }
     if config_override.is_none()
@@ -200,4 +247,33 @@ pub(crate) fn run_command_with_config_override(
         "0.1",
     ]));
     args
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_command_with_config_override(
+    kind: RunKind,
+    scope: PackageScope,
+    features: FeatureSelection,
+    selector: &str,
+    cargo_args: &[String],
+    ci_profile: bool,
+    archive: Option<ArchiveSource<'_>>,
+    partition: Option<PartitionSpec>,
+    config_override: Option<(&Path, &str)>,
+) -> Vec<OsString> {
+    run_command_for_pass(
+        kind,
+        TargetPass {
+            scope,
+            targets: target_args(kind),
+        },
+        features,
+        selector,
+        cargo_args,
+        ci_profile,
+        archive,
+        partition,
+        config_override,
+    )
 }
