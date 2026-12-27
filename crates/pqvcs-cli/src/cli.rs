@@ -10,6 +10,8 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
+#[cfg(test)]
+mod alias_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
@@ -547,7 +549,7 @@ fn supports_json(command: &Command) -> bool {
             | HostedCommand::DisableSync
             | HostedCommand::EnableSync => false,
         },
-        Command::Tag(cmd) => matches!(cmd, TagCommand::List(_)),
+        Command::Tag(_) => true,
         Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
         _ => true,
     }
