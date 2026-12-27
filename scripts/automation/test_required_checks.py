@@ -473,10 +473,10 @@ class RequiredChecksContractTest(unittest.TestCase):
                         "macos_secondary",
                     }:
                         self.assertIn(
-                            "steps.lane_cache_key.outputs.source_hash",
+                            "steps.lane_cache_key.outputs.manifest_hash",
                             key_value,
                             f"{CHECK_WORKFLOW.name} job {job_id!r} must scope its primary "
-                            f"rust-target-* cache key to steps.lane_cache_key.outputs.source_hash: {key_value}",
+                            f"rust-target-* cache key to steps.lane_cache_key.outputs.manifest_hash: {key_value}",
                         )
                         self.assertIn(
                             "scripts/ci-scope-graph.py --repo-root . --lane-cache-hash",
