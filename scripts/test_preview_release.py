@@ -570,7 +570,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
                     "ORD_RELEASE_BASE_URL": release_dir.as_uri(),
                 }
                 proc_sh = subprocess.run(
-                    ["bash", str(install_sh), "--alias-only", "--prefix", str(prefix_sh)],
+                    ["bash", str(install_sh), "--alias-only", "--skip-attestation", "--prefix", str(prefix_sh)],
                     env=env_sh,
                     capture_output=True,
                     text=True,
@@ -676,7 +676,15 @@ class PreviewReleaseContractTests(unittest.TestCase):
 
                 prefix_flag = tmp_path / "prefix-flag"
                 proc_sh_flag = subprocess.run(
-                    ["bash", str(install_sh), "--alias-only", "--prerelease", "--prefix", str(prefix_flag)],
+                    [
+                        "bash",
+                        str(install_sh),
+                        "--alias-only",
+                        "--prerelease",
+                        "--skip-attestation",
+                        "--prefix",
+                        str(prefix_flag),
+                    ],
                     env=env_sh,
                     capture_output=True,
                     text=True,
