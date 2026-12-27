@@ -2878,7 +2878,7 @@
             '" data-node="' +
             escapeHtml(node) +
             '">' +
-            '<button class="action-card-select" type="button" aria-pressed="' +
+            '<button class="action-card-select" type="button" data-oplog-id="' + escapeHtml(entry.opId) + '" aria-pressed="' +
             String(selected) +
             '">' +
             '<span class="card-top">' +
@@ -2912,7 +2912,7 @@
           );
         })
         .join('');
-    });
+    }, { resolveTarget: function (c, snap) { return snap.id === 'confirm-undo-btn' ? c.querySelector('#cancel-undo-btn') : null; } });
 
     if (streamCount) {
       streamCount.textContent =
