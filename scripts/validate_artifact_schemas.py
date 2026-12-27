@@ -21,16 +21,11 @@ VALID_JSON_TYPES = frozenset(
     {"object", "array", "string", "integer", "number", "boolean", "null"}
 )
 
-KNOWN_DRAFT_2020_12_KEYWORDS = frozenset(
+ANNOTATION_KEYWORDS = frozenset(
     {
         "$schema",
         "$id",
-        "$ref",
         "$defs",
-        "$anchor",
-        "$dynamicRef",
-        "$dynamicAnchor",
-        "$vocabulary",
         "$comment",
         "title",
         "description",
@@ -39,10 +34,15 @@ KNOWN_DRAFT_2020_12_KEYWORDS = frozenset(
         "readOnly",
         "writeOnly",
         "examples",
+    }
+)
+
+IMPLEMENTED_VALIDATION_KEYWORDS = frozenset(
+    {
+        "$ref",
         "type",
         "const",
         "enum",
-        "multipleOf",
         "maximum",
         "exclusiveMaximum",
         "minimum",
@@ -50,34 +50,52 @@ KNOWN_DRAFT_2020_12_KEYWORDS = frozenset(
         "maxLength",
         "minLength",
         "pattern",
-        "format",
         "items",
-        "prefixItems",
-        "contains",
         "maxItems",
         "minItems",
         "uniqueItems",
-        "maxContains",
-        "minContains",
         "properties",
-        "patternProperties",
         "additionalProperties",
-        "dependentRequired",
-        "dependentSchemas",
         "propertyNames",
         "required",
-        "maxProperties",
-        "minProperties",
         "allOf",
         "anyOf",
         "oneOf",
         "not",
+    }
+)
+
+SUPPORTED_DRAFT_2020_12_KEYWORDS = (
+    ANNOTATION_KEYWORDS | IMPLEMENTED_VALIDATION_KEYWORDS
+)
+
+UNSUPPORTED_DRAFT_2020_12_KEYWORDS = frozenset(
+    {
+        "$anchor",
+        "$dynamicRef",
+        "$dynamicAnchor",
+        "$vocabulary",
+        "multipleOf",
+        "format",
+        "prefixItems",
+        "contains",
+        "maxContains",
+        "minContains",
+        "patternProperties",
+        "dependentRequired",
+        "dependentSchemas",
+        "maxProperties",
+        "minProperties",
         "if",
         "then",
         "else",
         "unevaluatedItems",
         "unevaluatedProperties",
     }
+)
+
+KNOWN_DRAFT_2020_12_KEYWORDS = (
+    SUPPORTED_DRAFT_2020_12_KEYWORDS | UNSUPPORTED_DRAFT_2020_12_KEYWORDS
 )
 
 
@@ -204,7 +222,12 @@ def _validate_schema_node(
         return
 
     for key in node:
-        if key not in KNOWN_DRAFT_2020_12_KEYWORDS:
+        if key in UNSUPPORTED_DRAFT_2020_12_KEYWORDS:
+            errors.append(
+                f"{path}: unsupported Draft 2020-12 keyword {key!r} "
+                "(not enforced by this validator)"
+            )
+        elif key not in SUPPORTED_DRAFT_2020_12_KEYWORDS:
             errors.append(f"{path}: unknown Draft 2020-12 keyword {key!r}")
 
     if "$ref" in node:
@@ -258,7 +281,7 @@ def _validate_schema_node(
                         sub_schema, root, f"{path}.{map_kw}.{sub_key}", errors
                     )
 
-    for sub_kw in ("items", "additionalProperties", "not"):
+    for sub_kw in ("items", "additionalProperties", "not", "propertyNames"):
         if sub_kw in node:
             _validate_schema_node(node[sub_kw], root, f"{path}.{sub_kw}", errors)
 
@@ -328,6 +351,15 @@ def validate_instance(
         return [f"{path}: invalid schema node {schema!r}"]
 
     errors: list[str] = []
+
+    for key in schema:
+        if key in UNSUPPORTED_DRAFT_2020_12_KEYWORDS:
+            errors.append(
+                f"{path}: unsupported Draft 2020-12 keyword {key!r} "
+                "(not enforced by this validator)"
+            )
+        elif key not in SUPPORTED_DRAFT_2020_12_KEYWORDS:
+            errors.append(f"{path}: unknown Draft 2020-12 keyword {key!r}")
 
     if "$ref" in schema:
         target = resolve_pointer(root, schema["$ref"])
@@ -417,6 +449,18 @@ def validate_instance(
                 errors.extend(
                     validate_instance(
                         instance[key], prop_schema, root=root, path=f"{path}.{key}"
+                    )
+                )
+
+        if "propertyNames" in schema:
+            prop_names_schema = schema["propertyNames"]
+            for key in instance:
+                errors.extend(
+                    validate_instance(
+                        key,
+                        prop_names_schema,
+                        root=root,
+                        path=f"{path}.<propertyName:{key!r}>",
                     )
                 )
 
