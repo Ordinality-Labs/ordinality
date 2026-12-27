@@ -320,8 +320,6 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
     // TTY enables ANSI on Unix unless suppressed by NO_COLOR, TERM=dumb, or --color=never.
     #[cfg(not(windows))]
     {
-        use super::TOP_LEVEL_SHORT_HELP_ANSI;
-
         let tty_stdout = resolve_top_level_help(&os(&["ord", "-h"]), || true, || false).unwrap();
         assert_eq!(tty_stdout.text, TOP_LEVEL_SHORT_HELP_ANSI);
 
