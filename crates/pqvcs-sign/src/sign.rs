@@ -42,16 +42,24 @@ use crate::error::ToolError;
 use crate::json;
 use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, select_signer_with_env_and_mode,
-    sync_dir, ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
+    ProfileArg, SelectedKey, SelectedSigner, SignerBackendArg,
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
 use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
-use crate::tlog::{
-    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic, TLOG_URL_VAR,
-};
 use crate::verify::lpt_order;
+
+mod dir_sync;
+mod tlog_batch;
+
+use self::dir_sync::sync_dir_for_publish;
+#[cfg(all(debug_assertions, unix))]
+#[doc(hidden)]
+pub use self::dir_sync::{fail_next_dir_sync_for_test, DirSyncFault};
+#[doc(hidden)]
+pub use self::tlog_batch::TlogItem;
+use self::tlog_batch::{resolve_tlog_url, submit_and_publish_tlog_batch};
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -152,6 +160,7 @@ pub struct BatchPlan<'a> {
 struct StagedSignature {
     tmp: PathBuf,
     digest: String,
+    sig_bytes: Option<Vec<u8>>,
 }
 
 /// `pqvcs-sign sign`: signs each file (Requirement 8).
@@ -225,22 +234,6 @@ pub fn sign_with_env_and_mode(
     Ok(selected)
 }
 
-fn resolve_tlog_url(
-    args: &SignArgs,
-    env: &impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<String>, ToolError> {
-    if let Some(url) = &args.tlog_url {
-        return Ok(Some(url.clone()));
-    }
-    match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
-        Some(v) => v
-            .into_string()
-            .map(Some)
-            .map_err(|_| ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))),
-        None => Ok(None),
-    }
-}
-
 fn sign_with_backend(
     key: &dyn SignerBackend,
     args: &SignArgs,
@@ -259,19 +252,29 @@ fn sign_with_backend(
 
     let mut signed: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
+    let mut tlog_items: Vec<TlogItem<'_>> = Vec::new();
     let mut json_files: Vec<SignedJsonEntry<'_>> = Vec::new();
     // A closed standard output stops the printing, never the signing.
     let mut out = BatchOut::default();
     let key_id_hex = hex::encode(key.key_id().as_bytes());
+    let retain_sig_bytes = tlog_url.is_some();
     if plans.len() <= 1 {
         let mut uncertain: Vec<&Path> = Vec::new();
         for (i, bp) in plans.iter().enumerate() {
             let p = &bp.plan;
-            match sign_one(p, key, args) {
-                Ok(digest) => {
+            match sign_one_with_bytes(p, key, args, retain_sig_bytes) {
+                Ok((digest, sig_bytes)) => {
                     emit_signed(mode, &mut out, &mut json_files, p, &digest, &key_id_hex);
                     signed.push(p.input);
                     signatures.push(&p.out);
+                    if let Some(bytes) = sig_bytes {
+                        tlog_items.push(TlogItem {
+                            sig_path: &p.out,
+                            dir: &p.dir,
+                            canonical_dir: &bp.canonical_dir,
+                            sig_bytes: bytes,
+                        });
+                    }
                 }
                 Err(e) => {
                     let not_signed: Vec<&Path> =
@@ -307,31 +310,19 @@ fn sign_with_backend(
             &plans,
             key,
             args,
+            retain_sig_bytes,
             mode,
             &key_id_hex,
             &mut out,
             &mut signed,
             &mut signatures,
+            &mut tlog_items,
             &mut json_files,
         )?;
     }
 
     if let Some(url) = tlog_url {
-        for sig_path in &signatures {
-            let sig_bytes = read_signature_regular_file(sig_path)?;
-            let (proof_json, verified) =
-                submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref())?;
-            let proof_path = default_tlog_proof_path(sig_path);
-            write_tlog_proof_atomic(&proof_path, &proof_json)?;
-            if mode == OutputMode::Human {
-                out.line(format_args!(
-                    "  tlog {} (index {}, tree_size {})",
-                    proof_path.display(),
-                    verified.log_index,
-                    verified.tree_size
-                ));
-            }
-        }
+        submit_and_publish_tlog_batch(url, &tlog_items, args.ca_bundle.as_deref(), mode, &mut out)?;
     }
 
     let upload_command = args.tag.as_ref().map(|tag| {
@@ -445,19 +436,23 @@ pub fn sign_batch<'a>(
     plans: &'a [BatchPlan<'a>],
     key: &dyn SignerBackend,
     args: &SignArgs,
+    retain_sig_bytes: bool,
     mode: OutputMode,
     key_id_hex: &str,
     out: &mut BatchOut,
     signed: &mut Vec<&'a Path>,
     signatures: &mut Vec<&'a Path>,
+    tlog_items: &mut Vec<TlogItem<'a>>,
     json_files: &mut Vec<SignedJsonEntry<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
-    let staged = stage_batch(plans, key, &parsed_key, args);
+    let staged = stage_batch(plans, key, &parsed_key, args, retain_sig_bytes);
 
     struct PublishedItem<'a> {
         plan: &'a Plan<'a>,
+        canonical_dir: &'a Path,
         digest: String,
+        sig_bytes: Option<Vec<u8>>,
         dir_group: usize,
     }
     struct DirGroup<'a> {
@@ -504,7 +499,9 @@ pub fn sign_batch<'a>(
         };
         published.push(PublishedItem {
             plan: &bp.plan,
+            canonical_dir: bp.canonical_dir.as_path(),
             digest: staged_item.digest,
+            sig_bytes: staged_item.sig_bytes,
             dir_group,
         });
     }
@@ -537,6 +534,14 @@ pub fn sign_batch<'a>(
             emit_signed(mode, out, json_files, item.plan, &item.digest, key_id_hex);
             signed.push(item.plan.input);
             signatures.push(&item.plan.out);
+            if let Some(bytes) = item.sig_bytes {
+                tlog_items.push(TlogItem {
+                    sig_path: &item.plan.out,
+                    dir: &item.plan.dir,
+                    canonical_dir: item.canonical_dir,
+                    sig_bytes: bytes,
+                });
+            }
         } else {
             uncertain.push(item.plan.input);
         }
@@ -597,12 +602,13 @@ fn stage_batch(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
+    retain_sig_bytes: bool,
 ) -> Vec<Result<StagedSignature, ToolError>> {
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(plans.len());
-    stage_batch_with_workers(plans, key, parsed_key, args, workers)
+    stage_batch_with_workers(plans, key, parsed_key, args, retain_sig_bytes, workers)
 }
 
 fn stage_batch_with_workers(
@@ -610,6 +616,7 @@ fn stage_batch_with_workers(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
+    retain_sig_bytes: bool,
     workers: usize,
 ) -> Vec<Result<StagedSignature, ToolError>> {
     if plans.is_empty() {
@@ -617,7 +624,7 @@ fn stage_batch_with_workers(
     }
     let workers = workers.max(1).min(plans.len());
     if workers <= 1 {
-        return stage_chunk(plans, key, parsed_key, args);
+        return stage_chunk(plans, key, parsed_key, args, retain_sig_bytes);
     }
     let order = lpt_order(plans.iter().map(|bp| bp.size));
     let next = AtomicUsize::new(0);
@@ -626,11 +633,21 @@ fn stage_batch_with_workers(
             .map(|_| {
                 let order = &order;
                 let next = &next;
-                scope.spawn(move || stage_worker(plans, order, next, key, parsed_key, args))
+                scope.spawn(move || {
+                    stage_worker(plans, order, next, key, parsed_key, args, retain_sig_bytes)
+                })
             })
             .collect();
         let mut all = Vec::with_capacity(workers);
-        all.push(stage_worker(plans, &order, &next, key, parsed_key, args));
+        all.push(stage_worker(
+            plans,
+            &order,
+            &next,
+            key,
+            parsed_key,
+            args,
+            retain_sig_bytes,
+        ));
         for handle in handles {
             match handle.join() {
                 Ok(res) => all.push(res),
@@ -665,6 +682,7 @@ fn stage_worker(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
+    retain_sig_bytes: bool,
 ) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
     let mut results = Vec::new();
     let mut scratch = match VerifyScratch::new() {
@@ -693,7 +711,14 @@ fn stage_worker(
         };
         results.push((
             orig_idx,
-            stage_one(&bp.plan, key, parsed_key, &mut scratch, args),
+            stage_one(
+                &bp.plan,
+                key,
+                parsed_key,
+                &mut scratch,
+                args,
+                retain_sig_bytes,
+            ),
         ));
     }
     results
@@ -704,6 +729,7 @@ fn stage_chunk(
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     args: &SignArgs,
+    retain_sig_bytes: bool,
 ) -> Vec<Result<StagedSignature, ToolError>> {
     let mut scratch = match VerifyScratch::new() {
         Ok(s) => s,
@@ -716,7 +742,16 @@ fn stage_chunk(
     };
     chunk
         .iter()
-        .map(|bp| stage_one(&bp.plan, key, parsed_key, &mut scratch, args))
+        .map(|bp| {
+            stage_one(
+                &bp.plan,
+                key,
+                parsed_key,
+                &mut scratch,
+                args,
+                retain_sig_bytes,
+            )
+        })
         .collect()
 }
 
@@ -726,6 +761,7 @@ fn stage_one(
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
+    retain_sig_bytes: bool,
 ) -> Result<StagedSignature, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
@@ -745,7 +781,7 @@ fn stage_one(
     });
     // Only a file this call created is ever removed below.
     let file = file.map_err(|source| io_error(&tmp, source))?;
-    if let Err(e) = write_and_verify_staged(
+    let sig_bytes = match write_and_verify_staged(
         p,
         key,
         parsed_key,
@@ -755,13 +791,18 @@ fn stage_one(
         &tmp,
         file,
         &mut input_file,
+        retain_sig_bytes,
     ) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
+        Ok(retained) => retained,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
     Ok(StagedSignature {
         tmp,
         digest: rendered,
+        sig_bytes,
     })
 }
 
@@ -776,7 +817,8 @@ fn write_and_verify_staged(
     tmp: &Path,
     mut file: File,
     input: &mut File,
-) -> Result<(), ToolError> {
+    retain_sig_bytes: bool,
+) -> Result<Option<Vec<u8>>, ToolError> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error(tmp, source))?;
@@ -795,7 +837,11 @@ fn write_and_verify_staged(
         parsed_key,
         scratch,
     )?;
-    Ok(())
+    Ok(if retain_sig_bytes {
+        Some(written)
+    } else {
+        None
+    })
 }
 
 fn place_staged(p: &Plan<'_>, force: bool, tmp: &Path) -> Result<(), ToolError> {
@@ -829,6 +875,17 @@ pub fn sign_one(
     key: &dyn SignerBackend,
     args: &SignArgs,
 ) -> Result<String, ToolError> {
+    sign_one_with_bytes(p, key, args, false).map(|(digest, _)| digest)
+}
+
+/// Signs one input; returns its rendered Artifact_Digest and, when
+/// `retain_sig_bytes` is true, the verified `.pqsig` bytes as written to disk.
+fn sign_one_with_bytes(
+    p: &Plan<'_>,
+    key: &dyn SignerBackend,
+    args: &SignArgs,
+    retain_sig_bytes: bool,
+) -> Result<(String, Option<Vec<u8>>), ToolError> {
     let mut input_file = open_regular_file(p.input)?;
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
@@ -848,15 +905,25 @@ pub fn sign_one(
     });
     // Only a file this call created is ever removed below.
     let file = file.map_err(|source| io_error(&tmp, source))?;
-    let result = write_and_place(p, key, args, &bytes, &tmp, file, &mut input_file);
+    let result = write_and_place(
+        p,
+        key,
+        args,
+        &bytes,
+        &tmp,
+        file,
+        &mut input_file,
+        retain_sig_bytes,
+    );
     // Gone after a hard link or a rename; removes what a failure left.
     let _ = fs::remove_file(&tmp);
-    result.map(|()| rendered)
+    result.map(|retained| (rendered, retained))
 }
 
 /// Writes `bytes` to `file`, the new temporary file `tmp`, verifies them,
 /// and moves them to `p.out`.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn write_and_place(
     p: &Plan<'_>,
     key: &dyn SignerBackend,
@@ -865,7 +932,8 @@ pub fn write_and_place(
     tmp: &Path,
     mut file: File,
     input: &mut File,
-) -> Result<(), ToolError> {
+    retain_sig_bytes: bool,
+) -> Result<Option<Vec<u8>>, ToolError> {
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error(tmp, source))?;
@@ -897,54 +965,9 @@ pub fn write_and_place(
         path: p.out.clone(),
         source,
     })?;
-    Ok(())
-}
-
-#[cfg(not(debug_assertions))]
-fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
-    sync_dir(dir)
-}
-
-#[cfg(debug_assertions)]
-fn sync_dir_for_publish(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(fault) = take_dir_sync_fault(dir) {
-        return match fault {
-            DirSyncFault::Open => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "injected directory open failure",
-            )),
-            DirSyncFault::Flush => Err(io::Error::other("injected directory flush failure")),
-        };
-    }
-    sync_dir(dir)
-}
-
-#[cfg(all(debug_assertions, unix))]
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirSyncFault {
-    Open,
-    Flush,
-}
-
-#[cfg(all(debug_assertions, unix))]
-std::thread_local! {
-    static DIR_SYNC_FAULTS: std::cell::RefCell<std::collections::VecDeque<(PathBuf, DirSyncFault)>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-}
-
-#[cfg(all(debug_assertions, unix))]
-#[doc(hidden)]
-pub fn fail_next_dir_sync_for_test(dir: impl Into<PathBuf>, fault: DirSyncFault) {
-    DIR_SYNC_FAULTS.with(|faults| faults.borrow_mut().push_back((dir.into(), fault)));
-}
-
-#[cfg(all(debug_assertions, unix))]
-fn take_dir_sync_fault(dir: &Path) -> Option<DirSyncFault> {
-    DIR_SYNC_FAULTS.with(|faults| {
-        let mut faults = faults.borrow_mut();
-        let index = faults.iter().position(|(target, _)| target == dir)?;
-        faults.remove(index).map(|(_, fault)| fault)
+    Ok(if retain_sig_bytes {
+        Some(written)
+    } else {
+        None
     })
 }

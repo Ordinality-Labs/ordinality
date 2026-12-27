@@ -28,8 +28,7 @@ use zeroize::Zeroizing;
 use crate::base64::{decode_standard_whitespace, decode_url, encode_standard};
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{self, parse_json, Json, JsonValue};
 use crate::keys::{
     create_temp, select_signer_with_env_and_mode, sync_dir, ProfileArg, SignerBackendArg,
 };
@@ -120,7 +119,8 @@ pub struct VerifiedOidcAttestation {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedJwt {
+#[doc(hidden)]
+pub struct ParsedJwt {
     alg: String,
     kid: Option<String>,
     signing_input: Vec<u8>,
@@ -283,7 +283,8 @@ impl OfflineJwks {
     }
 }
 
-fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
+#[doc(hidden)]
+pub fn parse_jwt_compact(token: &str) -> Result<ParsedJwt, String> {
     let mut parts = token.trim().split('.');
     let header_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;
     let payload_b64 = parts.next().ok_or_else(|| "malformed JWT".to_owned())?;

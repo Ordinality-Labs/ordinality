@@ -41,7 +41,8 @@ use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
 /// descriptors and temporary files.
-pub(super) const WRITE_BATCH_SIZE: usize = 64;
+#[doc(hidden)]
+pub const WRITE_BATCH_SIZE: usize = 64;
 
 /// Maximum number of reusable worker threads used to overlap `sync_all()` and
 /// `flush_dir_raw()` calls on non-Linux platforms and the Linux fallback path.
@@ -81,7 +82,7 @@ pub const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
 /// to whole-filesystem `syncfs(2)` barriers.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub const LINUX_SYNCFS_DIR_THRESHOLD: usize = 16;
+pub const LINUX_SYNCFS_DIR_THRESHOLD: usize = 4;
 
 #[cfg(all(debug_assertions, target_os = "linux"))]
 fn configured_syncfs_wave_limits() -> (usize, usize) {

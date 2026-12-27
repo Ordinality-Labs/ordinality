@@ -8,14 +8,34 @@
 pub mod github;
 #[doc(hidden)]
 pub mod gitlab;
-#[doc(hidden)]
-pub mod json_parse;
 pub mod remote;
 
 use clap::ValueEnum;
+use pqvcs_kernel::json::{
+    parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
+    SurrogatePolicy,
+};
 
 use crate::display::escape;
 use crate::error::CliError;
+
+const FORGE_JSON_OPTIONS: ParseOptions = ParseOptions {
+    max_depth: 64,
+    duplicate_keys: DuplicateKeyPolicy::Overwrite,
+    surrogates: SurrogatePolicy::Decode,
+    leading_zeros: LeadingZeroPolicy::Reject,
+    numbers: NumberMode::AnyJsonNumber,
+};
+
+/// Parses one UTF-8 JSON document from forge CLI output (`gh`/`glab`).
+pub(crate) fn parse_forge_json(input: &str) -> Result<JsonValue, CliError> {
+    parse_with_options(input, FORGE_JSON_OPTIONS).map_err(|err| {
+        CliError::Forge(format!(
+            "invalid forge JSON at byte {}: {}",
+            err.offset, err.message
+        ))
+    })
+}
 
 /// Supported Git hosting forges.
 ///

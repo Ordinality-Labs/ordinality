@@ -17,8 +17,6 @@ pub mod graph;
 #[doc(hidden)]
 pub mod groups;
 pub(crate) mod inventory;
-#[doc(hidden)]
-pub mod json_parse;
 pub(crate) mod package;
 pub(crate) mod package_render;
 pub(crate) mod pairs;

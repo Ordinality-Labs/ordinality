@@ -1,0 +1,120 @@
+"""Regression tests for tightened naming guard brand, wire, and camelCase regexes."""
+
+from __future__ import annotations
+
+import json
+
+from scripts import naming_guard as NG
+
+# Construct synthetic legacy tokens via concatenation so this test module itself
+# never contains literal forbidden naming tokens.
+LEGACY_WORD = "s" + "or"
+LEGACY_CAMEL = "S" + "or"
+LEGACY_CAMEL_CHANGE = LEGACY_WORD + "Change"
+LEGACY_PASCAL_CHANGE = LEGACY_CAMEL + "Change"
+LEGACY_BRAND_SNAKE = "successor_" + "ordinal"
+LEGACY_BRAND_DOTTED = "successor." + "ordinal"
+LEGACY_BRAND_PASCAL = "Successor" + "Ordinal"
+LEGACY_BRAND_CAMEL = "successor" + "Ordinal"
+
+
+class NamingGuardRegexMixin:
+    def test_tightened_brand_wire_and_lower_camel_tokens_in_content_and_paths(self) -> None:
+        brand_variants = (
+            LEGACY_BRAND_SNAKE,
+            LEGACY_BRAND_DOTTED,
+            LEGACY_BRAND_PASCAL,
+            LEGACY_BRAND_CAMEL,
+        )
+        for token in brand_variants:
+            with self.subTest(brand_token=token):
+                scan = NG.scan_content("docs/brand.md", f"legacy: {token}\n".encode("utf-8"))
+                self.assertEqual(len(scan.brand_hits), 1)
+                self.assertEqual(scan.brand_hits[0].token, token)
+                self.assertEqual(scan.brand_hits[0].replacement, "ordinality / Ordinality")
+                self.assertEqual(scan.wire_hits, ())
+                self.assertEqual(scan.legacy_hits, ())
+
+                path_errors = NG.check_path(f"docs/{token}/spec.md")
+                self.assertEqual(len(path_errors), 1)
+                self.assertIn("forbidden legacy brand token", path_errors[0])
+                self.assertIn("ordinality / Ordinality", path_errors[0])
+
+        # CamelCase and PascalCase legacy change tokens must be classified as
+        # zero-tolerance wire hits and deduplicated against lowerCamelCase/CamelCase
+        # legacy identifier hits via occupied_spans.
+        for token in (LEGACY_CAMEL_CHANGE, LEGACY_PASCAL_CHANGE):
+            with self.subTest(wire_change_token=token):
+                scan = NG.scan_content("docs/wire.md", f"field: {token}\n".encode("utf-8"))
+                self.assertEqual(scan.brand_hits, ())
+                self.assertEqual(len(scan.wire_hits), 1)
+                self.assertEqual(scan.wire_hits[0].token, token)
+                self.assertEqual(scan.wire_hits[0].replacement, "ord-change")
+                self.assertEqual(scan.legacy_hits, ())
+
+                path_errors = NG.check_path(f"docs/{token}.md")
+                self.assertEqual(len(path_errors), 1)
+                self.assertIn("forbidden legacy wire token", path_errors[0])
+                self.assertIn("ord-change", path_errors[0])
+
+        # LowerCamelCase legacy identifier prefixes must be caught in both content and paths.
+        lower_camel_tokens = (
+            LEGACY_WORD + "Repo",
+            LEGACY_WORD + "Config",
+            LEGACY_WORD + "Dir",
+        )
+        for token in lower_camel_tokens:
+            with self.subTest(lower_camel_token=token):
+                scan = NG.scan_content("src/lib.ts", f"const {token} = 1;\n".encode("utf-8"))
+                self.assertEqual(scan.brand_hits, ())
+                self.assertEqual(scan.wire_hits, ())
+                self.assertEqual(len(scan.legacy_hits), 1)
+                self.assertEqual(scan.legacy_hits[0].token, LEGACY_WORD)
+                self.assertEqual(scan.legacy_hits[0].replacement, "Ord")
+
+                path_errors = NG.check_path(f"src/{token}.ts")
+                self.assertEqual(len(path_errors), 1)
+                self.assertIn("forbidden legacy token", path_errors[0])
+                self.assertIn("Ord", path_errors[0])
+
+        # Benign camelCase English paths must produce zero errors.
+        for good_path in (
+            "src/cursorChange.ts",
+            "src/sensorChange.ts",
+            "src/cursorDir.ts",
+            "src/sensorConfig.ts",
+            "src/processorRepo.ts",
+            "src/sponsorLink.ts",
+            "src/sortOrder.ts",
+        ):
+            with self.subTest(good_path=good_path):
+                self.assertEqual(NG.check_path(good_path), [])
+
+    def test_legacy_exemptions_parsing_and_validation(self) -> None:
+        valid_payload = json.dumps({
+            "schema_version": 1,
+            "brand_exemptions": {},
+            "legacy_exemptions": {
+                "crates/example/src/compat.rs": {"count": 3, "reason": "Legacy compatibility shim."},
+            },
+            "files": {"crates/example/src/other.rs": 1},
+        }).encode("utf-8")
+        manifest = NG.parse_baseline_json(valid_payload, "test-valid.json")
+        self.assertEqual(
+            manifest.legacy_exemptions,
+            {"crates/example/src/compat.rs": NG.LegacyExemption(count=3, reason="Legacy compatibility shim.")},
+        )
+        self.assertEqual(manifest.files, {"crates/example/src/other.rs": 1})
+
+        invalid_cases = (
+            {"legacy_exemptions": []},
+            {"legacy_exemptions": {"a.rs": "bad"}},
+            {"legacy_exemptions": {"a.rs": {"count": 0, "reason": "zero"}}},
+            {"legacy_exemptions": {"a.rs": {"count": True, "reason": "bool"}}},
+            {"legacy_exemptions": {"a.rs": {"count": 1, "reason": "   "}}},
+            {"legacy_exemptions": {"a.rs": {"count": 1, "reason": "overlap"}}, "files": {"a.rs": 1}},
+        )
+        for bad_payload in invalid_cases:
+            with self.subTest(bad_payload=bad_payload):
+                with self.assertRaises(ValueError):
+                    NG.parse_baseline_json(json.dumps(bad_payload).encode("utf-8"), "test-invalid.json")

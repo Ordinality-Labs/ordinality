@@ -2,12 +2,13 @@
 
 use std::process::{Command, Stdio};
 
+use pqvcs_kernel::json::JsonValue as Value;
+
 use crate::error::CliError;
-use crate::forge::json_parse::{self, Value};
 use crate::forge::{
-    validate_branch_name, validate_list_state, validate_pr_number, ChangeRequestSummary,
-    ChangeRequestView, CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+    parse_forge_json, validate_branch_name, validate_list_state, validate_pr_number,
+    ChangeRequestSummary, ChangeRequestView, CreateChangeRequest, ForgeAdapter, ForgeKind,
+    ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 
 /// Environment variable overriding the `gh` executable (used in tests and custom installs).
@@ -300,7 +301,7 @@ pub fn parse_pr_list(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError
         return Ok(Vec::new());
     }
     if trimmed.starts_with('[') {
-        let value = json_parse::parse(trimmed)?;
+        let value = parse_forge_json(trimmed)?;
         let items = value
             .as_array()
             .ok_or_else(|| CliError::Forge("gh pr list JSON was not an array".to_owned()))?;
@@ -421,7 +422,7 @@ fn parse_pr_view(stdout: &str) -> Result<ChangeRequestView, CliError> {
 }
 
 fn parse_pr_view_json(input: &str) -> Result<ChangeRequestView, CliError> {
-    let value = json_parse::parse(input)?;
+    let value = parse_forge_json(input)?;
     let obj = value
         .as_object()
         .ok_or_else(|| CliError::Forge("gh pr view JSON was not an object".to_owned()))?;

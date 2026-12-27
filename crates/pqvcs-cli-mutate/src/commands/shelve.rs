@@ -20,7 +20,6 @@ use super::diff::{
     PatchRenderMode,
 };
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::{empty_tree_id, load_change};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
@@ -32,13 +31,13 @@ use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
 use crate::ops::record;
+use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
-use crate::term::{format_timestamp, print_paged};
+use crate::term::format_timestamp;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
-pub use super::shelve_store::collect_gc_roots;
 use super::shelve_store::{
     delete_shelf, load_all_shelves, load_shelf, shelf_exists, validate_shelf_name, write_shelf,
     ShelfManifest, SHELF_SCHEMA,
@@ -92,14 +91,9 @@ pub struct ShelveShowArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub(crate) stat: bool,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub(crate) context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub(crate) context: Option<usize>,
 }
 
 /// Arguments of `ord shelve apply`.
@@ -440,11 +434,13 @@ fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
     let repo = ctx.open_repo(LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let context = resolve_diff_context(args.context, &prefs)?;
     let shelf = load_shelf(&repo, &args.name)?;
 
     let include_patch = !args.stat;
     let options = DiffOptions {
-        context: args.context,
+        context,
         detail: if include_patch {
             DiffDetail::FullPatch
         } else {
@@ -507,7 +503,7 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             PatchRenderMode::from_context(ctx),
         );
     }
-    print_paged(&out, presentation)
+    ctx.print_paged(&out)
 }
 
 fn apply_or_pop(
