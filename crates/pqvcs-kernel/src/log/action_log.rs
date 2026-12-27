@@ -76,7 +76,7 @@ use super::authorize::{
     DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, ParsedKeyCache,
     ParsedKeyCacheRef, RecordType, VerifiedDelegation,
 };
-use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry};
+use super::{FileLogStorage, LogStorage, OpenReport, ServerEnvelope, StoredEntry, StoredEntryRef};
 use crate::clock::Clock;
 use crate::crypto::{KeyId, Profile, PublicKey, Signature};
 use crate::encoding::Canonical;
@@ -265,14 +265,15 @@ impl LogState {
 
     /// Replays the stored entry at `index` (see [`ActionLog::open`]).
     fn replay(&mut self, index: u64, stored: &StoredEntry) -> Result<(), KernelError> {
+        let entry = stored.as_ref();
         let prehashed = prehash_entry(
             index,
-            stored,
+            entry,
             self.alg,
             self.profile,
             self.identity.is_some(),
         )?;
-        self.apply_prehashed(index, stored, prehashed)
+        self.apply_prehashed(index, entry, prehashed)
     }
 
     /// Sequentially validates hash-chain linkage, duplicate Entry_IDs, and
@@ -280,7 +281,7 @@ impl LogState {
     fn apply_prehashed(
         &mut self,
         index: u64,
-        stored: &StoredEntry,
+        stored: StoredEntryRef<'_>,
         prehashed: PrehashedEntry,
     ) -> Result<(), KernelError> {
         let corrupt = KernelError::Corrupt { index };
@@ -292,14 +293,12 @@ impl LogState {
         let change = match &self.identity {
             Some(state) => Some(
                 state
-                    .check(
+                    .check_replay(
                         prehashed.kind,
                         index,
                         &prehashed.entry_id,
                         self.profile,
-                        &stored.payload,
-                        &stored.signature,
-                        false,
+                        stored.payload,
                     )
                     .map_err(|_| KernelError::Corrupt { index })?,
             ),
@@ -346,11 +345,25 @@ impl ActionLog<FileLogStorage> {
         config: LogConfig,
         clock: Box<dyn Clock>,
     ) -> Result<(Self, OpenReport), KernelError> {
-        let (storage, report, entries) = FileLogStorage::open_with_entries(path)?;
         let mut state = LogState::new(config.kind, config.profile, config.alg);
-        let index = state.replay_slice(0, &entries)?;
-        if index != storage.len() {
-            return Err(KernelError::Corrupt { index });
+        let alg = state.alg;
+        let profile = state.profile;
+        let is_identity = state.identity.is_some();
+        let mut replayed: u64 = 0;
+
+        let (storage, report) = FileLogStorage::open_streaming(
+            path,
+            replay::REPLAY_OPEN_BATCH_SIZE,
+            replay::REPLAY_OPEN_BATCH_BYTES,
+            |index, entry| prehash_entry(index, entry, alg, profile, is_identity),
+            |index, entry, prehashed| {
+                state.apply_prehashed(index, entry, prehashed)?;
+                replayed = index.checked_add(1).ok_or(KernelError::Corrupt { index })?;
+                Ok(())
+            },
+        )?;
+        if replayed != storage.len() {
+            return Err(KernelError::Corrupt { index: replayed });
         }
         Ok((
             Self {
