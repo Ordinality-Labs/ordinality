@@ -21,8 +21,8 @@ mod git_tests {
     use pqvcs_cli_git::git::mapping::{
         cache_path, encode_cache, full_cache_read_count, header_cache_read_count,
         last_header_read_bytes, load, load_cached_sync_point, load_read_only,
-        load_read_only_with_store, load_single_pass, read_cache, reset_cache_read_counts,
-        write_cache,
+        load_read_only_with_store, load_single_pass_with_store, read_cache,
+        reset_cache_read_counts, write_cache,
     };
 
     const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -352,8 +352,9 @@ mod git_tests {
 
         let mut sync_visits = 0usize;
         let mut commit_visits = 0usize;
-        let mapping = load_single_pass(
+        let mapping = load_single_pass_with_store(
             &f.repo,
+            f.repo.store(),
             &f.idx,
             |index, prev, _sync| {
                 assert_eq!(index, sync_visits);
@@ -374,7 +375,7 @@ mod git_tests {
         assert_eq!(mapping.sync_point(), Some(&sync2));
         assert!(
             !cache_path(&f.repo).exists(),
-            "load_single_pass must be strictly read-only"
+            "load_single_pass_with_store must be strictly read-only"
         );
     }
 
