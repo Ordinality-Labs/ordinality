@@ -827,3 +827,17 @@ fn style_format_error_and_warning_emit_ansi_when_colored_and_zero_escapes_when_p
     assert_eq!(plain_warn, "ord: warning: careful");
     assert!(!plain_warn.as_bytes().contains(&0x1b));
 }
+
+#[test]
+fn style_search_match_wraps_non_empty_text_only_when_colored() {
+    assert_eq!(
+        Style::colored().search_match("needle"),
+        "\x1b[1;31mneedle\x1b[0m"
+    );
+    assert_eq!(Style::colored().search_match(""), "");
+    assert_eq!(Style::plain().search_match("needle"), "needle");
+    assert!(!Style::plain()
+        .search_match("needle")
+        .as_bytes()
+        .contains(&0x1b));
+}

@@ -5,9 +5,10 @@
 # Security rules:
 # - INPUT_KEY, PQVCS_SIGNING_KEY, and ACTIONS_ID_TOKEN_REQUEST_TOKEN are
 #   immediately unset and never used here.
-# - Checksum mismatches or missing SHA256SUMS / SHA256SUMS.txt entries abort
-#   immediately (exit 1, fail closed) and NEVER silently fall back to a source
-#   build.
+# - Checksum mismatches, missing SHA256SUMS / SHA256SUMS.txt entries, missing
+#   `gh` CLI (when attestation verification is enabled), or failed build
+#   provenance attestation verification abort immediately (exit 1, fail closed)
+#   and NEVER silently fall back to a source build.
 # - Clean fallback (`used-binary=false`, exit 0) happens only when:
 #     * `INPUT_BUILD_FROM_SOURCE=true`,
 #     * the runner OS/arch is not one of the 5 supported release targets,
@@ -79,6 +80,12 @@ build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
 case "$build_from_source" in
 true | false) ;;
 *) fail "build-from-source must be true or false, not '$build_from_source'" ;;
+esac
+
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
+case "$verify_attestation" in
+true | false) ;;
+*) fail "verify-attestation must be true or false, not '$verify_attestation'" ;;
 esac
 
 if [ "$build_from_source" = "true" ]; then
@@ -158,8 +165,9 @@ elif [[ "${GITHUB_ACTION_REF-}" =~ ^v0\.1\.0-preview\.[0-9]+$ ]]; then
 elif [[ "${GITHUB_ACTION_REF-}" =~ ^[0-9a-f]{40}$ ]]; then
     # Resolve a pinned 40-char commit SHA to its matching v0.1.0-preview.N tag.
     curl_args=(-fsSL --connect-timeout 15 --max-time 30 -H "Accept: application/vnd.github+json")
-    if [ -n "${GITHUB_TOKEN-}" ]; then
-        curl_args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    api_token="${GITHUB_TOKEN:-${GH_TOKEN-}}"
+    if [ -n "$api_token" ]; then
+        curl_args+=(-H "Authorization: Bearer $api_token")
     fi
     tags_json="$(curl "${curl_args[@]}" "${api_url}/repos/${action_repo_slug}/tags?per_page=100" 2>/dev/null || true)"
     if [ -n "$tags_json" ]; then
@@ -264,6 +272,18 @@ actual_sha="$(sha256_file "$archive_file")"
 if [ "$actual_sha" != "$expected_sha" ]; then
     rm -f -- "$archive_file"
     fail "SHA-256 checksum mismatch for $archive_name (expected $expected_sha, got $actual_sha); refusing to execute or fall back"
+fi
+
+if [ "$verify_attestation" = "true" ]; then
+    if ! command -v gh >/dev/null 2>&1; then
+        rm -f -- "$archive_file"
+        fail "gh CLI is required for build provenance attestation verification; refusing to execute or fall back"
+    fi
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+        gh attestation verify "$archive_file" --repo "$action_repo_slug" >&2; then
+        rm -f -- "$archive_file"
+        fail "GitHub build provenance attestation verification failed for $archive_name; refusing to execute or fall back"
+    fi
 fi
 
 extract_dir="$tmp_dir/extract"
