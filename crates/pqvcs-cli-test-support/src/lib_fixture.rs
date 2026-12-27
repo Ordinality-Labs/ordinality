@@ -188,9 +188,9 @@ impl GitTestDir {
         )))
     }
 
-    /// Creates a disk-backed directory under `executable_root()` so fixture
-    /// scripts and Git hooks can execute even when Linux `/dev/shm` is mounted
-    /// `noexec`.
+    /// Creates a directory under `executable_root()` so fixture scripts and Git
+    /// hooks use `/dev/shm` on Linux when executable and fall back to
+    /// [`std::env::temp_dir`] when `/dev/shm` is `noexec` or opted out.
     pub fn new_executable(name: &str) -> Self {
         pqvcs_cli::register_runtime_hooks();
         Self(pqvcs_cli::test_tmp::TestDir::new_executable(&format!(

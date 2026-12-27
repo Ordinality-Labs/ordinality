@@ -3,8 +3,10 @@
 //! On Linux, non-executable test directories default to `/dev/shm` when it is
 //! a writable directory and `ORD_TEST_DISK_TMP` is unset or `"0"`, falling back
 //! to [`std::env::temp_dir`]. Tests that execute helper scripts or hooks use
-//! [`executable_root`], which always resolves to [`std::env::temp_dir`] so
-//! suites remain safe when `/dev/shm` is mounted `noexec`.
+//! [`executable_root`], which probes `/dev/shm` executability once per process
+//! on Linux and falls back to [`std::env::temp_dir`] when `ORD_TEST_DISK_TMP`
+//! is set, `/dev/shm` is unwritable or mounted `noexec`, or on non-Linux
+//! platforms.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,9 @@ const DEV_SHM: &str = "/dev/shm";
 
 #[cfg(target_os = "linux")]
 static SHM_WRITABLE: OnceLock<bool> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+static SHM_EXECUTABLE: OnceLock<bool> = OnceLock::new();
 
 #[cfg(any(target_os = "linux", test))]
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -54,33 +59,35 @@ impl TestDir {
     /// Creates a unique directory removed on drop.
     ///
     /// On Linux, places it under [`temp_root`] (`/dev/shm` when writable unless
-    /// `ORD_TEST_DISK_TMP` is set), falling back to [`executable_root`]
-    /// ([`std::env::temp_dir`]) if directory creation under the primary root
-    /// fails.
+    /// `ORD_TEST_DISK_TMP` is set), falling back to [`std::env::temp_dir`] if
+    /// directory creation under the primary root fails.
     pub fn new(prefix: &str) -> Self {
         let primary = temp_root();
-        let fallback = executable_root();
+        let fallback = std::env::temp_dir();
         Self::create_in_roots(&primary, &fallback, prefix)
     }
 
-    /// Creates a unique directory under [`executable_root`]
-    /// ([`std::env::temp_dir`]), opting out of Linux `/dev/shm` tmpfs storage.
+    /// Creates a unique directory under [`std::env::temp_dir`], opting out of
+    /// Linux `/dev/shm` tmpfs storage.
     #[allow(clippy::expect_used)]
     pub fn new_on_disk(prefix: &str) -> Self {
-        let root = executable_root();
+        let root = std::env::temp_dir();
         let path = Self::alloc_path(&root, prefix);
         std::fs::create_dir_all(&path)
             .expect("create temporary test directory under disk temp root");
         Self(path)
     }
 
-    /// Creates a disk-backed directory for fixture files or hooks that the test
-    /// or its child processes execute.
+    /// Creates a directory for fixture files or hooks that the test or its
+    /// child processes execute.
     ///
-    /// Uses [`executable_root`] ([`std::env::temp_dir`]) rather than `/dev/shm`,
-    /// which Linux systems may mount `noexec`.
+    /// Uses [`executable_root`] (`/dev/shm` on Linux when writable and
+    /// executable unless `ORD_TEST_DISK_TMP` is set), falling back to
+    /// [`std::env::temp_dir`] if creation under the primary root fails.
     pub fn new_executable(prefix: &str) -> Self {
-        Self::new_on_disk(prefix)
+        let primary = executable_root();
+        let fallback = std::env::temp_dir();
+        Self::create_in_roots(&primary, &fallback, prefix)
     }
 
     /// Returns the path to this temporary directory.
@@ -117,11 +124,21 @@ pub fn disk_tmp_requested() -> bool {
     disk_tmp_disabled(std::env::var_os(DISK_TMP_ENV).as_deref())
 }
 
-/// Returns the disk-backed temporary root for executable test fixtures.
+/// Returns the temporary root for executable test fixtures.
 ///
-/// Always resolves to [`std::env::temp_dir`] so helper scripts and hooks can
-/// execute even when Linux `/dev/shm` is mounted `noexec`.
+/// On Linux, returns `/dev/shm` when [`disk_tmp_requested`] is `false` and a
+/// one-time probe confirms `/dev/shm` is writable and allows execution;
+/// otherwise falls back to [`std::env::temp_dir`]. On non-Linux platforms,
+/// always returns [`std::env::temp_dir`].
 pub fn executable_root() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        if !disk_tmp_requested()
+            && *SHM_EXECUTABLE.get_or_init(|| is_executable_dir(Path::new(DEV_SHM)))
+        {
+            return PathBuf::from(DEV_SHM);
+        }
+    }
     std::env::temp_dir()
 }
 
@@ -158,6 +175,50 @@ fn is_writable_dir(dir: &Path) -> bool {
     }
 }
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn is_executable_dir(dir: &Path) -> bool {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::process::{Command, Stdio};
+
+    struct ProbeFileGuard<'a>(&'a Path);
+
+    impl Drop for ProbeFileGuard<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+
+    if !dir.is_dir() {
+        return false;
+    }
+    let n = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".ord-exec-probe-{}-{n}", std::process::id()));
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&probe)
+    {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let _guard = ProbeFileGuard(&probe);
+    if file.write_all(b"#!/bin/sh\nexit 0\n").is_err() {
+        return false;
+    }
+    drop(file);
+    if std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).is_err() {
+        return false;
+    }
+    Command::new(&probe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 #[cfg(test)]
 fn resolve_temp_root_in(
     candidate: &Path,
@@ -165,6 +226,20 @@ fn resolve_temp_root_in(
     fallback: PathBuf,
 ) -> PathBuf {
     if !disk_tmp_disabled(disk_tmp_value) && is_writable_dir(candidate) {
+        candidate.to_path_buf()
+    } else {
+        fallback
+    }
+}
+
+#[cfg(test)]
+fn resolve_executable_root_with(
+    candidate: &Path,
+    disk_tmp_value: Option<&OsStr>,
+    fallback: PathBuf,
+    probe: impl FnOnce(&Path) -> bool,
+) -> PathBuf {
+    if !disk_tmp_disabled(disk_tmp_value) && probe(candidate) {
         candidate.to_path_buf()
     } else {
         fallback
@@ -189,7 +264,113 @@ mod tests {
     }
 
     #[test]
-    fn executable_root_always_uses_std_temp_dir() {
+    fn resolve_executable_root_falls_back_when_probe_fails_or_opted_out() {
+        let candidate = PathBuf::from("/simulated/shm");
+        let fallback = PathBuf::from("/simulated/disk");
+
+        assert_eq!(
+            resolve_executable_root_with(&candidate, None, fallback.clone(), |_| true),
+            candidate
+        );
+        assert_eq!(
+            resolve_executable_root_with(
+                &candidate,
+                Some(OsStr::new("0")),
+                fallback.clone(),
+                |_| true
+            ),
+            candidate
+        );
+        assert_eq!(
+            resolve_executable_root_with(
+                &candidate,
+                Some(OsStr::new("1")),
+                fallback.clone(),
+                |_| true
+            ),
+            fallback
+        );
+        assert_eq!(
+            resolve_executable_root_with(&candidate, None, fallback.clone(), |_| false),
+            fallback
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_executable_dir_probes_execution_cleans_up_and_rejects_unwritable_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("ord-test-exec-probe-{}", std::process::id()));
+        let candidate = base.join("exec-sim");
+        let missing = base.join("does-not-exist");
+        let file_path = base.join("not-a-dir");
+        let fallback = base.join("disk-fallback");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&candidate).unwrap();
+        std::fs::create_dir_all(&fallback).unwrap();
+        std::fs::write(&file_path, b"file").unwrap();
+
+        assert!(is_executable_dir(&candidate));
+        assert!(
+            std::fs::read_dir(&candidate).unwrap().next().is_none(),
+            "probe script should be removed immediately after execution"
+        );
+        assert_eq!(
+            resolve_executable_root_with(&candidate, None, fallback.clone(), is_executable_dir),
+            candidate
+        );
+        assert_eq!(
+            resolve_executable_root_with(
+                &candidate,
+                Some(OsStr::new("1")),
+                fallback.clone(),
+                is_executable_dir
+            ),
+            fallback
+        );
+        assert_eq!(
+            resolve_executable_root_with(&missing, None, fallback.clone(), is_executable_dir),
+            fallback
+        );
+        assert_eq!(
+            resolve_executable_root_with(&file_path, None, fallback.clone(), is_executable_dir),
+            fallback
+        );
+
+        let readonly = base.join("readonly-dir");
+        std::fs::create_dir_all(&readonly).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = readonly.join("perm-check");
+        let write_denied = std::fs::create_dir(&probe).is_err();
+        let _ = std::fs::remove_dir(&probe);
+        if write_denied {
+            assert_eq!(
+                resolve_executable_root_with(&readonly, None, fallback.clone(), is_executable_dir),
+                fallback
+            );
+        }
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn executable_root_uses_dev_shm_when_executable_and_enabled() {
+        let root = executable_root();
+        if disk_tmp_requested() {
+            assert_eq!(root, std::env::temp_dir());
+        } else if is_executable_dir(Path::new(DEV_SHM)) {
+            assert_eq!(root, Path::new(DEV_SHM));
+        } else {
+            assert_eq!(root, std::env::temp_dir());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn executable_root_uses_std_temp_dir_on_non_linux() {
         assert_eq!(executable_root(), std::env::temp_dir());
     }
 
@@ -303,15 +484,16 @@ mod tests {
     }
 
     #[test]
-    fn test_dir_new_executable_and_on_disk_use_executable_root() {
+    fn test_dir_new_executable_and_on_disk_use_expected_roots() {
         let exec_dir = TestDir::new_executable("ord-test-tmp-exec");
         let disk_dir = TestDir::new_on_disk("ord-test-tmp-disk");
-        let expected_root = executable_root();
+        let expected_exec_root = executable_root();
+        let expected_disk_root = std::env::temp_dir();
 
         assert!(exec_dir.path().is_dir());
         assert!(disk_dir.path().is_dir());
-        assert_eq!(exec_dir.path().parent(), Some(expected_root.as_path()));
-        assert_eq!(disk_dir.path().parent(), Some(expected_root.as_path()));
+        assert_eq!(exec_dir.path().parent(), Some(expected_exec_root.as_path()));
+        assert_eq!(disk_dir.path().parent(), Some(expected_disk_root.as_path()));
         assert_ne!(exec_dir.path(), disk_dir.path());
 
         let exec_path = exec_dir.path().to_path_buf();

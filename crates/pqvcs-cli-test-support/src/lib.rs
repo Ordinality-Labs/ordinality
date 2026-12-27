@@ -21,9 +21,11 @@ pub mod lib_fixture;
 pub mod m9_support;
 pub mod reference;
 pub mod rng;
+mod test_dir;
 
 #[allow(unused_imports)]
 pub use rng::Rng;
+pub use test_dir::TestDir;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -53,49 +55,8 @@ pub fn shared_keys() -> &'static OrdHarness {
     &SHARED_KEYS
 }
 
-/// A directory under the test temp root, unique to this process and call,
-/// removed on drop.
-#[derive(Debug)]
-pub struct TestDir(pqvcs_cli::test_tmp::TestDir);
-
 #[allow(unused_imports)]
 pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
-
-impl TestDir {
-    /// Creates a unique directory removed on drop. On Linux, places it under
-    /// `/dev/shm` when `/dev/shm` exists and is writable unless
-    /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
-    pub fn new(name: &str) -> Self {
-        pqvcs_cli::register_runtime_hooks();
-        Self(pqvcs_cli::test_tmp::TestDir::new(&format!(
-            "pqvcs-cli-{name}"
-        )))
-    }
-
-    /// Creates `<temp>/pqvcs-cli-<name>-<pid>-<n>` under
-    /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
-    pub fn new_on_disk(name: &str) -> Self {
-        pqvcs_cli::register_runtime_hooks();
-        Self(pqvcs_cli::test_tmp::TestDir::new_on_disk(&format!(
-            "pqvcs-cli-{name}"
-        )))
-    }
-
-    /// Creates a directory for fixture files the test or its child processes
-    /// execute. These use the traditional system temp root rather than
-    /// `/dev/shm`, which Linux systems may mount `noexec`.
-    pub fn new_executable(name: &str) -> Self {
-        pqvcs_cli::register_runtime_hooks();
-        Self(pqvcs_cli::test_tmp::TestDir::new_executable(&format!(
-            "pqvcs-cli-{name}"
-        )))
-    }
-
-    /// The directory.
-    pub fn path(&self) -> &Path {
-        self.0.path()
-    }
-}
 
 /// The `ord` binary Cargo built for this test run.
 pub fn binary() -> PathBuf {
@@ -186,6 +147,16 @@ impl OrdHarness {
     /// from [`shared_keys`].
     pub fn shared(name: &str) -> Self {
         Self::sharing_keys(name, shared_keys())
+    }
+
+    /// A fresh executable-fixture environment sharing the process-wide
+    /// read-only key directories from [`shared_keys`].
+    pub fn shared_executable(name: &str) -> Self {
+        let holder = shared_keys();
+        Self::with_shared_keys(
+            TestDir::new_executable(name),
+            (holder.key_dir(), holder.sign_key_dir()),
+        )
     }
 
     /// The directory everything happens in.
