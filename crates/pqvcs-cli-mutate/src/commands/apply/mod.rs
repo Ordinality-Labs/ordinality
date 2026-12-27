@@ -3,7 +3,7 @@
 //! `--3way` conflict fallback, `--save`, and `--json`.
 
 #[cfg(test)]
-pub(crate) use pqvcs_cli_engine::commands::apply_core::hunk;
+use pqvcs_cli_engine::commands::apply_core::hunk;
 pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, parser};
 mod plan;
 

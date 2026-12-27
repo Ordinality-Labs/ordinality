@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -269,66 +270,67 @@ pub(super) fn patch_for_disk_state_for_platform(
         }
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        let link = fs::read_link(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-            KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-        ))?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        return Ok(TreePatch::Set(Entry {
-            kind: EntryKind::Symlink,
-            target,
-        }));
-    }
-    if ft.is_file() {
-        let bytes = fs::read(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        if !allow_markers && conflict::contains_markers(&bytes) {
-            return Err(conflict_markers_error(path));
+    match classify_metadata_at(&abs, &meta) {
+        FsEntryKind::Symlink => {
+            let link = fs::read_link(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
+            ))?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            Ok(TreePatch::Set(Entry {
+                kind: EntryKind::Symlink,
+                target,
+            }))
         }
-        let kind = file_kind::classify_resolved_file_for_platform(
-            is_unix,
-            file_kind::owner_exec_bit(&meta),
-            path,
-            ConflictSideKinds::from_multi_conflict(conflict),
-            wc_state.records.get(path).map(|r| &r.state),
-        )?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        return Ok(TreePatch::Set(Entry { kind, target }));
-    }
-    if ft.is_dir() {
-        let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
-        let mut subtree_flat = BTreeMap::new();
-        scan_dir_into_subtree(
-            repo,
-            store,
-            &abs,
-            b"",
-            path,
-            wc_state,
-            &dir_sides,
-            is_unix,
-            &mut subtree_flat,
-        )?;
-        if subtree_flat.is_empty() {
-            return Ok(TreePatch::Remove);
+        FsEntryKind::RealFile => {
+            let bytes = fs::read(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            if !allow_markers && conflict::contains_markers(&bytes) {
+                return Err(conflict_markers_error(path));
+            }
+            let kind = file_kind::classify_resolved_file_for_platform(
+                is_unix,
+                file_kind::owner_exec_bit(&meta),
+                path,
+                ConflictSideKinds::from_multi_conflict(conflict),
+                wc_state.records.get(path).map(|r| &r.state),
+            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            Ok(TreePatch::Set(Entry { kind, target }))
         }
-        let sub_tree_id = build_tree(store, &subtree_flat)?;
-        return Ok(TreePatch::Set(Entry {
-            kind: EntryKind::Directory,
-            target: sub_tree_id,
-        }));
+        FsEntryKind::RealDir => {
+            let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
+            let mut subtree_flat = BTreeMap::new();
+            scan_dir_into_subtree(
+                repo,
+                store,
+                &abs,
+                b"",
+                path,
+                wc_state,
+                &dir_sides,
+                is_unix,
+                &mut subtree_flat,
+            )?;
+            if subtree_flat.is_empty() {
+                return Ok(TreePatch::Remove);
+            }
+            let sub_tree_id = build_tree(store, &subtree_flat)?;
+            Ok(TreePatch::Set(Entry {
+                kind: EntryKind::Directory,
+                target: sub_tree_id,
+            }))
+        }
+        FsEntryKind::ReparsePoint | FsEntryKind::Other => Err(CliError::Resolve(format!(
+            "cannot mark {} resolved: unsupported file type on disk",
+            escape(path)
+        ))),
     }
-    Err(CliError::Resolve(format!(
-        "cannot mark {} resolved: unsupported file type on disk",
-        escape(path)
-    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -381,49 +383,57 @@ fn scan_dir_into_subtree(
             path: child_abs.clone(),
             source,
         })?;
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-            ))?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(
-                child_rel,
-                Entry {
-                    kind: EntryKind::Symlink,
-                    target,
-                },
-            );
-        } else if ft.is_file() {
-            let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let kind = file_kind::classify_resolved_file_for_platform(
-                is_unix,
-                file_kind::owner_exec_bit(&meta),
-                &child_repo,
-                dir_sides.side_kinds(&child_repo),
-                wc_state.records.get(&child_repo).map(|r| &r.state),
-            )?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(child_rel, Entry { kind, target });
-        } else if ft.is_dir() {
-            scan_dir_into_subtree(
-                repo,
-                store,
-                &child_abs,
-                &child_rel,
-                &child_repo,
-                wc_state,
-                dir_sides,
-                is_unix,
-                out,
-            )?;
+        match classify_metadata_at(&child_abs, &meta) {
+            FsEntryKind::Symlink => {
+                let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                    KernelError::InvalidParams(
+                        "symlink target is not valid Unicode on this platform",
+                    ),
+                ))?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(
+                    child_rel,
+                    Entry {
+                        kind: EntryKind::Symlink,
+                        target,
+                    },
+                );
+            }
+            FsEntryKind::RealFile => {
+                let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let kind = file_kind::classify_resolved_file_for_platform(
+                    is_unix,
+                    file_kind::owner_exec_bit(&meta),
+                    &child_repo,
+                    dir_sides.side_kinds(&child_repo),
+                    wc_state.records.get(&child_repo).map(|r| &r.state),
+                )?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(child_rel, Entry { kind, target });
+            }
+            FsEntryKind::RealDir => {
+                scan_dir_into_subtree(
+                    repo,
+                    store,
+                    &child_abs,
+                    &child_rel,
+                    &child_repo,
+                    wc_state,
+                    dir_sides,
+                    is_unix,
+                    out,
+                )?;
+            }
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
         }
     }
     Ok(())
