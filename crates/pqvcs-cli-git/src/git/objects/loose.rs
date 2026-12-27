@@ -1,12 +1,12 @@
 //! Batched and immediate loose Git object writer with two-phase durability.
 
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(any(debug_assertions, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
@@ -17,6 +17,13 @@ use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::CliError;
 
 use super::zlib::{read_stored_zlib, write_stored_zlib_with_buf};
+
+mod batch;
+pub(crate) use batch::ExportedTreeCache;
+use batch::{
+    ensure_shard_dir, hash_objects_parallel, merge_stage_outcomes, stage_work_parallel, StageWork,
+    MAX_STAGE_WORKERS, PARALLEL_STAGE_THRESHOLD,
+};
 
 /// Maximum number of temporary files held open per staging chunk on non-Linux
 /// platforms.
@@ -64,6 +71,9 @@ struct WriterState {
     created_parents: BTreeSet<PathBuf>,
     /// Reusable scratch buffer for small stored-zlib objects.
     zlib_buf: Vec<u8>,
+    /// Optional bounded cache of exported tree bodies and commit->tree IDs
+    /// for in-memory reuse during post-export index updates.
+    exported_trees: Option<ExportedTreeCache>,
 }
 
 /// A writer of loose Git objects for one object format.
@@ -76,7 +86,7 @@ struct WriterState {
 pub struct LooseWriter {
     objects_dir: PathBuf,
     format: ObjectFormat,
-    state: RefCell<WriterState>,
+    state: Mutex<WriterState>,
 }
 
 impl LooseWriter {
@@ -85,26 +95,48 @@ impl LooseWriter {
         Self {
             objects_dir,
             format,
-            state: RefCell::new(WriterState::default()),
+            state: Mutex::new(WriterState::default()),
         }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, WriterState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Enables bounded in-memory caching of written Git tree bodies and
+    /// commit-to-tree mappings for reuse during post-export index updates.
+    pub(crate) fn enable_export_tree_cache(&self) {
+        let mut state = self.lock_state();
+        if state.exported_trees.is_none() {
+            state.exported_trees = Some(ExportedTreeCache::default());
+        }
+    }
+
+    /// Records the root tree ID of an exported commit when tree caching is
+    /// enabled.
+    pub(crate) fn record_commit_tree(&self, commit_id: &GitId, tree_id: &GitId) {
+        let mut state = self.lock_state();
+        if let Some(cache) = state.exported_trees.as_mut() {
+            cache.insert_commit_tree(commit_id.clone(), tree_id.clone());
+        }
+    }
+
+    /// Takes the accumulated exported tree cache, if enabled.
+    pub(crate) fn take_exported_tree_cache(&self) -> Option<ExportedTreeCache> {
+        self.lock_state().exported_trees.take()
     }
 
     /// Returns the object type if `id` is currently staged in this writer and
     /// not yet published to its final loose path.
     #[doc(hidden)]
     pub fn contains_staged(&self, id: &GitId) -> Option<GitObjectType> {
-        self.state
-            .borrow()
-            .staged_objects
-            .get(id)
-            .map(|meta| meta.ty)
+        self.lock_state().staged_objects.get(id).map(|meta| meta.ty)
     }
 
     #[cfg(all(debug_assertions, target_os = "linux"))]
     #[doc(hidden)]
     pub fn all_staged_handles_released(&self) -> bool {
-        self.state
-            .borrow()
+        self.lock_state()
             .staged
             .iter()
             .all(|item| item.file.is_none())
@@ -116,7 +148,7 @@ impl LooseWriter {
     #[doc(hidden)]
     pub fn read_staged(&self, id: &GitId) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
         let temp = {
-            let state = self.state.borrow();
+            let state = self.lock_state();
             state.staged_objects.get(id).map(|meta| meta.temp.clone())
         };
         let Some(temp) = temp else {
@@ -132,7 +164,12 @@ impl LooseWriter {
     /// Writes an object and returns its ID without replacing an existing object.
     pub fn write(&self, ty: GitObjectType, body: &[u8]) -> Result<GitId, CliError> {
         let id = git_object_id(self.format, ty, body);
-        let mut state = self.state.borrow_mut();
+        let mut state = self.lock_state();
+        if ty == GitObjectType::Tree
+            && let Some(cache) = state.exported_trees.as_mut()
+        {
+            cache.insert_tree(id.clone(), body);
+        }
         if state.staged_objects.contains_key(&id) {
             return Ok(id);
         }
@@ -144,20 +181,7 @@ impl LooseWriter {
         let dir = self.objects_dir.join(shard);
         let target = dir.join(name);
 
-        let dir_existed = if state.known_dirs.contains(&dir) {
-            true
-        } else {
-            let existed = dir
-                .try_exists()
-                .map_err(|source| CliError::io(&dir, source))?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)
-                    .map_err(|source| CliError::io(&dir, source))?;
-                fs::create_dir_all(&dir).map_err(|source| CliError::io(&dir, source))?;
-            }
-            state.known_dirs.insert(dir.clone());
-            existed
-        };
+        let dir_existed = ensure_shard_dir(&mut state, &dir)?;
 
         if dir_existed
             && target
@@ -231,11 +255,95 @@ impl LooseWriter {
         Ok(id)
     }
 
+    /// Writes a batch of objects, hashing, stored-zlib encoding, and staging
+    /// temporary files in parallel across a bounded worker pool when beneficial.
+    /// Returns the object IDs in input order without replacing existing objects.
+    pub fn write_batch(&self, items: &[(GitObjectType, &[u8])]) -> Result<Vec<GitId>, CliError> {
+        match items {
+            [] => return Ok(Vec::new()),
+            [(ty, body)] => return Ok(vec![self.write(*ty, body)?]),
+            _ => {}
+        }
+
+        let max_workers = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(MAX_STAGE_WORKERS);
+        if items.len() < PARALLEL_STAGE_THRESHOLD || max_workers <= 1 {
+            let mut ids = Vec::with_capacity(items.len());
+            for &(ty, body) in items {
+                ids.push(self.write(ty, body)?);
+            }
+            return Ok(ids);
+        }
+
+        let ids = hash_objects_parallel(self.format, items, max_workers);
+
+        let (work, existing_staged) = {
+            let mut state = self.lock_state();
+            let mut seen = HashSet::with_capacity(ids.len());
+            let mut work = Vec::with_capacity(ids.len());
+            for (id, &(ty, body)) in ids.iter().zip(items.iter()) {
+                if ty == GitObjectType::Tree
+                    && let Some(cache) = state.exported_trees.as_mut()
+                {
+                    cache.insert_tree(id.clone(), body);
+                }
+                if state.staged_objects.contains_key(id) || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let hex = hex::encode(id.bytes());
+                let (shard, name) = hex
+                    .split_at_checked(2)
+                    .ok_or(CliError::GitData("object ID"))?;
+                let dir = self.objects_dir.join(shard);
+                let target = dir.join(name);
+                let dir_existed = ensure_shard_dir(&mut state, &dir)?;
+                work.push(StageWork {
+                    id: id.clone(),
+                    ty,
+                    body,
+                    dir,
+                    target,
+                    dir_existed,
+                });
+            }
+            (work, state.staged.len())
+        };
+
+        if work.is_empty() {
+            return Ok(ids);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let release_handles =
+                existing_staged.saturating_add(work.len()) >= LINUX_SYNCFS_THRESHOLD;
+            let outcomes = stage_work_parallel(&work, max_workers, release_handles)?;
+            let mut state = self.lock_state();
+            merge_stage_outcomes(&mut state, outcomes);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = existing_staged;
+            for chunk in work.chunks(BATCH_CHUNK_SIZE) {
+                let outcomes = stage_work_parallel(chunk, max_workers)?;
+                let mut state = self.lock_state();
+                merge_stage_outcomes(&mut state, outcomes);
+                if state.staged.len() >= BATCH_CHUNK_SIZE {
+                    flush_staged_chunk(&mut state)?;
+                }
+            }
+        }
+
+        Ok(ids)
+    }
+
     /// Returns whether this writer has any staged objects or pending directory
     /// flushes awaiting publication.
     #[cfg(target_os = "linux")]
     pub(crate) fn has_pending_work(&self) -> bool {
-        let state = self.state.borrow();
+        let state = self.lock_state();
         !state.staged.is_empty()
             || !state.touched_dirs.is_empty()
             || !state.created_parents.is_empty()
@@ -247,7 +355,7 @@ impl LooseWriter {
     /// `syncfs(2)` afterward.
     #[cfg(target_os = "linux")]
     pub(crate) fn publish_without_sync(&self) -> Result<(), CliError> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.lock_state();
         let staged = std::mem::take(&mut state.staged);
         state.staged_objects.clear();
         publish_staged_objects(staged, &mut state.touched_dirs)?;
@@ -262,7 +370,7 @@ impl LooseWriter {
     /// performs the complete barrier.
     #[cfg(target_os = "linux")]
     pub fn flush(&self) -> Result<(), CliError> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.lock_state();
         let staged = std::mem::take(&mut state.staged);
         state.staged_objects.clear();
 
@@ -314,7 +422,7 @@ impl LooseWriter {
     /// directory entries durable.
     #[cfg(not(target_os = "linux"))]
     pub fn flush(&self) -> Result<(), CliError> {
-        let mut state = self.state.borrow_mut();
+        let mut state = self.lock_state();
         flush_staged_chunk(&mut state)?;
         flush_pending_dirs_non_linux(&mut state)
     }
@@ -322,7 +430,7 @@ impl LooseWriter {
 
 impl Drop for LooseWriter {
     fn drop(&mut self) {
-        let state = self.state.get_mut();
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         state.staged_objects.clear();
         for item in state.staged.drain(..) {
             drop(item.file);
@@ -387,24 +495,7 @@ fn publish_staged_objects(
     staged: Vec<StagedObject>,
     touched_dirs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), CliError> {
-    let mut iter = staged.into_iter();
-    while let Some(item) = iter.next() {
-        let StagedObject {
-            temp,
-            target,
-            dir,
-            file,
-        } = item;
-        drop(file);
-        let published = publish_loose_object(&temp, &target);
-        let _ = fs::remove_file(&temp);
-        if let Err(err) = published {
-            cleanup_staged(iter);
-            return Err(err);
-        }
-        touched_dirs.insert(dir);
-    }
-    Ok(())
+    batch::publish_staged_parallel(staged, touched_dirs)
 }
 
 #[cfg(target_os = "linux")]

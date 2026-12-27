@@ -21,8 +21,7 @@ use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
     check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source,
-    read_loose_stored_object, tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter,
-    NewCommit,
+    read_loose_stored_object, CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
@@ -53,9 +52,11 @@ pub fn export(
 }
 
 mod batch;
+mod tree_batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
 pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};
+use tree_batch::{finish_deferred_trees, PendingBlobBatch};
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
@@ -292,6 +293,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
                 hex::encode(revision.digest()),
             ));
         }
+        let commit_tree = tree.clone();
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
@@ -324,6 +326,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             return Err(CliError::GitData("exported commit would map to two Revisions").into());
         }
         self.objects.writer.write(GitObjectType::Commit, &body)?;
+        self.objects.writer.record_commit_tree(&git, &commit_tree);
         let record = GitCommitRecord::with_boundary_parents(
             git.clone(),
             body,
@@ -408,7 +411,7 @@ pub struct Objects<'a> {
     #[doc(hidden)]
     pub repo: &'a Repo,
     #[doc(hidden)]
-    pub store: &'a dyn ObjectStore,
+    pub store: &'a (dyn ObjectStore + Sync),
     #[doc(hidden)]
     pub tree_cache: TreeCache<'a>,
     #[doc(hidden)]
@@ -564,6 +567,11 @@ struct PendingClean {
 
 enum DeferredEntry {
     Ready(GitTreeEntry),
+    PendingBlob {
+        mode: u64,
+        name: Vec<u8>,
+        blob_index: usize,
+    },
     PendingClean {
         mode: u64,
         name: Vec<u8>,
@@ -578,6 +586,7 @@ enum DeferredEntry {
 enum LeafOutcome {
     Omit,
     Ready(GitId),
+    PendingBlob(usize),
     PendingClean(usize),
 }
 
@@ -595,6 +604,7 @@ pub struct TreeBuilder<'a, 'repo> {
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
     omitted_conflicts: Vec<Vec<u8>>,
+    pending_blobs: PendingBlobBatch,
     pending_clean: Vec<PendingClean>,
     pending_trees: Vec<Vec<DeferredEntry>>,
 }
@@ -624,6 +634,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             inherited,
             kept: Vec::new(),
             omitted_conflicts: Vec::new(),
+            pending_blobs: PendingBlobBatch::default(),
             pending_clean: Vec::new(),
             pending_trees: Vec::new(),
         }
@@ -659,7 +670,6 @@ struct DirFrame<'f> {
     foreign: &'f [ForeignEntry],
     foreign_rest: &'f [ForeignEntry],
     entries: Vec<DeferredEntry>,
-    has_pending: bool,
 }
 
 impl TreeBuilder<'_, '_> {
@@ -722,7 +732,6 @@ impl TreeBuilder<'_, '_> {
             foreign,
             foreign_rest: foreign,
             entries: Vec::new(),
-            has_pending: false,
         }))
     }
 
@@ -793,8 +802,14 @@ impl TreeBuilder<'_, '_> {
                                 id,
                             }));
                         }
+                        LeafOutcome::PendingBlob(blob_index) => {
+                            frame.entries.push(DeferredEntry::PendingBlob {
+                                mode: mode(entry.kind),
+                                name: entry.name.clone(),
+                                blob_index,
+                            });
+                        }
                         LeafOutcome::PendingClean(clean_index) => {
-                            frame.has_pending = true;
                             frame.entries.push(DeferredEntry::PendingClean {
                                 mode: mode(entry.kind),
                                 name: entry.name.clone(),
@@ -891,105 +906,51 @@ impl TreeBuilder<'_, '_> {
             let Some(frame) = stack.pop() else {
                 return Err(CliError::GitData("empty export tree stack").into());
             };
-            if frame.has_pending {
-                let tree_index = self.pending_trees.len();
-                self.pending_trees.push(frame.entries);
-                if let Some(parent) = stack.last_mut() {
-                    let name = frame
-                        .parent_name
-                        .ok_or(CliError::GitData("missing directory entry name"))?;
-                    parent.has_pending = true;
-                    parent
-                        .entries
-                        .push(DeferredEntry::PendingDir { name, tree_index });
-                } else {
-                    return self.finish_pending_trees();
-                }
-            } else {
-                let entries: Vec<GitTreeEntry> = frame
+            let tree_index = self.pending_trees.len();
+            self.pending_trees.push(frame.entries);
+            if let Some(parent) = stack.last_mut() {
+                let name = frame
+                    .parent_name
+                    .ok_or(CliError::GitData("missing directory entry name"))?;
+                parent
                     .entries
-                    .into_iter()
-                    .map(|entry| match entry {
-                        DeferredEntry::Ready(entry) => Ok(entry),
-                        DeferredEntry::PendingClean { .. } | DeferredEntry::PendingDir { .. } => {
-                            Err(CliError::GitData("unexpected pending entry in ready tree"))
-                        }
-                    })
-                    .collect::<Result<_, _>>()?;
-                let id = self
-                    .objects
-                    .writer
-                    .write(GitObjectType::Tree, &tree_body(&entries)?)?;
-                if let Some(parent) = stack.last_mut() {
-                    let name = frame
-                        .parent_name
-                        .ok_or(CliError::GitData("missing directory entry name"))?;
-                    parent.entries.push(DeferredEntry::Ready(GitTreeEntry {
-                        mode: mode(EntryKind::Directory),
-                        name,
-                        id,
-                    }));
-                } else {
-                    return Ok(id);
-                }
+                    .push(DeferredEntry::PendingDir { name, tree_index });
+            } else {
+                return self.finish_pending_trees();
             }
         }
     }
 
     fn finish_pending_trees(&mut self) -> BuildResult<GitId> {
-        let items: Vec<(&[u8], &[u8])> = self
-            .pending_clean
-            .iter()
-            .map(|item| (item.path.as_slice(), item.bytes.as_slice()))
-            .collect();
-        let cleaned_ids = convert::clean_batch_with_git(
-            self.objects.git,
-            self.scratch,
-            self.attrs,
-            self.objects.cfg.object_format,
-            &items,
-        )?;
-        self.pending_clean.clear();
+        self.pending_blobs
+            .flush(self.objects.store, self.objects.cfg, &self.objects.writer)?;
+        let cleaned_ids = if self.pending_clean.is_empty() {
+            Vec::new()
+        } else {
+            let items: Vec<(&[u8], &[u8])> = self
+                .pending_clean
+                .iter()
+                .map(|item| (item.path.as_slice(), item.bytes.as_slice()))
+                .collect();
+            let ids = convert::clean_batch_with_git(
+                self.objects.git,
+                self.scratch,
+                self.attrs,
+                self.objects.cfg.object_format,
+                &items,
+            )?;
+            self.pending_clean.clear();
+            ids
+        };
         let pending_trees = std::mem::take(&mut self.pending_trees);
-        let mut resolved_trees: Vec<GitId> = Vec::with_capacity(pending_trees.len());
-        for deferred_entries in pending_trees {
-            let mut entries = Vec::with_capacity(deferred_entries.len());
-            for entry in deferred_entries {
-                match entry {
-                    DeferredEntry::Ready(entry) => entries.push(entry),
-                    DeferredEntry::PendingClean {
-                        mode,
-                        name,
-                        clean_index,
-                    } => {
-                        let id = cleaned_ids
-                            .get(clean_index)
-                            .ok_or(CliError::GitData("missing cleaned blob ID"))?
-                            .clone();
-                        entries.push(GitTreeEntry { mode, name, id });
-                    }
-                    DeferredEntry::PendingDir { name, tree_index } => {
-                        let id = resolved_trees
-                            .get(tree_index)
-                            .ok_or(CliError::GitData("missing resolved child tree ID"))?
-                            .clone();
-                        entries.push(GitTreeEntry {
-                            mode: mode(EntryKind::Directory),
-                            name,
-                            id,
-                        });
-                    }
-                }
-            }
-            let id = self
-                .objects
-                .writer
-                .write(GitObjectType::Tree, &tree_body(&entries)?)?;
-            resolved_trees.push(id);
-        }
-        resolved_trees
-            .pop()
-            .ok_or_else(|| CliError::GitData("missing root resolved tree ID").into())
+        let root = finish_deferred_trees(
+            &self.objects.writer,
+            pending_trees,
+            &self.pending_blobs,
+            &cleaned_ids,
+        )?;
+        self.pending_blobs = PendingBlobBatch::default();
+        Ok(root)
     }
 
     fn reuse_parent_blob(
@@ -1037,6 +998,16 @@ impl TreeBuilder<'_, '_> {
                         return Ok(LeafOutcome::Ready(had.id.clone()));
                     }
                 }
+                if parent.is_none() && !convert::asks_git(&attrs) {
+                    let blob_index = self.pending_blobs.push_store_file(
+                        store,
+                        self.objects.cfg,
+                        &self.objects.writer,
+                        entry.target.clone(),
+                        attrs,
+                    )?;
+                    return Ok(LeafOutcome::PendingBlob(blob_index));
+                }
                 let bytes = read_blob_source(store, &entry.target)?;
                 let parent_blob = match parent {
                     Some(had)
@@ -1063,7 +1034,13 @@ impl TreeBuilder<'_, '_> {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
                     return Ok(LeafOutcome::Ready(id));
                 }
-                read_blob_source(store, &entry.target)?
+                let blob_index = self.pending_blobs.push_store_raw(
+                    store,
+                    self.objects.cfg,
+                    &self.objects.writer,
+                    entry.target.clone(),
+                )?;
+                return Ok(LeafOutcome::PendingBlob(blob_index));
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_ord, parent)? {
@@ -1089,9 +1066,10 @@ impl TreeBuilder<'_, '_> {
             }
             EntryKind::Directory => return Err(CliError::GitData("expected a tree leaf").into()),
         };
-        Ok(LeafOutcome::Ready(
-            self.objects.writer.write(GitObjectType::Blob, &body)?,
-        ))
+        let blob_index =
+            self.pending_blobs
+                .push(store, self.objects.cfg, &self.objects.writer, body)?;
+        Ok(LeafOutcome::PendingBlob(blob_index))
     }
 }
 

@@ -574,26 +574,21 @@ pub fn record(
 }
 
 /// Records one or more chained Operations in a single durable operation-log
-/// append (`OpLogFile::append_batch`).
-///
-/// All operations in `ops` are validated before the signer file is written or
-/// any frame is appended. Each operation's `inputs[0]` chains to the previous
-/// operation's output `View` and its `previous` head hash chains to the
-/// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
-/// is verified against `SystemClock.now()` at signing time for every operation
-/// in the batch.
-/// Appends `ops` in a single atomic oplog batch.
+/// append (`OpLogFile::append_batch`). All operations are validated before
+/// writing; each chains to the previous `View` and `Op_ID`, and agent
+/// delegation expiry is checked at signing time.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_coalesced(repo, idx, signer, ops, None, false)
+    record_batch_coalesced(repo, idx, signer, ops, None, false, false)
 }
 
-/// Like [`record_batch`], optionally staging sibling metadata before a
-/// coalesced Linux `syncfs(2)` barrier.
+/// Like [`record_batch`], with optional `pre_sync`, forced `syncfs(2)`, or
+/// deferred sync/checkpoint coalescing into an immediately following batch.
+#[allow(clippy::too_many_arguments)]
 pub fn record_batch_coalesced(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -601,6 +596,7 @@ pub fn record_batch_coalesced(
     ops: &[PendingOp<'_>],
     pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
     force_syncfs: bool,
+    defer_sync: bool,
 ) -> Result<Vec<ObjectId>, CliError> {
     if ops.is_empty() {
         return Ok(Vec::new());
@@ -826,6 +822,7 @@ pub fn record_batch_coalesced(
         any_view_change,
         pre_sync,
         force_syncfs,
+        defer_sync,
     )?;
     idx.log_file_len = idx.log.end_offset();
     let mut ids = Vec::with_capacity(prepared.len());
@@ -833,7 +830,9 @@ pub fn record_batch_coalesced(
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
-    crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    if !defer_sync {
+        crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    }
     Ok(ids)
 }
 

@@ -621,3 +621,68 @@ fn run_bounded_parallel_processes_all_items_and_propagates_errors() {
     .unwrap_err();
     assert_eq!(err, 7);
 }
+
+#[test]
+fn write_batch_matches_sequential_ids_and_stored_zlib_payloads_for_sha1_and_sha256() {
+    for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
+        let seq_dir = Scratch::new();
+        let par_dir = Scratch::new();
+        let seq_objects = seq_dir.0.join("objects");
+        let par_objects = par_dir.0.join("objects");
+
+        let mut bodies: Vec<Vec<u8>> = (0..32)
+            .map(|i| {
+                format!("batch-payload-{i:03}\n")
+                    .repeat(i % 5 + 1)
+                    .into_bytes()
+            })
+            .collect();
+        // Include empty payload, duplicate payload, and >64 KiB payload (streaming zlib path).
+        bodies.push(Vec::new());
+        bodies.push(b"batch-payload-000\n".to_vec());
+        bodies.push(vec![b'x'; 70 * 1024]);
+
+        let seq_writer = LooseWriter::new(seq_objects.clone(), format);
+        let par_writer = LooseWriter::new(par_objects.clone(), format);
+
+        let items: Vec<(GitObjectType, &[u8])> = bodies
+            .iter()
+            .map(|body| (GitObjectType::Blob, body.as_slice()))
+            .collect();
+
+        let seq_ids: Vec<_> = items
+            .iter()
+            .map(|&(ty, body)| seq_writer.write(ty, body).unwrap())
+            .collect();
+        let par_ids = par_writer.write_batch(&items).unwrap();
+
+        assert_eq!(par_ids, seq_ids, "format {format:?} IDs must match");
+        #[cfg(target_os = "linux")]
+        assert!(
+            par_writer.all_staged_handles_released(),
+            "parallel batch above syncfs threshold must release file handles"
+        );
+
+        seq_writer.flush().unwrap();
+        par_writer.flush().unwrap();
+        assert!(collect_temp_files(&par_objects).is_empty());
+
+        for id in &par_ids {
+            let hex = hex::encode(id.bytes());
+            let (shard, name) = hex.split_at(2);
+            let seq_bytes = fs::read(seq_objects.join(shard).join(name)).unwrap();
+            let par_bytes = fs::read(par_objects.join(shard).join(name)).unwrap();
+            assert_eq!(
+                par_bytes, seq_bytes,
+                "stored-zlib payload mismatch for {hex} ({format:?})"
+            );
+        }
+
+        // Re-writing the same batch when objects already exist on disk is idempotent.
+        let par_writer_again = LooseWriter::new(par_objects.clone(), format);
+        let repeat_ids = par_writer_again.write_batch(&items).unwrap();
+        assert_eq!(repeat_ids, par_ids);
+        par_writer_again.flush().unwrap();
+        assert!(collect_temp_files(&par_objects).is_empty());
+    }
+}

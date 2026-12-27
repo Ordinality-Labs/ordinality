@@ -9,10 +9,16 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 const MAX_RETRIES: u32 = 64;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static CACHED_PID: OnceLock<u32> = OnceLock::new();
+
+fn cached_pid() -> u32 {
+    *CACHED_PID.get_or_init(std::process::id)
+}
 
 /// Prefix for abandoned repository initialization staging directories at `<root>/.ord-init-*`.
 pub const INIT_DIR_PREFIX: &str = ".ord-init-";
@@ -106,13 +112,13 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
 /// Returns a process-unique monotonic suffix (`<pid>-<counter>`).
 fn next_suffix() -> String {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{seq}", std::process::id())
+    format!("{}-{seq}", cached_pid())
 }
 
 /// Returns a process-unique lowercase ASCII letter suffix for filesystem probes
 /// that require alphabetic characters (such as case-sensitivity checks).
 fn next_alpha_suffix() -> String {
-    let pid = u64::from(std::process::id());
+    let pid = u64::from(cached_pid());
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut out = String::with_capacity(24);
     push_letters(&mut out, pid, 8);

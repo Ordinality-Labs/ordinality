@@ -667,6 +667,9 @@ fn save_with_terminal_and_input(
     });
     let mut wc_state_persisted = false;
     let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    let defer_oplog_sync = staged_export
+        .as_ref()
+        .is_some_and(|staged| staged.defers_barrier());
     let mut pre_sync = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -684,6 +687,7 @@ fn save_with_terminal_and_input(
         &pending_ops,
         Some(&mut pre_sync),
         false,
+        defer_oplog_sync,
     )?;
     if let Some(guard) = draft_guard {
         guard.disarm_and_remove();

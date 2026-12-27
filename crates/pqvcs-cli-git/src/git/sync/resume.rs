@@ -247,6 +247,7 @@ fn resume_export_with_policy(
         None,
         false,
         None,
+        None,
     )?;
 
     if !recorded {

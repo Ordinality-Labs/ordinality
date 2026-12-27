@@ -19,6 +19,7 @@ use super::super::export::ExportReport;
 use super::super::import::ImportSummary;
 use super::super::index;
 use super::super::mapping::{self, Mapping};
+use super::super::objects::loose::ExportedTreeCache;
 use super::super::objects::LooseWriter;
 use super::super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::super::GitUnavailablePolicy;
@@ -266,6 +267,9 @@ pub(super) fn export_once(
         Vec::new(),
     )?;
     let planned_id = store_in(&export_batch, &planned)?;
+    let exported_trees = writer
+        .as_ref()
+        .and_then(LooseWriter::take_exported_tree_cache);
     if let Some(writer) = writer {
         super::super::export::flush_export_batch_and_writer(repo, &git, export_batch, writer)?;
     } else {
@@ -365,6 +369,7 @@ pub(super) fn export_once(
         &mut marker,
         Some(&marks),
         defer_barrier,
+        exported_trees.as_ref(),
         reader,
     )?;
     let actual_state =
@@ -390,6 +395,7 @@ pub(super) fn export_once(
         &commit_records,
         None,
         defer_barrier,
+        Some((&planned, &marker.sync)),
     )?;
     import_interference_if_needed(
         repo,
@@ -423,6 +429,7 @@ pub struct StagedSaveExport {
     mapping: Mapping,
     report: ExportReport,
     writer: Option<LooseWriter>,
+    exported_trees: Option<ExportedTreeCache>,
     reader: Option<super::super::objects::CatFile>,
     updates: Vec<RefUpdate>,
     head: Option<HeadState>,
@@ -445,6 +452,12 @@ impl std::fmt::Debug for StagedSaveExport {
 }
 
 impl StagedSaveExport {
+    /// Returns whether this staged export defers durability barriers to the
+    /// single post-export Linux `syncfs(2)` barrier on same-mount repositories.
+    pub fn defers_barrier(&self) -> bool {
+        self.defer_barrier
+    }
+
     /// Flushes `batch` together with the staged Git loose objects, coalescing
     /// their two-phase `syncfs` barriers on Linux when on the same mount.
     pub fn flush_with_batch(
@@ -453,6 +466,7 @@ impl StagedSaveExport {
         batch: pqvcs_kernel::store::FsStoreBatch,
     ) -> Result<(), CliError> {
         if let Some(writer) = self.writer.take() {
+            self.exported_trees = writer.take_exported_tree_cache();
             super::super::export::flush_export_batch_and_writer(repo, &self.git, batch, writer)
         } else {
             batch.finish()?;
@@ -510,10 +524,22 @@ impl StagedSaveExport {
                 bridge.set_git(self.git);
                 bridge.set_config(self.cfg);
                 if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
+                    let ops_before = idx.ops().len();
                     let _ = remove_marker_coalesced(repo, false);
                     export_with_context(repo, idx, signer, &mapping, Some(bridge))?;
+                    if self.defer_barrier
+                        && idx.ops().len() == ops_before
+                        && let Ok(file) = std::fs::File::open(repo.dir().join("oplog"))
+                    {
+                        let _ = file.sync_data();
+                    }
                     bridge.invalidate_after_export();
                     return Ok(());
+                }
+                if self.defer_barrier
+                    && let Ok(file) = std::fs::File::open(repo.dir().join("oplog"))
+                {
+                    let _ = file.sync_data();
                 }
                 return Err(error.into_cli());
             }
@@ -531,6 +557,7 @@ impl StagedSaveExport {
             &mut self.marker,
             Some(&self.marks),
             self.defer_barrier,
+            self.exported_trees.as_ref(),
             self.reader.take(),
         )?;
         let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic && !pending {
@@ -567,6 +594,7 @@ impl StagedSaveExport {
             &self.commit_records,
             None,
             self.defer_barrier,
+            Some((&self.planned, &self.marker.sync)),
         )?;
         import_interference_if_needed(
             repo,
@@ -755,6 +783,7 @@ pub fn try_stage_save_export(
             mapping,
             report,
             writer: Some(writer),
+            exported_trees: None,
             reader,
             updates,
             head,

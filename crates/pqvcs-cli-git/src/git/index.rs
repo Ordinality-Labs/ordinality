@@ -25,6 +25,7 @@ use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
 use super::config::GitConfig;
+use super::objects::loose::ExportedTreeCache;
 use super::objects::CatFile;
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -285,6 +286,7 @@ pub fn reset_to_head_in_session(
         None,
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -298,6 +300,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
     captured: &CapturedIndex,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    exported_trees: Option<&ExportedTreeCache>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
@@ -310,6 +313,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
         Some(&captured.staged),
         target_tree,
         defer_barrier,
+        exported_trees,
         cat_file,
     )
 }
@@ -355,6 +359,7 @@ pub(crate) fn retry_pending_reset_in_session(
         Some(&captured.staged),
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -592,6 +597,7 @@ pub fn reset_with(
         None,
         target_tree,
         false,
+        None,
         &mut cat_file,
     )
 }
@@ -607,6 +613,7 @@ fn reset_with_session(
     prior_tree: Option<&GitId>,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    exported_trees: Option<&ExportedTreeCache>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
@@ -627,6 +634,7 @@ fn reset_with_session(
             expected,
             prior_tree,
             target_tree,
+            exported_trees,
             cat_file,
         )
         .and_then(|mut entries| {
@@ -816,17 +824,31 @@ fn reset_with_session(
         // body, so skip the cache whenever a replacement could have changed
         // the installed tree.
         if !replacements_may_apply {
+            let skip_unchanged_cache = |len: usize, checksum: &[u8]| -> bool {
+                defer_barrier
+                    && prior_tree == Some(tree)
+                    && expected.bytes.as_ref().is_some_and(|b| b.len() == len)
+                    && expected
+                        .parsed
+                        .as_deref()
+                        .is_some_and(|p| p.checksum.as_slice() == checksum)
+                    && cached_index_tree(git, expected, Some(tree)).is_some()
+            };
             match replacement {
                 ReplacementState::Verified { len, checksum } => {
-                    let _ = write_last_index_state_with_checksum(
-                        &last_index_state_path(git),
-                        len,
-                        &checksum,
-                        tree,
-                    );
+                    if !skip_unchanged_cache(len, &checksum) {
+                        let _ = write_last_index_state_with_checksum(
+                            &last_index_state_path(git),
+                            len,
+                            &checksum,
+                            tree,
+                        );
+                    }
                 }
                 ReplacementState::Raw(bytes) => {
-                    if let Some(checksum) = dirc::verify_dirc_checksum(tree.format(), &bytes) {
+                    if let Some(checksum) = dirc::verify_dirc_checksum(tree.format(), &bytes)
+                        && !skip_unchanged_cache(bytes.len(), checksum)
+                    {
                         let _ = write_last_index_state_with_checksum(
                             &last_index_state_path(git),
                             bytes.len(),

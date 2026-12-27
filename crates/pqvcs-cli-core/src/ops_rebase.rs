@@ -255,10 +255,31 @@ pub(crate) fn append_and_sync_oplog_batch(
     any_view_change: bool,
     pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
     force_syncfs: bool,
+    defer_sync: bool,
 ) -> Result<(), CliError> {
     #[cfg(target_os = "linux")]
     {
         let mut pre_sync = pre_sync;
+        if defer_sync {
+            let mut pre_sync_err: Option<CliError> = None;
+            let append_res = log.append_batch_with_sync(stored_records, |_file| {
+                if any_view_change {
+                    sync_workspace_wc_rev_nosync(repo, store, final_view_id);
+                }
+                if let Some(hook) = pre_sync.as_deref_mut()
+                    && let Err(err) = hook()
+                {
+                    pre_sync_err = Some(err);
+                    return Err(std::io::Error::other("pre-sync hook failed"));
+                }
+                Ok(())
+            });
+            if let Some(err) = pre_sync_err {
+                return Err(err);
+            }
+            append_res?;
+            return Ok(());
+        }
         let use_coalesced_syncfs = any_view_change || pre_sync.is_some() || force_syncfs;
         if use_coalesced_syncfs {
             let mut pre_sync_err: Option<CliError> = None;
@@ -298,7 +319,7 @@ pub(crate) fn append_and_sync_oplog_batch(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = force_syncfs;
+        let _ = (force_syncfs, defer_sync);
         log.append_batch(stored_records)?;
         if any_view_change {
             sync_workspace_wc_rev(repo, store, final_view_id);

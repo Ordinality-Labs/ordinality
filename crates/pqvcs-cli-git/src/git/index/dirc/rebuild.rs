@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use pqvcs_kernel::git::{parse_commit_body, GitId, GitObjectType, ObjectFormat};
 
 use crate::git::binary::Git;
+use crate::git::objects::loose::ExportedTreeCache;
 use crate::git::objects::{parse_tree, CatFile, GitTreeEntry};
 
 #[cfg(debug_assertions)]
@@ -116,6 +117,7 @@ pub(crate) fn build_replacement_entries(
     expected: &IndexSnapshot,
     prior_tree: Option<&GitId>,
     target_tree: Option<&GitId>,
+    exported_trees: Option<&ExportedTreeCache>,
     cat_file: &mut Option<CatFile>,
 ) -> Option<Vec<DircEntry>> {
     let prior = match &expected.bytes {
@@ -202,8 +204,14 @@ pub(crate) fn build_replacement_entries(
         if frame.depth > MAX_TREE_DEPTH {
             return None;
         }
-        let body = read_git_object(git, &frame.target_tree, GitObjectType::Tree, cat_file)?;
-        let target_entries = parse_tree(format, &body).ok()?;
+        let target_entries = if let Some(cached) =
+            exported_trees.and_then(|cache| cache.tree_body(&frame.target_tree))
+        {
+            parse_tree(format, cached).ok()?
+        } else {
+            let body = read_git_object(git, &frame.target_tree, GitObjectType::Tree, cat_file)?;
+            parse_tree(format, &body).ok()?
+        };
         let prior_entries = frame.prior_tree.as_ref().and_then(|prior_id| {
             let prior_body = read_git_object(git, prior_id, GitObjectType::Tree, cat_file)?;
             let parsed_prior = parse_tree(format, &prior_body).ok()?;
@@ -343,6 +351,7 @@ pub fn build_replacement_index(
         expected,
         prior_tree,
         target_tree,
+        None,
         cat_file,
     )?;
     serialize_dirc(format, &merged)

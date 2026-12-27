@@ -29,6 +29,7 @@ use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
+use super::objects::loose::ExportedTreeCache;
 use super::objects::{check_object_type, loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefUpdate};
 use super::{GitUnavailablePolicy, MAX_EXPORT_MARKER_BYTES};
@@ -623,115 +624,14 @@ impl From<KernelError> for AttemptError {
     }
 }
 
-fn commit_tree_with(
-    git: &Git,
-    allow_recorded: bool,
-    reader: &mut Option<CatFile>,
-    id: &GitId,
-) -> Result<Option<GitId>, CliError> {
-    let reader = match reader {
-        Some(reader) => reader,
-        slot => slot.insert(CatFile::start_with_allow_in_process(git, allow_recorded)),
-    };
-    let body = match reader.read(id)? {
-        Some((GitObjectType::Commit, body)) => body,
-        Some(_) => return Err(CliError::GitData("Git ref does not name a commit")),
-        None => return Ok(None),
-    };
-    let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
-    Ok(Some(parsed.tree))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_commit_tree(
-    repo: &Repo,
-    mapping: &Mapping,
-    git: &Git,
-    cfg: &GitConfig,
-    planned: &GitSyncRecord,
-    reader: &mut Option<CatFile>,
-    allow_recorded: bool,
-    commit: &GitId,
-) -> Result<Option<GitId>, CliError> {
-    if allow_recorded
-        && let Some(tree) = recorded_target_tree(
-            repo,
-            mapping,
-            cfg,
-            planned,
-            &ResetTarget::Commit(commit.clone()),
-        )?
-    {
-        return Ok(Some(tree));
-    }
-    commit_tree_with(git, allow_recorded, reader, commit)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_target_tree(
-    repo: &Repo,
-    mapping: &Mapping,
-    git: &Git,
-    cfg: &GitConfig,
-    planned: &GitSyncRecord,
-    reader: &mut Option<CatFile>,
-    allow_recorded: bool,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
-    match target {
-        ResetTarget::Commit(commit) => resolve_commit_tree(
-            repo,
-            mapping,
-            git,
-            cfg,
-            planned,
-            reader,
-            allow_recorded,
-            commit,
-        ),
-        ResetTarget::Empty => Ok(Some(index::empty_tree(cfg.object_format))),
-    }
-}
+mod tree_lookup;
+use tree_lookup::{recorded_target_tree, resolve_commit_tree, resolve_target_tree};
 
 fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git export needs a current view",
     ))?;
     load(repo, view_id)
-}
-
-/// The tree of an index reset target already known through the operation
-/// log's Git commit records, without asking Git to read the commit object.
-/// Reused commits are in `mapping`; commits written by this export are only
-/// in `planned` until the export Operation is appended.
-fn recorded_target_tree(
-    repo: &Repo,
-    mapping: &Mapping,
-    cfg: &GitConfig,
-    planned: &GitSyncRecord,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
-    let ResetTarget::Commit(commit) = target else {
-        return Ok(Some(index::empty_tree(cfg.object_format)));
-    };
-    let mut record_ids = Vec::new();
-    if let Some(record_id) = mapping.commit_record(commit) {
-        record_ids.push(record_id.clone());
-    }
-    for record_id in &planned.commits {
-        if !record_ids.contains(record_id) {
-            record_ids.push(record_id.clone());
-        }
-    }
-    for record_id in record_ids {
-        let record: GitCommitRecord = load(repo, &record_id)?;
-        if record.id == *commit {
-            let parsed =
-                parse_commit_body(commit.format(), &record.body).map_err(KernelError::from)?;
-            return Ok(Some(parsed.tree));
-        }
-    }
-    Ok(None)
 }
 
 /// Resolves a reusable `(git_tree, ord_tree)` base pair for staged index rescue
@@ -886,6 +786,7 @@ fn perform_index_update_with_barrier(
     marker: &mut Marker,
     cached_marks: Option<&MarkPlan>,
     defer_barrier: bool,
+    exported_trees: Option<&ExportedTreeCache>,
     mut cat_file: Option<CatFile>,
 ) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
@@ -939,6 +840,7 @@ fn perform_index_update_with_barrier(
                 &mut cat_file,
                 allow_recorded,
                 &reset.target,
+                exported_trees,
             )?;
             let mut checked = pending.staged.clone().or_else(|| reset_tree.clone());
             let working_tree = if working_copy_matches_first_parent(repo, idx)? {
@@ -1021,7 +923,14 @@ fn perform_index_update_with_barrier(
                     marker.index = None;
                     break;
                 }
-                let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, &reset.target)?;
+                let cache_tree = recorded_target_tree(
+                    repo,
+                    mapping,
+                    cfg,
+                    planned,
+                    &reset.target,
+                    exported_trees,
+                )?;
                 match index::retry_pending_reset_in_session(
                     &mut session,
                     git,
@@ -1100,6 +1009,7 @@ fn perform_index_update_with_barrier(
                     &mut cat_file,
                     allow_recorded,
                     commit,
+                    exported_trees,
                 )?,
                 None => None,
             };
@@ -1113,6 +1023,7 @@ fn perform_index_update_with_barrier(
                     &mut cat_file,
                     allow_recorded,
                     &target,
+                    exported_trees,
                 )?
             } else {
                 None
@@ -1208,7 +1119,14 @@ fn perform_index_update_with_barrier(
                     break;
                 }
                 let reset_target = resume_reset.as_ref().map_or(&target, |p| &p.target);
-                let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, reset_target)?;
+                let cache_tree = recorded_target_tree(
+                    repo,
+                    mapping,
+                    cfg,
+                    planned,
+                    reset_target,
+                    exported_trees,
+                )?;
                 let reset_result = match &resume_reset {
                     Some(pending) => index::retry_pending_reset_in_session(
                         &mut session,
@@ -1227,6 +1145,7 @@ fn perform_index_update_with_barrier(
                         &captured,
                         cache_tree.as_ref(),
                         defer_barrier,
+                        exported_trees,
                         &mut cat_file,
                     )?,
                 };
@@ -1437,6 +1356,7 @@ fn record_export_operation(
         commits,
         dedupe_after,
         false,
+        None,
     )
 }
 
@@ -1450,10 +1370,14 @@ fn record_export_operation_with_barrier(
     commits: &[ObjectId],
     dedupe_after: Option<usize>,
     force_syncfs: bool,
+    pre_stored: Option<(&GitSyncRecord, &ObjectId)>,
 ) -> Result<ObjectId, CliError> {
     let refs: Vec<(Vec<u8>, GitId)> = state.refs.into_iter().collect();
     let sync = GitSyncRecord::new(format, state.head, refs, commits.to_vec(), Vec::new())?;
-    let sync_id = store(repo, &sync)?;
+    let sync_id = match pre_stored {
+        Some((planned, planned_id)) if *planned == sync => planned_id.clone(),
+        _ => store(repo, &sync)?,
+    };
     if dedupe_after.is_some_and(|cursor| export_sync_already_recorded(idx, &sync_id, cursor)) {
         return Ok(sync_id);
     }
@@ -1465,7 +1389,7 @@ fn record_export_operation_with_barrier(
             created: std::slice::from_ref(&sync_id),
             second_input: None,
         }];
-        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true)?;
+        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true, false)?;
     } else {
         record(
             repo,

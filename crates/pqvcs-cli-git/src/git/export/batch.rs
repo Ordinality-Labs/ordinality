@@ -117,6 +117,8 @@ pub(crate) fn stage_export_with_batch(
         Some(cached) => TreeCache::with_cached_trees(batch, cached),
         None => TreeCache::new(batch),
     };
+    let writer = LooseWriter::new(git.common_dir().join("objects"), cfg.object_format);
+    writer.enable_export_tree_cache();
     let mut exporter = Exporter {
         objects: Objects {
             repo,
@@ -124,7 +126,7 @@ pub(crate) fn stage_export_with_batch(
             tree_cache,
             git,
             cfg,
-            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
+            writer,
             reader: None,
             checker: None,
         },
