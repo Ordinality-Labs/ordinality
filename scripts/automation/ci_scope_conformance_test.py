@@ -405,9 +405,38 @@ class CiScopeConformanceMixin:
         self.assertIn("playwright==${PLAYWRIGHT_VERSION}", browser_block)
         self.assertIn('printf \'%s\\n\' "${PLAYWRIGHT_VENV}/bin" >> "$GITHUB_PATH"', browser_block)
         self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
-        self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_conflict_resolver_keyboard.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_action_log_cli_drawer.py", browser_block)
+        self.assertIn("python3 docs/prototypes/run_browser_tests.py", browser_block)
+        self.assertNotIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
+
+        import importlib.util
+
+        runner_path = _REPO_ROOT / "docs" / "prototypes" / "run_browser_tests.py"
+        spec = importlib.util.spec_from_file_location("ord_prototype_browser_runner", runner_path)
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        runner_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner_mod)
+        discovered = [p.name for p in runner_mod.discover_playwright_suites()]
+        self.assertEqual(
+            discovered,
+            [
+                "test_action_log_cli_drawer.py",
+                "test_conflict_resolver_keyboard.py",
+                "test_focus_manager.py",
+                "test_git_bridge_workbench.py",
+                "test_home_workbench.py",
+                "test_keyboard_widgets.py",
+                "test_more_views_workbench.py",
+                "test_offline_proofs_lab.py",
+                "test_sticky_header_focus.py",
+            ],
+        )
+        for static_audit_mod in (
+            "test_prototype_audit.py",
+            "test_prototype_cli_audit.py",
+            "test_prototype_audit_parity.py",
+        ):
+            self.assertNotIn(static_audit_mod, discovered)
 
         linux_gate_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn("linux_prototype_browser", linux_gate_body)
