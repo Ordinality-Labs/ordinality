@@ -103,7 +103,7 @@ fn resolve_take_and_tool_patch_incrementally_and_skip_unchanged_siblings() {
         &base_tree,
         false,
         &[b"a/nested/conflict.txt".to_vec()],
-        false,
+        NameFolding::default(),
     )
     .unwrap();
     assert_eq!(targets.len(), 1);

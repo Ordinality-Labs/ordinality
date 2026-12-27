@@ -29,7 +29,7 @@ use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
-use crate::wc::portable::fold_key;
+use crate::wc::portable::NameFolding;
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 #[cfg(test)]
@@ -390,11 +390,11 @@ fn render_conflict_list(
         conflicts.keys().cloned().collect::<Vec<_>>()
     } else {
         let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        let case_insensitive = repo.config().case_insensitive;
+        let folding = repo.config().name_folding();
         let mut out = Vec::with_capacity(paths.len());
         let mut seen = BTreeSet::new();
         for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
             }
@@ -545,7 +545,7 @@ fn extract_side(
     };
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
-    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().case_insensitive)?;
+    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().name_folding())?;
     let entry = conflicts
         .get(&resolved)
         .ok_or_else(|| not_conflicted_error(req_path, &conflicts))?;
@@ -657,13 +657,13 @@ fn apply_resolution(
         )));
     }
 
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let resolved_targets = resolve_conflict_paths_incremental(
         repo.store(),
         &pre_target.change.tree,
         all,
         &paths,
-        case_insensitive,
+        folding,
     )?;
     let resolved_paths: Vec<Vec<u8>> = resolved_targets
         .iter()
@@ -891,13 +891,13 @@ fn apply_tool_workflow(
         let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision_meta(&repo, &idx, rev_expr)?;
-        let case_insensitive = repo.config().case_insensitive;
+        let folding = repo.config().name_folding();
         let resolved_targets = resolve_conflict_paths_incremental(
             repo.store(),
             &pre_target.change.tree,
             all,
             &paths,
-            case_insensitive,
+            folding,
         )?;
         let resolved_paths: Vec<Vec<u8>> = resolved_targets
             .iter()
@@ -1374,26 +1374,25 @@ fn select_side<'a>(
 fn resolve_conflict_path(
     conflicts: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<u8>, CliError> {
     if conflicts.contains_key(path) {
         return Ok(path.to_vec());
     }
-    if case_insensitive && !path.is_empty() {
-        let wanted: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(fold_key).collect();
-        let matches: Vec<&Vec<u8>> = conflicts
-            .keys()
-            .filter(|candidate| {
-                let parts: Vec<Vec<u8>> = candidate.split(|&b| b == b'/').map(fold_key).collect();
-                parts == wanted
-            })
-            .collect();
+    if folding.any() && !path.is_empty() {
+        let key = |p: &[u8]| {
+            p.split(|&b| b == b'/')
+                .map(|c| folding.key(c))
+                .collect::<Vec<_>>()
+        };
+        let wanted = key(path);
+        let matches: Vec<&Vec<u8>> = conflicts.keys().filter(|c| key(c) == wanted).collect();
         match matches.as_slice() {
             [only] => return Ok((*only).clone()),
             [] => {}
             _ => {
                 return Err(CliError::Kernel(KernelError::InvalidParams(
-                    "ambiguous path differing only in case; pass the exact spelling",
+                    "ambiguous path differing only in case or Unicode normalization; pass the exact spelling",
                 )));
             }
         }

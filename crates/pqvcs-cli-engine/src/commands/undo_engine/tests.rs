@@ -69,6 +69,93 @@ fn off_terminal_requires_the_flag() {
     .unwrap());
 }
 
+struct PanicReader;
+
+impl io::Read for PanicReader {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        panic!("stdin must not be read when non-interactive");
+    }
+}
+
+impl io::BufRead for PanicReader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        panic!("stdin must not be read when non-interactive");
+    }
+
+    fn consume(&mut self, _amt: usize) {}
+}
+
+#[test]
+fn confirm_with_terminal_blocks_prompt_when_non_interactive_env_or_agent_run() {
+    let mut env = crate::env::EnvGuard::new();
+    env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+    env.remove(pqvcs_cli_core::keys::AGENT_RUN_VAR);
+    env.remove(pqvcs_cli_core::keys::AGENT_KEY_VAR);
+
+    let store = pqvcs_kernel::store::MemoryStore::new(pqvcs_kernel::hash::HashAlgorithm::Sha384);
+    let mut cache = PlanDiffCache::new(&store, &[]);
+    let base_ctx =
+        crate::commands::RunContext::without_directory(crate::term::Presentation::plain());
+
+    // 1. --non-interactive returns NeedsYes without touching stdin even with is_terminal = true.
+    let mut output = Vec::new();
+    let err = preview::confirm_with_terminal(
+        &base_ctx.clone().with_non_interactive(true),
+        &mut PanicReader,
+        &mut output,
+        true,
+        false,
+        &mut cache,
+        Style::plain(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+    assert!(output.is_empty());
+
+    // 2. ORD_NON_INTERACTIVE=1 returns NeedsYes without touching stdin.
+    env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
+    let err = preview::confirm_with_terminal(
+        &base_ctx,
+        &mut PanicReader,
+        &mut output,
+        true,
+        false,
+        &mut cache,
+        Style::plain(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+    env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+
+    // 3. Active agent run returns NeedsYes without touching stdin.
+    let agent_ctx = base_ctx.clone().with_agent_credentials(
+        pqvcs_cli_core::keys::AgentCredentials::from_str_pair("00112233", "secret-key"),
+    );
+    let err = preview::confirm_with_terminal(
+        &agent_ctx,
+        &mut PanicReader,
+        &mut output,
+        true,
+        false,
+        &mut cache,
+        Style::plain(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+
+    // 4. --yes still authorizes even when non-interactive.
+    assert!(preview::confirm_with_terminal(
+        &base_ctx.with_non_interactive(true),
+        &mut PanicReader,
+        &mut output,
+        true,
+        true,
+        &mut cache,
+        Style::plain(),
+    )
+    .unwrap());
+}
+
 #[test]
 fn preview_escapes_paths_and_totals_actions() {
     let id = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"x");

@@ -89,13 +89,13 @@ pub(super) fn apply_resolution_dry_run(
             )));
         }
 
-        let case_insensitive = state.repo.config().case_insensitive;
+        let folding = state.repo.config().name_folding();
         let pre_resolved = resolve_conflict_paths_incremental(
             state.overlay,
             &pre_target.change.tree,
             all,
             &paths,
-            case_insensitive,
+            folding,
         )?;
         let resolved_paths: Vec<Vec<u8>> = pre_resolved.iter().map(|(p, _)| p.clone()).collect();
 

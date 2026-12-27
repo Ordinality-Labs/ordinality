@@ -143,7 +143,7 @@ pub(super) fn resolve_interactive_in(
     output: &mut dyn Write,
     is_tty: bool,
 ) -> Result<(), CliError> {
-    if !is_tty {
+    if !ctx.is_interactive(is_tty) {
         let list = render_conflict_list(ctx, None, raw_paths)?;
         return write_out(output, &list);
     }
@@ -163,11 +163,11 @@ pub(super) fn resolve_interactive_in(
             all_conflicts.clone()
         } else {
             let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-            let case_insensitive = repo.config().case_insensitive;
+            let folding = repo.config().name_folding();
             let mut out = Vec::with_capacity(paths.len());
             let mut seen = BTreeSet::new();
             for req in &paths {
-                let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+                let resolved = resolve_conflict_path(&conflicts, req, folding)?;
                 if seen.insert(resolved.clone()) {
                     out.push(resolved);
                 }
@@ -588,7 +588,7 @@ pub(super) fn show_conflicts(
     let idx = crate::commands::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let target_paths = if all {
         if conflicts.is_empty() {
             if as_json {
@@ -611,7 +611,7 @@ pub(super) fn show_conflicts(
         let mut out = Vec::with_capacity(paths.len());
         let mut seen = BTreeSet::new();
         for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
             }

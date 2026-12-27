@@ -21,7 +21,7 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::is_hfs_repository_alias;
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs, TreeCache, TreePatch};
 
@@ -130,7 +130,7 @@ pub(super) fn resolve_conflict_paths_incremental(
     tree_id: &ObjectId,
     all: bool,
     requested: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<(Vec<u8>, Entry)>, CliError> {
     if all {
         let conflicts = collect_conflicts_in_tree(store, tree_id)?;
@@ -157,7 +157,7 @@ pub(super) fn resolve_conflict_paths_incremental(
             Some(map) => map,
             None => all_conflicts.insert(collect_conflicts_in_tree(store, tree_id)?),
         };
-        let resolved = resolve_conflict_path(conflicts, req, case_insensitive)?;
+        let resolved = resolve_conflict_path(conflicts, req, folding)?;
         if seen.insert(resolved.clone())
             && let Some(entry) = conflicts.get(&resolved)
         {
