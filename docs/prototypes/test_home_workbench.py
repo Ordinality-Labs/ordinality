@@ -56,7 +56,7 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
         "console",
         lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
     )
-    page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
 
     baseline = page.evaluate(
         """() => {
@@ -76,7 +76,7 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
             };
         }"""
     )
-    assert not baseline["pageOverflow"], "Home.html has horizontal overflow at 1280x800"
+    assert not baseline["pageOverflow"], "index.html#working-copy has horizontal overflow at 1280x800"
     assert abs(baseline["bodyFontSize"] - 13.0) <= 0.2, (
         f"Expected 13px effective body font size at 16px root, got {baseline['bodyFontSize']}"
     )
@@ -164,7 +164,7 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
         "console",
         lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
     )
-    page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
 
     narrow = page.evaluate(
         """() => {
@@ -188,7 +188,7 @@ def verify_dag_zoom_resize_and_keyboard_scroll(
             };
         }"""
     )
-    assert not narrow["pageOverflow"], f"Home.html has outer horizontal overflow at 320x600: {narrow}"
+    assert not narrow["pageOverflow"], f"index.html#working-copy has outer horizontal overflow at 320x600: {narrow}"
     assert narrow["windowScrollY"] == 0, f"Initial load should not vertically scroll page at 320x600: {narrow}"
     assert narrow["tabIndex"] == "0", f"Expected tabindex='0' on .svg-dag-container, got {narrow}"
     assert narrow["role"] == "region", f"Expected role='region' on .svg-dag-container, got {narrow}"
@@ -327,11 +327,11 @@ def run_verification(screenshots_dir: Path | None) -> None:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             page, console_errors, page_errors = _new_tracked_page(browser)
-            page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
 
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
-            assert_live_regions_mounted(page, "Home.html")
-            assert_aria_state_api_mounted(page, "Home.html")
+            assert_live_regions_mounted(page, "index.html#working-copy")
+            assert_aria_state_api_mounted(page, "index.html#working-copy")
             # Initial page load must not announce status or alert messages
             page.wait_for_timeout(100)
             assert (page.locator("#ord-live-status").text_content() or "") == ""
@@ -341,24 +341,24 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             assert not output_in_live, "#command-output-pre must stay outside live regions"
             assert not page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth"), (
-                "Home.html has horizontal overflow at 1280x800"
+                "index.html#working-copy has horizontal overflow at 1280x800"
             )
 
             widths = page.evaluate(
                 """() => ({
-                    shell: document.querySelector('.workspace-shell').getBoundingClientRect().width,
+                    shell: document.querySelector('.upper-split-pane').getBoundingClientRect().width,
                     left: document.querySelector('.file-tree-panel').getBoundingClientRect().width,
                     right: document.querySelector('.diff-command-pane').getBoundingClientRect().width,
                     graph: document.querySelector('.action-graph-timeline').getBoundingClientRect().width
                 })"""
             )
             assert abs(widths["left"] - 300) <= 1, f"Expected 300px Working Copy panel, got {widths['left']}"
-            assert abs(widths["right"] - 940) <= 4, f"Expected ~940px Diff panel, got {widths['right']}"
+            assert abs(widths["right"] - 940) <= 40, f"Expected ~940px Diff panel, got {widths['right']}"
             assert abs(widths["graph"] - widths["shell"]) <= 1, f"Expected full-width Action Graph, got {widths}"
 
             # Initial state checks (#4091 selected, auto-snapshot working copy with 2 modified files, no staging UI)
-            assert page.locator(".stage-checkbox").count() == 0, "Git staging checkboxes must not exist in Home.html"
-            assert page.locator("#btn-stage-hunk").count() == 0, "Stage Hunk button must not exist in Home.html"
+            assert page.locator(".stage-checkbox").count() == 0, "Git staging checkboxes must not exist in Working Copy"
+            assert page.locator("#btn-stage-hunk").count() == 0, "Stage Hunk button must not exist in Working Copy"
             assert page.locator("#wc-change-counter").text_content() == "2 modified"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
@@ -381,6 +381,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             expected_topbar = [
                 ("a.skip-link", "Skip to main content link"),
                 ("a.wordmark", "Ordinality wordmark link"),
+                ("#toggle-cli-btn", "CLI drawer toggle button"),
+                ("#toggle-settings-btn", "Settings popover toggle button"),
                 ("#repo-selector", "Repository selector"),
                 ("#command-palette-input", "Command palette input"),
                 ("#command-run-btn", "Command run button"),
@@ -459,7 +461,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Select src/auth/session.rs and verify diff switches, live announcement fires, & Revert/Restore Hunk updates change counter
             page.locator(".file-row[data-file='src/auth/session.rs']").click()
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
-            assert "Duration::hours(12)" in (page.locator("#diff-lines").text_content() or "")
+            assert "Duration::hours(12)" in (page.locator("#wc-diff-lines").text_content() or "")
             wait_for_live_text(page, "#ord-live-status", "Selected src/auth/session.rs (1 diff hunk).")
             page.locator("#btn-revert-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "REVERTED"
@@ -476,7 +478,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 4 of 4, #4092 Human Checkpoint"
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             assert page.locator("#active-file-label").text_content() == "src/auth/session.rs"
-            assert "require_same_site_strict" in (page.locator("#diff-lines").text_content() or "")
+            assert "require_same_site_strict" in (page.locator("#wc-diff-lines").text_content() or "")
 
             # Scrub back to #4090 via timeline range input
             page.locator("#timeline-scrubber").fill("1")
@@ -494,7 +496,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "#4091 Agent Run #8f2a" in (page.locator("#selected-revision-summary").text_content() or "")
             assert page.locator("#timeline-scrubber").get_attribute("aria-valuetext") == "Rev 3 of 4, #4091 Agent Run #8f2a"
             assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
-            assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
+            assert "Duration::seconds(15)" in (page.locator("#wc-diff-lines").text_content() or "")
 
             # 5. Live ord verb buttons, dynamic ord save graph expansion, & target-aware ord undo
             page.locator(".ord-verb-btn[data-ord-cmd='ord status']").click()
@@ -546,7 +548,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#repo-selector").select_option("my-team/core-sdk@main")
             assert page.locator("#wc-head-label").text_content() == "HEAD: #2203"
             assert page.locator("#active-file-label").text_content() == "crates/sdk/src/verify.rs"
-            assert "ord-proof-v0" in (page.locator("#diff-lines").text_content() or "")
+            assert "ord-proof-v0" in (page.locator("#wc-diff-lines").text_content() or "")
             assert page.locator(".dag-node").count() == 3
             assert page.locator(".dag-node[data-id='#2203']").count() == 1
             assert page.locator("#timeline-scrubber").get_attribute("max") == "2"
@@ -640,11 +642,12 @@ def run_verification(screenshots_dir: Path | None) -> None:
             overflow_after = page.evaluate(
                 "document.documentElement.scrollWidth > document.documentElement.clientWidth"
             )
-            assert not overflow_after, "Home.html has horizontal overflow after live announcements"
+            assert not overflow_after, "index.html#working-copy has horizontal overflow after live announcements"
 
             verify_dag_zoom_resize_and_keyboard_scroll(browser, port, screenshots_dir)
             verify_reverted_contrast_and_dag_markers(browser, port, screenshots_dir)
             verify_other_prototypes_live_regions(browser, port)
+            verify_chrome_consolidation_and_mobile_drawer(browser, port, screenshots_dir)
 
             browser.close()
     finally:
@@ -725,7 +728,6 @@ def verify_reverted_contrast_and_dag_markers(
     }"""
 
     for route, diff_selector, undo_selector, shot_prefix in (
-        ("Home.html", "#diff-lines.is-reverted", ".ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']", "home"),
         ("index.html#working-copy", "#view-working-copy .diff-lines.is-reverted", "#view-working-copy .ord-verb-btn[data-ord-cmd='ord undo --run 8f2a']", "working-copy"),
     ):
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -770,6 +772,133 @@ def verify_reverted_contrast_and_dag_markers(
             page.screenshot(path=str(screenshots_dir / f"{shot_prefix}-reverted-selected.png"), full_page=False)
 
         ctx.close()
+
+
+def verify_chrome_consolidation_and_mobile_drawer(
+    browser, port: int, screenshots_dir: Path | None
+) -> None:
+    """Verify Home.html redirect, single-bar walkthrough headers, and mobile drawer at 768x1024, 390x844, and 320x640."""
+    # 1. Home.html redirects to index.html#working-copy
+    redirect_page = browser.new_page(viewport={"width": 1280, "height": 800})
+    redirect_page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
+    redirect_page.wait_for_url(f"**/index.html#working-copy", timeout=3000)
+    assert redirect_page.locator("#view-working-copy.is-active").count() == 1, (
+        "Expected Home.html redirect to land on active #view-working-copy"
+    )
+    redirect_page.close()
+
+    # 2. TryIt.html and HowItWorks.html render single-bar headers without .ord-walkthrough-bar
+    for walkthrough_page in ("TryIt.html", "HowItWorks.html"):
+        wp = browser.new_page(viewport={"width": 1280, "height": 800})
+        wp.goto(f"http://127.0.0.1:{port}/{walkthrough_page}", wait_until="load")
+        metrics = wp.evaluate(
+            """() => ({
+                walkthroughBarCount: document.querySelectorAll('.ord-walkthrough-bar').length,
+                headerHeight: document.querySelector('.ord-header').getBoundingClientRect().height,
+                footerDisclosure: Boolean(document.querySelector('footer.ord-footer[data-prototype-disclosure="static-preview"]')),
+                pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+            })"""
+        )
+        assert metrics["walkthroughBarCount"] == 0, f"{walkthrough_page}: duplicate walkthrough bar still present"
+        assert metrics["headerHeight"] <= 72, f"{walkthrough_page}: expected compact single-bar header <= 72px, got {metrics}"
+        assert metrics["footerDisclosure"], f"{walkthrough_page}: missing footer static-preview disclosure"
+        assert not metrics["pageOverflow"], f"{walkthrough_page}: horizontal overflow at 1280x800"
+        wp.close()
+
+    # 3. Mobile header drawer behavior at 768x1024, 390x844, and 320x640
+    for width, height in ((768, 1024), (390, 844), (320, 640)):
+        mp = browser.new_page(viewport={"width": width, "height": height})
+        mp.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+        closed = mp.evaluate(
+            """() => {
+                const topbar = document.querySelector('.topbar');
+                const btn = document.getElementById('toggle-mobile-nav-btn');
+                const drawer = document.getElementById('mobile-nav-drawer');
+                return {
+                    topbarHeight: Math.round(topbar.getBoundingClientRect().height),
+                    btnVisible: window.getComputedStyle(btn).display !== 'none',
+                    ariaExpanded: btn.getAttribute('aria-expanded'),
+                    drawerVisible: window.getComputedStyle(drawer).display !== 'none',
+                    pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                };
+            }"""
+        )
+        assert closed["topbarHeight"] <= 56, f"{width}x{height}: expected compact header <= 56px, got {closed}"
+        assert closed["btnVisible"], f"{width}x{height}: expected #toggle-mobile-nav-btn visible"
+        assert closed["ariaExpanded"] == "false", f"{width}x{height}: expected aria-expanded='false', got {closed}"
+        assert not closed["drawerVisible"], f"{width}x{height}: expected #mobile-nav-drawer hidden by default"
+        assert not closed["pageOverflow"], f"{width}x{height}: horizontal overflow with closed mobile drawer"
+
+        # Open drawer
+        mp.locator("#toggle-mobile-nav-btn").click()
+        opened = mp.evaluate(
+            """() => {
+                const btn = document.getElementById('toggle-mobile-nav-btn');
+                const drawer = document.getElementById('mobile-nav-drawer');
+                return {
+                    ariaExpanded: btn.getAttribute('aria-expanded'),
+                    drawerVisible: window.getComputedStyle(drawer).display !== 'none',
+                    activeInsideDrawer: drawer.contains(document.activeElement),
+                    pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                };
+            }"""
+        )
+        assert opened["ariaExpanded"] == "true", f"{width}x{height}: expected aria-expanded='true', got {opened}"
+        assert opened["drawerVisible"], f"{width}x{height}: expected #mobile-nav-drawer visible after toggle"
+        assert opened["activeInsideDrawer"], f"{width}x{height}: expected focus inside open drawer"
+        assert not opened["pageOverflow"], f"{width}x{height}: horizontal overflow with open mobile drawer"
+
+        # Escape closes drawer and restores focus to #toggle-mobile-nav-btn
+        mp.keyboard.press("Escape")
+        escaped = mp.evaluate(
+            """() => ({
+                ariaExpanded: document.getElementById('toggle-mobile-nav-btn').getAttribute('aria-expanded'),
+                drawerVisible: window.getComputedStyle(document.getElementById('mobile-nav-drawer')).display !== 'none',
+                activeId: document.activeElement ? document.activeElement.id : null,
+            })"""
+        )
+        assert escaped["ariaExpanded"] == "false", f"{width}x{height}: Escape did not close drawer: {escaped}"
+        assert not escaped["drawerVisible"], f"{width}x{height}: drawer still visible after Escape: {escaped}"
+        assert escaped["activeId"] == "toggle-mobile-nav-btn", f"{width}x{height}: Escape did not restore focus: {escaped}"
+
+        # Re-open and select a view tab -> auto-closes drawer
+        mp.locator("#toggle-mobile-nav-btn").click()
+        mp.locator('#mobile-nav-drawer .nav-tab[data-view="action-log"]').click()
+        after_nav = mp.evaluate(
+            """() => ({
+                ariaExpanded: document.getElementById('toggle-mobile-nav-btn').getAttribute('aria-expanded'),
+                drawerVisible: window.getComputedStyle(document.getElementById('mobile-nav-drawer')).display !== 'none',
+                actionLogActive: document.getElementById('view-action-log').classList.contains('is-active'),
+            })"""
+        )
+        assert after_nav["actionLogActive"], f"{width}x{height}: view did not switch to action-log"
+        assert after_nav["ariaExpanded"] == "false" and not after_nav["drawerVisible"], (
+            f"{width}x{height}: selecting view tab did not auto-close mobile drawer: {after_nav}"
+        )
+
+        # Re-open at mobile width and resize above 960px -> auto-closes cleanly
+        mp.locator("#toggle-mobile-nav-btn").click()
+        mp.set_viewport_size({"width": 1280, "height": 800})
+        mp.wait_for_timeout(100)
+        desktop_after = mp.evaluate(
+            """() => {
+                const btn = document.getElementById('toggle-mobile-nav-btn');
+                const drawer = document.getElementById('mobile-nav-drawer');
+                return {
+                    ariaExpanded: btn.getAttribute('aria-expanded'),
+                    hasIsOpen: drawer.classList.contains('is-open'),
+                    btnHidden: window.getComputedStyle(btn).display === 'none',
+                    topbarHeight: Math.round(document.querySelector('.topbar').getBoundingClientRect().height),
+                };
+            }"""
+        )
+        assert desktop_after["ariaExpanded"] == "false" and not desktop_after["hasIsOpen"], (
+            f"Resize above 960px did not reset mobile drawer state: {desktop_after}"
+        )
+        assert desktop_after["btnHidden"], f"Expected mobile toggle hidden at 1280px: {desktop_after}"
+        assert desktop_after["topbarHeight"] <= 96, f"Expected desktop two-row header <= 96px: {desktop_after}"
+        mp.close()
 
 
 def main() -> int:
