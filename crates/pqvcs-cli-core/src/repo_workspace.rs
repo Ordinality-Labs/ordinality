@@ -335,7 +335,7 @@ fn open_secondary_workspace(
         open_file_nofollow(&config_path, FileAccess::Read).map_err(|e| io_err(&config_path, e))?;
     check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
 
-    let mode = select_mode(&primary_dir);
+    let mode = select_mode(dir);
     let lock_access = match mode {
         LockMode::Write => FileAccess::ReadWrite,
         LockMode::Read => FileAccess::Read,
@@ -515,8 +515,12 @@ impl Repo {
                 &temp.join(WC_REV_FILE),
                 format!("{}\n", initial_rev.render()).as_bytes(),
             )?;
+            create_flushed(&temp.join("head"), b"detached\n")?;
             flush_dir(&temp)?;
-            set_metadata_entries_owner(&temp, &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE])?;
+            set_metadata_entries_owner(
+                &temp,
+                &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE, "head"],
+            )?;
             validate_repo_owner(&primary_dir)?;
             let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
             match File::create_new(&oplog_lock_path) {
@@ -548,6 +552,37 @@ impl Repo {
             return Err(e);
         }
         Self::open(&ws_root, LockMode::Write)
+    }
+
+    /// Atomically updates `<workspace_dir>/workspace` with a new workspace name
+    /// pointing at `primary_dir`.
+    pub fn write_workspace_pointer(
+        workspace_dir: &Path,
+        name: &str,
+        primary_dir: &Path,
+    ) -> Result<(), CliError> {
+        Self::validate_workspace_name(name)?;
+        let primary_dir = std::path::absolute(primary_dir).map_err(|e| io_err(primary_dir, e))?;
+        let pointer = WorkspacePointer {
+            name: name.to_owned(),
+            primary: primary_dir,
+        };
+        let target = workspace_dir.join(WORKSPACE_POINTER_FILE);
+        let (temp, mut file) = temp_name::create_temp_file(workspace_dir, |suffix| {
+            format!("{WORKSPACE_POINTER_FILE}.tmp-{suffix}")
+        })
+        .map_err(|(path, source)| io_err(&path, source))?;
+        let written = file
+            .write_all(pointer.render().as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let renamed =
+            written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+        if let Err(e) = renamed {
+            let _ = fs::remove_file(&temp);
+            return Err(io_err(&target, e));
+        }
+        flush_dir(workspace_dir)
     }
 
     /// This workspace's local `.ord` directory (working-copy lock, `wc-state`,

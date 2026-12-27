@@ -57,16 +57,23 @@ struct HeadFile {
     history: Vec<HeadHistoryEntry>,
 }
 
-/// Path to `.ord/head` for `repo`.
+/// Path to `<workspace>/.ord/head` for `repo`.
 fn head_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(HEAD_FILE)
+    repo.workspace_dir().join(HEAD_FILE)
 }
 
-/// Reads the current [`LocalHead`] from `.ord/head`.
+/// Reads the current [`LocalHead`] from `<workspace>/.ord/head`.
 ///
 /// Returns `Ok(None)` when `.ord/head` does not exist yet.
 pub fn read(repo: &Repo) -> Result<Option<LocalHead>, CliError> {
     Ok(read_file(repo)?.map(|file| file.current))
+}
+
+/// Reads the current [`LocalHead`] directly from a workspace's `.ord` directory.
+///
+/// Returns `Ok(None)` when `<workspace_dir>/head` does not exist yet.
+pub fn read_at_workspace_dir(workspace_dir: &Path) -> Result<Option<LocalHead>, CliError> {
+    Ok(read_file_at(&workspace_dir.join(HEAD_FILE))?.map(|file| file.current))
 }
 
 /// Looks up the recorded `.ord/head` state immediately prior to `op_id`.
@@ -214,25 +221,28 @@ fn require_write_lock(repo: &Repo) -> Result<(), CliError> {
 }
 
 fn read_file(repo: &Repo) -> Result<Option<HeadFile>, CliError> {
-    let path = head_path(repo);
-    let bytes = match read_bounded(&path, MAX_HEAD_BYTES) {
+    read_file_at(&head_path(repo))
+}
+
+fn read_file_at(path: &Path) -> Result<Option<HeadFile>, CliError> {
+    let bytes = match read_bounded(path, MAX_HEAD_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::NotFound) => return Ok(None),
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::corrupt_local_metadata(
-                &path,
+                path,
                 ".ord/head must be a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::corrupt_local_metadata(
-                &path,
+                path,
                 ".ord/head exceeds maximum allowed size",
             ));
         }
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(io_err(path, source)),
     };
-    parse_head_file(&path, &bytes).map(Some)
+    parse_head_file(path, &bytes).map(Some)
 }
 
 fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
@@ -242,8 +252,9 @@ fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
             ".ord/head exceeds maximum allowed size".to_owned(),
         ));
     }
+    let workspace_dir = repo.workspace_dir();
     let (temp, mut handle) =
-        temp_name::create_temp_file(repo.dir(), |suffix| format!("{HEAD_FILE}.tmp-{suffix}"))
+        temp_name::create_temp_file(workspace_dir, |suffix| format!("{HEAD_FILE}.tmp-{suffix}"))
             .map_err(|(path, source)| io_err(&path, source))?;
 
     if let Err(source) = handle.write_all(&bytes).and_then(|()| handle.sync_all()) {
@@ -258,7 +269,7 @@ fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&target, source));
     }
-    flush_dir(repo.dir())
+    flush_dir(workspace_dir)
 }
 
 fn render_head_value(head: &LocalHead) -> Vec<u8> {

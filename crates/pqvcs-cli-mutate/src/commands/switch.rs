@@ -63,7 +63,7 @@ pub struct SwitchArgs {
     /// Preview planned branch and working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
-    /// Allow switching during an active Git merge or rebase.
+    /// Allow switching during an active Git merge/rebase or to a branch checked out in another workspace.
     #[arg(short = 'f', long)]
     pub force: bool,
 }
@@ -393,6 +393,9 @@ fn plan_switch(
                     escape(name_bytes),
                 )));
             };
+            if !args.force {
+                refuse_branch_checked_out_elsewhere(repo, store, view, name_bytes)?;
+            }
             let target_change = load_change(store, &target_rev)?;
             (
                 target_rev,
@@ -568,4 +571,71 @@ fn render_switch_output(
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+/// Refuses attaching to `branch` if another workspace's `.ord/head` (or the
+/// primary workspace's implicit `main` attachment) is already attached to it.
+fn refuse_branch_checked_out_elsewhere(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    view: &View,
+    branch: &[u8],
+) -> Result<(), CliError> {
+    let current_ws = repo.workspace_name();
+
+    if current_ws != Repo::DEFAULT_WORKSPACE_NAME {
+        let primary_attached = match pqvcs_cli_core::head::read_at_workspace_dir(repo.dir()) {
+            Ok(Some(LocalHead::Attached(name))) => name == branch,
+            Ok(Some(LocalHead::Detached)) => false,
+            Ok(None) => {
+                // Primary workspace without `.ord/head` implicitly follows `main`
+                // when `main` exists and matches the primary working copy's parent.
+                branch == b"main"
+                    && view.branch(b"main").is_some_and(|main_tip| {
+                        load_change(store, view.default_working_copy())
+                            .ok()
+                            .and_then(|c| c.parents.first().cloned())
+                            .as_ref()
+                            == Some(main_tip)
+                    })
+            }
+            Err(_) => false,
+        };
+        if primary_attached {
+            return Err(CliError::Switch(format!(
+                "branch '{}' is already checked out in workspace '{}'; switch that workspace first, use '--detach', or pass '--force' to override",
+                escape(branch),
+                Repo::DEFAULT_WORKSPACE_NAME,
+            )));
+        }
+    }
+
+    for (ws_name_bytes, _) in view.workspaces() {
+        if ws_name_bytes.as_slice() == current_ws.as_bytes() {
+            continue;
+        }
+        let Ok(ws_name) = std::str::from_utf8(ws_name_bytes) else {
+            continue;
+        };
+        let Ok(Some(ws_root)) =
+            pqvcs_cli_core::workspace_registry::read_workspace_root(repo.dir(), ws_name)
+        else {
+            continue;
+        };
+        let ws_ord = ws_root.join(".ord");
+        if !ws_ord.is_dir() {
+            continue;
+        }
+        if let Ok(Some(LocalHead::Attached(other_branch))) =
+            pqvcs_cli_core::head::read_at_workspace_dir(&ws_ord)
+            && other_branch.as_slice() == branch
+        {
+            return Err(CliError::Switch(format!(
+                "branch '{}' is already checked out in workspace '{}'; switch that workspace first, use '--detach', or pass '--force' to override",
+                escape(branch),
+                escape(ws_name_bytes),
+            )));
+        }
+    }
+    Ok(())
 }
