@@ -43,23 +43,105 @@
 //! keeps every byte of the cut-off region. (M2's Operation_Log uses a
 //! stricter rule for this case; see [`super::frames`].)
 use std::fs::File;
-use std::io::BufReader;
-#[cfg(not(unix))]
-use std::io::{Seek, SeekFrom};
+use std::io::{self, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
-use super::frames::{self, frame_index, AppendState, Frame, OpenReport, TailRule};
-use super::{index_out_of_range, LogStorage, StoredEntry};
+use super::frames::{self, frame_index, AppendIo, AppendState, Frame, OpenReport, TailRule};
+use super::{index_out_of_range, LogReader, LogStorage, StoredEntry};
 use crate::encoding::Canonical;
 use crate::error::KernelError;
 use crate::regular_file;
+
+fn frames_lock_poisoned() -> KernelError {
+    KernelError::InvalidParams("file log storage frame lock poisoned")
+}
+
+/// Copies the committed [`Frame`] at `index` under a brief read lock.
+fn lookup_frame(frames: &RwLock<Vec<Frame>>, index: u64) -> Result<Frame, KernelError> {
+    let guard = frames.read().map_err(|_| frames_lock_poisoned())?;
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| guard.get(i).copied())
+        .ok_or_else(index_out_of_range)
+}
+
+/// Reads and decodes a committed frame by opening `path` read-only and seeking
+/// to `frame.offset`. Used on non-Unix platforms (and directly testable on Unix).
+fn read_frame_from_path(path: &Path, frame: Frame, index: u64) -> Result<StoredEntry, KernelError> {
+    let mut buf = Vec::new();
+    let mut file = regular_file::open(path, false)?;
+    file.seek(SeekFrom::Start(frame.offset))?;
+    let body = frames::read_frame_into(&mut file, &mut buf, index, frame.len)?;
+    StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
+}
+
+#[cfg(unix)]
+fn read_frame_from_file(file: &File, frame: Frame, index: u64) -> Result<StoredEntry, KernelError> {
+    let mut buf = Vec::new();
+    let body = frames::read_frame_at_into(file, &mut buf, frame.offset, index, frame.len)?;
+    StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
+}
+
+/// Concurrent reader handle for committed frames in a [`FileLogStorage`].
+#[derive(Debug)]
+struct FileLogReader {
+    #[cfg(unix)]
+    file: Arc<File>,
+    #[cfg(not(unix))]
+    path: PathBuf,
+    frames: Arc<RwLock<Vec<Frame>>>,
+}
+
+impl LogReader for FileLogReader {
+    fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
+        let frame = lookup_frame(&self.frames, index)?;
+        #[cfg(unix)]
+        {
+            read_frame_from_file(&self.file, frame, index)
+        }
+        #[cfg(not(unix))]
+        {
+            read_frame_from_path(&self.path, frame, index)
+        }
+    }
+}
+
+struct CustomSyncFile<'a, F> {
+    file: &'a File,
+    sync_fn: F,
+    rolling_back: bool,
+}
+
+impl<F: FnMut(&File) -> io::Result<()>> AppendIo for CustomSyncFile<'_, F> {
+    fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(offset)).map(|_| ())
+    }
+
+    fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
+        self.file.write_all(frame)
+    }
+
+    fn sync_data(&mut self) -> io::Result<()> {
+        if self.rolling_back {
+            self.file.sync_data()
+        } else {
+            (self.sync_fn)(self.file)
+        }
+    }
+
+    fn truncate(&mut self, len: u64) -> io::Result<()> {
+        self.rolling_back = true;
+        self.file.set_len(len)
+    }
+}
 
 /// A log in one append-only file.
 #[derive(Debug)]
 pub struct FileLogStorage {
     path: PathBuf,
-    file: File,
-    frames: Vec<Frame>,
+    file: Arc<File>,
+    frames: Arc<RwLock<Vec<Frame>>>,
     /// Where the next frame goes: the end of the last acknowledged frame.
     #[doc(hidden)]
     pub end: u64,
@@ -87,8 +169,8 @@ impl FileLogStorage {
         Ok((
             Self {
                 path,
-                file: opened.file,
-                frames: opened.frames,
+                file: Arc::new(opened.file),
+                frames: Arc::new(RwLock::new(opened.frames)),
                 end: opened.end,
                 append_state: AppendState::default(),
             },
@@ -117,14 +199,66 @@ impl FileLogStorage {
         Ok((
             Self {
                 path,
-                file,
-                frames,
+                file: Arc::new(file),
+                frames: Arc::new(RwLock::new(frames)),
                 end,
                 append_state: AppendState::default(),
             },
             report,
             bodies,
         ))
+    }
+
+    /// Appends `entries` using a custom [`AppendIo`] backend, publishing the
+    /// committed frame metadata into the shared `RwLock` only after `sync_data`
+    /// succeeds.
+    #[doc(hidden)]
+    pub fn append_batch_with_io(
+        &mut self,
+        io: &mut impl AppendIo,
+        entries: &[StoredEntry],
+    ) -> Result<(), KernelError> {
+        let (pending_frames, new_end) = frames::write_batch_with(
+            io,
+            self.end,
+            &mut self.append_state,
+            entries,
+            StoredEntry::encoded_len_hint,
+            StoredEntry::encode_into,
+        )?;
+        if !pending_frames.is_empty() {
+            let mut frames = self.frames.write().map_err(|_| frames_lock_poisoned())?;
+            frames.extend(pending_frames);
+            self.end = new_end;
+        }
+        Ok(())
+    }
+
+    /// Like [`LogStorage::append_batch`], but replaces the forward `sync_data`
+    /// call with `sync_fn`. Rollback syncs on failure still use `File::sync_data`.
+    #[doc(hidden)]
+    pub fn append_batch_with_sync<F>(
+        &mut self,
+        entries: &[StoredEntry],
+        sync_fn: F,
+    ) -> Result<(), KernelError>
+    where
+        F: FnMut(&File) -> io::Result<()>,
+    {
+        let file = Arc::clone(&self.file);
+        let mut custom = CustomSyncFile {
+            file: &file,
+            sync_fn,
+            rolling_back: false,
+        };
+        self.append_batch_with_io(&mut custom, entries)
+    }
+
+    /// Reads a committed entry via the non-Unix read-only reopen path.
+    #[doc(hidden)]
+    pub fn get_via_path(&self, index: u64) -> Result<StoredEntry, KernelError> {
+        let frame = lookup_frame(&self.frames, index)?;
+        read_frame_from_path(&self.path, frame, index)
     }
 }
 impl LogStorage for FileLogStorage {
@@ -139,37 +273,29 @@ impl LogStorage for FileLogStorage {
     }
 
     fn append_batch(&mut self, entries: &[StoredEntry]) -> Result<(), KernelError> {
-        frames::append_batch_with(
-            &mut self.file,
-            &mut self.frames,
-            &mut self.end,
-            &mut self.append_state,
-            entries,
-            StoredEntry::encoded_len_hint,
-            StoredEntry::encode_into,
-        )
+        let file = Arc::clone(&self.file);
+        let mut io_ref = &*file;
+        self.append_batch_with_io(&mut io_ref, entries)
     }
 
     fn len(&self) -> u64 {
-        frame_index(&self.frames)
+        let frames = self
+            .frames
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        frame_index(&frames)
     }
 
     fn get(&self, index: u64) -> Result<StoredEntry, KernelError> {
-        let frame = usize::try_from(index)
-            .ok()
-            .and_then(|i| self.frames.get(i))
-            .ok_or_else(index_out_of_range)?;
-        let mut buf = Vec::new();
+        let frame = lookup_frame(&self.frames, index)?;
         #[cfg(unix)]
-        let body =
-            frames::read_frame_at_into(&self.file, &mut buf, frame.offset, index, frame.len)?;
+        {
+            read_frame_from_file(&self.file, frame, index)
+        }
         #[cfg(not(unix))]
-        let body = {
-            let mut file = regular_file::open(&self.path, false)?;
-            file.seek(SeekFrom::Start(frame.offset))?;
-            frames::read_frame_into(&mut file, &mut buf, index, frame.len)?
-        };
-        StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
+        {
+            read_frame_from_path(&self.path, frame, index)
+        }
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
@@ -178,9 +304,13 @@ impl LogStorage for FileLogStorage {
             Ok(f) => BufReader::with_capacity(frames::SCAN_READ_BUF_CAPACITY, f),
             Err(e) => return Box::new(std::iter::once(Err(e.into()))),
         };
+        let frames = match self.frames.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => return Box::new(std::iter::once(Err(frames_lock_poisoned()))),
+        };
         let mut scratch = Vec::new();
         let mut failed = false;
-        Box::new(self.frames.iter().enumerate().map_while(move |(i, frame)| {
+        Box::new(frames.into_iter().enumerate().map_while(move |(i, frame)| {
             if failed {
                 return None;
             }
@@ -191,6 +321,16 @@ impl LogStorage for FileLogStorage {
                 });
             failed = entry.is_err();
             Some(entry)
+        }))
+    }
+
+    fn concurrent_reader(&self) -> Option<Arc<dyn LogReader>> {
+        Some(Arc::new(FileLogReader {
+            #[cfg(unix)]
+            file: Arc::clone(&self.file),
+            #[cfg(not(unix))]
+            path: self.path.clone(),
+            frames: Arc::clone(&self.frames),
         }))
     }
 }

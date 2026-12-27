@@ -45,6 +45,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::store::PackIndexSnapshot;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
@@ -1232,6 +1234,10 @@ struct Ctx<'a> {
     /// Step 3 file fingerprints for regular files read during this checkout.
     #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
+    /// Shared pack-index snapshot captured once before Step 3 prepass so
+    /// settled packed files avoid per-file loose `statx` and packs-dir probes.
+    #[cfg(any(unix, windows))]
+    prepass_pack_snapshot: Option<PackIndexSnapshot>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
     #[cfg(any(unix, windows))]
@@ -1302,6 +1308,8 @@ impl<'a> Ctx<'a> {
             dir_cache,
             #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
+            #[cfg(any(unix, windows))]
+            prepass_pack_snapshot: None,
             #[cfg(any(unix, windows))]
             observed_ns: dir_cache::now_ns(),
             remaining_blob_uses: HashMap::new(),
@@ -3122,106 +3130,7 @@ fn run(
     empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
 
     // Step 3: the rescue pre-pass.
-    let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
-    let mut rescue = Vec::new();
-    let mut looked: HashSet<Vec<u8>> = HashSet::new();
-    let rescue_batch = repo.store().batch();
-    let changes = removals
-        .iter()
-        .map(|p| (p, None))
-        .chain(writes.iter().map(|(p, e)| (p, Some(e))));
-    for (path, want) in changes {
-        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
-        let other_case_path = if !disk.is_absent() {
-            ctx.actual_disk_path(path)?
-        } else {
-            None
-        };
-        let had = if mode == Mode::Resume && ctx.was_materialized(path) {
-            ctx.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
-        } else {
-            None
-        };
-        let mut action = match (&other_case_path, want) {
-            // A differently-cased entry on disk means `path` itself is absent:
-            // never delete another spelling on removal.
-            (Some(_), None) => Action::Done,
-            // A differently-cased entry on disk cannot satisfy a write target.
-            (Some(actual), Some(_)) => {
-                if mode == Mode::Resume {
-                    match actions.get(actual) {
-                        Some(Action::Proceed) => Action::Proceed,
-                        _ => Action::Left,
-                    }
-                } else if actions.contains_key(actual) {
-                    Action::Proceed
-                } else if ctx.prepass_content(actual, &disk, &mut rescue).is_none() {
-                    Action::Left
-                } else {
-                    Action::Proceed
-                }
-            }
-            (None, _) => {
-                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
-                    Action::Done
-                } else if (mode == Mode::Resume
-                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
-                    || ctx.prepass_content(path, &disk, &mut rescue).is_none()
-                {
-                    Action::Left
-                } else {
-                    Action::Proceed
-                }
-            }
-        };
-        // In resume mode, propagate a leave decision from a blocking ancestor
-        // to dependent writes so recovery never removes an edited or newly
-        // created parent file. The blocker is looked up by its on-disk
-        // spelling: on a case-insensitive disk `CONFIG` blocks `config/x`.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
-            && mode == Mode::Resume
-        {
-            let a = ctx.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
-            let leave_blocker = match actions.get(&a) {
-                Some(Action::Left) => true,
-                Some(Action::Proceed) => false,
-                _ => {
-                    let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
-                    let had_a = if ctx.was_materialized(&a) {
-                        ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
-                    } else {
-                        None
-                    };
-                    !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
-                }
-            };
-            if leave_blocker {
-                action = Action::Left;
-            }
-        }
-        looked.insert(path.clone());
-        if action == Action::Done {
-            match want {
-                Some(e) => {
-                    let st = ctx.done_state(e, &disk)?;
-                    ctx.set_record(path, st);
-                }
-                None => {
-                    ctx.next_remove(path);
-                }
-            }
-        }
-        actions.insert(path.clone(), action);
-        // Something that isn't a directory where a directory must go.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
-            && looked.insert(a.clone())
-        {
-            let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
-            // What can't be stored there stays, and the write is refused later.
-            let _ = ctx.prepass_content(a, &in_way, &mut rescue);
-        }
-    }
-    ctx.rescue_with_batch(rescue_batch, rescue)?;
+    let actions = ctx.run_rescue_prepass(from, mode, &removals, &writes)?;
     #[cfg(test)]
     dir_cache::note_blob_cache_peak(ctx.cache.peak_blob_bytes());
     for (p, e) in &writes {

@@ -207,7 +207,7 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
-    /// Fetch from a Git remote and integrate upstream commits into the active branch.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
@@ -287,15 +287,10 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
+    /// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.
     ///
-    /// Default builds keep all `ord hosted` subcommands strictly offline on local
-    /// pins, policies, and transfer gates without contacting a remote host.
-    /// Building with `--features hosted-client` opts into TLS appliance sync
-    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
-    /// fetches; `disable-sync` and `enable-sync` always remain offline local
-    /// transfer gate controls.
-    #[command(subcommand, hide = true)]
+    /// Offline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls.
+    #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
