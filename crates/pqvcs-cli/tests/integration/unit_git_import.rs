@@ -186,7 +186,7 @@ fn save_repo_side(f: &mut Fixture, tag: u8) -> ObjectId {
         f.device,
         op_type::SAVE,
         &view,
-        &[tip.clone(), view.working_copy.clone()],
+        &[tip.clone(), view.default_working_copy().clone()],
         None,
     )
     .unwrap();
@@ -243,7 +243,7 @@ fn save_repo_side_preserving_branches(f: &mut Fixture, tag: u8) -> ObjectId {
         f.device,
         op_type::SAVE,
         &view,
-        &[tip.clone(), view.working_copy.clone()],
+        &[tip.clone(), view.default_working_copy().clone()],
         None,
     )
     .unwrap();
@@ -492,7 +492,7 @@ fn head_move_keeps_foreign_only_directories_in_the_working_copy_tree() {
     import_now(&mut f);
 
     let view = current_view(&f);
-    let working = change(&f, &view.working_copy);
+    let working = change(&f, view.default_working_copy());
     let working_flat = flat(&f, &working.tree);
     let docs = working_flat
         .get(b"docs".as_slice())
@@ -548,7 +548,7 @@ fn pruned_displaced_tip_does_not_block_the_head_move_import() {
     let main = branch_revision(&f, b"main");
     let target = change(&f, &main);
     let view = current_view(&f);
-    let working = change(&f, &view.working_copy);
+    let working = change(&f, view.default_working_copy());
     assert_eq!(working.tree, target.tree);
 }
 
@@ -655,7 +655,7 @@ fn change_id_comes_from_the_working_copy_then_a_valid_header_wins() {
     commit_empty(&f, "base");
     pqvcs_cli::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
-    let wc_id = change(&f, &current_view(&f).working_copy).id;
+    let wc_id = change(&f, current_view(&f).default_working_copy()).id;
 
     commit_empty(&f, "child");
     import_now(&mut f);
@@ -693,7 +693,7 @@ fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
     commit_empty(&f, "base");
     pqvcs_cli::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
-    let working = change(&f, &current_view(&f).working_copy);
+    let working = change(&f, current_view(&f).default_working_copy());
     let parent = change(&f, &working.parents[0]);
     let before = flat(&f, &parent.tree);
     let mut state = WcState::new(1);
@@ -970,7 +970,7 @@ fn failed_import_before_oplog_preserves_wc_state_across_subsequent_snapshot() {
     pqvcs_cli::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
 
-    let working = change(&f, &current_view(&f).working_copy);
+    let working = change(&f, current_view(&f).default_working_copy());
     let before = flat(&f, &working.tree);
     let unmat_entry = before[b"unmat.txt".as_slice()].clone();
     let pending_wanted = before[b"pending.txt".as_slice()].clone();
@@ -1084,7 +1084,7 @@ fn failed_import_before_oplog_preserves_wc_state_across_subsequent_snapshot() {
     // A subsequent snapshot on the old view must preserve all three entries instead of
     // deleting unmat.txt, dropping pending.txt's wanted entry, or falsely resolving conflict.txt.
     pqvcs_cli::wc::scan::snapshot(&f.repo, &mut f.idx, f.device).unwrap();
-    let snapped_wc = change(&f, &current_view(&f).working_copy);
+    let snapped_wc = change(&f, current_view(&f).default_working_copy());
     let snapped_flat = flat(&f, &snapped_wc.tree);
     assert_eq!(
         snapped_flat.get(b"unmat.txt".as_slice()),

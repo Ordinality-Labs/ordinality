@@ -538,7 +538,7 @@ fn prepare_import_defers_wc_state_save_on_commit_move() {
     pqvcs_cli_git::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
 
-    let working = change(&f, &current_view(&f).working_copy);
+    let working = change(&f, current_view(&f).default_working_copy());
     let before = flat(&f, &working.tree);
     let disk_before = seed_special_wc_state(&f.repo, &before);
 
@@ -588,7 +588,7 @@ fn prepare_import_defers_wc_state_save_on_unborn_branch() {
     pqvcs_cli_git::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
 
-    let working = change(&f, &current_view(&f).working_copy);
+    let working = change(&f, current_view(&f).default_working_copy());
     let before = flat(&f, &working.tree);
     let disk_before = seed_special_wc_state(&f.repo, &before);
 
@@ -631,7 +631,7 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
     pqvcs_cli_git::git::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
 
-    let working = change(&f, &current_view(&f).working_copy);
+    let working = change(&f, current_view(&f).default_working_copy());
     let before = flat(&f, &working.tree);
     let disk_before = seed_special_wc_state(&f.repo, &before);
     let ops_before = f.idx.ops().len();

@@ -97,7 +97,10 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
 
     let view = listing.view()?;
-    let working_copy = view.as_ref().map(|v| v.working_copy.clone());
+    let working_copy = view
+        .as_ref()
+        .map(|v| repo.workspace_working_copy(v).cloned())
+        .transpose()?;
 
     let changes = collect_predecessors(&listing, &start_id)?;
     let mut ordered = topo_sort_predecessors(&start_id, &changes, &idx);

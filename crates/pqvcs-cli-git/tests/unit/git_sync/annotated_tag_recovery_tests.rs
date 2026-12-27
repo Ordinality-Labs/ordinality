@@ -25,10 +25,11 @@ fn setup_annotated_tag(scratch: &mut Scratch) {
 fn record_tag_view(scratch: &mut Scratch, tags: Vec<(Vec<u8>, ObjectId)>) {
     let view_id = scratch.fixture.idx.current_view().unwrap();
     let current_view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-    let updated_view = View::new_with_tags(
-        current_view.working_copy.clone(),
+    let updated_view = View::new_with_workspaces(
+        current_view.default_working_copy().clone(),
         current_view.branches().to_vec(),
         tags,
+        Vec::new(),
     )
     .unwrap();
     record(

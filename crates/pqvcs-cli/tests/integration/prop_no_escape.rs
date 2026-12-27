@@ -392,7 +392,7 @@ fn blob(repo: &Repo, bytes: &[u8]) -> ObjectId {
 fn current_tree(repo: &Repo, idx: &OpIndex) -> ObjectId {
     let store = repo.store();
     let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
-    Change::decode(&store.get(&view.working_copy).unwrap())
+    Change::decode(&store.get(view.default_working_copy()).unwrap())
         .unwrap()
         .tree
 }
@@ -401,7 +401,8 @@ fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
     let store = f.repo.store();
     let previous = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap())
         .unwrap()
-        .working_copy;
+        .default_working_copy()
+        .clone();
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],

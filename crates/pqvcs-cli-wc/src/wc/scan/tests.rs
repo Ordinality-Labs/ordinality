@@ -53,8 +53,8 @@ const DEFAULT_CAP: u64 = pqvcs_cli_core::repo::DEFAULT_MAX_NEW_FILE_SIZE;
 fn current_change(f: &Fixture) -> (ObjectId, Change) {
     let store = f.repo.store();
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
-    (view.working_copy, change)
+    let change = Change::decode(&store.get(view.default_working_copy()).unwrap()).unwrap();
+    (view.default_working_copy().clone(), change)
 }
 
 fn file(content: &str) -> (EntryKind, Vec<u8>) {

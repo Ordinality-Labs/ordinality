@@ -181,7 +181,8 @@ fn plan_push(
     view: &View,
     paths: &[Vec<u8>],
 ) -> Result<PushPlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let current = load_change(store, active_wc)?;
     let base_tree = match current.parents.first() {
         Some(parent_id) => load_change(store, parent_id)?.tree,
         None => empty_tree_id(store)?,
@@ -283,20 +284,17 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     // Persist the shelf manifest atomically before restoring the working copy.
     write_shelf(&repo, &manifest)?;
 
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
     let restored_change = Change {
         id: plan.current.id,
         parents: plan.current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![active_wc],
         tree: plan.restore_target_tree.clone(),
         description: plan.current.description.clone(),
         time: now,
     };
     let restored = repo.store().put(&restored_change.encode()?)?;
-    let next_view = View::new_with_tags(
-        restored.clone(),
-        view.branches().to_vec(),
-        view.tags().to_vec(),
-    )?;
+    let next_view = repo.with_workspace_revision(&view, restored.clone())?;
 
     checkout::begin(&repo, &plan.current.tree, &plan.restore_target_tree)?;
     let op = record(
@@ -546,7 +544,8 @@ fn apply_or_pop(
             "shelve apply needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let current = load_change(repo.store(), &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
+    let current = load_change(repo.store(), &active_wc)?;
 
     let merged = tree_merge::merge_trees(
         repo.store(),
@@ -562,17 +561,13 @@ fn apply_or_pop(
         let updated_change = Change {
             id: current.id,
             parents: current.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc],
             tree: merged.tree.clone(),
             description: current.description.clone(),
             time: now,
         };
         let updated = repo.store().put(&updated_change.encode()?)?;
-        let next_view = View::new_with_tags(
-            updated.clone(),
-            view.branches().to_vec(),
-            view.tags().to_vec(),
-        )?;
+        let next_view = repo.with_workspace_revision(&view, updated.clone())?;
 
         checkout::begin(&repo, &current.tree, &merged.tree)?;
         let op = record(
@@ -686,7 +681,7 @@ fn apply_or_pop_dry_run(
     run_dry_run(ctx, force, label, |state| {
         let shelf = load_shelf(state.repo, name)?;
         let view = state.effective_view()?;
-        let current = load_change(state.overlay, &view.working_copy)?;
+        let current = load_change(state.overlay, state.repo.workspace_working_copy(&view)?)?;
         let merged = tree_merge::merge_trees(
             state.overlay,
             state.repo.config().hash,

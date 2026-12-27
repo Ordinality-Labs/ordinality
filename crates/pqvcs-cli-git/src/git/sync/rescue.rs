@@ -384,7 +384,8 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
     let view = op.input_view.as_ref().unwrap_or(&op.output_view);
     Ok(View::decode(&store.get(view)?)
         .map_err(KernelError::from)?
-        .working_copy)
+        .default_working_copy()
+        .clone())
 }
 
 pub(super) fn record_rescue_operation(

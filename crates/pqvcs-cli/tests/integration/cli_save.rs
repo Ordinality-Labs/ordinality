@@ -22,7 +22,7 @@ use pqvcs_cli_test_support::{
 };
 
 fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
-    get(repo, &current_view(repo, idx).working_copy)
+    get(repo, current_view(repo, idx).default_working_copy())
 }
 
 fn save_op_created(ord: &OrdHarness) -> Vec<ObjectId> {
@@ -88,14 +88,14 @@ fn open_write(ord: &OrdHarness) -> (Repo, OpIndex, pqvcs_cli::keys::Signer) {
 fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
     let (repo, mut idx, signer) = open_write(ord);
     let view = current_view(&repo, &idx);
-    let current: Change = get(&repo, &view.working_copy);
+    let current: Change = get(&repo, view.default_working_copy());
     let revision = repo
         .store()
         .put(
             &Change {
                 id: current.id,
                 parents: current.parents.clone(),
-                predecessors: vec![view.working_copy.clone()],
+                predecessors: vec![view.default_working_copy().clone()],
                 tree: current.tree.clone(),
                 description: current.description.clone(),
                 time: SystemClock.now(),
@@ -164,7 +164,10 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     assert!(child.predecessors.is_empty());
     assert!(child.description.is_empty());
     assert_eq!(child.tree, described.tree);
-    assert_eq!(view.working_copy, save_op_created(&ord)[1]);
+    assert_eq!(
+        view.default_working_copy().clone(),
+        save_op_created(&ord)[1]
+    );
     assert_eq!(view.branch(b"main"), Some(&save_op_created(&ord)[0]));
 }
 

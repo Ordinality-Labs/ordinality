@@ -445,7 +445,7 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
     // and any Tree object read would have to come from LazyStatusAttributes.
     let view_id = f.idx.current_view().unwrap().clone();
     let view = load_view(f.repo.store(), &view_id).unwrap();
-    let wc_change = load_change(f.repo.store(), &view.working_copy).unwrap();
+    let wc_change = load_change(f.repo.store(), view.default_working_copy()).unwrap();
     let root_tree_id = wc_change.tree.clone();
     let cached_trees = TreeCache::new(f.repo.store()).into_cached_trees();
     bridge.set_snapshot_tree(crate::wc::tree::SnapshotTreeState {

@@ -377,7 +377,7 @@ fn successful_ref_transaction_with_detached_head_interference_parks_and_restores
         scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap();
-    let before_working_copy = before_view.working_copy.clone();
+    let before_working_copy = before_view.default_working_copy().clone();
 
     let root = scratch.fixture.repo.root().to_path_buf();
     let detached = Arc::new(Mutex::new(String::new()));
@@ -403,7 +403,8 @@ fn successful_ref_transaction_with_detached_head_interference_parks_and_restores
     )
     .unwrap();
     assert_eq!(
-        after_view.working_copy, before_working_copy,
+        after_view.default_working_copy().clone(),
+        before_working_copy,
         "the Repository's Working_Copy_Change must win the HEAD drift"
     );
     assert!(

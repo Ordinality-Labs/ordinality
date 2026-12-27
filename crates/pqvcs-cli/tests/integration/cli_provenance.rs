@@ -57,7 +57,7 @@ fn record_agent_save(
 
     // Describe the working copy and start a new working-copy change (like `ord save`).
     let view = current_view(&repo, &idx);
-    let mut wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let mut wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     wc.description = message.to_vec();
     let saved_rev = repo.store().put(&wc.encode().unwrap()).unwrap();
     let next_wc = Change {
@@ -102,7 +102,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = current_view(&repo, &idx);
-        let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         wc.parents[0].clone()
     };
 
@@ -118,7 +118,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
         let keys = key_store(&ord);
         let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
         let view = current_view(&repo, &idx);
-        let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         let next_wc = Change {
             id: ChangeId::random().unwrap(),
             parents: wc.parents,

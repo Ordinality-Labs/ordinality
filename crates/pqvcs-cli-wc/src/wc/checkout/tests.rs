@@ -1147,15 +1147,9 @@ fn resume_finishes_a_checkout_a_crash_stopped() {
     assert!(read(&f, "c").is_none());
     assert_eq!(read(&f, "b").unwrap(), b"the user's");
     assert!(snap(&mut f));
+    let v = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     assert_eq!(
-        content_in(
-            &f,
-            &View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
-                .unwrap()
-                .working_copy,
-            "b"
-        )
-        .unwrap(),
+        content_in(&f, v.default_working_copy(), "b").unwrap(),
         b"the user's"
     );
 }
@@ -1507,9 +1501,9 @@ fn resume_leaves_edited_parent_file_blocking_target_directory() {
     assert_eq!(
         content_in(
             &f,
-            &View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
+            View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
                 .unwrap()
-                .working_copy,
+                .default_working_copy(),
             "config"
         )
         .unwrap(),
@@ -2109,10 +2103,11 @@ fn resume_replaces_case_renamed_parent_file_with_directory() {
     assert_eq!(dir_entries(root(&f)), vec!["CONFIG"]);
     assert_eq!(read(&f, "CONFIG").unwrap(), b"user edit");
     assert!(snap(&mut f));
-    let wc = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
-        .unwrap()
-        .working_copy;
-    assert_eq!(content_in(&f, &wc, "CONFIG").unwrap(), b"user edit");
+    let v = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    assert_eq!(
+        content_in(&f, v.default_working_copy(), "CONFIG").unwrap(),
+        b"user edit"
+    );
 }
 
 #[test]

@@ -53,7 +53,7 @@ fn last_saved_rev(ord: &OrdHarness) -> String {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let view = current_view(&repo, &idx);
-    let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     wc.parents[0].render()
 }
 
@@ -88,7 +88,7 @@ fn record_agent_save(
     scan::snapshot(&repo, &mut idx, &agent).unwrap();
 
     let view = current_view(&repo, &idx);
-    let mut wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let mut wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     wc.description = message.to_vec();
     let saved_rev = repo.store().put(&wc.encode().unwrap()).unwrap();
     let next_wc = Change {
@@ -284,7 +284,7 @@ fn bisect_merge_dag_isolates_culprit() {
         let view = current_view(&repo, &idx);
         let mut branches = view.branches().to_vec();
         branches.push((b"topic".to_vec(), b2_oid.clone()));
-        let next_view = View::new(view.working_copy.clone(), branches).unwrap();
+        let next_view = View::new(view.default_working_copy().clone(), branches).unwrap();
         record(
             &repo,
             &mut idx,

@@ -99,9 +99,9 @@ fn verify_passes_scoped_agent_run_and_fails_on_forged_uncovered_or_denied_path()
     fn forge_agent_snapshot(h: &mut Hist, agent: &Signer, items: &[(Vec<u8>, Item)]) {
         let before_view_id = h.idx().current_view().unwrap().clone();
         let before_view = h.view();
-        let current: Change = h.get(&before_view.working_copy);
+        let current: Change = h.get(before_view.default_working_copy());
         let rev = h.put(&Change {
-            predecessors: vec![before_view.working_copy.clone()],
+            predecessors: vec![before_view.default_working_copy().clone()],
             tree: h.tree(items),
             time: pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock),
             ..current
@@ -245,7 +245,7 @@ fn verify_rejects_crafted_agent_branch_and_revision_scope_violations() {
         });
         let mut branches = before_view.branches().to_vec();
         branches.push((b"probe".to_vec(), probe_rev.clone()));
-        let after_view = View::new(before_view.working_copy.clone(), branches).unwrap();
+        let after_view = View::new(before_view.default_working_copy().clone(), branches).unwrap();
 
         let created = if operation_type == op_type::GIT_IMPORT {
             let sync = GitSyncRecord::new(

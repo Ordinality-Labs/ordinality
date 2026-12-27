@@ -104,13 +104,13 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     );
     inspect(&ord, |repo, _| {
         let input_view: View = get(repo, op.input_view.as_ref().unwrap());
-        let input_change: Change = get(repo, &input_view.working_copy);
+        let input_change: Change = get(repo, input_view.default_working_copy());
         let restored: Change = get(repo, &op.created[0]);
         assert_eq!(restored.id, input_change.id);
         assert_eq!(restored.parents, input_change.parents);
         assert_eq!(
             restored.predecessors,
-            std::slice::from_ref(&input_view.working_copy)
+            std::slice::from_ref(input_view.default_working_copy())
         );
         assert_eq!(restored.tree, target_tree);
     });
@@ -257,13 +257,13 @@ fn restore_case_ambiguity_is_refused_without_recording() {
     {
         let mut hist = Hist::open_ord(&ord);
         let view = hist.view();
-        let from_tree = hist.get::<Change>(&view.working_copy).tree;
+        let from_tree = hist.get::<Change>(view.default_working_copy()).tree;
         hist.snapshot(&[
             (b"Notes.txt".to_vec(), Item::File(b"upper".to_vec())),
             (b"notes.txt".to_vec(), Item::File(b"lower".to_vec())),
         ]);
         hist.save(b"case spellings");
-        let target_tree = hist.get::<Change>(&hist.view().working_copy).tree;
+        let target_tree = hist.get::<Change>(hist.view().default_working_copy()).tree;
         let repo = hist.repo.as_ref().unwrap();
         let idx = hist.idx.as_mut().unwrap();
         checkout::begin(repo, &from_tree, &target_tree).unwrap();
@@ -285,7 +285,7 @@ fn restore_case_ambiguity_is_refused_without_recording() {
     assert_eq!(read(&ord, "Notes.txt"), b"upper");
     inspect(&ord, |repo, idx| {
         let view: View = get(repo, idx.current_view().unwrap());
-        let wc: Change = get(repo, &view.working_copy);
+        let wc: Change = get(repo, view.default_working_copy());
         let upper_id = root_target(repo, &wc.tree, b"Notes.txt").expect("Notes.txt in tree");
         let lower_id = root_target(repo, &wc.tree, b"notes.txt").expect("notes.txt in tree");
         assert_eq!(get::<Blob>(repo, &upper_id).content, b"upper");
@@ -409,14 +409,14 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
         branches.push((b"topic".to_vec(), saved[2].0.clone()));
         branches.push((b"fix-auth".to_vec(), saved[1].0.clone()));
         branches.push((b"parked:HEAD:1".to_vec(), saved[0].0.clone()));
-        let next_view = View::new(current_view.working_copy.clone(), branches).unwrap();
+        let next_view = View::new(current_view.default_working_copy().clone(), branches).unwrap();
         record(
             &repo,
             &mut idx,
             &signer,
             op_type::SNAPSHOT,
             &next_view,
-            std::slice::from_ref(&current_view.working_copy),
+            std::slice::from_ref(current_view.default_working_copy()),
             None,
         )
         .unwrap();
@@ -609,7 +609,7 @@ fn restore_from_working_copy_fails_early_without_mutating_oplog() {
 
     let wc_prefix: String = inspect(&ord, |repo, idx| {
         let view: View = get(repo, idx.current_view().unwrap());
-        let wc: Change = get(repo, &view.working_copy);
+        let wc: Change = get(repo, view.default_working_copy());
         wc.id.render().chars().take(8).collect()
     });
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());

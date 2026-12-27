@@ -466,7 +466,8 @@ fn scan_unsaved_files(
     };
     let recorded_view = load_view(&overlay, view_id)?;
     let recorded_change =
-        Change::decode(&overlay.get(&recorded_view.working_copy)?).map_err(KernelError::from)?;
+        Change::decode(&overlay.get(repo.workspace_working_copy(&recorded_view)?)?)
+            .map_err(KernelError::from)?;
     let scanned_change = Change::decode(&overlay.get(&snap_rev)?).map_err(KernelError::from)?;
     if recorded_change.tree == scanned_change.tree {
         return Ok(truncated_tail);
@@ -523,25 +524,27 @@ fn scan_unpublished_revisions(
     // Collect revisions reachable from the current View (branches, tags, working_copy).
     let view_reachable = collect_view_reachable(repo, &view);
 
-    // 1. Non-empty working-copy revision (snapshotted changes not yet saved/published).
-    if let Ok(wc_bytes) = repo.store().get(&view.working_copy)
-        && let Ok(wc_change) = Change::decode(&wc_bytes)
-    {
-        let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
-        let is_exported = exported.is_some_and(|m| m.contains_key(&view.working_copy));
-        if wc_has_changes && !is_exported && reported.insert(view.working_copy.clone()) {
-            let prefix = short_obj_id(&view.working_copy);
-            items.push(OrphanItem {
-                class: OrphanClass::UnpublishedRevision,
-                id: prefix.clone(),
-                summary: format!(
-                    "working-copy revision {prefix} has unpublished changes not saved or exported"
-                ),
-                reachable_elsewhere: false,
-                reachability_locations: Vec::new(),
-                recovery: RecoveryGuidance::command("ord save -m \"save working copy\""),
-                blocks_gc: true,
-            });
+    // 1. Non-empty working-copy revisions (snapshotted changes not yet saved/published).
+    for (_, wc_id) in view.all_working_copies() {
+        if let Ok(wc_bytes) = repo.store().get(wc_id)
+            && let Ok(wc_change) = Change::decode(&wc_bytes)
+        {
+            let wc_has_changes = change_differs_from_parent(repo, &wc_change, &empty_tree_id);
+            let is_exported = exported.is_some_and(|m| m.contains_key(wc_id));
+            if wc_has_changes && !is_exported && reported.insert(wc_id.clone()) {
+                let prefix = short_obj_id(wc_id);
+                items.push(OrphanItem {
+                    class: OrphanClass::UnpublishedRevision,
+                    id: prefix.clone(),
+                    summary: format!(
+                        "working-copy revision {prefix} has unpublished changes not saved or exported"
+                    ),
+                    reachable_elsewhere: false,
+                    reachability_locations: Vec::new(),
+                    recovery: RecoveryGuidance::command("ord save -m \"save working copy\""),
+                    blocks_gc: true,
+                });
+            }
         }
     }
 
@@ -635,7 +638,9 @@ fn scan_unpublished_revisions(
 fn collect_view_reachable(repo: &Repo, view: &View) -> HashSet<ObjectId> {
     let mut seen = HashSet::new();
     let mut stack = Vec::new();
-    stack.push(view.working_copy.clone());
+    for (_, rev) in view.all_working_copies() {
+        stack.push(rev.clone());
+    }
     for (_, rev) in view.branches() {
         stack.push(rev.clone());
     }

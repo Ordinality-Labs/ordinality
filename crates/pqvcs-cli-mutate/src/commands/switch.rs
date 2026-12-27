@@ -101,13 +101,10 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
             time: SystemClock.now(),
         };
         let next_wc_id = repo.store().put(&next_wc.encode()?)?;
-        let next_view = View::new_with_workspaces(
-            view.working_copy.clone(),
-            plan.next_branches.clone(),
-            view.tags().to_vec(),
-            view.workspaces().to_vec(),
+        let next_view = repo.with_workspace_revision(
+            &view.with_branches(plan.next_branches.clone())?,
+            next_wc_id.clone(),
         )?;
-        let next_view = repo.with_workspace_revision(&next_view, next_wc_id.clone())?;
         checkout::begin(&repo, &plan.current.tree, &plan.target_change.tree)?;
         Ok((plan, before_head, next_wc_id, next_view))
     })()

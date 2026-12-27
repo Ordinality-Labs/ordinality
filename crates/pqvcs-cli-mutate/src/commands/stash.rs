@@ -196,7 +196,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
-    let (view, current, parent_tree) = (|| -> Result<_, CliError> {
+    let (view, active_wc, current, parent_tree) = (|| -> Result<_, CliError> {
         let view_id = idx
             .current_view()
             .cloned()
@@ -204,7 +204,8 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "stash requires the init operation first",
             ))?;
         let view = load_view(repo.store(), &view_id)?;
-        let current = load_change(repo.store(), &view.working_copy)?;
+        let active_wc = repo.workspace_working_copy(&view)?.clone();
+        let current = load_change(repo.store(), &active_wc)?;
         let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
         let parent_tree = match current.parents.first() {
             Some(parent) => load_change(repo.store(), parent)?.tree,
@@ -213,7 +214,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         if current.tree == parent_tree {
             return Err(CliError::Stash("no local changes to stash".to_owned()));
         }
-        Ok((view, current, parent_tree))
+        Ok((view, active_wc, current, parent_tree))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -230,7 +231,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let new_wc_change = Change {
         id: ChangeId::random()?,
         parents: current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![active_wc],
         tree: parent_tree.clone(),
         description: Vec::new(),
         time: now,
@@ -240,13 +241,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         .with_store_batch(|batch| {
             let stashed_rev = batch.put(&stashed_change.encode()?)?;
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
             Ok((stashed_rev, new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -314,7 +309,7 @@ fn plan_pop(
     let (index, entry) = resolve_stash(&stashes, selector)?;
     let entry = entry.clone();
     let stashed_change = load_change(store, &entry.revision)?;
-    let current_wc = load_change(store, &view.working_copy)?;
+    let current_wc = load_change(store, repo.workspace_working_copy(view)?)?;
     let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
     let base_tree = match stashed_change.parents.first() {
         Some(parent) => load_change(store, parent)?.tree,
@@ -375,10 +370,14 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
+    let active_wc = repo
+        .workspace_working_copy(&view)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+        .clone();
     let new_wc_change = Change {
         id: plan.current_wc.id,
         parents: plan.current_wc.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![active_wc],
         tree: plan.merged_tree.clone(),
         description: plan.current_wc.description.clone(),
         time: SystemClock.now(),
@@ -386,13 +385,7 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (new_wc_rev, next_view) = repo
         .with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
             Ok((new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;

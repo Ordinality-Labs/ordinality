@@ -2,7 +2,7 @@
 
 use crate::error::{DecodeError, KernelError};
 use crate::hash::ObjectId;
-use crate::history::View;
+use crate::history::{check_branches, check_tags, View};
 
 fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
@@ -27,13 +27,13 @@ pub(crate) fn check_workspaces(workspaces: &[(Vec<u8>, ObjectId)]) -> Result<(),
 
 impl View {
     /// The secondary workspaces, sorted by name bytes. Does not include
-    /// [`Self::DEFAULT_WORKSPACE`] (which is always [`Self::working_copy`]).
+    /// [`Self::DEFAULT_WORKSPACE`] (which is always [`Self::default_working_copy`]).
     pub fn workspaces(&self) -> &[(Vec<u8>, ObjectId)] {
         &self.workspaces
     }
 
     /// The Revision the workspace `name` points at, if it exists.
-    /// [`Self::DEFAULT_WORKSPACE`] always resolves to [`Self::working_copy`].
+    /// [`Self::DEFAULT_WORKSPACE`] always resolves to [`Self::default_working_copy`].
     pub fn workspace(&self, name: &[u8]) -> Option<&ObjectId> {
         if name == Self::DEFAULT_WORKSPACE {
             return Some(&self.working_copy);
@@ -50,6 +50,81 @@ impl View {
     pub fn all_working_copies(&self) -> impl Iterator<Item = (&[u8], &ObjectId)> {
         std::iter::once((Self::DEFAULT_WORKSPACE, &self.working_copy))
             .chain(self.workspaces.iter().map(|(n, id)| (n.as_slice(), id)))
+    }
+
+    /// Returns a copy of this `View` with `branches` replaced (sorted and
+    /// validated), preserving all workspaces and tags.
+    pub fn with_branches(
+        &self,
+        mut branches: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        branches.sort_by(|a, b| a.0.cmp(&b.0));
+        check_branches(&branches)?;
+        Ok(Self {
+            working_copy: self.working_copy.clone(),
+            branches,
+            tags: self.tags.clone(),
+            workspaces: self.workspaces.clone(),
+        })
+    }
+
+    /// Returns a copy of this `View` with `tags` replaced (sorted and
+    /// validated), preserving all workspaces and branches.
+    pub fn with_tags(&self, mut tags: Vec<(Vec<u8>, ObjectId)>) -> Result<Self, KernelError> {
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        check_tags(&tags)?;
+        Ok(Self {
+            working_copy: self.working_copy.clone(),
+            branches: self.branches.clone(),
+            tags,
+            workspaces: self.workspaces.clone(),
+        })
+    }
+
+    /// Returns a copy of this `View` with the default working copy, every
+    /// branch tip, and every secondary workspace remapped through `remap`,
+    /// preserving all lightweight tags and sorted name ordering.
+    pub fn with_remapped_revisions<F>(&self, mut remap: F) -> Self
+    where
+        F: FnMut(&ObjectId) -> ObjectId,
+    {
+        let working_copy = remap(&self.working_copy);
+        let branches = self
+            .branches
+            .iter()
+            .map(|(name, tip)| (name.clone(), remap(tip)))
+            .collect();
+        let workspaces = self
+            .workspaces
+            .iter()
+            .map(|(name, rev)| (name.clone(), remap(rev)))
+            .collect();
+        Self {
+            working_copy,
+            branches,
+            tags: self.tags.clone(),
+            workspaces,
+        }
+    }
+
+    /// Returns a copy of this `View` with every workspace (`default` and all
+    /// secondary workspaces) remapped through `remap`, preserving branches and
+    /// tags.
+    pub fn try_map_workspaces<E, F>(&self, mut remap: F) -> Result<Self, E>
+    where
+        F: FnMut(&[u8], &ObjectId) -> Result<ObjectId, E>,
+    {
+        let working_copy = remap(Self::DEFAULT_WORKSPACE, &self.working_copy)?;
+        let mut workspaces = Vec::with_capacity(self.workspaces.len());
+        for (name, rev) in &self.workspaces {
+            workspaces.push((name.clone(), remap(name.as_slice(), rev)?));
+        }
+        Ok(Self {
+            working_copy,
+            branches: self.branches.clone(),
+            tags: self.tags.clone(),
+            workspaces,
+        })
     }
 
     /// Returns a copy of this `View` with workspace `name` pointing at

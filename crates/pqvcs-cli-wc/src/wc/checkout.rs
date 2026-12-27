@@ -3068,7 +3068,7 @@ fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
     let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = repo.workspace_working_copy(&view).cloned();
-    Ok(wc.unwrap_or(view.working_copy))
+    Ok(wc.unwrap_or_else(|_| view.default_working_copy().clone()))
 }
 
 #[allow(clippy::too_many_arguments)]

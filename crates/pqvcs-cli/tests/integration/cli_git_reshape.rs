@@ -57,7 +57,7 @@ fn colocated_git_stays_in_sync_across_partial_save_and_reshape_commands() {
     // 6. Abandon top saved commit @-.
     let top_id = inspect_read_only(&ord, |repo, idx| {
         let view = current_view(repo, idx);
-        let wc: Change = load_change(repo, &view.working_copy);
+        let wc: Change = load_change(repo, view.default_working_copy());
         wc.parents[0].clone()
     });
     ok(ord.run(["abandon", &obj_hex(&top_id)[..12]]));

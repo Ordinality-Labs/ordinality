@@ -698,7 +698,7 @@ pub fn record_batch_coalesced(
         if shape.same_view && previous_view.as_ref() != Some(&view_id) {
             return Err(bad("this operation type keeps the view unchanged"));
         }
-        let named = std::iter::once(&effective_view.working_copy)
+        let named = std::iter::once(effective_view.default_working_copy())
             .chain(effective_view.branches().iter().map(|(_, id)| id))
             .chain(effective_view.tags().iter().map(|(_, id)| id))
             .chain(effective_view.workspaces().iter().map(|(_, id)| id))

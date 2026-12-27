@@ -356,7 +356,7 @@ fn by_run_prefix(
     };
     let bytes = store.get(view_id)?;
     let view = View::decode(&bytes).map_err(KernelError::from)?;
-    Ok(view.working_copy)
+    Ok(view.default_working_copy().clone())
 }
 
 /// Applies parent steps (stored in reverse right-to-left strip order) starting
@@ -415,13 +415,14 @@ fn by_revision_prefix(
     full_expr: &str,
     digits: &str,
 ) -> Result<ObjectId, CliError> {
-    let extra_wc = view
-        .map(|v| &v.working_copy)
+    let extra = view
+        .into_iter()
+        .flat_map(|v| v.all_working_copies().map(|(_, r)| r))
         .filter(|wc| !idx.revisions().contains(wc));
     let matches: Vec<&ObjectId> = idx
         .revisions()
         .iter()
-        .chain(extra_wc)
+        .chain(extra)
         .filter(|r| hex::encode(r.digest()).starts_with(digits))
         .collect();
     match matches.as_slice() {
@@ -448,11 +449,12 @@ fn by_change_prefix(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
     // Each matching Change_ID with its latest Revision, in first-seen order.
-    let extra_wc = view
-        .map(|v| &v.working_copy)
+    let extra = view
+        .into_iter()
+        .flat_map(|v| v.all_working_copies().map(|(_, r)| r))
         .filter(|wc| !idx.revisions().contains(wc));
     let mut found: Vec<(ChangeId, ObjectId)> = Vec::new();
-    for rev in idx.revisions().iter().chain(extra_wc) {
+    for rev in idx.revisions().iter().chain(extra) {
         let id = load_change_cached(store, rev, cache)?.id;
         let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
         if !digits.zip(nibbles).all(|(a, b)| a == *b) {
@@ -641,10 +643,7 @@ fn all_reachable_with_remotes_cached(
             .saturating_add(remotes.len())
             .saturating_add(1),
     );
-    roots.push(view.working_copy.clone());
-    for (_, rev) in view.workspaces() {
-        roots.push(rev.clone());
-    }
+    roots.extend(view.all_working_copies().map(|(_, rev)| rev.clone()));
     for (_, rev) in view.branches() {
         roots.push(rev.clone());
     }

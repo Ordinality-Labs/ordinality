@@ -99,7 +99,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     ) -> Result<String, CliError> {
         let mut tree_cache = TreeCache::new(self.store);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
-        let working_copy = view.map(|v| &v.working_copy);
+        let working_copy = view
+            .map(|v| self.repo.workspace_working_copy(v))
+            .transpose()?;
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

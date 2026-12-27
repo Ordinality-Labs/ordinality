@@ -321,13 +321,13 @@ impl Canonical for Change {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
     /// The `default` workspace's Working_Copy_Change Revision.
-    pub working_copy: ObjectId,
+    pub(crate) working_copy: ObjectId,
     pub(crate) branches: Vec<(Vec<u8>, ObjectId)>,
     pub(crate) tags: Vec<(Vec<u8>, ObjectId)>,
     pub(crate) workspaces: Vec<(Vec<u8>, ObjectId)>,
 }
 
-fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+pub(crate) fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     if branches
         .iter()
         .zip(branches.iter().skip(1))
@@ -339,7 +339,7 @@ fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     }
 }
 
-fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
+pub(crate) fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     if tags.iter().zip(tags.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
         Ok(())
     } else {
@@ -351,7 +351,7 @@ use crate::history_workspace::check_workspaces;
 
 impl View {
     /// The implicit primary workspace name (`default`), whose revision is
-    /// always stored in [`Self::working_copy`].
+    /// always stored in [`Self::default_working_copy`].
     pub const DEFAULT_WORKSPACE: &'static [u8] = b"default";
 
     /// A View with `branches` in any order and no tags or secondary workspaces.
@@ -361,12 +361,15 @@ impl View {
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
-        Self::new_with_tags(working_copy, branches, Vec::new())
+        Self::new_with_workspaces(working_copy, branches, Vec::new(), Vec::new())
     }
 
     /// A View with `branches` and `tags` in any order and no secondary
     /// workspaces. Both lists are sorted by name bytes; a repeated name in
     /// either list is [`DecodeError::InvalidValue`].
+    #[deprecated(
+        note = "drops secondary workspaces; derive from an existing View (e.g. with_workspace_revision, with_branches, with_remapped_revisions) or use View::new_with_workspaces"
+    )]
     pub fn new_with_tags(
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
@@ -397,6 +400,15 @@ impl View {
             tags,
             workspaces,
         })
+    }
+
+    /// The `default` workspace's working-copy revision.
+    ///
+    /// CLI commands operating on the active workspace should resolve through
+    /// `Repo::workspace_working_copy` rather than reading the primary
+    /// workspace directly.
+    pub fn default_working_copy(&self) -> &ObjectId {
+        &self.working_copy
     }
 
     /// The branches, sorted by name bytes.

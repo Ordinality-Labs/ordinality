@@ -92,9 +92,9 @@ pub(crate) struct BisectState {
 }
 
 impl BisectState {
-    /// Returns the path to `.ord/bisect-state.json`.
+    /// Returns the path to `<workspace>/.ord/bisect-state.json`.
     pub(crate) fn path(repo: &Repo) -> PathBuf {
-        repo.dir().join(STATE_FILE)
+        repo.workspace_dir().join(STATE_FILE)
     }
 
     /// Returns `true` when an active bisect state file exists in `repo`.

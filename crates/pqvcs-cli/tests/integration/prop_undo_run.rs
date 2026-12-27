@@ -520,7 +520,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
         let view = load_view(repo, &undo.output_view);
         assert_eq!(
             undo.created.as_slice(),
-            std::slice::from_ref(&view.working_copy)
+            std::slice::from_ref(view.default_working_copy())
         );
         assert_eq!(view.branches(), main.as_slice(), "undo moved a branch");
         assert_eq!(

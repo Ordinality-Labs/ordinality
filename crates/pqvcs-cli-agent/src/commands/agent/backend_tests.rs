@@ -306,10 +306,10 @@ fn changed_by_run_skips_untouched_sibling_directories() {
     init(&mut f);
     wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
 
-    let root_view =
-        View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let store = f.repo.store();
+    let root_view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
     let root_change =
-        Change::decode(&f.repo.store().get(&root_view.working_copy).unwrap()).unwrap();
+        Change::decode(&store.get(root_view.default_working_copy()).unwrap()).unwrap();
     let root_tree =
         pqvcs_kernel::history::Tree::decode(&f.repo.store().get(&root_change.tree).unwrap())
             .unwrap();

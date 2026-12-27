@@ -200,8 +200,10 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let after_view = load_view(repo.store(), &target.output_view)?;
 
-    let before_wc = before_view.as_ref().map(|v| v.working_copy.clone());
-    let after_wc = after_view.working_copy.clone();
+    let before_wc = before_view
+        .as_ref()
+        .map(|v| v.default_working_copy().clone());
+    let after_wc = after_view.default_working_copy().clone();
     let wc_changed = before_wc.as_ref() != Some(&after_wc);
     let branches = diff_branches(before_view.as_ref(), &after_view);
     let diffs = if args.stat || args.patch {
@@ -380,7 +382,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let from_view = load_view(repo.store(), &from_op.output_view)?;
     let to_view = load_view(repo.store(), &to_op.output_view)?;
 
-    let wc_changed = from_view.working_copy != to_view.working_copy;
+    let wc_changed = from_view.default_working_copy() != to_view.default_working_copy();
     let branches = diff_branches(Some(&from_view), &to_view);
     let diffs = if args.stat || args.patch {
         Some(diff_working_copy_files(
@@ -404,8 +406,8 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         let capacity = 1024usize
             .saturating_add(branches.len().saturating_mul(256))
             .saturating_add(stat_bytes);
-        let before_str = from_view.working_copy.render();
-        let after_str = to_view.working_copy.render();
+        let before_str = from_view.default_working_copy().render();
+        let after_str = to_view.default_working_copy().render();
         let body = json::try_success_stream("op diff", capacity, |w| {
             w.object(|obj| -> Result<(), CliError> {
                 obj.field_object("from", |from_obj| {
@@ -455,8 +457,8 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     write_working_copy_delta(
         &mut out,
         &listing,
-        Some(&from_view.working_copy),
-        &to_view.working_copy,
+        Some(from_view.default_working_copy()),
+        to_view.default_working_copy(),
         style,
     )?;
     write_branch_deltas(&mut out, &branches, style);
@@ -624,11 +626,11 @@ fn diff_working_copy_files(
     after_view: &View,
     include_patch: bool,
 ) -> Result<Vec<FileDiff>, CliError> {
-    let after_change = listing.change(&after_view.working_copy)?;
+    let after_change = listing.change(after_view.default_working_copy())?;
     let mut cache = TreeCache::new(store);
     let diff = match before_view {
         Some(before) => {
-            let before_change = listing.change(&before.working_copy)?;
+            let before_change = listing.change(before.default_working_copy())?;
             if before_change.tree == after_change.tree {
                 return Ok(Vec::new());
             }

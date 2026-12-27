@@ -37,7 +37,8 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
         scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap()
-    .working_copy;
+    .default_working_copy()
+    .clone();
     let batch = scratch.fixture.repo.store().batch();
     let staged_records: Vec<ObjectId> = {
         let mut exporter = Exporter {

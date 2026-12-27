@@ -148,7 +148,7 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         let rescue_tree_id = repo.store().put(&rescue_tree).unwrap();
         let rescue_change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().clone()],
             predecessors: Vec::new(),
             tree: rescue_tree_id.clone(),
             description: RESCUE_DESCRIPTION.to_vec(),
@@ -169,7 +169,7 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         // Class 6: Parked Git commit View branch `parked:main:1`.
         let parked_change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().clone()],
             predecessors: Vec::new(),
             tree: rescue_tree_id.clone(),
             description: b"parked commit".to_vec(),
@@ -178,8 +178,13 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         let parked_rev = repo.store().put(&parked_change.encode().unwrap()).unwrap();
         let mut branches = view.branches().to_vec();
         branches.push((b"parked:main:1".to_vec(), parked_rev.clone()));
-        let parked_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let parked_view = View::new_with_workspaces(
+            view.default_working_copy().clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
@@ -534,8 +539,13 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
         branches.push((b"parked:main:1".to_vec(), main_rev));
         branches.push((b"parked:main:2".to_vec(), local_rev.clone()));
         branches.push((b"local-only-branch".to_vec(), local_rev.clone()));
-        let new_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let new_view = View::new_with_workspaces(
+            view.default_working_copy().clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
@@ -837,10 +847,10 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
         let device = device_signer(&repo, &ks, &mut stderr).unwrap();
         let view = common::current_view(&repo, &idx);
         let next_view = View::new_with_workspaces(
-            view.working_copy.clone(),
+            view.default_working_copy().clone(),
             view.branches().to_vec(),
             view.tags().to_vec(),
-            vec![(b"secondary".to_vec(), view.working_copy.clone())],
+            vec![(b"secondary".to_vec(), view.default_working_copy().clone())],
         )
         .unwrap();
         record(

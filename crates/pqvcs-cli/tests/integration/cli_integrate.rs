@@ -71,11 +71,11 @@ fn set_branch_and_wc(
         let wc_id = repo.store().put(&wc.encode().unwrap()).unwrap();
         (wc_id.clone(), vec![wc_id])
     } else {
-        let cur = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let cur = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         let wc = Change {
             id: cur.id,
             parents: cur.parents,
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().clone()],
             tree: cur.tree,
             description: cur.description,
             time: SystemClock.now(),
@@ -94,7 +94,7 @@ fn set_branch_and_wc(
         None,
     )
     .unwrap();
-    let old_wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let old_wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     let new_wc = Change::decode(&repo.store().get(&wc_id).unwrap()).unwrap();
     if old_wc.tree != new_wc.tree {
         pqvcs_cli::wc::checkout::begin(&repo, &old_wc.tree, &new_wc.tree).unwrap();
@@ -547,7 +547,7 @@ fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
     assert_eq!(after_view.branch(b"fix"), Some(&fix_id));
     assert_eq!(after_view.branch(b"main"), Some(&main_id));
 
-    let dup_change = load_change(&ord, &after_view.working_copy);
+    let dup_change = load_change(&ord, after_view.default_working_copy());
     assert_ne!(dup_change.id, orig_fix.id);
     assert!(dup_change.predecessors.is_empty());
     assert_eq!(dup_change.parents, vec![main_id]);
@@ -614,7 +614,7 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
     // Verify stored Conflict has ConflictOrigin::Merge.
     {
         let view = load_view(&ord);
-        let wc = load_change(&ord, &view.working_copy);
+        let wc = load_change(&ord, view.default_working_copy());
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let tree = Tree::decode(&repo.store().get(&wc.tree).unwrap()).unwrap();
         let c_entry = tree.get(b"conflict.txt").unwrap();
@@ -1293,7 +1293,7 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 
     // Find dup1 (parent of working copy dup2).
     let view = load_view(&ord);
-    let wc = load_change(&ord, &view.working_copy);
+    let wc = load_change(&ord, view.default_working_copy());
     let dup1_id = wc.parents[0].clone();
     let dup1_hex = hex::encode(dup1_id.digest());
     let dup1_prefix = &dup1_hex[..12];
@@ -1665,7 +1665,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
             View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
         let mut branches = cur_view.branches().to_vec();
         branches.push((b"agent-branch".to_vec(), agent_rev.clone()));
-        let v1 = View::new(cur_view.working_copy.clone(), branches.clone()).unwrap();
+        let v1 = View::new(cur_view.default_working_copy().clone(), branches.clone()).unwrap();
         record(
             &repo,
             &mut idx,
@@ -1678,7 +1678,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         .unwrap();
 
         branches.push((b"other-branch".to_vec(), other_rev.clone()));
-        let v2 = View::new(cur_view.working_copy, branches).unwrap();
+        let v2 = View::new(cur_view.default_working_copy().clone(), branches).unwrap();
         record(
             &repo,
             &mut idx,
@@ -1731,7 +1731,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         "merge with mine()/author() failed: {}",
         text(&merge_out.stderr)
     );
-    let wc_after = load_view(&ord).working_copy;
+    let wc_after = load_view(&ord).default_working_copy().clone();
     let merge_rev = load_change(&ord, &wc_after).parents[0].clone();
     assert_eq!(load_change(&ord, &merge_rev).parents.len(), 2);
     assert_eq!(read_work(&ord, "other.txt"), b"from other\n");

@@ -178,7 +178,7 @@ fn evolog_stat_patch_color_binary_and_json() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-        let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         wc.parents[0].clone()
     };
     let rev_prefix = hex::encode(saved_rev.digest())[..12].to_owned();

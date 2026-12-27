@@ -369,11 +369,11 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
         }])
         .unwrap();
         let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
-        let cur_change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let cur = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         let next_change = Change {
-            id: cur_change.id,
-            parents: cur_change.parents,
-            predecessors: vec![view.working_copy.clone()],
+            id: cur.id,
+            parents: cur.parents,
+            predecessors: vec![view.default_working_copy().clone()],
             tree: tree_id,
             description: vec![],
             time: SystemClock.now(),
@@ -665,11 +665,11 @@ fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
         ])
         .unwrap();
         let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
-        let cur_change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let cur = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         let next_change = Change {
-            id: cur_change.id,
-            parents: cur_change.parents,
-            predecessors: vec![view.working_copy.clone()],
+            id: cur.id,
+            parents: cur.parents,
+            predecessors: vec![view.default_working_copy().clone()],
             tree: tree_id,
             description: b"add assets\x1b[31m\nnext".to_vec(),
             time: SystemClock.now(),
@@ -767,10 +767,10 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         let before_tree_id = repo.store().put(&before_tree.encode().unwrap()).unwrap();
         let init_view = current_view(repo, idx);
         let init_change =
-            Change::decode(&repo.store().get(&init_view.working_copy).unwrap()).unwrap();
+            Change::decode(&repo.store().get(init_view.default_working_copy()).unwrap()).unwrap();
         let base_change = Change {
             id: init_change.id,
-            parents: vec![init_view.working_copy.clone()],
+            parents: vec![init_view.default_working_copy().clone()],
             predecessors: vec![],
             tree: before_tree_id,
             description: b"baseline".to_vec(),

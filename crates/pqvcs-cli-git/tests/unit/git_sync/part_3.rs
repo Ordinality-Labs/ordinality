@@ -32,7 +32,7 @@ fn recovery_after_ref_write_before_barrier_flushes_planned_refs_and_deletions() 
         .expect("main branch")
         .1
         .clone();
-    let wc = old_view.working_copy.clone();
+    let wc = old_view.default_working_copy().clone();
     let new_view = View::new(
         wc.clone(),
         vec![

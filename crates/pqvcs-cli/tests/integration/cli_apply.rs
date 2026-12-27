@@ -230,7 +230,7 @@ fn apply_three_way_records_conflict_entry_resolvable_by_ord_resolve() {
     // Tree entry is a first-class EntryKind::Conflict.
     inspect(&ord, |repo, idx| {
         let view: View = get(repo, idx.current_view().unwrap());
-        let wc: Change = get(repo, &view.working_copy);
+        let wc: Change = get(repo, view.default_working_copy());
         let tree: Tree = get(repo, &wc.tree);
         let entry = tree
             .entries()
@@ -386,8 +386,8 @@ fn apply_save_and_undo_restores_repo_and_working_copy() {
     inspect(&ord, |repo, idx| {
         let view_after: View = get(repo, idx.current_view().unwrap());
         assert_eq!(view_after.branches(), view_before.branches());
-        let wc_after: Change = get(repo, &view_after.working_copy);
-        let wc_before: Change = get(repo, &view_before.working_copy);
+        let wc_after: Change = get(repo, view_after.default_working_copy());
+        let wc_before: Change = get(repo, view_before.default_working_copy());
         assert_eq!(wc_after.tree, wc_before.tree);
     });
 }

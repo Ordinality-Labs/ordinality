@@ -140,7 +140,7 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
         if alpha_overlaps {
             inspect(&ord, |repo, idx| {
                 let view = load_view(repo, idx.current_view().unwrap());
-                let change = load_change(repo, &view.working_copy);
+                let change = load_change(repo, view.default_working_copy());
                 let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
                 let entry = tree.get(b"alpha.txt").expect("alpha.txt conflict entry");
                 assert_eq!(entry.kind, EntryKind::Conflict, "case {case}");

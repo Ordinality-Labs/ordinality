@@ -403,7 +403,7 @@ fn current_view(f: &Fixture<'_>) -> View {
 
 fn current_tree(f: &Fixture<'_>) -> ObjectId {
     let view = current_view(f);
-    Change::decode(&f.repo.store().get(&view.working_copy).unwrap())
+    Change::decode(&f.repo.store().get(view.default_working_copy()).unwrap())
         .unwrap()
         .tree
 }
@@ -412,7 +412,7 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
 /// Tree `to`. The caller writes `.ord/checkout-pending` first when a Checkout
 /// will run, exactly as the restore command does.
 fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
-    let predecessor = current_view(f).working_copy;
+    let predecessor = current_view(f).default_working_copy().clone();
     let rev = store_change(&f.repo, to, Some(&predecessor));
     let view = View::new(rev.clone(), vec![]).unwrap();
     record(

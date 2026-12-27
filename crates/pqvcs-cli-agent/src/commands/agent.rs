@@ -1508,10 +1508,10 @@ fn view_root_tree_cached(
     if let Some(tree_id) = cache.get(view_id) {
         return Ok(tree_id.clone());
     }
-    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
-    let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    cache.insert(view_id.clone(), change.tree.clone());
-    Ok(change.tree)
+    let v = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    let c = Change::decode(&store.get(v.default_working_copy())?).map_err(KernelError::from)?;
+    cache.insert(view_id.clone(), c.tree.clone());
+    Ok(c.tree)
 }
 
 #[cfg(test)]

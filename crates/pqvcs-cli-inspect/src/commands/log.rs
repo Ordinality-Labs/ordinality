@@ -718,9 +718,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             )?
         } else {
             match &view {
-                Some(view) => {
-                    revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
-                }
+                Some(view) => revset::ancestors_of_cached(
+                    store,
+                    [self.repo.workspace_working_copy(view)?.clone()],
+                    &mut changes,
+                )?,
                 None => return Ok(empty_revisions_output(query)),
             }
         };
@@ -804,7 +806,10 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             effective_parents.insert(id.clone(), parents);
         }
 
-        let working_copy = view.as_ref().map(|v| v.working_copy.clone());
+        let working_copy = view
+            .as_ref()
+            .map(|v| self.repo.workspace_working_copy(v).cloned())
+            .transpose()?;
         let mut ordered = topo_sort_revisions(
             &selected,
             &effective_parents,
@@ -846,7 +851,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         });
         roots.push(active_wc.clone());
         if query.all {
-            roots.push(view.working_copy.clone());
+            roots.push(view.default_working_copy().clone());
             for (_, rev) in view.workspaces() {
                 roots.push(rev.clone());
             }
@@ -936,12 +941,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 for parent in parents {
                     if discovered.insert(parent.clone()) {
                         ensure_change_cached(self.store, &parent, &mut changes)?;
-                        heap.push(make_topo_key(
-                            &parent,
-                            &changes,
-                            self.idx,
-                            Some(&view.working_copy),
-                        ));
+                        heap.push(make_topo_key(&parent, &changes, self.idx, Some(active_wc)));
                     }
                 }
             }
@@ -965,7 +965,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             &effective_parents,
             &changes,
             self.idx,
-            Some(&view.working_copy),
+            Some(active_wc),
         );
         if query.reverse {
             ordered.reverse();

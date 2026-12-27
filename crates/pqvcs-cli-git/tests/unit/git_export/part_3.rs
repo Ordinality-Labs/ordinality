@@ -64,7 +64,7 @@ fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
         scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap();
-    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view.default_working_copy()).unwrap();
     let mut resolved = HashMap::new();
     resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
     resolved.insert(rev2.clone(), Ok(GitId::new(FORMAT, &[2; 20]).unwrap()));
@@ -104,7 +104,7 @@ fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() 
         scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap();
-    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view.default_working_copy()).unwrap();
     let mut observed_refs = BTreeMap::new();
     observed_refs.insert(
         b"refs/heads/main".to_vec(),

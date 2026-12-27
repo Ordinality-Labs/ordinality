@@ -130,7 +130,7 @@ pub(super) fn record_force_rescue(
     let view = load_view(repo.store(), &view_id)?;
     let rescue_change = Change {
         id: ChangeId::random()?,
-        parents: vec![view.working_copy.clone()],
+        parents: vec![repo.workspace_working_copy(&view)?.clone()],
         predecessors: Vec::new(),
         tree: scanned_change.tree,
         description: RESCUE_DESCRIPTION.to_vec(),

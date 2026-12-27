@@ -283,7 +283,7 @@ fn undo_revision_records_first_class_conflicts_for_text_binary_and_shape_collisi
     // Verify stored Tree entries are EntryKind::Conflict decoding as Conflict.
     inspect(&ord, |repo, idx| {
         let view = load_view(repo, idx.current_view().unwrap());
-        let change = load_change(repo, &view.working_copy);
+        let change = load_change(repo, view.default_working_copy());
         let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
         for name in [&b"text.txt"[..], &b"bin.dat"[..], &b"shape"[..]] {
             let entry = tree.get(name).expect("conflict entry present");
@@ -333,7 +333,7 @@ fn undo_revision_merge_requires_parent_and_reverses_selected_parent() {
         };
 
         let base_view = load_view(repo, idx.current_view().unwrap());
-        let base_rev = base_view.working_copy.clone();
+        let base_rev = base_view.default_working_copy().clone();
 
         let p1_tree = make_tree(vec![(b"p1.txt", make_blob(b"from-p1\n"))]);
         let p2_tree = make_tree(vec![(b"p2.txt", make_blob(b"from-p2\n"))]);
@@ -393,7 +393,7 @@ fn undo_revision_merge_requires_parent_and_reverses_selected_parent() {
             None,
         )
         .unwrap();
-        let base_tree = load_change(repo, &base_view.working_copy).tree;
+        let base_tree = load_change(repo, base_view.default_working_copy()).tree;
         pqvcs_cli::wc::checkout::checkout(repo, idx, signer, &base_tree, &merge_tree).unwrap();
         merge_id
     });
@@ -621,7 +621,7 @@ fn undo_revision_root_revision_uses_empty_before_tree_and_refuses_parent_flag() 
         };
         let wc_id = store.put(&wc_change.encode().unwrap()).unwrap();
         let base_view = load_view(repo, idx.current_view().unwrap());
-        let base_tree = load_change(repo, &base_view.working_copy).tree;
+        let base_tree = load_change(repo, base_view.default_working_copy()).tree;
         let next_view = View::new(wc_id.clone(), Vec::new()).unwrap();
         record(
             repo,

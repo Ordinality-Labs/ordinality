@@ -133,7 +133,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
-    let initial: Change = load(&repo, &view.working_copy);
+    let initial: Change = load(&repo, view.default_working_copy());
     let first = fixture_revision(1, initial.tree.clone());
     let revision = put(&repo, &first);
     let second = put(&repo, &fixture_revision(2, initial.tree.clone()));
@@ -710,7 +710,7 @@ impl<'a> Oracle<'a> {
         let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
-        let working: Change = load(&repo, &view.working_copy);
+        let working: Change = load(&repo, view.default_working_copy());
         let exportable = exportable(&repo, &view, &working);
 
         let mut recorded = HashSet::new();
@@ -728,10 +728,8 @@ impl<'a> Oracle<'a> {
                     ids.insert(commit.id.clone()),
                     "commit used by multiple revisions",
                 );
-                assert_ne!(
-                    commit.revision, view.working_copy,
-                    "working-copy revision exported",
-                );
+                let wc = view.default_working_copy();
+                assert_ne!(&commit.revision, wc, "working-copy revision exported");
                 if let Some(previous) = self.verified.get(&commit.revision) {
                     assert_eq!(previous.id, commit.id);
                 } else {
@@ -813,11 +811,11 @@ fn move_branches(ord: &OrdHarness, anchor: &ObjectId, remove_main: bool) {
     let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut index, _) = OpIndex::open(&repo).unwrap();
     let view: View = load(&repo, index.current_view().unwrap());
-    let working: Change = load(&repo, &view.working_copy);
+    let working: Change = load(&repo, view.default_working_copy());
     let revision = put(
         &repo,
         &Change {
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![view.default_working_copy().clone()],
             ..working
         },
     );

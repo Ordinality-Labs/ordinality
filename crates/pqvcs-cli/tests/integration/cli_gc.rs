@@ -69,13 +69,13 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 fn save_in_process(repo: &Repo, idx: &mut OpIndex, signer: &Signer, message: &str) {
     snapshot_with(repo, idx, signer, &[]).unwrap();
     let view = common::current_view(repo, idx);
-    let current = common::load_change(repo, &view.working_copy);
+    let current = common::load_change(repo, view.default_working_copy());
     record_save_commit(
         repo,
         idx,
         signer,
         &view,
-        &view.working_copy,
+        view.default_working_copy(),
         &current,
         message.as_bytes(),
     )
@@ -431,7 +431,7 @@ fn gc_skips_packed_chunk_reads_by_default_and_verify_catches_corrupted_chunk() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = common::current_view(&repo, &idx);
-        let change = common::load_change(&repo, &view.working_copy);
+        let change = common::load_change(&repo, view.default_working_copy());
         let tree_bytes = repo.store().get(&change.tree).unwrap();
         let tree = pqvcs_kernel::history::Tree::decode(&tree_bytes).unwrap();
         let entry = tree.get(b"large.bin").unwrap();
@@ -493,7 +493,7 @@ fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything()
 
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = common::current_view(&repo, &idx);
-        let change = common::load_change(&repo, &view.working_copy);
+        let change = common::load_change(&repo, view.default_working_copy());
         let tree_bytes = repo.store().get(&change.tree).unwrap();
         let tree = pqvcs_kernel::history::Tree::decode(&tree_bytes).unwrap();
         let entry = tree.get(b"large.bin").unwrap();
@@ -723,10 +723,11 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
             let change_id = store.put(&change_bytes).unwrap();
 
             let current = common::current_view(repo, idx);
-            let tagged_view = View::new_with_tags(
-                current.working_copy.clone(),
+            let tagged_view = View::new_with_workspaces(
+                current.default_working_copy().clone(),
                 current.branches().to_vec(),
                 vec![(b"release-tag-only".to_vec(), change_id.clone())],
+                Vec::new(),
             )
             .unwrap();
             record(repo, idx, signer, op_type::TAG, &tagged_view, &[], None).unwrap();

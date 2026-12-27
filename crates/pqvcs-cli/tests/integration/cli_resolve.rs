@@ -21,7 +21,7 @@ use pqvcs_cli_test_support::{
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let change = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
 }
 
@@ -56,8 +56,8 @@ fn op_count(ord: &OrdHarness) -> usize {
 fn working_tree_id(ord: &OrdHarness) -> ObjectId {
     inspect(ord, |repo, idx| {
         let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
-        change.tree
+        let raw = repo.store().get(view.default_working_copy()).unwrap();
+        Change::decode(&raw).unwrap().tree
     })
 }
 

@@ -38,9 +38,10 @@ pub(super) fn collect_ordered_stack(
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let wc = Change::decode(&repo.store().get(active_wc)?).map_err(KernelError::from)?;
     let mut roots = wc.parents;
-    roots.push(view.working_copy.clone());
+    roots.push(active_wc.clone());
     let reachable = crate::revset::ancestors_of(repo, roots)?;
     let remote_trunk = resolve_remote_trunk(git, remote);
 

@@ -87,7 +87,7 @@ fn evolog_color_relative_time_unique_prefixes_and_stat_markers() {
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view_id = idx.current_view().unwrap();
         let view = View::decode(&repo.store().get(view_id).unwrap()).unwrap();
-        let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let wc = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         hex::encode(wc.parents[0].digest())[..12].to_owned()
     };
 

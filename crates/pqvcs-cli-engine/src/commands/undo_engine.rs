@@ -243,7 +243,7 @@ pub fn plan_changed_paths<'a>(
 /// The root Tree Object_ID of a View.
 pub fn view_root_tree(store: &dyn ObjectStore, view_id: &ObjectId) -> Result<ObjectId, CliError> {
     let view = load_view(store, view_id)?;
-    let change = load_change_from_store(store, &view.working_copy)?;
+    let change = load_change_from_store(store, view.default_working_copy())?;
     Ok(change.tree)
 }
 
@@ -536,20 +536,17 @@ pub fn build_target(
             }
         }
         let tree = build_tree(batch, &target_flat)?;
+        let active_wc = repo.workspace_working_copy(current_view)?.clone();
         let revision_change = Change {
             id: current_change.id,
             parents: current_change.parents.clone(),
-            predecessors: vec![current_view.working_copy.clone()],
+            predecessors: vec![active_wc],
             tree: tree.clone(),
             description: current_change.description.clone(),
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
-        let view = View::new_with_tags(
-            revision.clone(),
-            current_view.branches().to_vec(),
-            current_view.tags().to_vec(),
-        )?;
+        let view = repo.with_workspace_revision(current_view, revision.clone())?;
         batch.put(&view.encode()?)?;
         Ok(Target {
             tree,

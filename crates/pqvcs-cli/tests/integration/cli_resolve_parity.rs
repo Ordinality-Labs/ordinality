@@ -143,8 +143,8 @@ fn resolve_show_styled_and_bounded_multi_sided_parity() {
         let view = View::decode(&store.get(idx.current_view().unwrap()).unwrap()).unwrap();
         let change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
-            predecessors: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().clone()],
+            predecessors: vec![view.default_working_copy().clone()],
             tree: tree_id,
             description: vec![],
             time: SystemClock.now(),

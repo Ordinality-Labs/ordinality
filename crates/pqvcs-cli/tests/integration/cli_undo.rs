@@ -37,7 +37,7 @@ struct Recorded {
 fn init_repo(ord: &OrdHarness) -> InitFixture {
     let mut hist = Hist::for_ord(ord);
     let init_op = hist.init_wc();
-    let init_revision = hist.view().working_copy;
+    let init_revision = hist.view().default_working_copy().clone();
     hist.close();
 
     InitFixture {
@@ -88,7 +88,7 @@ fn run_undo(ord: &OrdHarness) {
 
 fn root_target(repo: &Repo, view_id: &ObjectId, name: &[u8]) -> Option<ObjectId> {
     let view = load_view(repo, view_id);
-    let change = load_change(repo, &view.working_copy);
+    let change = load_change(repo, view.default_working_copy());
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
     tree.entries()
         .iter()
@@ -120,10 +120,10 @@ fn record_rescue_and_run_closed(ord: &OrdHarness) {
     with_write_repo(ord, |repo, idx, signer| {
         let view_id = idx.current_view().cloned().unwrap();
         let view = load_view(repo, &view_id);
-        let current = load_change(repo, &view.working_copy);
+        let current = load_change(repo, view.default_working_copy());
         let rescue_change = Change {
             id: ChangeId::random().unwrap(),
-            parents: vec![view.working_copy.clone()],
+            parents: vec![view.default_working_copy().clone()],
             predecessors: Vec::new(),
             tree: current.tree.clone(),
             description: b"rescued by the undo test".to_vec(),

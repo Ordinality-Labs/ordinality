@@ -66,7 +66,8 @@ fn compute_abandon(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
 
     let exprs: Vec<String> = if args.revisions.is_empty() {
         vec!["@".to_owned()]
@@ -112,7 +113,7 @@ fn compute_abandon(
             &mut clean_trees,
             rev_id,
             &change,
-            &view.working_copy,
+            active_wc,
             "abandon",
         )?;
     }
@@ -149,51 +150,6 @@ fn compute_abandon(
         }
     }
 
-    let next_wc = if abandoned.contains(&view.working_copy) {
-        let wc_parents = dedup_preserving_order(
-            surviving_parents
-                .get(&view.working_copy)
-                .into_iter()
-                .flatten()
-                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
-                .collect(),
-        );
-        let parent_res = parents_tree(&mut cache, hash_alg, &wc_parents, ConflictOrigin::Rebase)?;
-        let new_wc = Change {
-            id: ChangeId::random()?,
-            parents: wc_parents,
-            predecessors: vec![view.working_copy.clone()],
-            tree: parent_res.tree,
-            description: Vec::new(),
-            time: now,
-        };
-        let new_wc_id = store.put(&new_wc.encode()?)?;
-        created.push(new_wc_id.clone());
-        if !parent_res.conflicts.is_empty() {
-            conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
-        }
-        new_wc_id
-    } else if let Some(mapped) = rewritten.get(&view.working_copy) {
-        mapped.clone()
-    } else if created.is_empty() {
-        // `op_type::REBASE` requires at least one created revision in `outputs`.
-        // When abandoning leaf revision(s) with no descendants and `@` is
-        // untouched, emit a predecessor-linked `@` revision with the same tree.
-        let kept_wc = Change {
-            id: old_wc_change.id,
-            parents: old_wc_change.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
-            tree: old_wc_change.tree.clone(),
-            description: old_wc_change.description.clone(),
-            time: now,
-        };
-        let kept_wc_id = store.put(&kept_wc.encode()?)?;
-        created.push(kept_wc_id.clone());
-        kept_wc_id
-    } else {
-        view.working_copy.clone()
-    };
-
     let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
     for (name, tip) in view.branches() {
         if let Some(sp) = surviving_parents.get(tip) {
@@ -210,8 +166,60 @@ fn compute_abandon(
         }
     }
 
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let mut next_view = view.with_branches(next_branches)?.try_map_workspaces(
+        |_ws_name, ws_rev| -> Result<ObjectId, CliError> {
+            if abandoned.contains(ws_rev) {
+                let wc_parents = dedup_preserving_order(
+                    surviving_parents
+                        .get(ws_rev)
+                        .into_iter()
+                        .flatten()
+                        .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                        .collect(),
+                );
+                let parent_res =
+                    parents_tree(&mut cache, hash_alg, &wc_parents, ConflictOrigin::Rebase)?;
+                let new_wc = Change {
+                    id: ChangeId::random()?,
+                    parents: wc_parents,
+                    predecessors: vec![ws_rev.clone()],
+                    tree: parent_res.tree,
+                    description: Vec::new(),
+                    time: now,
+                };
+                let new_wc_id = store.put(&new_wc.encode()?)?;
+                created.push(new_wc_id.clone());
+                if !parent_res.conflicts.is_empty() {
+                    conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
+                }
+                Ok(new_wc_id)
+            } else if let Some(mapped) = rewritten.get(ws_rev) {
+                Ok(mapped.clone())
+            } else {
+                Ok(ws_rev.clone())
+            }
+        },
+    )?;
+
+    if created.is_empty() {
+        // `op_type::REBASE` requires at least one created revision in `outputs`.
+        // When abandoning leaf revision(s) with no descendants and no workspace
+        // was rewritten, emit a predecessor-linked active `@` revision with the
+        // same tree.
+        let kept_wc = Change {
+            id: old_wc_change.id,
+            parents: old_wc_change.parents.clone(),
+            predecessors: vec![active_wc.clone()],
+            tree: old_wc_change.tree.clone(),
+            description: old_wc_change.description.clone(),
+            time: now,
+        };
+        let kept_wc_id = store.put(&kept_wc.encode()?)?;
+        created.push(kept_wc_id.clone());
+        next_view = repo.with_workspace_revision(&next_view, kept_wc_id)?;
+    }
+
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let verb = if dry_run {
         "would abandon"

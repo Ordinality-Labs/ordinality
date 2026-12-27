@@ -404,13 +404,9 @@ pub fn stage_saved_revision_with_next_tree(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
-        branches,
-        view.tags().to_vec(),
-        view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(workspace_name, next.clone())?;
+    let next_view = view
+        .with_branches(branches)?
+        .with_workspace_revision(workspace_name, next.clone())?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }

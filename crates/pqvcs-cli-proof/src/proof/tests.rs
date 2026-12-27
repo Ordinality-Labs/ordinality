@@ -110,7 +110,7 @@ fn first_publication() -> FirstPublication {
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![view.default_working_copy().clone()],
         tree: current.tree.clone(),
         description: b"proof publication".to_vec(),
         time: now,
@@ -628,7 +628,7 @@ fn proof_snapshot_captures_exact_previous_state_and_proposal() {
     assert_eq!(f.idx.ops().len(), 1);
     let bytes = f.repo.store().get(f.idx.current_view().unwrap()).unwrap();
     let view = View::decode(&bytes).unwrap();
-    assert_eq!(view.working_copy, initial);
+    assert_eq!(view.default_working_copy().clone(), initial);
     assert!(captured.scan.changed.is_some());
 }
 
@@ -781,7 +781,7 @@ fn save_change_without_export(
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
+        predecessors: vec![view.default_working_copy().clone()],
         tree: current.tree.clone(),
         description: description.to_vec(),
         time: now,

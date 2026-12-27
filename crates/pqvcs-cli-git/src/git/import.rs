@@ -152,7 +152,7 @@ fn sync_head_commit(
         let view: View = load(repo.store(), &op.output_view)?;
         let wc_id = repo
             .workspace_working_copy(&view)
-            .unwrap_or(&view.working_copy);
+            .unwrap_or_else(|_| view.default_working_copy());
         let working: Change = load(repo.store(), wc_id)?;
         return Ok(working
             .parents
@@ -1353,13 +1353,10 @@ pub fn prepare_import(
         }
     }
 
-    let view = View::new_with_workspaces(
-        old_view.working_copy.clone(),
-        branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
-        old_view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
+    let view = old_view
+        .with_branches(branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>())?
+        .with_tags(tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>())?
+        .with_workspace_revision(repo.workspace_name().as_bytes(), working_copy)?;
     Ok(Prepared {
         view,
         commits,

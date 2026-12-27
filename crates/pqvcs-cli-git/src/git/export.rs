@@ -1250,7 +1250,7 @@ pub fn plan_refs(
     let mut desired_refs = branches.clone();
     for (tag, revision) in view.tags() {
         let name = ref_for_tag(tag);
-        if revision == &view.working_copy {
+        if view.all_working_copies().any(|(_, wc)| wc == revision) {
             warn_unchanged(report, &name, "it names the working-copy change");
             desired_refs.insert(name, None);
             continue;

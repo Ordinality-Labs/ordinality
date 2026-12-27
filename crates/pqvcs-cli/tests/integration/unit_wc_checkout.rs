@@ -280,9 +280,8 @@ fn unrecorded_content_is_rescued_before_it_is_replaced() {
     let mut f = setup();
     write(&f, "a.txt", b"one");
     assert!(snap(&mut f));
-    let wc_before = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap())
-        .unwrap()
-        .working_copy;
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let wc_before = view.default_working_copy().clone();
     write(&f, "a.txt", b"edited, never snapshotted");
     let to = tree_of(&f, &with(current_flat(&f), "a.txt", Some(file(&f, b"two"))));
     let r = go(&mut f, &to);

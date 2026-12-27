@@ -177,7 +177,8 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let idx = super::open_index_read_only(&repo)?;
     let view = load_current_view(repo.store(), &idx)?;
-    let current_change = load_change(repo.store(), &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
+    let current_change = load_change(repo.store(), &active_wc)?;
 
     ensure_clean_working_copy(&repo, &idx, &current_change)?;
 
@@ -196,7 +197,7 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
     let plan = compute_plan(repo.store(), &bad, &good_set, &skipped_set)?;
 
     let mut state = BisectState {
-        original_revision: view.working_copy.clone(),
+        original_revision: active_wc,
         original_tree: current_change.tree.clone(),
         checked_out_tree: current_change.tree.clone(),
         bad,

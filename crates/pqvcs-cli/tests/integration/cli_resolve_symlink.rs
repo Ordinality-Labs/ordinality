@@ -15,7 +15,7 @@ use pqvcs_cli_test_support::{init_repo, inspect, text, with_write_repo, write_wo
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> Tree {
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+    let change = Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
     Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap()
 }
 
@@ -89,7 +89,7 @@ fn merge_symlink_vs_file_conflict_unmaterialized_and_resolves_cleanly() {
         let view = View::decode(&store.get(&view_id).unwrap()).unwrap();
         let mut branches = view.branches().to_vec();
         branches.push((b"side".to_vec(), side_id.clone()));
-        let new_view = View::new(view.working_copy.clone(), branches).unwrap();
+        let new_view = View::new(view.default_working_copy().clone(), branches).unwrap();
         record(
             repo,
             idx,

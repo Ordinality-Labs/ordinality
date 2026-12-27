@@ -212,7 +212,7 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     let is_conflict = inspect(&ord, |repo, idx| {
         let view_id = idx.current_view().unwrap();
         let view: View = get(repo, view_id);
-        let change: Change = get(repo, &view.working_copy);
+        let change: Change = get(repo, view.default_working_copy());
         let tree: Tree = get(repo, &change.tree);
         tree.entries()
             .iter()

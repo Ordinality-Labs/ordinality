@@ -197,10 +197,10 @@ pub(crate) fn rebase_view_delta(
     proposed: &View,
     latest: &View,
 ) -> Result<View, CliError> {
-    let working_copy = if proposed.working_copy != old_base.working_copy {
-        proposed.working_copy.clone()
+    let working_copy = if proposed.default_working_copy() != old_base.default_working_copy() {
+        proposed.default_working_copy().clone()
     } else {
-        latest.working_copy.clone()
+        latest.default_working_copy().clone()
     };
 
     let branches = merge_named_entries(latest.branches(), old_base.branches(), proposed.branches());

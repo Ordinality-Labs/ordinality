@@ -109,8 +109,8 @@ fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
 fn current_change(f: &Fixture) -> (ObjectId, Change) {
     let store = f.repo.store();
     let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change::decode(&store.get(&view.working_copy).unwrap()).unwrap();
-    (view.working_copy, change)
+    let change = Change::decode(&store.get(view.default_working_copy()).unwrap()).unwrap();
+    (view.default_working_copy().clone(), change)
 }
 
 /// The Working_Copy_Change's Tree: path to kind and content (the target's
@@ -1124,7 +1124,7 @@ fn scan_revision_records_nothing_and_saves_nothing() {
     let n = f.idx.ops().len();
     let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
     let (view, rev) = scan.changed.clone().unwrap();
-    assert_eq!(view.working_copy, rev);
+    assert_eq!(view.default_working_copy().clone(), rev);
     assert!(f.repo.store().contains(&rev).unwrap());
     assert!(f
         .repo

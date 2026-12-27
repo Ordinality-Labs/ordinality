@@ -199,7 +199,7 @@ fn prepare_import_reads_staged_writes_across_multi_commit_chain_and_head_move() 
         .revisions
         .iter()
         .chain(prepared.commits.iter())
-        .chain(std::iter::once(&prepared.view.working_copy))
+        .chain(std::iter::once(prepared.view.default_working_copy()))
     {
         assert!(
             batch.contains(id).unwrap(),
@@ -214,7 +214,7 @@ fn prepare_import_reads_staged_writes_across_multi_commit_chain_and_head_move() 
     batch.finish().unwrap();
 
     // After batch.finish(), all objects are durable and CRLF attributes applied.
-    let wc: Change = load(f.repo.store(), &prepared.view.working_copy).unwrap();
+    let wc: Change = load(f.repo.store(), prepared.view.default_working_copy()).unwrap();
     let wc_flat = flat(&f, &wc.tree);
     assert_eq!(
         pqvcs_kernel::chunk::read_file(f.repo.store(), &wc_flat[b"sub/a.txt".as_slice()].target,)
@@ -770,7 +770,7 @@ fn checkout_tree_for_move_skips_unchanged_subtrees_on_single_file_head_move() {
     let _c2 = commit_empty(&f, "c2");
     import_now(&mut f);
 
-    let before_wc = change(&f, &current_view(&f).working_copy);
+    let before_wc = change(&f, current_view(&f).default_working_copy());
     let before_root: Tree = object(&f, &before_wc.tree);
 
     // Switch HEAD back to already-mapped c1: only d000 changed.
@@ -796,7 +796,7 @@ fn checkout_tree_for_move_skips_unchanged_subtrees_on_single_file_head_move() {
         "clean working copy should perform zero flatten_tree walks in filter_wc_state"
     );
 
-    let after_wc = change(&f, &current_view(&f).working_copy);
+    let after_wc = change(&f, current_view(&f).default_working_copy());
     let after_root: Tree = object(&f, &after_wc.tree);
     for i in 1..dir_count {
         let name = format!("d{i:03}");

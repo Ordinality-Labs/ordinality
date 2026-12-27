@@ -44,7 +44,7 @@ fn plan_refs_allows_case_only_branch_rename_and_preserves_head_on_ignorecase_fil
         commits: Vec::new(),
         warnings: Vec::new(),
     };
-    let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view2.default_working_copy()).unwrap();
     let mut resolved = HashMap::new();
     resolved.insert(rev1.clone(), Ok(git1.clone()));
     plan_refs(
@@ -93,10 +93,11 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
     let rev1 = scratch.revision(1, &tree1, &[]);
     let empty = store(repo, &Tree::empty()).unwrap();
     let wc1 = scratch.revision(91, &empty, std::slice::from_ref(&rev1));
-    let view1 = View::new_with_tags(
+    let view1 = View::new_with_workspaces(
         wc1.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![(b"V1".to_vec(), rev1.clone())],
+        Vec::new(),
     )
     .unwrap();
     record(
@@ -125,10 +126,11 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
     scratch.record_sync(op_type::GIT_EXPORT, &view1, &sync1);
 
     let wc2 = scratch.revision(92, &empty, std::slice::from_ref(&rev1));
-    let view2 = View::new_with_tags(
+    let view2 = View::new_with_workspaces(
         wc2.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![(b"v1".to_vec(), rev1.clone())],
+        Vec::new(),
     )
     .unwrap();
     record(
@@ -163,7 +165,7 @@ fn plan_refs_allows_case_only_tag_rename_on_ignorecase_files() {
         commits: Vec::new(),
         warnings: Vec::new(),
     };
-    let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view2.default_working_copy()).unwrap();
     let mut resolved = HashMap::new();
     resolved.insert(rev1.clone(), Ok(git1.clone()));
     plan_refs(
@@ -246,7 +248,7 @@ fn plan_refs_allows_case_mismatched_df_swap_on_ignorecase_files() {
             commits: Vec::new(),
             warnings: Vec::new(),
         };
-        let wc: Change = load(&scratch.fixture.repo, &view2.working_copy).unwrap();
+        let wc: Change = load(&scratch.fixture.repo, view2.default_working_copy()).unwrap();
         let mut resolved = HashMap::new();
         resolved.insert(rev1.clone(), Ok(git1.clone()));
         plan_refs(
@@ -304,7 +306,7 @@ fn plan_refs_skips_simultaneous_folded_df_colliding_refs_on_ignorecase_files() {
         scratch.fixture.idx.current_view().unwrap(),
     )
     .unwrap();
-    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view.default_working_copy()).unwrap();
     let git1 = GitId::new(FORMAT, &[1; 20]).unwrap();
     let git2 = GitId::new(FORMAT, &[2; 20]).unwrap();
     let mut resolved = HashMap::new();
@@ -442,13 +444,14 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
     let rev1 = scratch.revision(1, &tree1, &[]);
     let empty = store(repo, &Tree::empty()).unwrap();
     let wc1 = scratch.revision(91, &empty, std::slice::from_ref(&rev1));
-    let view = View::new_with_tags(
+    let view = View::new_with_workspaces(
         wc1.clone(),
         vec![(b"main".to_vec(), rev1.clone())],
         vec![
             (b"v1".to_vec(), rev1.clone()),
             (b"v1/rc1".to_vec(), rev1.clone()),
         ],
+        Vec::new(),
     )
     .unwrap();
     record(
@@ -463,7 +466,7 @@ fn plan_refs_does_not_skip_exact_case_df_collisions_on_ignorecase_files() {
     .unwrap();
 
     let mapping = mapping::Mapping::empty();
-    let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+    let wc: Change = load(&scratch.fixture.repo, view.default_working_copy()).unwrap();
     let git1 = GitId::new(FORMAT, &[1; 20]).unwrap();
     let mut resolved = HashMap::new();
     resolved.insert(rev1.clone(), Ok(git1.clone()));

@@ -50,7 +50,7 @@ fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
         .expect("prepare_for_status must populate BridgeContext.snapshot_tree");
     let view_id = f.idx.current_view().unwrap().clone();
     assert_eq!(snapshot.view_id, view_id);
-    let wc_rev = snapshot.view.working_copy.clone();
+    let wc_rev = snapshot.view.default_working_copy().clone();
     let wc_tree = snapshot.working_copy.tree.clone();
     let expected_parent = snapshot.working_copy.parents.first().cloned();
 

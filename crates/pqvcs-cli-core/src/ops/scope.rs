@@ -294,10 +294,10 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
     changed: &mut BTreeSet<Vec<u8>>,
 ) -> Result<(), CliError> {
     if let Some(before_view) = input_view {
-        if before_view.working_copy != output_view.working_copy {
-            let before_change = Change::decode(&store.get(&before_view.working_copy)?)
+        if before_view.default_working_copy() != output_view.default_working_copy() {
+            let before_change = Change::decode(&store.get(before_view.default_working_copy())?)
                 .map_err(KernelError::from)?;
-            let after_change = Change::decode(&store.get(&output_view.working_copy)?)
+            let after_change = Change::decode(&store.get(output_view.default_working_copy())?)
                 .map_err(KernelError::from)?;
             tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, changed)?;
         }
@@ -349,7 +349,12 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
             }
         }
     } else {
-        diff_change_against_parent(store, tree_cache, &output_view.working_copy, changed)?;
+        diff_change_against_parent(
+            store,
+            tree_cache,
+            output_view.default_working_copy(),
+            changed,
+        )?;
         for (_, after_wc) in output_view.workspaces() {
             diff_change_against_parent(store, tree_cache, after_wc, changed)?;
         }
@@ -359,7 +364,7 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
     }
 
     for change_id in created_changes {
-        if input_view.is_some() && change_id == &output_view.working_copy {
+        if input_view.is_some() && change_id == output_view.default_working_copy() {
             continue;
         }
         diff_change_against_parent(store, tree_cache, change_id, changed)?;

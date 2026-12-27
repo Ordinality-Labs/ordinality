@@ -151,7 +151,7 @@ fn squash_with_terminal_and_input(
                 &mut clean_trees,
                 &source_id,
                 &source_change,
-                &view.working_copy,
+                repo.workspace_working_copy(&view)?,
                 "squash",
             )?;
             let source_parent_tree = parents_tree(
@@ -338,7 +338,8 @@ fn compute_squash(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let (source_id, dest_id) = resolve_source_and_dest(repo, store, idx, view, args)?;
     let source_change = load_change(store, &source_id)?;
     let dest_change = load_change(store, &dest_id)?;
@@ -350,7 +351,7 @@ fn compute_squash(
         &mut clean_trees,
         &source_id,
         &source_change,
-        &view.working_copy,
+        active_wc,
         "squash",
     )?;
     ensure_no_existing_conflicts(
@@ -358,7 +359,7 @@ fn compute_squash(
         &mut clean_trees,
         &dest_id,
         &dest_change,
-        &view.working_copy,
+        active_wc,
         "squash into",
     )?;
 
@@ -381,7 +382,7 @@ fn compute_squash(
             &mut clean_trees,
             rev_id,
             &change,
-            &view.working_copy,
+            active_wc,
             "squash",
         )?;
     }
@@ -457,7 +458,6 @@ fn compute_squash(
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
-    let mut new_wc_override: Option<ObjectId> = None;
 
     let new_dest_id = if !dest_is_descendant_of_source {
         // Normal topology: update `dest` first, then process `source` and all descendants.
@@ -497,35 +497,7 @@ fn compute_squash(
                         .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                         .collect(),
                 );
-                if drop_source {
-                    if source_id == view.working_copy {
-                        let wc_parents = if mapped_src_parents.is_empty() {
-                            vec![new_dest_id.clone()]
-                        } else {
-                            mapped_src_parents
-                        };
-                        let parent_res = parents_tree(
-                            &mut cache,
-                            hash_alg,
-                            &wc_parents,
-                            ConflictOrigin::Rebase,
-                        )?;
-                        let new_wc = Change {
-                            id: ChangeId::random()?,
-                            parents: wc_parents,
-                            predecessors: Vec::new(),
-                            tree: parent_res.tree,
-                            description: Vec::new(),
-                            time: now,
-                        };
-                        let new_wc_id = store.put(&new_wc.encode()?)?;
-                        created.push(new_wc_id.clone());
-                        if !parent_res.conflicts.is_empty() {
-                            conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
-                        }
-                        new_wc_override = Some(new_wc_id);
-                    }
-                } else {
+                if !drop_source {
                     let new_parent_res = parents_tree(
                         &mut cache,
                         hash_alg,
@@ -690,14 +662,6 @@ fn compute_squash(
         })?
     };
 
-    let next_wc = match new_wc_override {
-        Some(wc) => wc,
-        None => rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone()),
-    };
-
     let mapped_source_fallback = source_change
         .parents
         .first()
@@ -714,8 +678,51 @@ fn compute_squash(
         }
     }
 
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let mapped_src_parents = dedup_preserving_order(
+        source_change
+            .parents
+            .iter()
+            .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+            .collect(),
+    );
+    let dropped_source_wc_parents = if mapped_src_parents.is_empty() {
+        vec![new_dest_id.clone()]
+    } else {
+        mapped_src_parents
+    };
+
+    let next_view = view.with_branches(next_branches)?.try_map_workspaces(
+        |_ws_name, ws_rev| -> Result<ObjectId, CliError> {
+            if drop_source && *ws_rev == source_id {
+                let parent_res = parents_tree(
+                    &mut cache,
+                    hash_alg,
+                    &dropped_source_wc_parents,
+                    ConflictOrigin::Rebase,
+                )?;
+                let new_wc = Change {
+                    id: ChangeId::random()?,
+                    parents: dropped_source_wc_parents.clone(),
+                    predecessors: Vec::new(),
+                    tree: parent_res.tree,
+                    description: Vec::new(),
+                    time: now,
+                };
+                let new_wc_id = store.put(&new_wc.encode()?)?;
+                created.push(new_wc_id.clone());
+                if !parent_res.conflicts.is_empty() {
+                    conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
+                }
+                Ok(new_wc_id)
+            } else {
+                Ok(rewritten
+                    .get(ws_rev)
+                    .cloned()
+                    .unwrap_or_else(|| ws_rev.clone()))
+            }
+        },
+    )?;
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let verb = if dry_run { "would squash" } else { "squashed" };
     let summary = format!(

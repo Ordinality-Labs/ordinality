@@ -21,7 +21,7 @@ use pqvcs_cli_test_support::{
 const FROZEN_MAX_OP_TYPE: u64 = 27;
 
 fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
-    get(repo, &current_view(repo, idx).working_copy)
+    get(repo, current_view(repo, idx).default_working_copy())
 }
 
 fn tree_entry(
@@ -552,7 +552,7 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
     // (no descendants; exercises CreatedCount::AtLeast(1) predecessor-linked @).
     let (leaf_parent, leaf_id) = with_write_repo(&ord, |repo, idx, signer| {
         let view = current_view(repo, idx);
-        let wc: Change = get(repo, &view.working_copy);
+        let wc: Change = get(repo, view.default_working_copy());
         let parent_id = wc.parents[0].clone();
         let parent_change: Change = get(repo, &parent_id);
         let leaf = Change {
@@ -566,7 +566,7 @@ fn abandon_middle_working_copy_and_leaf_with_conflicts_dry_run_and_undo() {
         let leaf_id = repo.store().put(&leaf.encode().unwrap()).unwrap();
         let mut branches = view.branches().to_vec();
         branches.push((b"side".to_vec(), leaf_id.clone()));
-        let next_view = View::new(view.working_copy.clone(), branches).unwrap();
+        let next_view = View::new(view.default_working_copy().clone(), branches).unwrap();
         record(
             repo,
             idx,

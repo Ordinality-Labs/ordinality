@@ -154,6 +154,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
 
+    let next_wc = repo.workspace_working_copy(&plan.next_view)?.clone();
     if ctx.is_json() {
         let out = json::success_stream("rebase", 384, |w| {
             w.object(|obj| {
@@ -162,7 +163,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_bool("noop", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_u64("rebased_count", plan.rebased_count as u64);
-                obj.field_str("working_copy", &plan.next_view.working_copy.render());
+                obj.field_str("working_copy", &next_wc.render());
                 obj.field_array("created_revisions", |arr| {
                     for rev in &plan.created {
                         arr.str(&rev.render());
@@ -172,7 +173,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                     for (rev, paths) in &plan.conflicted_revs {
                         arr.object(|c| {
                             c.field_str("revision", &rev.render());
-                            c.field_bool("is_working_copy", *rev == plan.next_view.working_copy);
+                            c.field_bool("is_working_copy", *rev == next_wc);
                             c.field_array("paths", |p_arr| {
                                 for p in paths {
                                     p_arr.str(&String::from_utf8_lossy(p));
@@ -201,10 +202,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     );
     if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
+        out.push_str(&format_conflict_summary(&plan.conflicted_revs, &next_wc));
     }
 
     write_stdout(ctx, &out)
@@ -308,6 +306,7 @@ fn compute_rebase(
     let mut cache = TreeCache::new(store);
     let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
+    let active_wc = repo.workspace_working_copy(view)?;
     for dest_id in &destinations {
         let dest_change = load_change(store, dest_id)?;
         ensure_no_existing_conflicts(
@@ -315,7 +314,7 @@ fn compute_rebase(
             &mut clean_trees,
             dest_id,
             &dest_change,
-            &view.working_copy,
+            active_wc,
             "rebase onto",
         )?;
     }
@@ -340,7 +339,7 @@ fn compute_rebase(
             &mut clean_trees,
             &target,
             &target_change,
-            &view.working_copy,
+            active_wc,
             "rebase",
         )?;
 
@@ -353,7 +352,7 @@ fn compute_rebase(
                 &mut clean_trees,
                 desc_id,
                 &desc_change,
-                &view.working_copy,
+                active_wc,
                 "rebase",
             )?;
         }
@@ -428,7 +427,7 @@ fn compute_rebase(
                 &mut clean_trees,
                 rev_id,
                 &change,
-                &view.working_copy,
+                active_wc,
                 "rebase",
             )?;
         }
@@ -487,7 +486,7 @@ fn compute_rebase(
                 &mut clean_trees,
                 rev_id,
                 &change,
-                &view.working_copy,
+                active_wc,
                 "rebase",
             )?;
         }
@@ -509,32 +508,8 @@ fn compute_rebase(
         return Ok(None);
     }
 
-    let next_default_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = view
-        .workspaces()
-        .iter()
-        .map(|(name, rev)| {
-            let updated = rewritten.get(rev).cloned().unwrap_or_else(|| rev.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_workspaces(
-        next_default_wc,
-        next_branches,
-        view.tags().to_vec(),
-        next_workspaces,
-    )?;
+    let next_view =
+        view.with_remapped_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
     let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let rebased_count = created.len();

@@ -1596,22 +1596,22 @@ fn capture_scan_with_store_actor(
     delegation_id: Option<[u8; DIGEST_LEN]>,
     store: &dyn ObjectStore,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
+    use ProofSnapshotError as E;
     if repo.config().hash != HashAlgorithm::Sha384 {
-        return Err(ProofSnapshotError::UnsupportedHash);
+        return Err(E::UnsupportedHash);
     }
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(ProofSnapshotError::NoCurrentView)?;
-    let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
-    let previous_change = decode_change(store, &view.working_copy)?;
+    let view_id = idx.current_view().ok_or(E::NoCurrentView)?;
+    let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
+    let wc = repo
+        .workspace_working_copy(&view)
+        .map_err(|_| E::InconsistentScan)?;
+    let previous_change = decode_change(store, wc)?;
     let (previous_revision, previous_tree) = match previous_change.parents.first() {
         Some(parent) => (parent.clone(), decode_change(store, parent)?.tree),
-        None => (view.working_copy.clone(), previous_change.tree),
+        None => (wc.clone(), previous_change.tree),
     };
-    let last = idx.ops().last().ok_or(ProofSnapshotError::NoCurrentView)?;
-    let previous_log_position =
-        u64::try_from(last.position).map_err(|_| ProofSnapshotError::InconsistentScan)?;
+    let last = idx.ops().last().ok_or(E::NoCurrentView)?;
+    let previous_log_position = u64::try_from(last.position).map_err(|_| E::InconsistentScan)?;
 
     let Some((new_view, new_revision_id)) = &scan.changed else {
         return Err(ProofSnapshotError::UnchangedScan);
@@ -1687,7 +1687,7 @@ fn capture_scan_with_store_actor(
         hash_algorithm: repo.config().hash.name().as_bytes().to_vec(),
         profile: repo.config().profile.id().to_vec(),
         previous_revision: object48(&previous_revision)?,
-        previous_view: object48(&view_id)?,
+        previous_view: object48(view_id)?,
         previous_tree: object48(&previous_tree)?,
         previous_log_position,
         git: observe_git(repo, idx)?,

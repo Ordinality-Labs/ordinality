@@ -31,7 +31,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::repo::LockMode;
+use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
@@ -74,6 +74,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let snapshot_op = report.op.clone();
 
     let prepared = prepare(
+        &repo,
         repo.store(),
         &idx,
         args,
@@ -215,6 +216,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
         let case_insensitive = state.repo.config().case_insensitive;
         let prepared = prepare(
+            state.repo,
             state.overlay,
             state.idx,
             args,
@@ -274,7 +276,9 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
+#[allow(clippy::too_many_arguments)]
 fn prepare(
+    repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -312,7 +316,8 @@ fn prepare(
             load_view(store, current_view_id)?
         }
     };
-    let current_change = load_change_from_store(store, &current_view.working_copy)?;
+    let current_change =
+        load_change_from_store(store, repo.workspace_working_copy(&current_view)?)?;
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,

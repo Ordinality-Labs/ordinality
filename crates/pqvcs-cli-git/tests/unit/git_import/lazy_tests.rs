@@ -114,7 +114,7 @@ fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
     assert_eq!(take_parked_numbering_calls(), 0);
     assert_eq!(take_parked_numbering_view_loads(), 0);
     assert_eq!(take_import_caches_inits(), 1);
-    let wc = change(&f, &current_view(&f).working_copy);
+    let wc = change(&f, current_view(&f).default_working_copy());
     assert_eq!(wc.parents, vec![branch_revision(&f, b"other")]);
 
     // Switch HEAD to an unborn branch.
@@ -128,7 +128,7 @@ fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
     assert_eq!(take_parked_numbering_calls(), 0);
     assert_eq!(take_parked_numbering_view_loads(), 0);
     assert_eq!(take_import_caches_inits(), 1);
-    let wc = change(&f, &current_view(&f).working_copy);
+    let wc = change(&f, current_view(&f).default_working_copy());
     assert!(wc.parents.is_empty());
 }
 
@@ -191,13 +191,14 @@ fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
         )
         .unwrap()
     };
-    let historical_parked_view = View::new_with_tags(
-        old_view.working_copy.clone(),
+    let historical_parked_view = View::new_with_workspaces(
+        old_view.default_working_copy().clone(),
         vec![
             (b"main".to_vec(), base_rev.clone()),
             (b"parked:main:1".to_vec(), base_rev.clone()),
             (b"topic".to_vec(), base_rev.clone()),
         ],
+        Vec::new(),
         Vec::new(),
     )
     .unwrap();
@@ -208,7 +209,7 @@ fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
         f.device.resolve().unwrap(),
         op_type::SAVE,
         &historical_parked_view,
-        &[base_rev.clone(), old_view.working_copy.clone()],
+        &[base_rev.clone(), old_view.default_working_copy().clone()],
         None,
     )
     .unwrap();
@@ -227,12 +228,13 @@ fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
         },
     )
     .unwrap();
-    let drifted_ord_view = View::new_with_tags(
+    let drifted_ord_view = View::new_with_workspaces(
         ord_wc.clone(),
         vec![
             (b"main".to_vec(), ord_main.clone()),
             (b"topic".to_vec(), ord_topic),
         ],
+        Vec::new(),
         Vec::new(),
     )
     .unwrap();

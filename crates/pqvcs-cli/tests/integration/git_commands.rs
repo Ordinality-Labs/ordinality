@@ -118,7 +118,7 @@ fn add_attached_topic_sync_point(ord: &OrdHarness, first_git: GitId) {
     let parent = view.branch(b"main").unwrap().clone();
     let mut branches = view.branches().to_vec();
     branches.push((b"topic".to_vec(), parent));
-    let imported = View::new(view.working_copy.clone(), branches).unwrap();
+    let imported = View::new(view.default_working_copy().clone(), branches).unwrap();
     let sync = GitSyncRecord::new(
         ObjectFormat::Sha1,
         HeadState::Attached(b"refs/heads/topic".to_vec()),
@@ -487,8 +487,8 @@ fn current_working_copy_parents(ord: &OrdHarness) -> Vec<pqvcs_kernel::hash::Obj
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-    let wc = pqvcs_kernel::history::Change::decode(&repo.store().get(&view.working_copy).unwrap())
-        .unwrap();
+    let raw = repo.store().get(view.default_working_copy()).unwrap();
+    let wc = pqvcs_kernel::history::Change::decode(&raw).unwrap();
     wc.parents
 }
 

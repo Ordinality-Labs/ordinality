@@ -130,7 +130,8 @@ pub fn collect_stack_branches(
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let wc = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
+        .map_err(KernelError::from)?;
     let reachable = ancestors_of_parents(repo, wc.parents)?;
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = (!include_trunk)

@@ -251,10 +251,11 @@ fn view_sorts_and_rejects_repeats() {
     assert_eq!(View::decode(&encoded_v1).unwrap(), v);
     assert!(View::new(id(1), vec![(b"m".to_vec(), id(2)), (b"m".to_vec(), id(2))]).is_err());
 
-    let v2 = View::new_with_tags(
+    let v2 = View::new_with_workspaces(
         id(1),
         vec![(b"main".to_vec(), id(2))],
         vec![(b"v2.0".to_vec(), id(4)), (b"v1.0".to_vec(), id(3))],
+        Vec::new(),
     )
     .unwrap();
     assert_eq!(v2.tags()[0].0, b"v1.0");
@@ -263,12 +264,63 @@ fn view_sorts_and_rejects_repeats() {
     let encoded_v2 = v2.encode().unwrap();
     assert!(encoded_v2.starts_with(b"pqvcs/view/v2\0"));
     assert_eq!(View::decode(&encoded_v2).unwrap(), v2);
-    assert!(View::new_with_tags(
+    assert!(View::new_with_workspaces(
         id(1),
         vec![],
-        vec![(b"v1".to_vec(), id(2)), (b"v1".to_vec(), id(3))]
+        vec![(b"v1".to_vec(), id(2)), (b"v1".to_vec(), id(3))],
+        Vec::new(),
     )
     .is_err());
+
+    let v3 = View::new_with_workspaces(
+        id(1),
+        vec![(b"main".to_vec(), id(2))],
+        vec![(b"v1.0".to_vec(), id(3))],
+        vec![(b"wt".to_vec(), id(5))],
+    )
+    .unwrap();
+    assert_eq!(v3.default_working_copy(), &id(1));
+    let updated_branches = v3
+        .with_branches(vec![(b"dev".to_vec(), id(6)), (b"main".to_vec(), id(7))])
+        .unwrap();
+    assert_eq!(updated_branches.workspaces(), &[(b"wt".to_vec(), id(5))]);
+    assert_eq!(updated_branches.tags(), &[(b"v1.0".to_vec(), id(3))]);
+    assert_eq!(updated_branches.branch(b"dev"), Some(&id(6)));
+
+    let updated_tags = v3.with_tags(vec![(b"v2.0".to_vec(), id(8))]).unwrap();
+    assert_eq!(updated_tags.workspaces(), &[(b"wt".to_vec(), id(5))]);
+    assert_eq!(updated_tags.branches(), &[(b"main".to_vec(), id(2))]);
+    assert_eq!(updated_tags.tag(b"v2.0"), Some(&id(8)));
+
+    let remapped = v3.with_remapped_revisions(|rev| {
+        if rev == &id(1) {
+            id(11)
+        } else if rev == &id(2) {
+            id(12)
+        } else if rev == &id(5) {
+            id(15)
+        } else {
+            rev.clone()
+        }
+    });
+    assert_eq!(remapped.default_working_copy(), &id(11));
+    assert_eq!(remapped.branch(b"main"), Some(&id(12)));
+    assert_eq!(remapped.tag(b"v1.0"), Some(&id(3)));
+    assert_eq!(remapped.workspace(b"wt"), Some(&id(15)));
+
+    let mapped_ws: View = v3
+        .try_map_workspaces::<(), _>(|name, rev| {
+            if name == b"wt" {
+                Ok(id(25))
+            } else {
+                Ok(rev.clone())
+            }
+        })
+        .unwrap();
+    assert_eq!(mapped_ws.default_working_copy(), &id(1));
+    assert_eq!(mapped_ws.workspace(b"wt"), Some(&id(25)));
+    assert_eq!(mapped_ws.tags(), v3.tags());
+    assert_eq!(mapped_ws.branches(), v3.branches());
 }
 
 #[test]

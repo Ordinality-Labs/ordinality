@@ -77,7 +77,7 @@ fn recovery_after_recorded_export_reconciles_exported_branch_across_pending_retr
     let view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
     let rev_b = view.branch(b"main").unwrap().clone();
     let updated_view = View::new(
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         vec![
             (b"main".to_vec(), rev_b.clone()),
             (b"topic".to_vec(), rev_b.clone()),
@@ -90,7 +90,7 @@ fn recovery_after_recorded_export_reconciles_exported_branch_across_pending_retr
         &scratch.fixture.device,
         op_type::SAVE,
         &updated_view,
-        &[rev_b, view.working_copy],
+        &[rev_b, view.default_working_copy().clone()],
         None,
     )
     .unwrap();
