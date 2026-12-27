@@ -18,6 +18,7 @@ mod git_objects;
 mod git_objects_pack;
 mod git_objects_zlib;
 mod git_refs;
+mod git_remotes;
 mod git_sync;
 mod git_validate;
 mod hooks;
