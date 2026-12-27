@@ -295,6 +295,10 @@ pub(super) fn supports_json(command: &Command) -> bool {
         },
         Command::Key(cmd) => match cmd {
             KeyCommand::Export(_)
+            | KeyCommand::ExportManifest(_)
+            | KeyCommand::Import(_)
+            | KeyCommand::Rotate(_)
+            | KeyCommand::Revoke(_)
             | KeyCommand::List(_)
             | KeyCommand::Label(_)
             | KeyCommand::Trust(_)

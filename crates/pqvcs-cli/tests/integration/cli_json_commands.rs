@@ -207,6 +207,88 @@ fn stash_tag_and_key_mutations_json_envelopes() {
     let untrust_text = stdout(&untrust);
     assert_valid_envelope(&untrust_text, "key untrust", true);
     assert!(untrust_text.contains("\"trusted\":false"), "{untrust_text}");
+
+    // `ord key export-manifest --json` (inline and `-o`), `key import --json`, `key rotate --json`, `key revoke --json`
+    let manifest_inline = ord.run(["key", "export-manifest", "--json"]);
+    assert_eq!(
+        manifest_inline.status.code(),
+        Some(0),
+        "{}",
+        stderr(&manifest_inline)
+    );
+    let manifest_inline_text = stdout(&manifest_inline);
+    assert_valid_envelope(&manifest_inline_text, "key export-manifest", true);
+    assert!(
+        manifest_inline_text.contains("\"manifest\":\""),
+        "{manifest_inline_text}"
+    );
+
+    let manifest_file = ord.work().join("team.manifest");
+    let manifest_out = ord.run([
+        "key",
+        "export-manifest",
+        "-o",
+        manifest_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        manifest_out.status.code(),
+        Some(0),
+        "{}",
+        stderr(&manifest_out)
+    );
+    let manifest_out_text = stdout(&manifest_out);
+    assert_valid_envelope(&manifest_out_text, "key export-manifest", true);
+    assert!(manifest_file.is_file());
+
+    let import_dry = ord.run([
+        "key",
+        "import",
+        manifest_file.to_str().unwrap(),
+        "--local",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(import_dry.status.code(), Some(0), "{}", stderr(&import_dry));
+    let import_dry_text = stdout(&import_dry);
+    assert_valid_envelope(&import_dry_text, "key import", true);
+    assert!(
+        import_dry_text.contains("\"dry_run\":true"),
+        "{import_dry_text}"
+    );
+
+    let import_yes = ord.run([
+        "key",
+        "import",
+        manifest_file.to_str().unwrap(),
+        "--local",
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(import_yes.status.code(), Some(0), "{}", stderr(&import_yes));
+    let import_yes_text = stdout(&import_yes);
+    assert_valid_envelope(&import_yes_text, "key import", true);
+    assert!(
+        import_yes_text.contains("\"applied\":true"),
+        "{import_yes_text}"
+    );
+
+    let rotate = ord.run(["key", "rotate", "--local", "--json"]);
+    assert_eq!(rotate.status.code(), Some(0), "{}", stderr(&rotate));
+    let rotate_text = stdout(&rotate);
+    assert_valid_envelope(&rotate_text, "key rotate", true);
+    assert!(
+        rotate_text.contains("\"previous_key_id\":\""),
+        "{rotate_text}"
+    );
+
+    let revoke = ord.run([
+        "key", "revoke", &key_id, "--local", "--reason", "rotated", "--json",
+    ]);
+    assert_eq!(revoke.status.code(), Some(0), "{}", stderr(&revoke));
+    let revoke_text = stdout(&revoke);
+    assert_valid_envelope(&revoke_text, "key revoke", true);
+    assert!(revoke_text.contains("\"revoked\":true"), "{revoke_text}");
 }
 
 #[test]
