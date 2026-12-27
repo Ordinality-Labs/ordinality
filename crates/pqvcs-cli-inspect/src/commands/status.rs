@@ -6,6 +6,7 @@ use std::io::Write;
 
 use clap::Args;
 use pqvcs_cli_core::wc::portable::portability_warnings;
+use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::{git::lfs, BridgeContextGitExt};
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -32,7 +33,6 @@ use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
@@ -138,11 +138,11 @@ fn status_read_only(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+    let mut scan = scan::scan_revision_with_store_for_status(&repo, &idx, &overlay)?;
     let mut warnings = Vec::new();
     emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
-    let mut bridge = BridgeContext::default();
-    bridge.set_wc_state(scan.state);
+    let snapshot_tree = scan.take_snapshot_tree();
+    let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
     let status_report = collect_status_with_store_and_view(
         &repo,
         &overlay,
@@ -511,7 +511,7 @@ fn observe_git(
     if !bridge.is_colocated(repo) {
         return Ok(None);
     }
-    let dot_git = bridge.validated_dot_git(repo)?;
+    let git_dirs = bridge.resolved_git_dirs(repo)?;
     let (git, config) = match (bridge.take_git(), bridge.take_config()) {
         (Some(git), Some(config)) => (git, config),
         (Some(git), None) => match config::read(&git, repo) {
@@ -565,7 +565,7 @@ fn observe_git(
     };
     let upstream = observe_upstream(&git, &state);
     let operation = index::in_progress(git.git_dir())?;
-    let sparse_file = bridge.sparse_checkout_exists(&dot_git);
+    let sparse_file = bridge.sparse_checkout_exists(&git_dirs);
     let sparse = if !config.sparse_checkout && !sparse_file {
         Vec::new()
     } else {
@@ -625,10 +625,10 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
     let local_oid = state.refs.get(local_ref)?;
     // Fast path: avoid spawning `git` on repositories with no branch upstream
     // tracking configured (preserves zero-child `ord status` on the no-change path).
-    if let Ok(BoundedFile::Bytes(cfg)) = read_bounded(
-        &git.git_dir().join("config"),
-        crate::git::MAX_GIT_CONFIG_BYTES,
-    ) {
+    // Read `common_dir/config` so linked worktrees share the zero-child fast path.
+    if let Ok(BoundedFile::Bytes(cfg)) =
+        read_bounded(&git.config_path(), crate::git::MAX_GIT_CONFIG_BYTES)
+    {
         let lower = cfg.to_ascii_lowercase();
         let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
         let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
