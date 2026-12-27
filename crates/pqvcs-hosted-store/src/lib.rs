@@ -41,6 +41,8 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 #[cfg(feature = "postgres")]
+mod batch;
+#[cfg(feature = "postgres")]
 mod export_batch;
 #[cfg(feature = "postgres")]
 mod journal;
@@ -696,74 +698,7 @@ impl StorageFs for PgHostedStore {
         &mut self,
         items: &[(&StoragePath, &[u8])],
     ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut prepared = Vec::with_capacity(items.len());
-        for (path, bytes) in items {
-            check_file(path)?;
-            if bytes.len() > self.config.max_object_bytes {
-                return Err(StorageFailure::BoundsExceeded);
-            }
-            prepared.push((path.as_bytes(), sha384(bytes), *bytes));
-        }
-
-        let mut client = self.checkout()?;
-        let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        let mut outcomes = Vec::with_capacity(prepared.len());
-        let mut created = Vec::new();
-        for (path_bytes, digest, bytes) in prepared {
-            Self::insert_chunk_with_digest(&mut tx, &self.scope_key, digest, bytes)?;
-            let fence = fresh_fence(&mut tx)?;
-            let inserted = tx.execute(
-                "INSERT INTO pqvcs_hosted_store.objects(scope_key,path,digest,generation,fence) VALUES($1,$2,$3,$4,$5) ON CONFLICT(scope_key,path) DO NOTHING",
-                &[
-                    &&self.scope_key[..],
-                    &path_bytes,
-                    &&digest[..],
-                    &&0u64.to_be_bytes()[..],
-                    &&fence.to_be_bytes()[..],
-                ],
-            )?;
-            if inserted == 1 {
-                outcomes.push(CreateExclusiveOutcome::Created);
-                created.push(ExpectedBatchObject {
-                    path_bytes,
-                    digest,
-                    fence: FenceToken::new(fence),
-                });
-            } else if inserted == 0 {
-                outcomes.push(CreateExclusiveOutcome::AlreadyExists);
-            } else {
-                return Err(CORRUPT);
-            }
-        }
-
-        if created.is_empty() {
-            return Ok(outcomes);
-        }
-
-        tx.commit()?;
-        let (_held, mut fresh) = self.checkout_verification(client)?;
-        let created_paths: Vec<Vec<u8>> = created
-            .iter()
-            .map(|entry| entry.path_bytes.clone())
-            .collect();
-        let rows = fresh.query(
-            VERIFY_CREATED_BATCH_SQL,
-            &[&&self.scope_key[..], &created_paths],
-        )?;
-        let observed: Vec<ObservedBatchRow> = rows
-            .into_iter()
-            .map(|row| ObservedBatchRow {
-                path_bytes: row.get(0),
-                generation: row.get(1),
-                fence: row.get(2),
-                digest: row.get(3),
-            })
-            .collect();
-        verify_created_batch_metadata(&created, &observed)?;
-        Ok(outcomes)
+        self.create_exclusive_batch_impl(items)
     }
     fn publish(
         &mut self,
@@ -775,6 +710,9 @@ impl StorageFs for PgHostedStore {
     }
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         self.barrier(path)
+    }
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        self.barriers(paths)
     }
     fn list_prefix(
         &mut self,

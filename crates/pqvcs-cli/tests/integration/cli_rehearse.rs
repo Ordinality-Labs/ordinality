@@ -1,13 +1,14 @@
 //! `ord rehearse inventory` (M9a-1, SCRUM-324): availability states, order,
 //! bound, opt-in GitHub listing and read-only behavior.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::OnceLock;
 
 use pqvcs_cli::term::strip_ansi;
-use pqvcs_cli_test_support::git::{git_ok, ord_command};
+use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, init_in_process, save_message_in_process,
@@ -105,11 +106,7 @@ fn m9_rehearse_inventory_lists_ord_branches_and_git_refs_as_available() {
     assert!(feature.contains("\"base\":\""), "{feature}");
     assert!(feature.contains("\"reason\":null"), "{feature}");
 
-    let text = stdout(
-        &ord_command(&ord, &["rehearse", "inventory"])
-            .output()
-            .unwrap(),
-    );
+    let text = stdout(&run_ord_in_process(&ord, &["rehearse", "inventory"]));
     assert!(text.contains("available"), "{text}");
     assert!(text.contains("refs/heads/feature"), "{text}");
 }
@@ -323,9 +320,12 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
     let run = |extra: &[&str]| {
         let mut args = vec!["rehearse", "inventory", "--json"];
         args.extend_from_slice(extra);
-        let mut command = ord_command(&ord, &args);
-        command.env("ORD_GH", &gh);
-        command.output().unwrap()
+        run_ord_in_process_with_env(
+            &ord,
+            &ord.work(),
+            &args,
+            &[("ORD_GH", Some(gh.as_os_str()))],
+        )
     };
 
     // Without --github gh is never started.
@@ -342,18 +342,18 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
     // gh fails: the listing says unknown and still succeeds.
     fs::remove_file(&marker).unwrap();
     let failing = fake_gh(tools.path(), "", 1);
-    let mut command = ord_command(
+    let out = run_ord_in_process_with_env(
         &ord,
-        &[
+        &ord.work(),
+        [
             "rehearse",
             "inventory",
             "--json",
             "--github",
             "acme/widgets",
         ],
+        &[("ORD_GH", Some(failing.as_os_str()))],
     );
-    command.env("ORD_GH", &failing);
-    let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         state_of(&stdout(&out), "github-pr", "acme/widgets"),
@@ -361,18 +361,19 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
     );
 
     // gh is not installed at all.
-    let mut command = ord_command(
+    let absent = tools.path().join("absent");
+    let out = run_ord_in_process_with_env(
         &ord,
-        &[
+        &ord.work(),
+        [
             "rehearse",
             "inventory",
             "--json",
             "--github",
             "acme/widgets",
         ],
+        &[("ORD_GH", Some(absent.as_os_str()))],
     );
-    command.env("ORD_GH", tools.path().join("absent"));
-    let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         state_of(&stdout(&out), "github-pr", "acme/widgets"),
@@ -380,9 +381,7 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
     );
 
     // A value that could pass as a gh option is refused.
-    let bad = ord_command(&ord, &["rehearse", "inventory", "--github=-x/y"])
-        .output()
-        .unwrap();
+    let bad = run_ord_in_process(&ord, &["rehearse", "inventory", "--github=-x/y"]);
     assert_eq!(bad.status.code(), Some(1));
 }
 
@@ -443,9 +442,7 @@ fn m9_rehearse_inventory_lists_1024_candidates_and_reports_truncation_at_1025() 
     assert!(default.contains("\"limit\":256"));
     assert!(default.contains("\"omitted\":45"));
 
-    let over = ord_command(&ord, &["rehearse", "inventory", "--limit", "1025"])
-        .output()
-        .unwrap();
+    let over = run_ord_in_process(&ord, &["rehearse", "inventory", "--limit", "1025"]);
     assert!(!over.status.success());
 }
 
@@ -493,9 +490,12 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
                 args.push("--json");
             }
             args.extend_from_slice(extra);
-            let mut command = ord_command(&ord, &args);
-            command.env("ORD_GH", &gh);
-            let out = command.output().unwrap();
+            let out = run_ord_in_process_with_env(
+                &ord,
+                &ord.work(),
+                &args,
+                &[("ORD_GH", Some(gh.as_os_str()))],
+            );
             assert!(out.status.success(), "{out:?}");
             let after = tree_digest(&ord.work());
             assert_eq!(
@@ -550,10 +550,12 @@ exit 1
     let before = tree_digest(&ord.work());
 
     // Human-readable output includes metadata and diff.
-    let out = ord_command(&ord, &["rehearse", "pr", "42", "--github", "acme/widgets"])
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+    let out = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["rehearse", "pr", "42", "--github", "acme/widgets"],
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(out.status.success(), "{out:?}");
     let text = stdout(&out);
     assert!(text.contains("PR #42: Add native review"), "{text}");
@@ -563,9 +565,10 @@ exit 1
     assert!(text.contains("diff --git a/app.txt b/app.txt"), "{text}");
 
     // `--no-diff` omits diff.
-    let no_diff = ord_command(
+    let no_diff = run_ord_in_process_with_env(
         &ord,
-        &[
+        &ord.work(),
+        [
             "rehearse",
             "pr",
             "42",
@@ -573,10 +576,8 @@ exit 1
             "acme/widgets",
             "--no-diff",
         ],
-    )
-    .env("ORD_GH", &gh)
-    .output()
-    .unwrap();
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(no_diff.status.success(), "{no_diff:?}");
     let no_diff_text = stdout(&no_diff);
     assert!(
@@ -586,13 +587,12 @@ exit 1
     assert!(!no_diff_text.contains("diff --git"), "{no_diff_text}");
 
     // `--json` emits CLI v1 envelope with metadata and diff.
-    let json_out = ord_command(
+    let json_out = run_ord_in_process_with_env(
         &ord,
-        &["rehearse", "pr", "42", "--github", "acme/widgets", "--json"],
-    )
-    .env("ORD_GH", &gh)
-    .output()
-    .unwrap();
+        &ord.work(),
+        ["rehearse", "pr", "42", "--github", "acme/widgets", "--json"],
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(json_out.status.success(), "{json_out:?}");
     let json_text = stdout(&json_out);
     assert!(
@@ -607,16 +607,20 @@ exit 1
     assert!(json_text.contains("\"diff\":\"diff --git"), "{json_text}");
 
     // Rejects invalid repo spec and PR number 0.
-    let bad_repo = ord_command(&ord, &["rehearse", "pr", "42", "--github", "--evil"])
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+    let bad_repo = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["rehearse", "pr", "42", "--github", "--evil"],
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(!bad_repo.status.success());
 
-    let bad_num = ord_command(&ord, &["rehearse", "pr", "0", "--github", "acme/widgets"])
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+    let bad_num = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["rehearse", "pr", "0", "--github", "acme/widgets"],
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(!bad_num.status.success());
 
     // Repository is completely untouched.
@@ -630,34 +634,31 @@ exit 1
 fn m9_rehearse_inventory_styling_color_always_and_never() {
     let ord = colocated("m9-inv-color");
 
-    let piped = ord_command(&ord, &["rehearse", "inventory"])
-        .output()
-        .unwrap();
+    let piped = run_ord_in_process(&ord, &["rehearse", "inventory"]);
     assert!(piped.status.success(), "{piped:?}");
     assert!(!piped.stdout.contains(&0x1b));
 
-    let never = ord_command(&ord, &["--color=never", "rehearse", "inventory"])
-        .output()
-        .unwrap();
+    let never = run_ord_in_process(&ord, &["--color=never", "rehearse", "inventory"]);
     assert!(never.status.success(), "{never:?}");
     assert!(!never.stdout.contains(&0x1b));
     assert_eq!(piped.stdout, never.stdout);
 
-    let always = ord_command(&ord, &["--color=always", "rehearse", "inventory"])
-        .output()
-        .unwrap();
+    let always = run_ord_in_process(&ord, &["--color=always", "rehearse", "inventory"]);
     assert!(always.status.success(), "{always:?}");
     assert!(always.stdout.contains(&0x1b));
     assert_eq!(strip_ansi(&stdout(&always)), stdout(&never));
 
     let json_plain = inventory(&ord, &[]);
-    let mut json_forced_cmd =
-        ord_command(&ord, &["--color=always", "rehearse", "inventory", "--json"]);
-    json_forced_cmd
-        .env("CLICOLOR_FORCE", "1")
-        .env("ORD_PAGER", "/nonexistent-ord-pager")
-        .env_remove("NO_COLOR");
-    let json_forced = json_forced_cmd.output().unwrap();
+    let json_forced = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["--color=always", "rehearse", "inventory", "--json"],
+        &[
+            ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+            ("ORD_PAGER", Some(OsStr::new("/nonexistent-ord-pager"))),
+            ("NO_COLOR", None),
+        ],
+    );
     assert!(json_forced.status.success(), "{json_forced:?}");
     assert!(!json_forced.stdout.contains(&0x1b));
     assert_eq!(json_forced.stdout, json_plain.stdout);
@@ -695,10 +696,12 @@ exit 1
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
 
     let gh_before = tree_digest(&gh_ord.work());
-    let gh_out = ord_command(&gh_ord, &["rehearse", "pr", "42", "--json"])
-        .env("ORD_GH", &gh)
-        .output()
-        .unwrap();
+    let gh_out = run_ord_in_process_with_env(
+        &gh_ord,
+        &gh_ord.work(),
+        ["rehearse", "pr", "42", "--json"],
+        &[("ORD_GH", Some(gh.as_os_str()))],
+    );
     assert!(gh_out.status.success(), "{gh_out:?}");
     let gh_json = stdout(&gh_out);
     assert!(gh_json.contains("\"forge\":\"github\""), "{gh_json}");
@@ -740,10 +743,12 @@ exit 1
     fs::set_permissions(&glab, fs::Permissions::from_mode(0o755)).unwrap();
 
     let gl_before = tree_digest(&gl_ord.work());
-    let gl_out = ord_command(&gl_ord, &["rehearse", "pr", "19", "--json"])
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+    let gl_out = run_ord_in_process_with_env(
+        &gl_ord,
+        &gl_ord.work(),
+        ["rehearse", "pr", "19", "--json"],
+        &[("ORD_GLAB", Some(glab.as_os_str()))],
+    );
     assert!(gl_out.status.success(), "{gl_out:?}");
     let gl_json = stdout(&gl_out);
     assert!(gl_json.contains("\"forge\":\"gitlab\""), "{gl_json}");
@@ -799,10 +804,12 @@ exit 1
     fs::set_permissions(&glab, fs::Permissions::from_mode(0o755)).unwrap();
 
     // Without `--forge` or `--github`, `ord rehearse inventory` stays strictly offline.
-    let offline = ord_command(&ord, &["rehearse", "inventory", "--json"])
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+    let offline = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["rehearse", "inventory", "--json"],
+        &[("ORD_GLAB", Some(glab.as_os_str()))],
+    );
     assert!(offline.status.success(), "{offline:?}");
     assert!(
         !marker.exists(),
@@ -811,10 +818,12 @@ exit 1
 
     // With `--forge`, `ord rehearse inventory` auto-detects GitLab and lists gitlab-mr candidates.
     let before = tree_digest(&ord.work());
-    let online = ord_command(&ord, &["rehearse", "inventory", "--forge", "--json"])
-        .env("ORD_GLAB", &glab)
-        .output()
-        .unwrap();
+    let online = run_ord_in_process_with_env(
+        &ord,
+        &ord.work(),
+        ["rehearse", "inventory", "--forge", "--json"],
+        &[("ORD_GLAB", Some(glab.as_os_str()))],
+    );
     assert!(online.status.success(), "{online:?}");
     assert!(marker.exists(), "expected --forge to invoke glab");
     let online_json = stdout(&online);
