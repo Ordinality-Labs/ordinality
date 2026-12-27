@@ -25,9 +25,10 @@
 use super::authorize::check_header_binding;
 use super::{ActionLog, LogStorage};
 use crate::crypto::sign::{ParsedVerifyKey, VerifyScratch};
+use crate::crypto::verify_pool::{VerifyTask, VerifyWorkerPool};
 use crate::crypto::{verify_signature, KeyId, KeyPair, Profile, PublicKey};
 use crate::encoding::{Decoder, DomainTag, Encoder};
-use crate::error::{DecodeError, KernelError};
+use crate::error::{DecodeError, KernelError, SigError};
 use crate::record::{Signable, SignedRecord};
 use crate::root::{LogKeyCertificate, SignedLogKeyCertificate};
 
@@ -239,29 +240,7 @@ impl VerifiedLogKeyCertificate {
         scratch: &mut VerifyScratch,
         cp: &SignedRecord<Checkpoint>,
     ) -> Result<(), KernelError> {
-        // 2. The Log_Key.
-        let payload = cp.decode_payload()?;
-        if self.log_key_id() != payload.record.log_key_id {
-            return Err(KernelError::Certificate(
-                "certificate names another log key",
-            ));
-        }
-        // 3. The validity period.
-        if payload.record.time < self.certificate.not_before
-            || payload.record.time > self.certificate.not_after
-        {
-            return Err(KernelError::Certificate(
-                "checkpoint time is outside the certificate's validity period",
-            ));
-        }
-        // 4. The checkpoint's signature.
-        if payload.header.profile != self.profile() {
-            return Err(KernelError::ProfileMismatch {
-                expected: self.profile(),
-                found: payload.header.profile.id().to_vec(),
-            });
-        }
-        check_header_binding(&payload.header, &self.parsed_key, &cp.signature)?;
+        check_checkpoint_preconditions(&self.certificate, &self.parsed_key, cp)?;
         self.parsed_key
             .verify_signature(scratch, &cp.payload, &cp.signature)?;
         Ok(())
@@ -319,6 +298,54 @@ impl CheckpointVerifier {
     }
 }
 
+/// Runs steps 2–4a/4b of [`verify_checkpoint`] without verifying the
+/// checkpoint's cryptographic signature.
+fn check_checkpoint_preconditions(
+    certificate: &LogKeyCertificate,
+    parsed_key: &ParsedVerifyKey,
+    cp: &SignedRecord<Checkpoint>,
+) -> Result<(), KernelError> {
+    // 2. The Log_Key.
+    let payload = cp.decode_payload()?;
+    if parsed_key.key_id() != payload.record.log_key_id {
+        return Err(KernelError::Certificate(
+            "certificate names another log key",
+        ));
+    }
+    // 3. The validity period.
+    if payload.record.time < certificate.not_before || payload.record.time > certificate.not_after {
+        return Err(KernelError::Certificate(
+            "checkpoint time is outside the certificate's validity period",
+        ));
+    }
+    // 4. The checkpoint's signature header bindings.
+    if payload.header.profile != certificate.profile() {
+        return Err(KernelError::ProfileMismatch {
+            expected: certificate.profile(),
+            found: payload.header.profile.id().to_vec(),
+        });
+    }
+    check_header_binding(&payload.header, parsed_key, &cp.signature)
+}
+
+/// Speculatively decodes `cert`, verifies its root Key_ID binding, parses the
+/// certified log key, and runs steps 2–4b before signature verification.
+fn prepare_checkpoint_verification(
+    cp: &SignedRecord<Checkpoint>,
+    cert: &SignedLogKeyCertificate,
+    expected_root_key_id: KeyId,
+) -> Result<(Profile, ParsedVerifyKey), KernelError> {
+    let certificate = cert.decode_certificate()?;
+    if certificate.root_key_id != expected_root_key_id {
+        return Err(KernelError::Certificate(
+            "certificate names another root key",
+        ));
+    }
+    let log_key = ParsedVerifyKey::from_public_key(&certificate.log_public_key);
+    check_checkpoint_preconditions(&certificate, &log_key, cp)?;
+    Ok((certificate.profile(), log_key))
+}
+
 /// Checks a checkpoint against its Log_Key_Certificate (Requirement 10.10).
 ///
 /// In order:
@@ -344,6 +371,73 @@ pub fn verify_checkpoint(
     expected_root: &PublicKey,
     expected_root_profile: Profile,
 ) -> Result<(), KernelError> {
-    let verified = VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
-    verified.verify_checkpoint(cp)
+    // Step 1a: check expected_root profile first to preserve ProfileMismatch precedence.
+    if expected_root.profile() != expected_root_profile {
+        return Err(KernelError::ProfileMismatch {
+            expected: expected_root_profile,
+            found: expected_root.profile().id().to_vec(),
+        });
+    }
+    // Keep Strict roots and single-worker hosts inline to avoid worker wakeup overhead.
+    if expected_root_profile != Profile::Default {
+        let verified =
+            VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
+        return verified.verify_checkpoint(cp);
+    }
+    let pool = VerifyWorkerPool::global();
+    if pool.worker_count() <= 1 {
+        let verified =
+            VerifiedLogKeyCertificate::verify(cert, expected_root, expected_root_profile)?;
+        return verified.verify_checkpoint(cp);
+    }
+
+    let cert_digest = cert.digest()?;
+    let root_key = ParsedVerifyKey::from_public_key(expected_root);
+    let root_sig = &cert.signature.signature;
+
+    // Speculatively decode and check bindings; defer any error until the root
+    // signature check completes so step 1 errors always precede later steps.
+    match prepare_checkpoint_verification(cp, cert, root_key.key_id()) {
+        Ok((Profile::Default, log_key)) => {
+            let tasks = [
+                VerifyTask::new(&root_key, &cert_digest, root_sig.alg(), root_sig.bytes()),
+                VerifyTask::new(
+                    &log_key,
+                    &cp.payload,
+                    cp.signature.alg(),
+                    cp.signature.bytes(),
+                ),
+            ];
+            let mut results = [Err(SigError::Malformed), Err(SigError::Malformed)];
+            pool.verify_batch_into(&tasks, &mut results);
+            let [root_result, cp_result] = results;
+            root_result?;
+            cp_result?;
+            Ok(())
+        }
+        Ok((_, log_key)) => {
+            VerifyWorkerPool::verify_one(
+                &root_key,
+                &cert_digest,
+                root_sig.alg(),
+                root_sig.bytes(),
+            )?;
+            VerifyWorkerPool::verify_one(
+                &log_key,
+                &cp.payload,
+                cp.signature.alg(),
+                cp.signature.bytes(),
+            )?;
+            Ok(())
+        }
+        Err(deferred_err) => {
+            VerifyWorkerPool::verify_one(
+                &root_key,
+                &cert_digest,
+                root_sig.alg(),
+                root_sig.bytes(),
+            )?;
+            Err(deferred_err)
+        }
+    }
 }
