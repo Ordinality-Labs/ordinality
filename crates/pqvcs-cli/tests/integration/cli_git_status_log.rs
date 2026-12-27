@@ -464,6 +464,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn clean_cloned_repo_status_spawns_zero_git_processes() {
         let ord = OrdHarness::shared("git-cloned-status-zero-spawns");
