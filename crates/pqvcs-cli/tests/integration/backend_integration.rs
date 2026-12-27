@@ -12,3 +12,5 @@ mod backend_prop_no_panic;
 mod backend_revset;
 mod backend_verify;
 mod cli_backend_smoke;
+#[cfg(unix)]
+mod unix_signal;

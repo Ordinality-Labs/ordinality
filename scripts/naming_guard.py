@@ -87,7 +87,7 @@ MAX_REPORTED_STALE = 25
 _LEGACY_LOWER = "s" + "or"
 _LEGACY_UPPER = "S" + "OR"
 _LEGACY_CAMEL = "S" + "or"
-_BRAND_PRIMARY = "succ" + "essor[- ]+ord" + "inal"
+_BRAND_PRIMARY = "succ" + "essor[-_ .]*ord" + "inal"
 _BRAND_LABS = "ordinality" + "labs"
 _LEGACY_LOWER_BYTES = _LEGACY_LOWER.encode("ascii")
 _BRAND_SUCC_LOWER = "succ" + "essor"
@@ -103,7 +103,7 @@ BRAND_TOKEN_RE = re.compile(
 # Zero-tolerance wire-format tokens (never allowed in the ratchet baseline).
 WIRE_TOKEN_RE = re.compile(
     rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}(?:/|(?![A-Za-z0-9_])))"
-    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change)"
+    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change|(?<![A-Za-z0-9]){_LEGACY_LOWER}change)"
     rf"|(?P<dot_legacy>\.{_LEGACY_LOWER}(?:-init-|-tmp-|(?![A-Za-z0-9_])))"
     rf"|(?P<legacy_alias>{_LEGACY_UPPER}~)",
     re.IGNORECASE,
@@ -118,7 +118,7 @@ LEGACY_TOKEN_RE = re.compile(
 # Case-sensitive CamelCase legacy identifier rule (avoids English words like
 # SortOrder, Source, Cursor, advisory, processor, sponsor, sensor).
 CAMEL_LEGACY_RE = re.compile(
-    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z]))",
+    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z])|(?<![A-Za-z0-9]){_LEGACY_LOWER}(?=[A-Z]))",
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {

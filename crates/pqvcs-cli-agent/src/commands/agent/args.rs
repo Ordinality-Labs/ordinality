@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 
-use crate::prefs::{AgentDuration, ScopeViolationAction};
+use pqvcs_cli_core::prefs::{AgentDuration, ScopeViolationAction};
 
 use super::AgentCommand;
 

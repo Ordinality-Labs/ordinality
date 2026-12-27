@@ -1507,22 +1507,11 @@ fn signal_edit_and_wait_child(work: &Path) {
 }
 
 #[cfg(unix)]
-fn wait_for_ready_file(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for ready file {}",
-            path.display()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[cfg(unix)]
 #[test]
 fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
     use std::os::unix::process::CommandExt;
+
+    use crate::unix_signal;
 
     let ord = ord_with_private_key_dir("agent-sigint-teardown");
     init_repository(&ord);
@@ -1537,19 +1526,15 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    let child = command.spawn().unwrap();
+    let mut child = command.spawn().unwrap();
     let pid = child.id();
 
-    wait_for_ready_file(&ready_file);
-    // Give ord agent a brief moment to enter child.wait() after spawn.
-    std::thread::sleep(Duration::from_millis(100));
+    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
+    unix_signal::wait_for_signal_guard(pid, &mut child);
 
     // Send SIGINT to the process group, matching interactive terminal Ctrl-C.
-    let kill_status = Command::new("kill")
-        .args(["-INT", "--", &format!("-{pid}")])
-        .status()
-        .unwrap();
-    assert!(kill_status.success(), "kill -INT failed: {kill_status}");
+    unix_signal::send_signal_to_group(pid, libc::SIGINT)
+        .expect("send SIGINT to agent process group");
 
     let out = child.wait_with_output().unwrap();
     assert_ne!(
@@ -1607,6 +1592,8 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
 #[cfg(unix)]
 #[test]
 fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
+    use crate::unix_signal;
+
     let ord = ord_with_private_key_dir("agent-sigterm-teardown");
     init_repository(&ord);
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
@@ -1619,19 +1606,15 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
         .env("ORD_AGENT_READY_FILE", &ready_file)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = command.spawn().unwrap();
+    let mut child = command.spawn().unwrap();
     let pid = child.id();
 
-    wait_for_ready_file(&ready_file);
-    std::thread::sleep(Duration::from_millis(100));
+    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
+    unix_signal::wait_for_signal_guard(pid, &mut child);
 
     // Send SIGTERM directly to ord's PID (not the process group) to verify
     // forwarding to the child.
-    let kill_status = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(kill_status.success(), "kill -TERM failed: {kill_status}");
+    unix_signal::send_signal(pid, libc::SIGTERM).expect("send SIGTERM to agent pid");
 
     let out = child.wait_with_output().unwrap();
     assert_ne!(
@@ -1689,10 +1672,13 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
 fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
     use std::os::unix::process::CommandExt;
 
+    use crate::unix_signal;
+
     let ord = ord_with_private_key_dir("agent-second-signal");
     init_repository(&ord);
 
     let ready_file = ord.dir().join("ready");
+    let caught_file = ord.dir().join("caught");
     let mut command = ord.command([
         "agent",
         "--name",
@@ -1702,26 +1688,23 @@ fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
         "--",
         "sh",
         "-c",
-        "trap '' TERM; printf ready > \"$ORD_AGENT_READY_FILE\"; sleep 30",
+        "trap 'printf caught > \"$ORD_AGENT_CAUGHT_FILE\"' TERM; printf ready > \"$ORD_AGENT_READY_FILE\"; while :; do sleep 30 & wait $!; done",
     ]);
     command
         .env("ORD_AGENT_READY_FILE", &ready_file)
+        .env("ORD_AGENT_CAUGHT_FILE", &caught_file)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
     let mut child = command.spawn().unwrap();
     let pid = child.id();
 
-    wait_for_ready_file(&ready_file);
-    std::thread::sleep(Duration::from_millis(100));
+    unix_signal::wait_for_file(&ready_file, &mut child, "ready");
+    unix_signal::wait_for_signal_guard(pid, &mut child);
 
-    // First SIGTERM is caught by ord and forwarded to sh (which traps/ignores it).
-    let kill1 = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(kill1.success());
-    std::thread::sleep(Duration::from_millis(200));
+    // First SIGTERM is caught by ord and forwarded to sh (which traps it and stays alive).
+    unix_signal::send_signal(pid, libc::SIGTERM).expect("send first SIGTERM to agent pid");
+    unix_signal::wait_for_file(&caught_file, &mut child, "caught");
     assert!(
         child.try_wait().unwrap().is_none(),
         "ord agent should still be waiting on the child after the first SIGTERM"
@@ -1729,11 +1712,7 @@ fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
 
     // Second SIGTERM restores default handling and exits ord promptly.
     let start = Instant::now();
-    let kill2 = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(kill2.success());
+    unix_signal::send_signal(pid, libc::SIGTERM).expect("send second SIGTERM to agent pid");
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -1744,7 +1723,7 @@ fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
             Instant::now() < deadline,
             "ord agent did not exit promptly after second SIGTERM"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(unix_signal::POLL);
     };
     assert!(
         start.elapsed() < Duration::from_secs(5),
@@ -1754,9 +1733,7 @@ fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
     assert!(!status.success());
 
     // Clean up the backgrounded sleep child process group.
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .status();
+    let _ = unix_signal::send_signal_to_group(pid, libc::SIGKILL);
 }
 
 fn proof_warrant_torn_tail_child(work: &Path) {
