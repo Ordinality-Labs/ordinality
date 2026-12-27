@@ -1,6 +1,6 @@
 //! Helper methods for batched signature and delegation verification in `ord verify`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
@@ -8,10 +8,55 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{DelegationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::KernelError;
 
-use super::{read_bounded, Op, SignerKeys, Verify, MAX_DELEGATION_FILE_LEN};
+use super::{read_bounded, Op, SignerKeys, VerifiedSigner, Verify, Walk, MAX_DELEGATION_FILE_LEN};
 use crate::error::CliError;
 
-impl Verify<'_> {
+impl<'a> Verify<'a> {
+    /// Runs signature/delegation verification concurrently with view-chain and
+    /// object-reachability checks, then merges failures through [`Verify::fail`]
+    /// in exact step precedence order (signatures before chain/objects).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn run_overlapped_checks(
+        &mut self,
+        ops: &[Op],
+        keys: &SignerKeys,
+    ) -> Result<
+        (
+            Vec<VerifiedSigner>,
+            HashMap<KeyId, DelegationRecord>,
+            Walk<'a>,
+        ),
+        CliError,
+    > {
+        let repo = self.repo;
+        let sig_first = self.first.clone();
+        let obj_first = self.first.clone();
+        let (sig_out, obj_out) = std::thread::scope(|scope| {
+            let sig_handle = scope.spawn(move || {
+                let mut sig_v = Verify::with_first(repo, sig_first);
+                let res = sig_v.check_signatures(ops, keys);
+                (res, sig_v.first)
+            });
+            let mut obj_v = Verify::with_first(repo, obj_first);
+            obj_v.check_chain(ops);
+            let obj_res = obj_v.check_objects(ops);
+            let sig_out = match sig_handle.join() {
+                Ok(out) => out,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (sig_out, (obj_res, obj_v.first))
+        });
+        let (signers, agent_delegations) = sig_out.0?;
+        let walk = obj_out.0?;
+        if let Some((pos, reason)) = sig_out.1 {
+            self.fail(pos, reason);
+        }
+        if let Some((pos, reason)) = obj_out.1 {
+            self.fail(pos, reason);
+        }
+        Ok((signers, agent_delegations, walk))
+    }
+
     /// Maps a failing result from [`pqvcs_kernel::verify::Verifier::verify_local_ops_batches`]
     /// back to its log position with the exact error wording used by `ord verify`.
     pub(super) fn report_chain_failure(

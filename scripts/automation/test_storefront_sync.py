@@ -9,7 +9,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import textwrap
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -19,11 +18,13 @@ from pathlib import Path
 from unittest import mock
 
 try:
+    from scripts.automation import check_pages_enabled
     from scripts.automation import storefront_audit
     from scripts.automation import storefront_sync
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
 except ModuleNotFoundError:
+    import check_pages_enabled  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
     import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
@@ -461,6 +462,12 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             wf_permissions.extract_job_permissions(text, "deploy"),
             {"pages: write", "id-token: write"},
         )
+        guard_pos = text.find("check_pages_enabled.py")
+        configure_pos = text.find("actions/configure-pages@")
+        self.assertGreater(guard_pos, 0, "pages.yml must invoke check_pages_enabled.py")
+        self.assertGreater(configure_pos, guard_pos, "Pages check must run before actions/configure-pages")
+        self.assertIn("if: steps.pages_check.outputs.pages_enabled == 'true'", text)
+        self.assertIn("if: needs.build.outputs.pages_enabled == 'true'", text)
 
         build_match = re.search(
             r"^  build:\n(.*?)(?=^  deploy:\n)",
@@ -525,16 +532,73 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             r"(?m)^    if: needs\.build\.outputs\.pages_enabled == 'true'$",
         )
 
-    def test_pages_workflow_preflight_script_handles_enabled_disabled_and_errors(self) -> None:
-        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
-        script_match = re.search(
-            r"python3 - <<'PY'\n(.*?)\n          PY",
-            text,
-            flags=re.DOTALL,
+    def test_check_pages_enabled_is_strictly_read_only_and_handles_disabled_pages(self) -> None:
+        source = (ROOT / "scripts" / "automation" / "check_pages_enabled.py").read_text(
+            encoding="utf-8"
         )
-        self.assertIsNotNone(script_match, "missing embedded python pages_check script in pages.yml")
-        assert script_match is not None
-        script_source = textwrap.dedent(script_match.group(1))
+        for forbidden_method in ('method="DELETE"', 'method="PATCH"', 'method="PUT"', 'method="POST"'):
+            self.assertNotIn(forbidden_method, source)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gh_output = Path(tmp) / "github_output.txt"
+            summary = Path(tmp) / "summary.md"
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-tok"}, clear=False),
+                mock.patch.object(
+                    storefront_audit,
+                    "github_api_get_json",
+                    return_value=({"has_pages": False}, {}),
+                ),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
+                rc = check_pages_enabled.main(
+                    [
+                        "--github-output",
+                        str(gh_output),
+                        "--step-summary",
+                        str(summary),
+                    ]
+                )
+            self.assertEqual(rc, 0, stderr_buf.getvalue())
+            self.assertEqual(gh_output.read_text(encoding="utf-8").strip(), "pages_enabled=false")
+            self.assertIn("GitHub Pages deployment skipped", summary.read_text(encoding="utf-8"))
+            self.assertIn("skipping Pages configuration", stdout_buf.getvalue())
+
+            gh_output_enabled = Path(tmp) / "github_output_enabled.txt"
+            summary_enabled = Path(tmp) / "summary_enabled.md"
+            stdout_buf = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": "test-tok"}, clear=False),
+                mock.patch.object(
+                    storefront_audit,
+                    "github_api_get_json",
+                    return_value=({"has_pages": True}, {}),
+                ),
+                redirect_stdout(stdout_buf),
+            ):
+                rc_enabled = check_pages_enabled.main(
+                    [
+                        "--github-output",
+                        str(gh_output_enabled),
+                        "--step-summary",
+                        str(summary_enabled),
+                    ]
+                )
+            self.assertEqual(rc_enabled, 0)
+            self.assertEqual(
+                gh_output_enabled.read_text(encoding="utf-8").strip(), "pages_enabled=true"
+            )
+            self.assertFalse(summary_enabled.exists())
+
+    def test_pages_workflow_preflight_script_handles_enabled_disabled_and_errors(self) -> None:
+        script_path = ROOT / "scripts" / "automation" / "check_pages_enabled.py"
+        self.assertTrue(script_path.is_file())
+        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("scripts/automation/check_pages_enabled.py", text)
+        self.assertIn('--event-name "${EVENT_NAME}"', text)
 
         response_state: dict[str, object] = {"status": 200, "body": {"has_pages": True}}
 
@@ -568,11 +632,20 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
                         "GITHUB_REPOSITORY": "Ordinality-Labs/ordinality",
                         "GITHUB_TOKEN": "test-token",
                         "EVENT_NAME": event_name,
-                        "GITHUB_OUTPUT": str(out_file),
-                        "GITHUB_STEP_SUMMARY": str(summary_file),
                     }
                     proc = subprocess.run(
-                        [sys.executable, "-c", script_source],
+                        [
+                            sys.executable,
+                            str(script_path),
+                            "--repo",
+                            "Ordinality-Labs/ordinality",
+                            "--event-name",
+                            event_name,
+                            "--github-output",
+                            str(out_file),
+                            "--step-summary",
+                            str(summary_file),
+                        ],
                         env=env,
                         capture_output=True,
                         text=True,

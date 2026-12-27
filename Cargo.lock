@@ -1589,6 +1589,7 @@ dependencies = [
  "pqvcs-server-sim-test-support",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
+ "rustix",
  "serde_json",
 ]
 
