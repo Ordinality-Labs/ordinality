@@ -70,11 +70,28 @@ pub mod reason {
 pub const FAST_PATH_MARGIN_NS: u64 = 2_000_000_000;
 
 /// Minimum margin (1 ms) that `written_ms` must be past both `mtime_ns` and
-/// `ctime_ns` before Snapshot trusts a matching sub-second Unix
+/// `ctime_ns` before Snapshot or Checkout trusts a matching sub-second Unix
 /// [`WcFingerprint`] without reading the file.
 pub const FINGERPRINT_FAST_PATH_MARGIN_NS: u64 = 1_000_000;
 
 const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// Computes the Unix settled threshold (`max(mtime_ns, ctime_ns) + margin`)
+/// for a regular file with strong Unix fingerprint metadata.
+///
+/// Uses [`FINGERPRINT_FAST_PATH_MARGIN_NS`] (1 ms) when `ctime_ns` is nonzero
+/// and either `mtime_ns` or `ctime_ns` has sub-second precision; otherwise
+/// falls back to [`FAST_PATH_MARGIN_NS`] (2 s). Returns `None` on overflow.
+pub fn unix_fingerprint_settled_threshold_ns(mtime_ns: u64, ctime_ns: u64) -> Option<u64> {
+    let margin = if ctime_ns != 0
+        && (!mtime_ns.is_multiple_of(NANOS_PER_SEC) || !ctime_ns.is_multiple_of(NANOS_PER_SEC))
+    {
+        FINGERPRINT_FAST_PATH_MARGIN_NS
+    } else {
+        FAST_PATH_MARGIN_NS
+    };
+    mtime_ns.max(ctime_ns).checked_add(margin)
+}
 
 /// A Tree_Entry without its name: what a path holds in a Tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -656,14 +673,8 @@ impl WcState {
                     return false;
                 }
                 match recorded {
-                    WcFingerprint::Unix { ctime_ns, .. }
-                        if ctime_ns != 0
-                            && (!rec.mtime_ns.is_multiple_of(NANOS_PER_SEC)
-                                || !ctime_ns.is_multiple_of(NANOS_PER_SEC)) =>
-                    {
-                        let latest = rec.mtime_ns.max(ctime_ns);
-                        latest
-                            .checked_add(FINGERPRINT_FAST_PATH_MARGIN_NS)
+                    WcFingerprint::Unix { ctime_ns, .. } => {
+                        unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns)
                             .is_some_and(|needed| taken >= needed)
                     }
                     _ => rec
