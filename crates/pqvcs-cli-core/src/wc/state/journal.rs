@@ -17,11 +17,16 @@
 //! - Kind `2` (`Records`): `written_ms: u64`, `upsert_count: u32`, upserts,
 //!   `delete_count: u32`, deleted paths.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
 use pqvcs_kernel::encoding::{Decoder, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::{DecodeError, KernelError};
 
+use crate::error::CliError;
 use crate::wc::tree::TreeStats;
 
 use super::{check_path, invalid, Entry, PathState, WcFingerprint, WcRecord, WcState};
@@ -136,7 +141,7 @@ pub enum WcStateDelta {
 pub(super) struct JournalMeta {
     pub(super) base_len: u64,
     pub(super) base_written_ms: u64,
-    pub(super) base_crc32c: u32,
+    pub(super) base_crc32c: Option<u32>,
     pub(super) journal_exists: bool,
     pub(super) journal_len: u64,
     pub(super) journal_frames: usize,
@@ -170,6 +175,30 @@ impl JournalMeta {
         new_frames > JOURNAL_MAX_FRAMES
             || new_len.saturating_mul(JOURNAL_MAX_SIZE_RATIO_DENOM) > self.base_len
     }
+}
+
+/// Resolves the base snapshot's CRC32C for a new journal header.
+///
+/// Returns `Ok(Some(crc))` when `meta.base_crc32c` is already cached or when
+/// `base_path` exists on disk with length equal to `meta.base_len`. Returns
+/// `Ok(None)` when the base file is missing or its length changed externally,
+/// signaling the caller to fall back to atomic base compaction.
+pub(super) fn resolve_base_crc32c(
+    base_path: &Path,
+    meta: JournalMeta,
+) -> Result<Option<u32>, CliError> {
+    if let Some(crc) = meta.base_crc32c {
+        return Ok(Some(crc));
+    }
+    let bytes = match fs::read(base_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(CliError::io(base_path, e)),
+    };
+    if bytes.len() as u64 != meta.base_len {
+        return Ok(None);
+    }
+    Ok(Some(pqvcs_kernel::crc32c(&bytes)))
 }
 
 /// Encodes the 40-byte journal header bound to the current base snapshot.

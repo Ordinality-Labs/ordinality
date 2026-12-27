@@ -152,7 +152,6 @@ fn scan_revision_with_store_and_rules_configured(
 
     let mut tree_cache = TreeCache::new(scan_store);
     tree_cache.load_local_stats(repo);
-    let max_workers = worker_override.unwrap_or_else(parallel::default_worker_budget);
 
     if can_use_state_fast_path {
         let fast_opaque = collect_fast_opaque(&old_state);
@@ -197,7 +196,7 @@ fn scan_revision_with_store_and_rules_configured(
             scan.walk_root(
                 repo.root(),
                 initial_in_scope,
-                max_workers,
+                worker_override,
                 parallel_min_entries,
             )?;
             scan.flush_small_batch()?;
@@ -414,7 +413,7 @@ fn scan_revision_with_store_and_rules_configured(
         scan.walk_root(
             repo.root(),
             initial_in_scope,
-            max_workers,
+            worker_override,
             parallel_min_entries,
         )?;
         scan.flush_small_batch()?;
