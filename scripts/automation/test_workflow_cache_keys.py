@@ -866,7 +866,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn('default: "release"', profile_block.group(0))
         for token in (
             "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
-            "path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/pqvcs-sign",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}",
             "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/deps",
             "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/build",
             "${{ runner.temp }}/pqvcs-sign-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint",

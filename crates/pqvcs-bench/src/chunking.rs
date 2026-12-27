@@ -7,10 +7,8 @@
 //! parameter set across warmup and timed trials. The report gives each
 //! version's chunk count, deduplication ratio, and median latency/throughput.
 use std::collections::HashSet;
-use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use pqvcs_kernel::chunk::{store_file, store_file_reader, ChunkerParams, CHUNK_THRESHOLD};
@@ -22,7 +20,7 @@ use pqvcs_kernel::store::{FsStore, MemoryStore, ObjectStore};
 
 use crate::prng::BenchRng;
 use crate::runner::BenchError;
-use crate::stats::Summary;
+use crate::scratch::{elapsed_ns, median_ns, ratio, throughput_mib_s, TempDirGuard};
 use crate::workload::{below, random_bytes};
 
 /// The report's file size: 64 MiB.
@@ -39,9 +37,6 @@ pub(crate) const DEFAULT_TRIALS: usize = 3;
 
 /// The largest single edit, in bytes.
 const MAX_EDIT_LEN: u64 = 4096;
-
-/// Unique suffix counter for per-trial temporary `FsStore` directories.
-static TRIAL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A chunker parameter set and its report label.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,39 +225,6 @@ pub fn generate_files(config: &ChunkingConfig) -> (Vec<u8>, Vec<u8>) {
     (original, edited)
 }
 
-/// Removes a per-trial temporary `FsStore` directory when dropped, even on error.
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(parent: &Path) -> Result<Self, KernelError> {
-        let seq = TRIAL_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!("chunking-fs-{}-{seq}", std::process::id()));
-        let guard = Self { path };
-        fs::create_dir_all(&guard.path)?;
-        Ok(guard)
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn elapsed_ns(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-fn median_ns(samples: &[u64]) -> u64 {
-    Summary::of(samples).map_or(0, |s| s.median)
-}
-
 fn decode_manifest(store: &impl ObjectStore, id: &ObjectId) -> Result<FileManifest, KernelError> {
     FileManifest::decode(&store.get(id)?).map_err(|_| {
         KernelError::InvalidParams("file is under the chunking threshold, so it has no chunks")
@@ -387,7 +349,7 @@ fn measure_fs_batch(
     let mut verified = false;
 
     for run in 0..total_runs {
-        let trial_dir = TempDirGuard::new(scratch_dir)?;
+        let trial_dir = TempDirGuard::new(scratch_dir, "chunking-fs")?;
         let store = FsStore::new(trial_dir.path(), alg);
 
         let orig_batch = store.batch();
@@ -445,16 +407,6 @@ fn measure_fs_batch(
     ))
 }
 
-fn throughput_mib_s(bytes: u64, elapsed_ns: u64) -> f64 {
-    if elapsed_ns == 0 {
-        0.0
-    } else {
-        let mib = bytes as f64 / (1u64 << 20) as f64;
-        let secs = elapsed_ns as f64 / 1_000_000_000.0;
-        mib / secs
-    }
-}
-
 fn version_report(
     manifest: &FileManifest,
     store_ns: u64,
@@ -473,14 +425,6 @@ fn version_report(
         reader_store_ns,
         reader_throughput_mib_s: throughput_mib_s(manifest.total_length, reader_store_ns),
         fs_batch,
-    }
-}
-
-fn ratio(part: u64, whole: u64) -> f64 {
-    if whole == 0 {
-        1.0
-    } else {
-        part as f64 / whole as f64
     }
 }
 
@@ -720,9 +664,9 @@ mod tests {
         let scratch = std::env::temp_dir().join(format!(
             "pqvcs-bench-chunking-fs-{}-{}",
             std::process::id(),
-            TRIAL_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+            crate::scratch::next_trial_seq()
         ));
-        fs::create_dir_all(&scratch).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
 
         let base_config = ChunkingConfig {
             file_len: 2 << 20,
@@ -757,9 +701,9 @@ mod tests {
         }
 
         // Every per-trial directory under scratch must have been removed.
-        let remaining: Vec<_> = fs::read_dir(&scratch).unwrap().collect();
+        let remaining: Vec<_> = std::fs::read_dir(&scratch).unwrap().collect();
         assert!(remaining.is_empty(), "leftover trial dirs: {remaining:?}");
-        fs::remove_dir_all(&scratch).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -767,20 +711,20 @@ mod tests {
         let scratch = std::env::temp_dir().join(format!(
             "pqvcs-bench-chunking-err-{}-{}",
             std::process::id(),
-            TRIAL_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)
+            crate::scratch::next_trial_seq()
         ));
-        fs::create_dir_all(&scratch).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
 
         let err_run = (|| -> Result<(), KernelError> {
-            let guard = TempDirGuard::new(&scratch)?;
+            let guard = TempDirGuard::new(&scratch, "chunking-fs")?;
             assert!(guard.path().is_dir());
             Err(KernelError::InvalidParams("simulated trial failure"))
         })();
         assert!(err_run.is_err());
 
-        let remaining: Vec<_> = fs::read_dir(&scratch).unwrap().collect();
+        let remaining: Vec<_> = std::fs::read_dir(&scratch).unwrap().collect();
         assert!(remaining.is_empty(), "leftover trial dirs: {remaining:?}");
-        fs::remove_dir_all(&scratch).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

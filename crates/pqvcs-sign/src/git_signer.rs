@@ -60,7 +60,7 @@ pub enum GitSignFormat {
 }
 
 /// Flags for `pqvcs-sign git-signer` (GPG-compatible `gpg.program` interface).
-#[derive(Debug, Args)]
+#[derive(Debug, PartialEq, Eq, Args)]
 pub struct GitSignerArgs {
     /// Create a detached signature (Git passes `-b` / `-bsau`).
     #[arg(short = 'b', long = "detach-sign")]

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
+import textwrap
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -455,6 +461,157 @@ class StorefrontSyncCliAndWorkflowContractTests(unittest.TestCase):
             wf_permissions.extract_job_permissions(text, "deploy"),
             {"pages: write", "id-token: write"},
         )
+
+        build_match = re.search(
+            r"^  build:\n(.*?)(?=^  deploy:\n)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(build_match, "missing build job in pages.yml")
+        assert build_match is not None
+        build_block = build_match.group(1)
+
+        self.assertRegex(
+            build_block,
+            r"(?m)^    outputs:\n      pages_enabled: \$\{\{ steps\.pages_check\.outputs\.pages_enabled \}\}$",
+        )
+
+        audit_step_match = re.search(
+            r"^      - name: Run prototype audit and unit tests\n(.*?)(?=^      - name: |\Z)",
+            build_block,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(audit_step_match, "missing prototype audit step in pages.yml")
+        assert audit_step_match is not None
+        audit_step = audit_step_match.group(1)
+        self.assertNotRegex(
+            audit_step,
+            r"(?m)^        if:",
+            "prototype audit step must remain unconditional",
+        )
+        self.assertIn("python3 docs/prototypes/prototype_audit.py", audit_step)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", audit_step)
+
+        for step_name, action_prefix in (
+            ("Configure GitHub Pages", "actions/configure-pages@"),
+            ("Upload prototype artifact", "actions/upload-pages-artifact@"),
+        ):
+            with self.subTest(step=step_name):
+                step_match = re.search(
+                    rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - name: |\Z)",
+                    build_block,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(step_match, f"missing step {step_name} in pages.yml")
+                assert step_match is not None
+                step_block = step_match.group(1)
+                self.assertIn(action_prefix, step_block)
+                self.assertRegex(
+                    step_block,
+                    r"(?m)^        if: steps\.pages_check\.outputs\.pages_enabled == 'true'$",
+                )
+
+        deploy_match = re.search(
+            r"^  deploy:\n(.*)\Z",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(deploy_match, "missing deploy job in pages.yml")
+        assert deploy_match is not None
+        deploy_block = deploy_match.group(1)
+        self.assertRegex(deploy_block, r"(?m)^    needs: build$")
+        self.assertRegex(
+            deploy_block,
+            r"(?m)^    if: needs\.build\.outputs\.pages_enabled == 'true'$",
+        )
+
+    def test_pages_workflow_preflight_script_handles_enabled_disabled_and_errors(self) -> None:
+        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+        script_match = re.search(
+            r"python3 - <<'PY'\n(.*?)\n          PY",
+            text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(script_match, "missing embedded python pages_check script in pages.yml")
+        assert script_match is not None
+        script_source = textwrap.dedent(script_match.group(1))
+
+        response_state: dict[str, object] = {"status": 200, "body": {"has_pages": True}}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                status = int(response_state["status"])
+                body = response_state["body"]
+                raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else str(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            api_url = f"http://127.0.0.1:{server.server_port}"
+
+            def run_preflight(event_name: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    out_file = Path(tmpdir) / "github_output"
+                    summary_file = Path(tmpdir) / "step_summary"
+                    env = {
+                        **os.environ,
+                        "GITHUB_API_URL": api_url,
+                        "GITHUB_REPOSITORY": "Ordinality-Labs/ordinality",
+                        "GITHUB_TOKEN": "test-token",
+                        "EVENT_NAME": event_name,
+                        "GITHUB_OUTPUT": str(out_file),
+                        "GITHUB_STEP_SUMMARY": str(summary_file),
+                    }
+                    proc = subprocess.run(
+                        [sys.executable, "-c", script_source],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    output_text = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
+                    summary_text = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
+                    return proc, output_text, summary_text
+
+            # 1. Pages enabled -> pages_enabled=true, exit 0
+            response_state.update({"status": 200, "body": {"has_pages": True}})
+            proc, out_text, _ = run_preflight("push")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("pages_enabled=true", out_text)
+
+            # 2. Pages disabled on push -> pages_enabled=false, summary with remediation, exit 0
+            response_state.update({"status": 200, "body": {"has_pages": False}})
+            proc, out_text, summary_text = run_preflight("push")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("pages_enabled=false", out_text)
+            self.assertIn("storefront_sync.py --apply", summary_text)
+
+            # 3. Pages disabled on workflow_dispatch -> pages_enabled=false, fail fast
+            response_state.update({"status": 200, "body": {"has_pages": False}})
+            proc, out_text, summary_text = run_preflight("workflow_dispatch")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("pages_enabled=false", out_text)
+            self.assertIn("storefront_sync.py --apply", proc.stderr)
+            self.assertIn("storefront_sync.py --apply", summary_text)
+
+            # 4. API error (e.g., 500 or 403) -> fail preflight rather than silently skipping
+            response_state.update({"status": 500, "body": {"message": "internal error"}})
+            proc, out_text, _ = run_preflight("push")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(out_text, "")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":
