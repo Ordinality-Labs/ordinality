@@ -736,3 +736,48 @@ fn tag_presentation_styling_time_quiet_escaping_and_json_parity() {
     assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
     assert_eq!(json_colored, json_plain);
 }
+
+#[test]
+fn tag_list_shared_revisions_human_and_json_parity() {
+    let ord = OrdHarness::shared("tag-list-shared-rev");
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
+
+    fs::write(ord.work().join("hello.txt"), b"v1\n").unwrap();
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "shared release"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1.0.0"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v1.0.0-alias"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "release/latest"]);
+
+    fs::write(ord.work().join("hello.txt"), b"v2\n").unwrap();
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "second release"]);
+    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["tag", "set", "v2.0.0"]);
+
+    let human = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["--color=never", "tag", "list"],
+    ));
+    assert!(human.contains("v1.0.0"), "{human}");
+    assert!(human.contains("v1.0.0-alias"), "{human}");
+    assert!(human.contains("release/latest"), "{human}");
+    assert!(human.contains("v2.0.0"), "{human}");
+    assert_eq!(human.matches("shared release").count(), 3, "{human}");
+    assert_eq!(human.matches("second release").count(), 1, "{human}");
+
+    let json = stdout(&pqvcs_cli_test_support::git::ok_ord_in_process(
+        &ord,
+        &["tag", "list", "--json"],
+    ));
+    assert!(
+        json.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"tag list\",\"ok\":true,\"data\":{\"tags\":["
+        ),
+        "{json}"
+    );
+    for tag in ["v1.0.0", "v1.0.0-alias", "release/latest", "v2.0.0"] {
+        assert!(json.contains(&format!("\"name\":\"{tag}\"")), "{json}");
+    }
+    let marker = "\"name\":\"v1.0.0\",";
+    let rest = &json[json.find(marker).expect("v1.0.0 entry") + marker.len()..];
+    let shared_ids = &rest[..rest.find('}').expect("closing brace")];
+    assert_eq!(json.matches(shared_ids).count(), 3, "{json}");
+}
