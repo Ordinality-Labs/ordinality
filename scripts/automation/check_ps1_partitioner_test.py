@@ -1,11 +1,13 @@
 import json
 import re
 import shutil
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
 
 
 class CheckPs1PartitionerModelingMixin:
@@ -37,6 +39,75 @@ class CheckPs1PartitionerModelingMixin:
         # Fallback windows-ord-property regex includes prop_undo_revision and excludes 0-subprocess backend_prop_no_panic.
         self.assertIn("TestRegex = '^(prop_undo|prop_undo_revision|prop_undo_run)::'", text)
         self.assertNotIn("backend_prop_no_panic|prop_undo", text)
+
+    def test_nextest_priority_tiers_disjoint_and_windows_group_fallback_in_sync(self) -> None:
+        cfg = tomllib.loads(NEXTEST_CONFIG.read_text(encoding="utf-8"))
+        filter_re = re.compile(r"^package\(=pqvcs-cli\)\s*&\s*test\(/(.+)/\)$")
+
+        def _cli_priority_tiers(profile_name: str) -> dict[int, re.Pattern[str]]:
+            tiers: dict[int, re.Pattern[str]] = {}
+            for ov in cfg["profile"][profile_name].get("overrides", []):
+                if "priority" not in ov:
+                    continue
+                m = filter_re.match(ov["filter"])
+                if not m:
+                    continue
+                prio = int(ov["priority"])
+                self.assertNotIn(prio, tiers, f"duplicate priority {prio} in profile.{profile_name}")
+                tiers[prio] = re.compile(m.group(1))
+            return tiers
+
+        def _cli_thread_modules(profile_name: str) -> set[str]:
+            modules: set[str] = set()
+            for ov in cfg["profile"][profile_name].get("overrides", []):
+                if ov.get("threads-required") != 1:
+                    continue
+                m = filter_re.match(ov["filter"])
+                if not m:
+                    continue
+                inner = m.group(1)
+                self.assertTrue(inner.startswith("^(") and inner.endswith(")::"), inner)
+                modules.update(inner[2:-3].split("|"))
+            return modules
+
+        default_tiers = _cli_priority_tiers("default")
+        ci_tiers = _cli_priority_tiers("ci")
+        self.assertEqual(set(default_tiers), set(ci_tiers))
+        for prio in default_tiers:
+            self.assertEqual(default_tiers[prio].pattern, ci_tiers[prio].pattern)
+
+        all_prop_modules = _cli_thread_modules("default")
+        self.assertEqual(all_prop_modules, _cli_thread_modules("ci"))
+        self.assertEqual(len(all_prop_modules), 27)
+        self.assertIn("prop_undo_revision", all_prop_modules)
+
+        # Every pqvcs-cli property module must match exactly one priority tier (no duplicates or gaps).
+        for mod_name in sorted(all_prop_modules):
+            matched_tiers = [
+                prio for prio, pat in sorted(default_tiers.items(), reverse=True)
+                if pat.search(f"{mod_name}::case")
+            ]
+            self.assertEqual(
+                len(matched_tiers),
+                1,
+                f"{mod_name} matched priority tiers {matched_tiers} in .config/nextest.toml",
+            )
+
+        # Windows shard test-group regexes in .config/nextest.toml must match scripts/check.ps1 fallback.
+        nextest_groups: dict[str, str] = {}
+        for ov in cfg["profile"]["ci-windows-shard"].get("overrides", []):
+            group = ov.get("test-group")
+            if not group:
+                continue
+            m = filter_re.match(ov["filter"])
+            self.assertIsNotNone(m, ov["filter"])
+            assert m is not None
+            nextest_groups[group] = m.group(1)
+
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        for group, regex in sorted(nextest_groups.items()):
+            self.assertIn(f"TestRegex = '{regex}'", ps1_text)
+            self.assertIn(f'Group = "{group}"', ps1_text)
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_coupled_group_global_slot_scheduling_prevents_hidden_queueing(self) -> None:
