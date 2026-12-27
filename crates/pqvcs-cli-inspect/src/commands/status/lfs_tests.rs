@@ -4,11 +4,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::record::op_type;
 
 use super::*;
+use crate::helpers::load_view;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::wc::tree::build_tree;
 

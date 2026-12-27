@@ -139,7 +139,6 @@ fn merge_with_terminal(
         args.message.clone()
     };
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =

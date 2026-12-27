@@ -4,6 +4,7 @@ mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_apply;
 mod cli_bisect;
+mod cli_bisect_guard_status;
 mod cli_branch_switch;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;

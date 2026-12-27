@@ -23,6 +23,7 @@ fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
         None,
         true,
         retain_snapshot_tree,
+        None,
     )
     .unwrap()
 }

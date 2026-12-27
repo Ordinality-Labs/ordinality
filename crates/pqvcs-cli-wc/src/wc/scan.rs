@@ -38,8 +38,8 @@ pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
 pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
 pub use helpers::{
-    scan_revision_with_store_and_rules, scan_revision_with_store_at,
-    scan_revision_with_store_scoped,
+    scan_revision_with_store_against_tree, scan_revision_with_store_and_rules,
+    scan_revision_with_store_at, scan_revision_with_store_scoped,
 };
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
@@ -61,6 +61,7 @@ fn scan_revision_with_store_and_rules_inner(
     cached_wc_state: Option<WcState>,
     check_portability: bool,
     retain_snapshot_tree: bool,
+    base_tree: Option<&ObjectId>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -73,12 +74,13 @@ fn scan_revision_with_store_and_rules_inner(
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
     let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
+    let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
     let mut tree_cache = TreeCache::new(store);
     let mut old = FlatEntries::new();
     let mut opaque = Vec::new();
     // Empty-directory markers can carry Git foreign-only structure that the
     // filesystem scan cannot observe; keep them as opaque entries.
-    tree_cache.flatten_entries(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
+    tree_cache.flatten_entries(base_tree_id, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
     let old_state_on_disk = match cached_wc_state {
         Some(state) => Some(state),
         None => WcState::load_optional(repo)?,
@@ -192,8 +194,8 @@ fn scan_revision_with_store_and_rules_inner(
     let changed_parts = if entry_delta.is_empty() {
         None
     } else {
-        let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
-        if root != old_rev.tree {
+        let root = tree_cache.patch_tree(scan_store, base_tree_id, &entry_delta)?;
+        if root != *base_tree_id {
             let change = Change {
                 id: old_rev.id,
                 parents: old_rev.parents.clone(),
