@@ -237,6 +237,67 @@ fn tui_surfaces_structured_error_hint_for_non_repository() {
     let _ = fs::remove_dir_all(&empty_dir);
 }
 
+#[test]
+fn client_terminates_options_before_leading_dash_filenames() {
+    let ord = ord_binary();
+    let base = std::env::temp_dir().join(format!("ord-tui-leading-dash-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    let key_dir = base.join("keys");
+    fs::create_dir_all(&repo).expect("create repo dir");
+    fs::create_dir_all(&key_dir).expect("create key dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
+            .expect("chmod 700 key_dir");
+    }
+
+    run_ord(
+        &ord,
+        &repo,
+        &key_dir,
+        &["init", "--no-git", "--non-interactive"],
+    );
+    fs::write(repo.join("--help"), "canary line\n").expect("write --help");
+    run_ord(
+        &ord,
+        &repo,
+        &key_dir,
+        &[
+            "save",
+            "-m",
+            "add leading-dash filename",
+            "--non-interactive",
+        ],
+    );
+
+    let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
+
+    let blame = client
+        .blame("--help")
+        .expect("blame should treat --help as a file path");
+    assert!(
+        blame
+            .lines
+            .iter()
+            .any(|line| line.content.contains("canary line")),
+        "expected canary line in blame output, got: {:?}",
+        blame.lines
+    );
+
+    let err = client
+        .proof_show(Path::new("--help"))
+        .expect_err("non-bundle --help file should fail as invalid proof bundle");
+    assert_eq!(
+        err.kind(),
+        "invalid_proof_bundle",
+        "expected invalid_proof_bundle error, got: {err}"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
 fn render_and_assert_safe(app: &App, width: u16, height: u16) -> String {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("create test terminal");

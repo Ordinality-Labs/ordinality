@@ -204,6 +204,9 @@ if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
     printf '10\tAdd base layer\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\tBase body\n'
   elif [ "$head_arg" = "feat/top" ]; then
     printf '11\tAdd top layer\tOPEN\talice\tfeat/base\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\tTop body\n'
+  elif [ -z "$head_arg" ]; then
+    printf '10\tAdd base layer\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\tBase body\n'
+    printf '11\tAdd top layer\tOPEN\talice\tfeat/base\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\tTop body\n'
   fi
   exit 0
 fi
@@ -244,13 +247,15 @@ exit 1
         let json_text = stdout(&out);
         assert!(json_text.contains("\"action\":\"updated\""), "{json_text}");
 
-        // Verify `--head` filtered lookup was used for each stack branch.
+        // Verify a single batched `pr list --state open --limit 100` lookup was used
+        // instead of per-branch `--head` queries when fewer than 100 PRs are open.
         let log = read_log(&log_file);
-        assert!(log.contains("--head feat/base"), "{log}");
-        assert!(log.contains("--head feat/top"), "{log}");
+        assert!(log.contains("--limit 100"), "{log}");
+        assert!(!log.contains("--head feat/base"), "{log}");
+        assert!(!log.contains("--head feat/top"), "{log}");
         assert_eq!(
             log.lines().filter(|l| l.starts_with("pr list")).count(),
-            2,
+            1,
             "{log}"
         );
 
