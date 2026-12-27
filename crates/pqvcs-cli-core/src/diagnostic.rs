@@ -312,6 +312,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("untrusted signer key(s): {}", key_ids.join(", ")),
             untrusted_signer_hint(key_ids),
         ),
+        CliError::RevokedSigner { entries } => CliDiagnostic::with_hint(
+            format!("revoked signer key(s): {}", entries.join(", ")),
+            "run 'ord key list' to inspect revoked keys or review revisions signed by them",
+        ),
         CliError::Rehearse(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "check the arguments passed to 'ord rehearse' and retry",
