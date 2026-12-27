@@ -61,18 +61,15 @@ saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 $ ord agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && ord save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: run 'ord restore src/secrets/key.txt'
+hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
 exit=1
 ```
 
 Because `ord save` refused the edit before snapshotting or exporting, the
-authoritative Ordinality history and colocated Git `HEAD` do not move. Clean up
-the unrecorded working-copy file with `ord restore`:
-
-```console
-$ ord restore src/secrets/key.txt
-restored src/secrets/key.txt
-```
+authoritative Ordinality history and colocated Git `HEAD` do not move, and
+`ord agent` automatically reverts `src/secrets/key.txt` on disk when closing
+the run (pass `--on-scope-violation keep` if you want to leave rejected files
+on disk and clean them up manually with `ord restore`).
 
 ### Inspecting runs with `ord agent show`
 

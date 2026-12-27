@@ -588,3 +588,86 @@ fn linked_worktree_init_colocate_excludes_and_bridged_hooks() {
         "expected shared hook onboarding notice in ord git colocate output:\n{colocate_text}"
     );
 }
+
+#[test]
+fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
+    let ord = OrdHarness::new("ws-secondary-journal-isolation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok(ord_command(&ord, &["switch", "main"]));
+
+    let ws2 = ord.work().parent().unwrap().join("ws2-journal");
+    ok(ord_command(
+        &ord,
+        &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
+    ));
+
+    // Compact primary state after `workspace add` so primary `.ord/wc-state.journal`
+    // is absent before secondary workspace operations begin.
+    let primary_base_path = ord.work().join(".ord/wc-state");
+    let primary_jpath = ord.work().join(".ord/wc-state.journal");
+    if primary_jpath.exists() {
+        let primary_repo =
+            pqvcs_cli_core::repo::Repo::open(&ord.work(), pqvcs_cli_core::repo::LockMode::Write)
+                .unwrap();
+        let st = pqvcs_cli_core::wc::state::WcState::load(&primary_repo).unwrap();
+        st.save(&primary_repo).unwrap();
+    }
+    let primary_base_bytes = fs::read(&primary_base_path).unwrap();
+    assert!(!primary_jpath.exists());
+
+    let ws2_base_path = ws2.join(".ord/wc-state");
+    let ws2_jpath = ws2.join(".ord/wc-state.journal");
+    assert!(ws2_base_path.exists());
+    let ws2_base_bytes = fs::read(&ws2_base_path).unwrap();
+
+    // Run `ord switch v2` inside the secondary workspace.
+    let mut sw_cmd = ord_command(&ord, &["switch", "v2"]);
+    sw_cmd.current_dir(&ws2);
+    ok(sw_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(
+        ws2_jpath.exists(),
+        "secondary switch must write secondary journal"
+    );
+    assert_eq!(
+        fs::read(&ws2_base_path).unwrap(),
+        ws2_base_bytes,
+        "secondary switch must not rewrite secondary base wc-state"
+    );
+    assert!(
+        !primary_jpath.exists(),
+        "secondary switch must never touch primary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+
+    // Edit one file and run `ord restore` inside the secondary workspace.
+    let jlen_after_switch = fs::metadata(&ws2_jpath).unwrap().len();
+    fs::write(ws2.join("f000.txt"), b"ws2-dirty\n").unwrap();
+    let mut rs_cmd = ord_command(&ord, &["restore", "f000.txt"]);
+    rs_cmd.current_dir(&ws2);
+    ok(rs_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(ws2_jpath.exists());
+    assert!(
+        fs::metadata(&ws2_jpath).unwrap().len() > jlen_after_switch,
+        "secondary restore must append to secondary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&ws2_base_path).unwrap(), ws2_base_bytes);
+
+    // Primary workspace files and metadata must be completely untouched.
+    assert!(!primary_jpath.exists());
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+    assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
+    ok(ord_command(&ord, &["verify"]));
+}
