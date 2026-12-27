@@ -600,10 +600,9 @@ cat "{caches_file.as_posix()}"
         ):
             self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
         for unmanaged in (
-            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64",
-            "pqvcs-sign-build-Linux-X64", "pqvcs-sign-deps-Linux-X64", "pqvcs-build-firewall-Linux-X64",
-            "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1", "mold-Linux-X64-3.0.0",
-            "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
+            "ord-verify-proof-build-Linux-X64", "ord-verify-proof-deps-Linux-X64", "ord-verify-proof-target-Linux-X64", "pqvcs-sign-build-Linux-X64",
+            "pqvcs-sign-deps-Linux-X64", "pqvcs-build-firewall-Linux-X64", "ord-verify-proof-toolchain-Linux-X64-tc1", "rust-toolchain-Linux-X64-1.100.1",
+            "mold-Linux-X64-3.0.0", "cargo-deny-Linux-X64-0.22.3", "gitleaks-cache-Linux-X64-8.24.3", "cargo-nextest-Linux-X64-0.9.152",
         ):
             self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
         self.assertIn("action-build", mod.FAMILY_ORDER)
