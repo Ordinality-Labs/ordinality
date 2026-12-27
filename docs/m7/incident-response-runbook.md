@@ -4,7 +4,7 @@
 This is not a customer SLA, external admission approval, production rollout
 authorization, or permission to send real notifications. The machine pin is
 `docs/m7/incident-contract.json`; the typed reducer is
-`crates/pqvcs-server-core/src/hosted_incident.rs`.
+`crates/pqvcs-server-ops/src/hosted_incident.rs`.
 
 The control plane is fail-closed. Missing owners, missing or expired approvals,
 missing evidence, active alerts, active write freezes, incomplete drills and any
