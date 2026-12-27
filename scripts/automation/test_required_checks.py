@@ -972,6 +972,29 @@ class RulesetSyncContractTest(unittest.TestCase):
             text,
         )
 
+    def test_check_workflow_coalesces_main_and_gates_cache_saves_on_429(self) -> None:
+        try:
+            from scripts.automation import test_workflow_concurrency as conc
+        except ModuleNotFoundError:
+            import test_workflow_concurrency as conc
+
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        cfg = [c for c in conc.extract_concurrency_configs(check_text) if c.scope == "workflow"][0]
+        base = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.run_id": "101", "github.event.action": None, "github.event.pull_request.draft": None, "github.event.label.name": None}
+        pr = {**base, "github.event_name": "pull_request", "github.ref": "refs/pull/7/merge", "github.event.action": "synchronize", "github.event.pull_request.draft": False}
+        self.assertEqual(conc.eval_group(cfg.group, base), "check-main")
+        self.assertFalse(conc.eval_cancel_in_progress(cfg.cancel_in_progress, base))
+        self.assertEqual(conc.eval_group(cfg.group, pr), "check-refs/pull/7/merge")
+        self.assertTrue(conc.eval_cancel_in_progress(cfg.cancel_in_progress, pr))
+        self.assertEqual(conc.eval_group(cfg.group, {**pr, "github.event.action": "labeled", "github.event.label.name": "hold", "github.run_id": "102"}), "check-102")
+        self.assertEqual(conc.eval_group(cfg.group, {**base, "github.event_name": "workflow_dispatch", "github.run_id": "103"}), "check-103")
+        sccache_lines = [l.strip() for l in check_text.splitlines() if "SCCACHE_GHA_ENABLED:" in l]
+        self.assertEqual(len(sccache_lines), 15)
+        self.assertTrue(all("github.event_name == 'push' && github.ref == 'refs/heads/main'" in l for l in sccache_lines))
+        saves = [m.group(0) for m in re.finditer(r"^      - name: [^\n]+\n(?:        [^\n]*\n)+", check_text, flags=re.MULTILINE) if "uses: actions/cache/save@" in m.group(0)]
+        self.assertGreaterEqual(len(saves), 40)
+        self.assertTrue(all("env.GHA_CACHE_RATE_LIMITED != 'true'" in s for s in saves))
+
 
 if __name__ == "__main__":
     unittest.main()

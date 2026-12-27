@@ -30,6 +30,16 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
     }
 )
 
+# Workflows whose top-level concurrency on `push` to `main` is explicitly
+# allowlisted to share a single serializing group (`cancel-in-progress: false`)
+# so overlapping main pushes queue instead of flooding the GitHub Actions cache
+# service while never cancelling the active cache-publishing run.
+MAIN_PUSH_SERIALIZING_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "check.yml",
+    }
+)
+
 EXPR_PATTERN = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 TOKEN_PATTERN = re.compile(
     r"""
@@ -335,6 +345,7 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
     }
 
     allow_main_coalescing = workflow_name in MAIN_PUSH_COALESCING_ALLOWLIST
+    allow_main_serializing = workflow_name in MAIN_PUSH_SERIALIZING_ALLOWLIST
 
     for config in configs:
         cancels_main = eval_cancel_in_progress(config.cancel_in_progress, main_push_run_a)
@@ -344,7 +355,7 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
                 f"for push events on refs/heads/main ({config.cancel_in_progress!r})"
             )
 
-    if "push" in triggers and trigger_targets_main(triggers["push"]):
+    if "push" in triggers and trigger_targets_main(triggers["push"]) and not allow_main_serializing:
         workflow_configs = [c for c in configs if c.scope == "workflow"]
         for config in workflow_configs:
             group_a = eval_group(config.group, main_push_run_a)
@@ -500,6 +511,38 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertNotEqual(eval_group(config.group, unrelated_labeled), sync_group)
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
+
+    def test_check_workflow_serializes_main_pushes_without_cancellation(self) -> None:
+        check_path = WORKFLOWS_DIR / "check.yml"
+        text = check_path.read_text(encoding="utf-8")
+        workflow_configs = [
+            c for c in extract_concurrency_configs(text) if c.scope == "workflow"
+        ]
+        self.assertEqual(len(workflow_configs), 1)
+        config = workflow_configs[0]
+
+        main_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "5001",
+            "github.event.action": None,
+            "github.event.pull_request.draft": None,
+            "github.event.label.name": None,
+        }
+        main_b = {**main_a, "github.run_id": "5002"}
+        dispatch_a = {
+            **main_a,
+            "github.event_name": "workflow_dispatch",
+            "github.run_id": "5003",
+        }
+        dispatch_b = {**dispatch_a, "github.run_id": "5004"}
+
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, main_a))
+        self.assertEqual(eval_group(config.group, main_a), "check-main")
+        self.assertEqual(eval_group(config.group, main_b), "check-main")
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, dispatch_a))
+        self.assertEqual(eval_group(config.group, dispatch_a), "check-5003")
+        self.assertEqual(eval_group(config.group, dispatch_b), "check-5004")
 
     def test_codeql_scopes_non_pr_events_by_run_id_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"

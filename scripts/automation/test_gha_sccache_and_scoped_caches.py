@@ -4,6 +4,7 @@ age-bounded sccache-gha cache pruning, and single-pass nextest archiving."""
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -128,12 +130,14 @@ esac
             },
         )
         self.assertEqual(pr_out.get("enabled"), "true")
+        self.assertEqual(pr_out.get("rate_limited"), "false")
         self.assertEqual(pr_env.get("RUSTC_WRAPPER"), "sccache")
         self.assertEqual(pr_env.get("SCCACHE_GHA_ENABLED"), "true")
         self.assertEqual(pr_env.get("SCCACHE_GHA_RW_MODE"), "READ_ONLY")
         self.assertNotIn("SCCACHE_GHA_CACHE_FROM", pr_env)
         self.assertNotIn("SCCACHE_GHA_CACHE_TO", pr_env)
         self.assertNotIn("CC", pr_env)
+        self.assertNotIn("AWS_LC_SYS_CC", pr_env)
 
         main_env, main_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
@@ -198,6 +202,114 @@ esac
         self.assertEqual(exported.get("ACTIONS_RUNTIME_TOKEN"), "secret-runtime-token")
         self.assertNotIn("ACTIONS_CACHE_URL", exported)
 
+    @unittest.skipUnless(shutil.which("bash"), "requires bash")
+    def test_gha_mode_skips_aws_lc_sys_cc_wrapping_and_trips_on_http_429(self) -> None:
+        status_box = {"code": 200, "requests": []}
+
+        class CacheProbeHandler(http.server.BaseHTTPRequestHandler):
+            def _handle(self) -> None:
+                status_box["requests"].append((self.command, self.path, self.headers.get("Authorization")))
+                self.send_response(int(status_box["code"]))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                self._handle()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                if length:
+                    self.rfile.read(length)
+                self._handle()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CacheProbeHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base_url = f"http://127.0.0.1:{server.server_port}/"
+
+            # Healthy v2 endpoint: sccache enables, AWS_LC_SYS_CC is NOT wrapped even with CC set.
+            status_box["code"] = 200
+            status_box["requests"].clear()
+            ok_env, ok_out, _ = self._run_probe(
+                '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
+                extra_env={
+                    "SCCACHE_GHA_ENABLED": "true",
+                    "SCCACHE_GHA_RW_MODE": "READ_WRITE",
+                    "ACTIONS_RESULTS_URL": base_url,
+                    "ACTIONS_RUNTIME_TOKEN": "probe-token",
+                    "CC": "cc",
+                },
+            )
+            self.assertEqual(ok_out.get("enabled"), "true")
+            self.assertEqual(ok_out.get("rate_limited"), "false")
+            self.assertEqual(ok_env.get("RUSTC_WRAPPER"), "sccache")
+            self.assertNotIn("CC", ok_env)
+            self.assertNotIn("AWS_LC_SYS_CC", ok_env)
+            self.assertNotIn("GHA_CACHE_RATE_LIMITED", ok_env)
+            self.assertTrue(status_box["requests"])
+            self.assertEqual(status_box["requests"][0][0], "POST")
+            self.assertEqual(status_box["requests"][0][2], "Bearer probe-token")
+
+            # HTTP 429 on v2 endpoint: circuit-breaker disables sccache and marks job rate-limited.
+            status_box["code"] = 429
+            status_box["requests"].clear()
+            rl_env, rl_out, _ = self._run_probe(
+                '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
+                extra_env={
+                    "SCCACHE_GHA_ENABLED": "true",
+                    "SCCACHE_GHA_RW_MODE": "READ_WRITE",
+                    "ACTIONS_RESULTS_URL": base_url,
+                    "ACTIONS_RUNTIME_TOKEN": "probe-token",
+                    "AWS_LC_SYS_CC": "sccache cc",
+                },
+            )
+            self.assertEqual(rl_out.get("enabled"), "false")
+            self.assertEqual(rl_out.get("rate_limited"), "true")
+            self.assertEqual(rl_env.get("GHA_CACHE_RATE_LIMITED"), "true")
+            self.assertEqual(rl_env.get("RUSTC_WRAPPER"), "")
+            self.assertEqual(rl_env.get("SCCACHE_GHA_ENABLED"), "")
+            self.assertEqual(rl_env.get("SCCACHE_GHA_RW_MODE"), "")
+            self.assertEqual(rl_env.get("AWS_LC_SYS_CC"), "")
+
+            # HTTP 429 on v1 ACTIONS_CACHE_URL fallback also trips the circuit-breaker.
+            status_box["code"] = 429
+            status_box["requests"].clear()
+            v1_env, v1_out, _ = self._run_probe(
+                '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
+                extra_env={
+                    "SCCACHE_GHA_ENABLED": "true",
+                    "SCCACHE_GHA_RW_MODE": "READ_WRITE",
+                    "ACTIONS_CACHE_URL": base_url,
+                    "ACTIONS_RUNTIME_TOKEN": "probe-token",
+                },
+            )
+            self.assertEqual(v1_out.get("enabled"), "false")
+            self.assertEqual(v1_out.get("rate_limited"), "true")
+            self.assertEqual(v1_env.get("GHA_CACHE_RATE_LIMITED"), "true")
+            self.assertEqual(status_box["requests"][0][0], "GET")
+
+            # Non-429 errors (e.g. HTTP 500) fail open and do not mark the job rate-limited.
+            status_box["code"] = 500
+            err_env, err_out, _ = self._run_probe(
+                '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
+                extra_env={
+                    "SCCACHE_GHA_ENABLED": "true",
+                    "SCCACHE_GHA_RW_MODE": "READ_WRITE",
+                    "ACTIONS_RESULTS_URL": base_url,
+                    "ACTIONS_RUNTIME_TOKEN": "probe-token",
+                },
+            )
+            self.assertEqual(err_out.get("enabled"), "true")
+            self.assertEqual(err_out.get("rate_limited"), "false")
+            self.assertNotIn("GHA_CACHE_RATE_LIMITED", err_env)
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_windows_sccache_probe_fails_open_and_clears_wrapper(self) -> None:
         ps1_text = PROBE_PS1.read_text(encoding="utf-8")
         sh_text = PROBE_SCRIPT.read_text(encoding="utf-8")
@@ -206,6 +318,8 @@ esac
         self.assertIn("SCCACHE_GHA_ENABLED", ps1_text)
         self.assertIn("SCCACHE_GHA_RW_MODE=", ps1_text)
         self.assertIn("ACTIONS_RUNTIME_TOKEN", ps1_text)
+        self.assertIn("GHA_CACHE_RATE_LIMITED=true", ps1_text)
+        self.assertIn("rate_limited=", ps1_text)
         for obsolete in ("SCCACHE_GHA_CACHE_FROM", "SCCACHE_GHA_CACHE_TO"):
             self.assertNotIn(obsolete, ps1_text)
             self.assertNotIn(obsolete, sh_text)
@@ -320,11 +434,17 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), export_count)
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 0)
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 0)
+        expected_en_expr = (
+            "SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && "
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && 'true' || '' }}"
+        )
         expected_rw_expr = (
             "SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && "
-            "((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}"
+            "github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE' || '' }}"
         )
+        self.assertEqual(text.count(expected_en_expr), export_count)
         self.assertEqual(text.count(expected_rw_expr), export_count)
+        self.assertNotIn("READ_ONLY", text)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)

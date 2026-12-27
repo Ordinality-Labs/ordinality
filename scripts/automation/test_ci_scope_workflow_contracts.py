@@ -146,6 +146,7 @@ class CiScopeWorkflowContractsTest(
                     )
                 if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
+                expected_save_if += " && env.GHA_CACHE_RATE_LIMITED != 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
         pr_core_build_prune_body = self._extract_check_workflow_job_body(workflow_text, "windows_pr_core_build")
@@ -466,7 +467,7 @@ class CiScopeWorkflowContractsTest(
         self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'", cache_lines)
         self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", step_lines("Install cargo-deny"))
         save_lines = step_lines("Save cargo-deny cache")
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'", save_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true' && env.GHA_CACHE_RATE_LIMITED != 'true'", save_lines)
         self.assertIn("continue-on-error: true", save_lines)
         self.assertNotIn("cargo-deny", self._extract_check_workflow_job_body(workflow_text, "windows_static"))
 
@@ -490,7 +491,7 @@ class CiScopeWorkflowContractsTest(
         save_step = re.search(r"^      - name: Save cargo-deny advisory-db cache\n(.*?)(?=^      - |\Z)", linux_body, flags=re.MULTILINE | re.DOTALL)
         assert save_step is not None
         save_lines = {line.strip() for line in save_step.group(1).splitlines()}
-        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'", save_lines)
+        self.assertIn("if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true' && env.GHA_CACHE_RATE_LIMITED != 'true'", save_lines)
         self.assertIn("path: ~/.cargo/advisory-dbs", save_lines)
         self.assertIn("key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}", save_lines)
         windows_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")

@@ -280,8 +280,14 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
         r"(?m)^inputs:\n\s+save:\n(?:[^\n]*\n)*?\s+required:\s*false\n\s+default:\s*[\"']false[\"']",
     )
     test_case.assertNotIn("Swatinem/rust-cache", action_text)
-    test_case.assertIn("if: runner.environment == 'github-hosted' && inputs.save == 'true'", action_text)
-    test_case.assertIn("if: runner.environment == 'github-hosted' && inputs.save != 'true'", action_text)
+    test_case.assertIn(
+        "if: runner.environment == 'github-hosted' && inputs.save == 'true' && env.GHA_CACHE_RATE_LIMITED != 'true'",
+        action_text,
+    )
+    test_case.assertIn(
+        "if: runner.environment == 'github-hosted' && (inputs.save != 'true' || env.GHA_CACHE_RATE_LIMITED == 'true')",
+        action_text,
+    )
 
     action_steps = extract_steps(action_text)
     test_case.assertEqual(len(action_steps), 2, "expected save and restore-only steps in cargo-registry-cache")

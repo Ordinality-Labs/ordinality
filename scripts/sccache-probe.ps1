@@ -6,7 +6,7 @@
 # or failed sccache server cannot block the checks.
 $ErrorActionPreference = "Stop"
 
-function Disable-Sccache([string]$Reason) {
+function Disable-Sccache([string]$Reason, [bool]$RateLimited = $false) {
     Write-Host "sccache: $Reason; building without a wrapper"
     if ($env:GITHUB_ENV) {
         "RUSTC_WRAPPER=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -15,11 +15,64 @@ function Disable-Sccache([string]$Reason) {
             "SCCACHE_GHA_ENABLED=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             "SCCACHE_GHA_RW_MODE=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         }
+        if ($RateLimited) {
+            "GHA_CACHE_RATE_LIMITED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        }
     }
     if ($env:GITHUB_OUTPUT) {
+        $rlVal = if ($RateLimited) { "true" } else { "false" }
+        "rate_limited=$rlVal" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
     }
     exit 0
+}
+
+function Test-GhaCacheRateLimited {
+    $timeoutSecs = 5
+    if (-not [string]::IsNullOrEmpty($env:SCCACHE_GHA_PROBE_TIMEOUT_SECS)) {
+        [int]::TryParse($env:SCCACHE_GHA_PROBE_TIMEOUT_SECS, [ref]$timeoutSecs) | Out-Null
+    }
+    $headers = @{ Authorization = "Bearer $($env:ACTIONS_RUNTIME_TOKEN)" }
+    $probeUrl = ""
+    $method = "Get"
+    $body = $null
+    if (-not [string]::IsNullOrEmpty($env:ACTIONS_RESULTS_URL)) {
+        $probeUrl = "$($env:ACTIONS_RESULTS_URL.TrimEnd('/'))/twirp/github.actions.results.api.v1.CacheService/GetCacheEntryDownloadURL"
+        $method = "Post"
+        $headers["Content-Type"] = "application/json"
+        $body = '{"key":"sccache-health-probe","restore_keys":[],"version":"0000000000000000000000000000000000000000000000000000000000000000"}'
+    } elseif (-not [string]::IsNullOrEmpty($env:ACTIONS_CACHE_URL)) {
+        $probeUrl = "$($env:ACTIONS_CACHE_URL.TrimEnd('/'))/_apis/artifactcache/cache?keys=sccache-health-probe&version=0000000000000000000000000000000000000000000000000000000000000000"
+        $method = "Get"
+        $headers["Accept"] = "application/json;api-version=6.0-preview.1"
+    } else {
+        return $false
+    }
+
+    try {
+        $params = @{
+            Uri         = $probeUrl
+            Method      = $method
+            Headers     = $headers
+            TimeoutSec  = $timeoutSecs
+            ErrorAction = "Stop"
+        }
+        if ($null -ne $body) {
+            $params["Body"] = $body
+        }
+        $resp = Invoke-WebRequest @params
+        return ($resp.StatusCode -eq 429)
+    } catch {
+        $statusCode = $null
+        if ($_.Exception.Response) {
+            try {
+                $statusCode = [int]$_.Exception.Response.StatusCode
+            } catch {
+                $statusCode = $null
+            }
+        }
+        return ($statusCode -eq 429)
+    }
 }
 
 function Test-SccacheLive([string]$ExePath) {
@@ -51,6 +104,9 @@ if ($env:SCCACHE_GHA_ENABLED -eq "true") {
     $hasUrl = (-not [string]::IsNullOrEmpty($env:ACTIONS_RESULTS_URL)) -or (-not [string]::IsNullOrEmpty($env:ACTIONS_CACHE_URL))
     if (-not ($hasToken -and $hasUrl)) {
         Disable-Sccache "GitHub Actions cache runtime environment unavailable"
+    }
+    if (Test-GhaCacheRateLimited) {
+        Disable-Sccache "GitHub Actions cache service returned HTTP 429" $true
     }
 }
 
@@ -104,6 +160,7 @@ if ($live) {
         }
     }
     if ($env:GITHUB_OUTPUT) {
+        "rate_limited=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
     }
     Write-Host "sccache: live server ready ($sccacheExe)"

@@ -116,6 +116,7 @@ class CiScopeToolchainContractsMixin:
 
         save_step = steps_by_name["Save pinned Rust toolchain cache"]
         self.assertIn(f"{cache_expr} != ''", save_step)
+        self.assertIn("env.GHA_CACHE_RATE_LIMITED != 'true'", save_step)
         self.assertIn(f"path: ${{{{ {cache_expr} }}}}", save_step)
 
         install_step = steps_by_name["Install pinned Rust toolchain"]

@@ -76,6 +76,7 @@ runs:
       if: >-
         runner.environment == 'github-hosted' &&
         inputs.save == 'true' &&
+        env.GHA_CACHE_RATE_LIMITED != 'true' &&
         steps.rust_toolchain.outputs.toolchain_dir != '' &&
         steps.rust_toolchain_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
