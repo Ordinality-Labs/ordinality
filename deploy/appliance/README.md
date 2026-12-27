@@ -1,5 +1,14 @@
 # Self-Hosted Single-Tenant Ordinality Governance Appliance
 
+> **Early developer preview.** This self-hosted governance appliance is early
+> developer preview software under active development—not a production release,
+> a production-readiness claim, or a compatibility promise. File formats are
+> drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build
+> or cryptographic certification is offered. Default `ord` builds keep
+> `ord hosted` strictly offline; building `ord` with `--features hosted-client`
+> opts into TLS appliance sync and HTTPS `--from-bundle` fetches.
+
 This directory packages the self-hosted single-tenant Ordinality governance
 appliance with PostgreSQL 16, mutual-TLS 1.3 transport, witness operators,
 backup custody, redacted telemetry, and the `pqvcs-appliance` bootstrap and
@@ -8,8 +17,9 @@ operations CLI.
 ## Security Guarantees
 
 - **Zero-network offline `ord` by default**: Default `ord` builds do not link
-  any networking crate. Online sync commands (`policy-pull`, `proof-push`,
-  `sync-status`) are strictly opt-in via `--features hosted-client`.
+  any networking crate for `ord hosted`. Online sync commands (`policy-pull`,
+  `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches are strictly
+  opt-in via `--features hosted-client`.
 - **Production service & daemon subcommands**: The container image builds
   `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
   `daemon witness-operator`, `daemon backup-custody`, and
