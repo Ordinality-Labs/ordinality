@@ -456,10 +456,9 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
     })
 }
 
-/// Spawns the child with the run's two environment variables. `secret`, its
-/// text and the `Command` copy all drop when this function returns, whether
-/// the spawn succeeds or fails; the child's own environment is the only copy
-/// that remains (Requirement 13.5).
+/// Spawns the child with the run's two environment variables. `secret`, its text,
+/// and the `Command` copy all drop when this function returns (success or error);
+/// the child's own environment is the only copy that remains (Requirement 13.5).
 fn spawn_child(
     program: impl AsRef<OsStr>,
     operands: &[OsString],
@@ -469,7 +468,8 @@ fn spawn_child(
 ) -> Result<Child, CliError> {
     let program = program.as_ref();
     let secret_text = secret.to_text()?;
-    let mut cmd = crate::executable::command_for(program, child_dir);
+    let mut cmd = crate::executable::command_for_script(program, child_dir)
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     cmd.args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str());
