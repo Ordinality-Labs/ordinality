@@ -166,7 +166,7 @@ jobs:
           esac
           "$sign_bin" --version
 
-      - name: Verify Linux ELF RELR packing
+      - name: Verify Linux ELF stripping, RELR packing, and size
         if: endsWith(matrix.target, '-unknown-linux-gnu')
         shell: bash
         env:
@@ -180,7 +180,18 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+            secs="$(readelf -SW "$bin")"
+            if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
+              echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
+              printf '%s\n' "$secs" >&2
+              exit 1
+            fi
           done
+          sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
+          if [ "$sign_size" -gt 3145728 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+            exit 1
+          fi
 
       - name: Package Unix release archives
         if: matrix.archive_ext == 'tar.gz'
