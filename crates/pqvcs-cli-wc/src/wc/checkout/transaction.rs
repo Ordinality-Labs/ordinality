@@ -11,10 +11,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io;
-use std::path::PathBuf;
 #[cfg(target_os = "linux")]
-use std::{collections::HashSet, fs::File, io::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
@@ -35,11 +38,11 @@ use super::staging::PreparedWrite;
 #[cfg(target_os = "linux")]
 use super::sync::{PendingSync, SYNCFS_WAVE_MAX_BYTES, SYNCFS_WAVE_MAX_FILES};
 use super::{
-    abs_path, ancestors, depth, dirs_of, is_real_dir, marker_path, random_hex, run_with_coalesced,
-    split_last, write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty, Mode,
+    abs_path, ancestors, depth, dirs_of, is_real_dir, random_hex, run_with_coalesced, split_last,
+    write_marker, Action, CheckoutReport, Ctx, Marker, MarkerDirty, Mode,
 };
 #[cfg(target_os = "linux")]
-use super::{format_marker, Staged};
+use super::{format_marker, marker_path, Staged};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{CachedTrees, TreeCache};
