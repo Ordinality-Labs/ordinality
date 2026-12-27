@@ -499,7 +499,8 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
         setup_synthetic_scan(&mut f, old_root.clone(), new_root.clone());
 
     let counting = CountingStore::new(f.repo.store());
-    let snap = capture_scan_with_store(&f.repo, &f.idx, &scan, input(f.device), &counting).unwrap();
+    let snap =
+        capture_scan_with_store(&f.repo, &f.idx, &scan, input(f.device), &counting, None).unwrap();
 
     for id in &unchanged_subtree_ids {
         assert_eq!(

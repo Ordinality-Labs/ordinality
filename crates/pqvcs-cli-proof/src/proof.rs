@@ -53,6 +53,7 @@ use crate::wc::portable::NameFolding;
 use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::tree::{join, TreeBudget};
 use crate::CliError;
+use pqvcs_cli_git::bridge_context::{BridgeContext, BridgeContextGitExt};
 
 const DIGEST_LEN: usize = 48;
 const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
@@ -866,6 +867,7 @@ pub fn capture_git_publication(
     repo: &Repo,
     idx: &OpIndex,
     input: GitPublicationInput<'_>,
+    mut bridge: Option<&mut BridgeContext>,
 ) -> Result<PublicationSnapshot, ProofSnapshotError> {
     if !input.before.present {
         return Err(publication_refusal(
@@ -873,14 +875,16 @@ pub fn capture_git_publication(
             "publication.kind",
         ));
     }
-    let Some(bridge) = colocate::read_config(repo)? else {
+    let Some(bridge_cfg) = (match bridge.as_deref_mut() {
+        Some(bridge) => bridge.bridge_config(repo)?,
+        None => colocate::read_config(repo)?,
+    }) else {
         return Err(ProofSnapshotError::GitPublicationUnavailable(
             "repository is not colocated",
         ));
     };
-    let git = Git::find(repo.root()).map_err(|e| ProofSnapshotError::GitUnavailable(e.0))?;
-    let git_config = config::read_uncached(&git)?;
-    if git_config.object_format != bridge.object_format {
+    let (git, git_config) = resolve_git_and_config_read_only(repo, bridge)?;
+    if git_config.object_format != bridge_cfg.object_format {
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
 
@@ -1484,13 +1488,43 @@ fn object_format_name(format: ObjectFormat) -> &'static [u8] {
     }
 }
 
-fn observe_git(repo: &Repo, idx: &OpIndex) -> Result<GitObservationSnapshot, ProofSnapshotError> {
-    let Some(bridge) = colocate::read_config(repo)? else {
+fn resolve_git_and_config_read_only(
+    repo: &Repo,
+    bridge: Option<&mut BridgeContext>,
+) -> Result<(Git, config::GitConfig), ProofSnapshotError> {
+    if let Some(bridge) = bridge {
+        if let (Some(git), Some(cfg)) = (bridge.git(), bridge.config()) {
+            return Ok((git.clone(), cfg.clone()));
+        }
+        let (git, cfg) = match config::find_and_read_read_only(repo)? {
+            config::FoundGitConfig::Ready(git, cfg) => (git, *cfg),
+            config::FoundGitConfig::Unavailable(err) => {
+                return Err(ProofSnapshotError::GitUnavailable(err.0));
+            }
+        };
+        bridge.set_git(git.clone());
+        bridge.set_config(cfg.clone());
+        return Ok((git, cfg));
+    }
+    match config::find_and_read_read_only(repo)? {
+        config::FoundGitConfig::Ready(git, cfg) => Ok((git, *cfg)),
+        config::FoundGitConfig::Unavailable(err) => Err(ProofSnapshotError::GitUnavailable(err.0)),
+    }
+}
+
+fn observe_git(
+    repo: &Repo,
+    idx: &OpIndex,
+    mut bridge: Option<&mut BridgeContext>,
+) -> Result<GitObservationSnapshot, ProofSnapshotError> {
+    let Some(bridge_cfg) = (match bridge.as_deref_mut() {
+        Some(bridge) => bridge.bridge_config(repo)?,
+        None => colocate::read_config(repo)?,
+    }) else {
         return Ok(GitObservationSnapshot::absent());
     };
-    let git = Git::find(repo.root()).map_err(|e| ProofSnapshotError::GitUnavailable(e.0))?;
-    let git_config = config::read_uncached(&git)?;
-    if git_config.object_format != bridge.object_format {
+    let (git, git_config) = resolve_git_and_config_read_only(repo, bridge)?;
+    if git_config.object_format != bridge_cfg.object_format {
         return Err(ProofSnapshotError::GitFormatMismatch);
     }
     let state = refs::read_state(git.git_dir(), &git_config, &git)?;
@@ -1556,7 +1590,7 @@ pub fn capture_scan(
     scan: &RevisionScan,
     input: CaptureInput<'_>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
-    capture_scan_with_store(repo, idx, scan, input, repo.store())
+    capture_scan_with_store(repo, idx, scan, input, repo.store(), None)
 }
 
 /// [`capture_scan`] using the object store that holds scan output objects.
@@ -1566,6 +1600,7 @@ pub fn capture_scan_with_store(
     scan: &RevisionScan,
     input: CaptureInput<'_>,
     store: &dyn ObjectStore,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
     let (agent_run_id, delegation_id) = match input.signer {
         Signer::Device(_) => (None, None),
@@ -1582,6 +1617,7 @@ pub fn capture_scan_with_store(
         agent_run_id,
         delegation_id,
         store,
+        bridge,
     )
 }
 
@@ -1595,6 +1631,7 @@ fn capture_scan_with_store_actor(
     agent_run_id: Option<[u8; 16]>,
     delegation_id: Option<[u8; DIGEST_LEN]>,
     store: &dyn ObjectStore,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
     if repo.config().hash != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
@@ -1690,7 +1727,7 @@ fn capture_scan_with_store_actor(
         previous_view: object48(&view_id)?,
         previous_tree: object48(&previous_tree)?,
         previous_log_position,
-        git: observe_git(repo, idx)?,
+        git: observe_git(repo, idx, bridge)?,
     };
     let snapshot = ProofSnapshot {
         authority,
@@ -1737,7 +1774,7 @@ pub fn capture_working_copy_ephemeral_at<'a>(
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
     let scan =
         crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
-    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay, None)?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -1767,6 +1804,7 @@ pub fn capture_working_copy_ephemeral_for_run(
         Some(run),
         Some(array48(delegation_id)?),
         &overlay,
+        None,
     )
 }
 

@@ -121,6 +121,31 @@ pub fn record_save_commit(
     Ok(RecordedSave { op, now })
 }
 
+/// Stages the next working-copy change and updated view advancing the resolved
+/// attached branch (or `main`) to an already-persisted revision inside an
+/// existing object-store batch.
+#[allow(clippy::too_many_arguments)]
+pub fn stage_saved_revision_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
+    stage_saved_revision(
+        store,
+        repo.workspace_name().as_bytes(),
+        view,
+        saved_revision,
+        saved_change,
+        &attached,
+        now,
+    )
+}
+
 /// Advances the resolved attached branch (or `main`) to an already-persisted
 /// revision, creates the next working-copy change, and appends `op_type::SAVE`.
 pub fn record_saved_revision(
@@ -132,17 +157,8 @@ pub fn record_saved_revision(
     saved_change: &Change,
     now: u64,
 ) -> Result<RecordedSave, CliError> {
-    let attached = attached_sync_point_branch(repo, idx)?;
     let (next, next_view) = repo.with_store_batch(|batch| {
-        stage_saved_revision(
-            batch,
-            repo.workspace_name().as_bytes(),
-            view,
-            saved_revision,
-            saved_change,
-            &attached,
-            now,
-        )
+        stage_saved_revision_in_batch(repo, idx, batch, view, saved_revision, saved_change, now)
     })?;
     let op = record(
         repo,

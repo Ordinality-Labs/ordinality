@@ -13,8 +13,8 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{
-    sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
-    SignedRecord, StoredRecord,
+    op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
+    AgentChangeWarrant, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -30,7 +30,7 @@ use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
 use crate::keys::Signer;
-use crate::ops::OpIndex;
+use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
@@ -437,6 +437,7 @@ fn capture_working_copy_for_proof<'a>(
     input: CaptureInput<'_>,
     backing: &'a dyn ObjectStore,
     change_time: Option<u64>,
+    bridge: Option<&mut super::BridgeContext>,
 ) -> Result<(proof::CapturedSnapshot, proof::ScanOverlayStore<'a>), proof::ProofSnapshotError> {
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
     let mut scan =
@@ -456,7 +457,7 @@ fn capture_working_copy_for_proof<'a>(
         overlay.put(&described_view.encode()?)?;
         scan.changed = Some((described_view, described_revision));
     }
-    let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay, bridge)?;
     Ok((proof::CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -538,6 +539,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     let change_time = preloaded_agent_warrant
         .as_ref()
         .map(|(_, warrant, _)| warrant.fields.not_before);
+    let mut bridge = super::BridgeContext::default();
     let (captured, overlay) = capture_working_copy_for_proof(
         &repo,
         &idx,
@@ -545,6 +547,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         input,
         repo.store(),
         change_time,
+        Some(&mut bridge),
     )
     .map_err(|error| match error {
         proof::ProofSnapshotError::Cli(error) => error,
@@ -703,32 +706,74 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     if let Some(output_path) = &resolved_output {
         validate_output_target(output_path)?;
     }
-    let batch = repo.store().batch();
-    overlay.persist_into(&batch)?;
-    if let Some(signed_warrant) = &signed_warrant {
-        batch.put(&signed_warrant.payload)?;
-    }
-    batch.finish()?;
-
-    let scan_change =
-        Change::decode(&repo.store().get(&scan_revision)?).map_err(KernelError::from)?;
+    let scan_change = Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
     let view_id = idx
         .current_view()
         .cloned()
         .ok_or(KernelError::InvalidParams("proof create needs init"))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
     let now = SystemClock.now();
-    let recorded = super::save::record_saved_revision(
+    let batch = repo.store().batch();
+    overlay.persist_into(&batch)?;
+    if let Some(signed_warrant) = &signed_warrant {
+        batch.put(&signed_warrant.payload)?;
+    }
+    let (next, next_view) = super::save::stage_saved_revision_in_batch(
         &repo,
-        &mut idx,
-        &signer,
+        &idx,
+        &batch,
         &view,
         &scan_revision,
         &scan_change,
         now,
     )?;
-    let save_op = recorded.op;
-    let now = recorded.now;
+    let (mut staged_export, git_unavailable) = match crate::git::sync::try_stage_save_export(
+        &repo,
+        &idx,
+        &signer,
+        &batch,
+        &next_view,
+        &captured.scan.state,
+        &mut bridge,
+    )? {
+        crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
+        crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
+        crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
+    };
+    if let Some(staged) = &mut staged_export {
+        staged.flush_with_batch(&repo, batch)?;
+    } else {
+        batch.finish()?;
+    }
+
+    let save_created = [scan_revision, next];
+    let pending_ops = [PendingOp {
+        op_type: op_type::SAVE,
+        view: &next_view,
+        created: &save_created,
+        second_input: None,
+    }];
+    let mut wc_state_persisted = false;
+    let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
+    let mut pre_sync = || -> Result<(), CliError> {
+        captured.scan.state.save(&repo)?;
+        wc_state_persisted = true;
+        if let Some(staged) = &mut staged_export {
+            staged.write_marker_for_oplog(&repo, operation_cursor)?;
+        }
+        Ok(())
+    };
+    let op_ids = record_batch_coalesced(
+        &repo,
+        &mut idx,
+        &signer,
+        &pending_ops,
+        Some(&mut pre_sync),
+        false,
+    )?;
+    let save_op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
+        "proof create recorded no operation",
+    ))?;
     let save_position = idx
         .ops()
         .iter()
@@ -737,10 +782,17 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .unwrap_or(0);
 
     (|| -> Result<String, CliError> {
-        let mut bridge = super::BridgeContext::default();
-        captured.scan.state.save(&repo)?;
+        if !wc_state_persisted {
+            captured.scan.state.save(&repo)?;
+        }
         bridge.set_wc_state(captured.scan.state);
-        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        if !git_unavailable {
+            if let Some(staged) = staged_export {
+                staged.finish(&repo, &mut idx, &signer, &mut bridge)?;
+            } else {
+                super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+            }
+        }
 
         let integrated_tree = scan_change.tree.digest().to_vec();
         let unsigned_integration = integration_record(IntegrationRecordFields {
@@ -815,6 +867,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                     before: &snapshot.repository.git,
                     ordinal_head: snapshot.proposal.change_id,
                 },
+                Some(&mut bridge),
             )
             .map_err(|error| CliError::Proof(error.to_string()))?;
             match publication_snapshot.facts.outcome {
