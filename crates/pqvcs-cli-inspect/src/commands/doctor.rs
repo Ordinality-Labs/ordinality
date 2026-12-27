@@ -96,7 +96,6 @@ pub(crate) struct DoctorSnapshot {
     pub(crate) git_unavailable: Option<&'static str>,
     pub(crate) opened_repo: Option<Repo>,
     pub(crate) repo_open_error: Option<String>,
-    pub(crate) keystore_not_dir: bool,
 }
 
 /// Collects strictly read-only, non-blocking environment and repository
@@ -115,9 +114,14 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     let key_store = match ctx.key_store() {
         Ok(store) => {
             let dir_display = escape(store.dir().as_os_str().as_encoded_bytes());
-            let message = match fs::metadata(store.dir()) {
+            match fs::metadata(store.dir()) {
                 Ok(meta) if meta.is_dir() => {
-                    format!("device key store directory ready at {dir_display}")
+                    checks.push(DoctorCheck {
+                        name: "keystore",
+                        status: CheckStatus::Ok,
+                        message: format!("device key store directory ready at {dir_display}"),
+                    });
+                    Some(store)
                 }
                 Ok(_) => {
                     checks.push(DoctorCheck {
@@ -125,28 +129,19 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                         status: CheckStatus::Error,
                         message: format!("device key store path is not a directory: {dir_display}"),
                     });
-                    return DoctorSnapshot {
-                        in_repository: false,
-                        checks,
-                        orphan_report: None,
-                        lock_status: None,
-                        git_version: None,
-                        git_unavailable: None,
-                        opened_repo: None,
-                        repo_open_error: None,
-                        keystore_not_dir: true,
-                    };
+                    None
                 }
                 Err(_) => {
-                    format!("device key store path {dir_display} (will be created on first init)")
+                    checks.push(DoctorCheck {
+                        name: "keystore",
+                        status: CheckStatus::Ok,
+                        message: format!(
+                            "device key store path {dir_display} (will be created on first init)"
+                        ),
+                    });
+                    Some(store)
                 }
-            };
-            checks.push(DoctorCheck {
-                name: "keystore",
-                status: CheckStatus::Ok,
-                message,
-            });
-            Some(store)
+            }
         }
         Err(err) => {
             checks.push(DoctorCheck {
@@ -345,7 +340,6 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
         git_unavailable,
         opened_repo,
         repo_open_error,
-        keystore_not_dir: false,
     }
 }
 

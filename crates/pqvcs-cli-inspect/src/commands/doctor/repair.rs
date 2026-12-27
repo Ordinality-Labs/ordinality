@@ -230,9 +230,6 @@ impl RepairSummary {
 
 pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let snapshot = collect_diagnostics(ctx);
-    if snapshot.keystore_not_dir {
-        return emit_report(ctx, &snapshot, None, args.strict);
-    }
 
     let Some(repo) = snapshot.opened_repo.as_ref() else {
         let summary = RepairSummary {
