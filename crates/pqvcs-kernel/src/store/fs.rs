@@ -156,6 +156,8 @@ pub struct FsStore {
     root: PathBuf,
     alg: HashAlgorithm,
     pack_cache: Arc<PackCache>,
+    #[cfg(debug_assertions)]
+    loose_probes: Arc<AtomicUsize>,
 }
 
 impl FsStore {
@@ -169,6 +171,8 @@ impl FsStore {
             root,
             alg,
             pack_cache: Arc::new(PackCache::new(packs_dir)),
+            #[cfg(debug_assertions)]
+            loose_probes: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -214,26 +218,51 @@ impl FsStore {
         self.pack_cache.revalidate()
     }
 
+    fn read_loose_object(&self, id: &ObjectId) -> io::Result<Vec<u8>> {
+        #[cfg(debug_assertions)]
+        self.loose_probes.fetch_add(1, Ordering::Relaxed);
+        read_object(&self.object_path(id))
+    }
+
+    fn loose_object_exists(&self, id: &ObjectId) -> io::Result<bool> {
+        #[cfg(debug_assertions)]
+        self.loose_probes.fetch_add(1, Ordering::Relaxed);
+        self.object_path(id).try_exists()
+    }
+
+    fn read_loose_or_pack_fallback(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        match self.read_loose_object(id) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => Err(KernelError::NotFound(id.clone())),
+            },
+            Err(e) => Err(e.into()),
+        }
+    }
+
     #[doc(hidden)]
     pub fn get_with_snapshot(
         &self,
         id: &ObjectId,
         snapshot: &PackReadSnapshot<'_>,
     ) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = snapshot.get(id)? {
+            return Ok(bytes);
         }
+        self.read_loose_or_pack_fallback(id)
     }
 
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn loose_probe_count(&self) -> usize {
+        self.loose_probes.load(Ordering::Relaxed)
     }
 
     /// Lists all loose objects currently stored under `<root>/objects/<alg>/`,
@@ -385,14 +414,7 @@ impl FsStore {
             if let Some(bytes) = prepared_map.remove(id) {
                 return Ok(bytes);
             }
-            match read_object(&self.object_path(id)) {
-                Ok(bytes) => verified(id, bytes),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                    Some(bytes) => Ok(bytes),
-                    None => self.get(id),
-                },
-                Err(e) => Err(e.into()),
-            }
+            self.get_with_snapshot(id, &pack_snapshot)
         })?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
@@ -831,21 +853,17 @@ impl ObjectStore for FsStore {
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => Err(KernelError::NotFound(id.clone())),
-            },
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = self.pack_cache.get_cached(id)? {
+            return Ok(bytes);
         }
+        self.read_loose_or_pack_fallback(id)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.object_path(id).try_exists()? {
+        if self.pack_contains(id)? {
             return Ok(true);
         }
-        self.pack_contains(id)
+        Ok(self.loose_object_exists(id)?)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
