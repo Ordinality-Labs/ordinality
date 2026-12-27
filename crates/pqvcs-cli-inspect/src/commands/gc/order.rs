@@ -287,5 +287,4 @@ pub(super) fn sort_ids_for_pack(ids: &mut [ObjectId], meta: &HashMap<ObjectId, P
 }
 
 #[cfg(test)]
-#[path = "order_tests.rs"]
 mod tests;

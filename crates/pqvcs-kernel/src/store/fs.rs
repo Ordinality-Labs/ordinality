@@ -25,6 +25,7 @@ mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
 mod loose;
+mod loose_counter;
 mod sync_pool;
 
 pub use batch::FsStoreBatch;
@@ -40,6 +41,7 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
+pub use loose_counter::LooseObjectStats;
 #[cfg(debug_assertions)]
 use sync_pool::MAX_SYNC_WORKERS;
 use sync_pool::{run_fs_sync_tasks, FsSyncTask};
@@ -187,6 +189,23 @@ impl FsStore {
     /// The directory that holds draft packfiles and their sorted indexes.
     pub fn packs_dir(&self) -> PathBuf {
         self.root.join("objects").join("packs")
+    }
+
+    /// Reads the advisory loose-object counter for this store's active hash
+    /// algorithm, returning `None` if missing, unreadable, corrupt, or recorded
+    /// for a different hash algorithm.
+    pub fn read_loose_counter(&self) -> Option<LooseObjectStats> {
+        loose_counter::read_loose_counter(&self.root, self.alg)
+    }
+
+    /// Atomically persists the advisory loose-object counter for this store's
+    /// active hash algorithm without issuing `fsync` barriers.
+    pub fn write_loose_counter(&self, stats: LooseObjectStats) {
+        loose_counter::write_loose_counter(&self.root, self.alg, stats);
+    }
+
+    pub(super) fn record_loose_objects_added(&self, count: u64, bytes: u64) {
+        loose_counter::record_loose_objects_added(&self.root, self.alg, count, bytes);
     }
 
     /// The file that holds loose object `id`.
@@ -515,6 +534,8 @@ impl FsStore {
     /// been durably published in a packfile before calling this method.
     pub fn remove_loose_objects(&self, ids: &[ObjectId]) -> Result<CleanupStats, KernelError> {
         let mut stats = CleanupStats::default();
+        let mut matching_removed: u64 = 0;
+        let mut matching_bytes_removed: u64 = 0;
         let mut touched_dirs = HashSet::new();
         for id in ids {
             let path = self.object_path(id);
@@ -530,6 +551,10 @@ impl FsStore {
             fs::remove_file(&path)?;
             stats.files_removed = stats.files_removed.saturating_add(1);
             stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+            if id.alg() == self.alg {
+                matching_removed = matching_removed.saturating_add(1);
+                matching_bytes_removed = matching_bytes_removed.saturating_add(len);
+            }
             if let Some(parent) = path.parent() {
                 touched_dirs.insert(parent.to_path_buf());
             }
@@ -537,6 +562,12 @@ impl FsStore {
         for dir in touched_dirs {
             let _ = fs::remove_dir(&dir);
         }
+        loose_counter::record_loose_objects_removed(
+            &self.root,
+            self.alg,
+            matching_removed,
+            matching_bytes_removed,
+        );
         Ok(stats)
     }
 
@@ -851,7 +882,8 @@ pub mod synced {
 
 impl ObjectStore for FsStore {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        check_object_len(u64::try_from(encoded.len()).map_err(|_| object_too_large())?)?;
+        let encoded_len = u64::try_from(encoded.len()).map_err(|_| object_too_large())?;
+        check_object_len(encoded_len)?;
         check_object(encoded)?;
         let id = ObjectId::of_encoded(self.alg, encoded);
         let path = self.object_path(&id);
@@ -859,7 +891,9 @@ impl ObjectStore for FsStore {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
             let disk_bytes = loose::encode_loose_bytes(encoded);
+            let disk_len = u64::try_from(disk_bytes.len()).unwrap_or(u64::MAX);
             write_atomically(&path, &disk_bytes)?;
+            self.record_loose_objects_added(1, disk_len);
         }
         Ok(id)
     }

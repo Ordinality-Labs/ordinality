@@ -371,3 +371,85 @@ fn command_for_script_resolves_relative_paths_against_cwd_and_bare_names_only_on
     let path_cmd = command_for_script(OsStr::new("path-tool"), Some(&work)).unwrap();
     assert_eq!(path_cmd.get_program(), path_script.as_os_str());
 }
+
+#[test]
+fn windows_shell_command_formats_outer_quoted_cmd_d_c_and_applies_env_and_cwd() {
+    let dir = TestDir::new("exec-win-shell");
+    let mut env = EnvGuard::new();
+    env.set("ORD_SHELL_TEST_VAR", "from-guard");
+
+    let raw = r#""C:\Program Files\My Tool\tool.exe" --flag "value with spaces""#;
+    let cmd = windows_shell_command(raw, Some(dir.path())).unwrap();
+    assert_eq!(cmd.get_program(), OsStr::new("cmd"));
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        vec![
+            OsStr::new("/D"),
+            OsStr::new("/C"),
+            OsStr::new(&format!("\"{raw}\"")),
+        ]
+    );
+    assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == OsStr::new("ORD_SHELL_TEST_VAR")
+                && v == Some(OsStr::new("from-guard"))),
+        "expected thread-local EnvGuard override to be applied to Command"
+    );
+}
+
+#[test]
+fn windows_shell_command_rejects_nul_and_control_chars_but_allows_tab() {
+    for bad in [
+        "echo hi\0",
+        "echo a\necho b",
+        "echo a\recho b",
+        "echo \x1b[31mred",
+        "echo \x7fdel",
+    ] {
+        let err = windows_shell_command(bad, None).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::InvalidInput,
+            "expected InvalidInput for {bad:?}, got {err}"
+        );
+    }
+
+    let tab_cmd = windows_shell_command("echo\thello", None).unwrap();
+    assert_eq!(
+        tab_cmd.get_args().collect::<Vec<_>>(),
+        vec![
+            OsStr::new("/D"),
+            OsStr::new("/C"),
+            OsStr::new("\"echo\thello\"")
+        ]
+    );
+}
+
+#[test]
+fn shell_command_executes_with_env_guard_and_current_dir() {
+    let dir = TestDir::new("exec-shell-run");
+    let spaced = dir.path().join("dir with spaces");
+    fs::create_dir_all(&spaced).unwrap();
+    let out_file = spaced.join("quoted out.txt");
+
+    let mut env = EnvGuard::new();
+    env.set("ORD_SHELL_RUN_MARKER", "guard-ok");
+
+    #[cfg(windows)]
+    let snippet = format!("echo %ORD_SHELL_RUN_MARKER%> \"{}\"", out_file.display());
+    #[cfg(not(windows))]
+    let snippet = format!(
+        "printf '%s' \"$ORD_SHELL_RUN_MARKER\" > \"{}\"",
+        out_file.display()
+    );
+
+    let mut cmd = shell_command(&snippet, Some(&spaced)).unwrap();
+    let status = cmd.status().unwrap();
+    assert!(status.success(), "shell command failed: {status:?}");
+    let contents = fs::read_to_string(&out_file).unwrap();
+    assert!(
+        contents.trim() == "guard-ok",
+        "unexpected output: {contents:?}"
+    );
+}
