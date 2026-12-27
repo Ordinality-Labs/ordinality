@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::{finish_exit_code, load_ui_preferences, StartupUiContext};
+use super::{finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
@@ -483,7 +483,10 @@ pub(super) fn run_fast_path(
     }
 }
 
-pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+pub(super) fn execute_fast_path_binary(
+    fast: &FastPath,
+    startup_state: &mut StartupState,
+) -> ExitCode {
     if fast.command == FastPathCommand::Version
         && fast.change_dir.is_empty()
         && fast.repository.is_none()
@@ -502,10 +505,20 @@ pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
         return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
     }
     let is_json = fast.is_json();
-    let startup = if is_json || fast.command == FastPathCommand::Version {
+    let startup = if fast.command == FastPathCommand::Version {
         StartupUiContext::default()
+    } else if is_json {
+        StartupUiContext {
+            ui_prefs: pqvcs_cli_runtime::term::UiPreferences::default(),
+            resolved_ctx: startup_state
+                .take_matching_context(&fast.change_dir, fast.repository.as_deref()),
+        }
     } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+        startup_state.load_ui_preferences(
+            &fast.change_dir,
+            fast.repository.as_deref(),
+            StartupPrefsMode::Repository,
+        )
     };
     let presentation = Presentation::resolve_with_prefs(
         fast.color,
