@@ -484,7 +484,7 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, _) = prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
+    let (report, mut bridge) = prepare_for_recovery(&repo, &mut idx, &signer, &signer, &[])?;
     for warning in &report.warnings {
         ctx.write_warning(&warning.to_string());
     }
@@ -519,8 +519,14 @@ fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+    let (_, wc_state) =
+        checkout::checkout_with_state(&repo, &mut idx, &signer, &from, &to, bridge.take_wc_state())
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+    bridge.set_wc_state(wc_state);
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
             if ctx.is_json() {
                 let body = json::success_stream("op restore", 384, |w| {
