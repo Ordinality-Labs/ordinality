@@ -27,6 +27,10 @@ fn dummy_entry() -> Entry {
     }
 }
 
+fn no_editor() -> Result<EditorCommand, CliError> {
+    Err(CliError::Editor("no editor configured".to_owned()))
+}
+
 fn text_candidate(path: &[u8], before: &[u8], after: &[u8]) -> FileDiffCandidate {
     let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
     FileDiffCandidate {
@@ -81,8 +85,15 @@ fn prompt_select_hunks_handles_split_accept_skip_all_drop_quit_help() {
 
     let mut input = Cursor::new(b"?\ns\ny\nn\n");
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Save", &mut input, &mut out, Style::plain()).unwrap();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &no_editor(),
+    )
+    .unwrap();
     assert!(selection.has_accepted());
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -142,6 +153,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         },
     ];
 
+    let editor = no_editor();
     let script = b"y\ny\nn\n";
     let mut plain_in = Cursor::new(script);
     let mut plain_out = Vec::new();
@@ -151,6 +163,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
 
@@ -162,6 +175,7 @@ fn styled_output_matches_plain_after_strip_ansi_and_emits_intraline_emphasis() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        &editor,
     )
     .unwrap();
 
@@ -210,6 +224,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
     let after = b"safe \x1b[32mgreen\n";
     let candidates = vec![text_candidate(b"evil\x1b[2J.txt", before, after)];
 
+    let editor = no_editor();
     let mut plain_in = Cursor::new(b"y\n");
     let mut plain_out = Vec::new();
     prompt_select_hunks(
@@ -218,6 +233,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut plain_in,
         &mut plain_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
 
@@ -229,6 +245,7 @@ fn untrusted_ansi_bytes_are_escaped_before_styling() {
         &mut color_in,
         &mut color_out,
         Style::colored(),
+        &editor,
     )
     .unwrap();
 
@@ -255,8 +272,15 @@ fn back_and_undo_navigation_updates_progress_and_undoes_splits() {
     let script = b"k\nu\ns\ny\nk\nn\nu\nu\nu\ny\n";
     let mut input = Cursor::new(script);
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Include", &mut input, &mut out, Style::plain()).unwrap();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Include",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &no_editor(),
+    )
+    .unwrap();
 
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -299,8 +323,16 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
     // skip hunk 1 (`n`), accept remaining (`a`).
     let mut input = Cursor::new(b"x\ny\nk\nn\na\n");
     let mut out = Vec::new();
-    let selection =
-        prompt_select_hunks(&candidates, "Squash", &mut input, &mut out, Style::plain()).unwrap();
+    let editor = no_editor();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Squash",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &editor,
+    )
+    .unwrap();
 
     let SelectedFile::TextHunks {
         accepted, rejected, ..
@@ -326,6 +358,7 @@ fn progress_updates_across_multi_hunk_all_drop_and_invalid_hint() {
         &mut input_d,
         &mut out_d,
         Style::plain(),
+        &editor,
     )
     .unwrap();
     let SelectedFile::TextHunks {
@@ -355,11 +388,19 @@ fn quit_and_eof_emit_styled_selection_summary() {
         after.as_bytes(),
     )];
 
+    let editor = no_editor();
     // Explicit `q` after accepting hunk 1
     let mut q_in = Cursor::new(b"y\nq\n");
     let mut q_out = Vec::new();
-    let q_sel =
-        prompt_select_hunks(&candidates, "Save", &mut q_in, &mut q_out, Style::colored()).unwrap();
+    let q_sel = prompt_select_hunks(
+        &candidates,
+        "Save",
+        &mut q_in,
+        &mut q_out,
+        Style::colored(),
+        &editor,
+    )
+    .unwrap();
     assert!(q_sel.has_accepted());
     let q_text = String::from_utf8(q_out).unwrap();
     assert!(q_text.contains("\x1b[1;33mquit:\x1b[0m 1 hunk selected, 1 skipped\n"));
@@ -373,9 +414,44 @@ fn quit_and_eof_emit_styled_selection_summary() {
         &mut eof_in,
         &mut eof_out,
         Style::plain(),
+        &editor,
     )
     .unwrap();
     assert!(!eof_sel.has_accepted());
     let eof_text = String::from_utf8(eof_out).unwrap();
     assert!(eof_text.contains("\nquit: 0 hunks selected, 2 skipped\n"));
+}
+
+#[test]
+fn missing_editor_error_is_deferred_until_e_and_crlf_display_has_no_x0d() {
+    let before = b"alpha\r\nbeta\r\nmid\rinner\r\n";
+    let after = b"alpha\r\nBETA\r\nmid\rinner\r\n";
+    let candidates = vec![text_candidate(b"win.txt", before, after)];
+    let editor = no_editor();
+
+    // Pressing `e` reports the deferred editor error without aborting, then `y` succeeds.
+    let mut input = Cursor::new(b"e\ny\n");
+    let mut out = Vec::new();
+    let selection = prompt_select_hunks(
+        &candidates,
+        "Restore",
+        &mut input,
+        &mut out,
+        Style::plain(),
+        &editor,
+    )
+    .unwrap();
+    assert!(selection.has_accepted());
+
+    let output = String::from_utf8(out).unwrap();
+    assert!(
+        output.contains("Edit rejected: no editor configured\n"),
+        "{output}"
+    );
+    assert!(output.contains(" alpha\n"), "{output}");
+    assert!(output.contains("-beta\n"), "{output}");
+    assert!(output.contains("+BETA\n"), "{output}");
+    assert!(output.contains(" mid\\x0dinner\n"), "{output}");
+    assert!(!output.contains("alpha\\x0d"), "{output}");
+    assert!(!output.contains("BETA\\x0d"), "{output}");
 }

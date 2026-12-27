@@ -321,3 +321,319 @@ fn patch_mode_rejected_in_non_tty_and_with_json() {
         "expected interactive terminal error, got:\n{squash_err}"
     );
 }
+
+#[cfg(unix)]
+fn write_executable_editor(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, body).unwrap();
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn crlf_manual_hunk_edit_succeeds_across_all_five_patch_commands() {
+    use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, RestoreArgs};
+    use pqvcs_cli::test_env::EnvGuard;
+    use pqvcs_cli_mutate::commands::stash::{
+        stash_push_with_terminal_and_input_for_test, StashPushArgs,
+    };
+    use pqvcs_cli_test_support::TestDir;
+
+    let ord = OrdHarness::new("crlf-hunk-edit-five-cmds");
+    init_repo(&ord);
+
+    let helpers = TestDir::new("crlf-hunk-edit-helpers");
+    let marker = helpers.path().join("editor-ran.txt");
+    // Editor 1: saves unchanged while verifying no repository write lock is held.
+    let noop_editor = write_executable_editor(
+        helpers.path(),
+        "noop-editor.sh",
+        &format!(
+            "#!/bin/sh\nprintf 'ran\\n' >> '{}'\nexit 0\n",
+            marker.display()
+        ),
+    );
+    // Editor 2: edits "+BETA" to "+EDITED" and normalizes CRLF -> LF like a Unix editor.
+    let lf_editor = write_executable_editor(
+        helpers.path(),
+        "lf-edit.sh",
+        "#!/bin/sh\ntr -d '\\r' < \"$1\" | sed 's/^+BETA$/+EDITED/' > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+    );
+
+    // Configure repository-local `core.editor` (tested with VISUAL/EDITOR unset).
+    ok(ord.run([
+        "config",
+        "set",
+        "core.editor",
+        noop_editor.to_str().unwrap(),
+    ]));
+
+    let base = b"alpha\r\nbeta\r\ngamma\r\n";
+    let modified = b"alpha\r\nBETA\r\ngamma\r\n";
+    write(&ord, "sample.txt", base);
+    ok(ord.run(["save", "-m", "base crlf"]));
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+
+    // 1. `ord save -p` pressing `e` with repo-local `core.editor` saving unchanged.
+    write(&ord, "sample.txt", modified);
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let save_args = SaveArgs {
+            message: Some("save crlf unchanged".to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+            amend: false,
+            verbose: false,
+            patch: true,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        save_with_terminal_and_input_for_test(&save_args, &ctx, &key_store, true, &mut input)
+            .unwrap();
+    }
+    assert!(marker.is_file(), "repo-local core.editor should have run");
+    assert_eq!(fs::read(ord.work().join("sample.txt")).unwrap(), modified);
+    let saved_bytes = ok(ord.run(["file", "show", "-r", "@-", "sample.txt"])).stdout;
+    assert_eq!(saved_bytes, modified);
+
+    // 2. `ord save -p` pressing `e` with an LF-normalizing editor still preserves CRLF.
+    let base2 = b"alpha\r\nbeta2\r\ngamma\r\n";
+    let modified2 = b"alpha\r\nBETA\r\ngamma\r\n";
+    write(&ord, "sample2.txt", base2);
+    ok(ord.run(["save", "-m", "base2 crlf"]));
+    write(&ord, "sample2.txt", modified2);
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", lf_editor.as_os_str());
+        let save_args = SaveArgs {
+            message: Some("save crlf from lf editor".to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+            amend: false,
+            verbose: false,
+            patch: true,
+            dry_run: false,
+            paths: vec![PathBuf::from("sample2.txt")],
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        save_with_terminal_and_input_for_test(&save_args, &ctx, &key_store, true, &mut input)
+            .unwrap();
+    }
+    let edited_tree_bytes = ok(ord.run(["file", "show", "-r", "@-", "sample2.txt"])).stdout;
+    assert_eq!(edited_tree_bytes, b"alpha\r\nEDITED\r\ngamma\r\n");
+    assert_eq!(fs::read(ord.work().join("sample2.txt")).unwrap(), modified2);
+
+    // 3. `ord restore -p` pressing `e` on CRLF file restores CRLF bytes cleanly.
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let restore_args = RestoreArgs {
+            from: None,
+            patch: true,
+            force: false,
+            dry_run: false,
+            paths: vec![PathBuf::from("sample2.txt")],
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        restore_with_terminal_and_input_for_test(&restore_args, &ctx, true, &mut input).unwrap();
+    }
+    assert_eq!(
+        fs::read(ord.work().join("sample2.txt")).unwrap(),
+        b"alpha\r\nEDITED\r\ngamma\r\n"
+    );
+
+    // 4. `ord split -p` pressing `e` on first CRLF hunk and `n` on second preserves CRLF bytes.
+    let split_base: String = (1..=10).map(|i| format!("line {i}\r\n")).collect();
+    let split_changed =
+        split_base
+            .replacen("line 1\r\n", "ONE\r\n", 1)
+            .replacen("line 10\r\n", "TEN\r\n", 1);
+    write(&ord, "split.txt", split_base.as_bytes());
+    ok(ord.run(["save", "-m", "split base"]));
+    write(&ord, "split.txt", split_changed.as_bytes());
+    ok(ord.run(["save", "-m", "split change"]));
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let split_args = SplitArgs {
+            revision: Some("@-".to_owned()),
+            message: Some("split first".to_owned()),
+            force: false,
+            dry_run: false,
+            patch: true,
+            paths: vec![PathBuf::from("split.txt")],
+        };
+        let mut input = Cursor::new(b"e\nn\n".to_vec());
+        split_with_terminal_and_input_for_test(&split_args, &ctx, &key_store, true, &mut input)
+            .unwrap();
+    }
+    let split_first_expected = split_base.replacen("line 1\r\n", "ONE\r\n", 1);
+    assert_eq!(
+        ok(ord.run(["file", "show", "-r", "@--", "split.txt"])).stdout,
+        split_first_expected.as_bytes()
+    );
+    assert_eq!(
+        ok(ord.run(["file", "show", "-r", "@-", "split.txt"])).stdout,
+        split_changed.as_bytes()
+    );
+
+    // 5. `ord squash -p` pressing `e` on CRLF revision preserves CRLF bytes.
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let squash_args = SquashArgs {
+            revision: Some("@-".to_owned()),
+            from: None,
+            into: None,
+            message: Some("squashed crlf".to_owned()),
+            force: false,
+            dry_run: false,
+            patch: true,
+            paths: vec![PathBuf::from("split.txt")],
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        squash_with_terminal_and_input_for_test(&squash_args, &ctx, &key_store, true, &mut input)
+            .unwrap();
+    }
+    assert_eq!(
+        ok(ord.run(["file", "show", "-r", "@-", "split.txt"])).stdout,
+        split_changed.as_bytes()
+    );
+
+    // 6. `ord stash push -p` pressing `e` on CRLF file preserves CRLF bytes.
+    let stashed_edit = split_changed.replacen("line 5\r\n", "FIVE\r\n", 1);
+    write(&ord, "split.txt", stashed_edit.as_bytes());
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let stash_args = StashPushArgs {
+            name: Some("crlf-stash".to_owned()),
+            message: Some("stash crlf".to_owned()),
+            patch: true,
+            force: false,
+            dry_run: false,
+            paths: vec![PathBuf::from("split.txt")],
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        stash_push_with_terminal_and_input_for_test(&stash_args, &ctx, true, &mut input).unwrap();
+    }
+    assert_eq!(
+        fs::read(ord.work().join("split.txt")).unwrap(),
+        split_changed.as_bytes()
+    );
+    ok(ord.run(["stash", "pop", "crlf-stash"]));
+    assert_eq!(
+        fs::read(ord.work().join("split.txt")).unwrap(),
+        stashed_edit.as_bytes()
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn patch_selection_honors_colocated_git_core_editor_and_defers_missing_editor() {
+    use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, RestoreArgs};
+    use pqvcs_cli::test_env::EnvGuard;
+    use pqvcs_cli_test_support::TestDir;
+
+    // 1. Missing editor does not fail `y`/`n` workflow upfront.
+    let ord_no_ed = OrdHarness::new("patch-deferred-missing-editor");
+    init_repo(&ord_no_ed);
+    write(&ord_no_ed, "f.txt", b"a\r\nb\r\n");
+    ok(ord_no_ed.run(["save", "-m", "base"]));
+    write(&ord_no_ed, "f.txt", b"a\r\nB\r\n");
+
+    let empty_cfg = TestDir::new("patch-empty-config-home");
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        env.set("PATH", "");
+        env.set("ORD_CONFIG_HOME", empty_cfg.path().as_os_str());
+        let ctx = RunContext::resolve_from(&ord_no_ed.work(), &[], None).unwrap();
+        let restore_args = RestoreArgs {
+            from: None,
+            patch: true,
+            force: false,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"y\n".to_vec());
+        restore_with_terminal_and_input_for_test(&restore_args, &ctx, true, &mut input).unwrap();
+    }
+    assert_eq!(
+        fs::read(ord_no_ed.work().join("f.txt")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+
+    // 2. Colocated Git `core.editor` takes effect when pressing `e` without holding repo lock.
+    let ord_git = pqvcs_cli_test_support::git::colocated_repo("patch-colocated-git-editor");
+
+    let helpers = TestDir::new("patch-git-editor-helpers");
+    let marker = helpers.path().join("git-editor-ran.txt");
+    let git_editor = write_executable_editor(
+        helpers.path(),
+        "git-editor.sh",
+        &format!(
+            "#!/bin/sh\nprintf 'git-editor\\n' > '{}'\nexit 0\n",
+            marker.display()
+        ),
+    );
+    let cfg_status = std::process::Command::new("git")
+        .args(["config", "core.editor", git_editor.to_str().unwrap()])
+        .current_dir(ord_git.work())
+        .status()
+        .unwrap();
+    assert!(cfg_status.success());
+
+    write(&ord_git, "crlf.txt", b"x\r\ny\r\n");
+    ok(ord_git.run(["save", "-m", "base"]));
+    write(&ord_git, "crlf.txt", b"x\r\nY\r\n");
+
+    let ctx = RunContext::resolve_from(&ord_git.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord_git.key_dir());
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        env.set("ORD_CONFIG_HOME", empty_cfg.path().as_os_str());
+        let save_args = SaveArgs {
+            message: Some("saved via git core.editor".to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+            amend: false,
+            verbose: false,
+            patch: true,
+            dry_run: false,
+            paths: Vec::new(),
+        };
+        let mut input = Cursor::new(b"e\n".to_vec());
+        save_with_terminal_and_input_for_test(&save_args, &ctx, &key_store, true, &mut input)
+            .unwrap();
+    }
+    assert!(
+        marker.is_file(),
+        "colocated git core.editor should have run"
+    );
+    assert_eq!(
+        ok(ord_git.run(["file", "show", "-r", "@-", "crlf.txt"])).stdout,
+        b"x\r\nY\r\n"
+    );
+}

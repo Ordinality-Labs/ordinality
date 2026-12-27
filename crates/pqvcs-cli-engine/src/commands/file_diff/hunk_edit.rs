@@ -9,24 +9,41 @@ use std::fmt::Write as _;
 use super::hunk_select::SelectedFile;
 use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLine, HunkLineKind};
-use crate::commands::editor::{prompt_raw_with, resolve_editor_command};
+use crate::commands::editor::{prompt_raw_with, EditorCommand};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::term::Style;
 
 const NO_NEWLINE_MARKER: &str = "\\ No newline at end of file";
 
+/// Returns `true` when `hunk` contains at least one newline-terminated line
+/// and every newline-terminated line ends with `\r` (CRLF).
+fn is_uniform_crlf_hunk(hunk: &Hunk) -> bool {
+    let mut saw_newline_line = false;
+    for line in &hunk.lines {
+        if line.has_newline {
+            saw_newline_line = true;
+            if !line.content.ends_with(b"\r") {
+                return false;
+            }
+        }
+    }
+    saw_newline_line
+}
+
 /// Formats `hunk` for manual editing in `$EDITOR`.
 pub(super) fn format_hunk_for_editor(path: &[u8], hunk: &Hunk) -> String {
+    let uniform_crlf = is_uniform_crlf_hunk(hunk);
+    let eol = if uniform_crlf { "\r\n" } else { "\n" };
     let mut out = String::new();
     let escaped_path = escape(path);
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "# Manual hunk edit mode -- see bottom for a quick guide."
+        "# Manual hunk edit mode -- see bottom for a quick guide.{eol}"
     );
-    let _ = writeln!(out, "# --- a/{escaped_path}");
-    let _ = writeln!(out, "# +++ b/{escaped_path}");
-    let _ = writeln!(out, "{}", hunk.header);
+    let _ = write!(out, "# --- a/{escaped_path}{eol}");
+    let _ = write!(out, "# +++ b/{escaped_path}{eol}");
+    let _ = write!(out, "{}{eol}", hunk.header);
     for line in &hunk.lines {
         let prefix = match line.kind {
             HunkLineKind::Context => ' ',
@@ -34,61 +51,72 @@ pub(super) fn format_hunk_for_editor(path: &[u8], hunk: &Hunk) -> String {
             HunkLineKind::Add => '+',
         };
         let content = String::from_utf8_lossy(&line.content);
-        let _ = writeln!(out, "{prefix}{content}");
-        if !line.has_newline {
-            let _ = writeln!(out, "{NO_NEWLINE_MARKER}");
+        if line.has_newline {
+            // CRLF lines already store trailing `\r` in `line.content`, so
+            // appending `\n` produces `\r\n` for CRLF lines and `\n` for LF
+            // lines without duplicating `\r` or altering mixed hunks.
+            let _ = writeln!(out, "{prefix}{content}");
+        } else {
+            let _ = write!(out, "{prefix}{content}{eol}");
+            let _ = write!(out, "{NO_NEWLINE_MARKER}{eol}");
         }
     }
-    out.push_str(
-        "# ---\n\
-         # To remove '-' lines, make them ' ' lines (context).\n\
-         # To remove '+' lines, delete them.\n\
-         # Lines starting with '#' will be removed.\n\
-         # If the patch applies cleanly, the edited hunk will immediately be\n\
-         # marked for selection.\n",
-    );
+    for guide_line in [
+        "# ---",
+        "# To remove '-' lines, make them ' ' lines (context).",
+        "# To remove '+' lines, delete them.",
+        "# Lines starting with '#' will be removed.",
+        "# If the patch applies cleanly, the edited hunk will immediately be",
+        "# marked for selection.",
+    ] {
+        let _ = write!(out, "{guide_line}{eol}");
+    }
     out
 }
 
 /// Parses an edited hunk text back into a recounted [`Hunk`].
 pub(super) fn parse_edited_hunk(raw: &str, original: &Hunk) -> Result<Hunk, CliError> {
+    let uniform_crlf = is_uniform_crlf_hunk(original);
     let mut lines: Vec<HunkLine> = Vec::new();
     let mut old_start = original.old_start;
     let mut new_start = original.new_start;
     let mut saw_header = false;
 
-    for raw_line in raw.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.starts_with('#') {
+    for raw_line in raw.split_terminator('\n') {
+        let trimmed_cr = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if trimmed_cr.starts_with('#') {
             continue;
         }
-        if line.starts_with("@@ ") && !saw_header {
+        if trimmed_cr.starts_with("@@ ") && !saw_header {
             saw_header = true;
-            if let Some((parsed_old, parsed_new)) = parse_hunk_starts(line) {
+            if let Some((parsed_old, parsed_new)) = parse_hunk_starts(trimmed_cr) {
                 old_start = parsed_old;
                 new_start = parsed_new;
             }
             continue;
         }
-        if line == NO_NEWLINE_MARKER {
+        if trimmed_cr == NO_NEWLINE_MARKER {
             let Some(prev) = lines.last_mut() else {
                 return Err(CliError::Integrate(
                     "edited hunk has '\\ No newline at end of file' before any line".to_owned(),
                 ));
             };
+            if uniform_crlf && raw_line.ends_with('\r') && prev.content.ends_with(b"\r") {
+                prev.content.pop();
+            }
             prev.has_newline = false;
             continue;
         }
-        if line.is_empty() {
+        if raw_line.is_empty() || raw_line == "\r" {
             // Treat an empty unprefixed line as a blank context line, matching git add -p.
             lines.push(HunkLine {
                 kind: HunkLineKind::Context,
-                content: Vec::new(),
+                content: raw_line.as_bytes().to_vec(),
                 has_newline: true,
             });
             continue;
         }
-        let mut chars = line.chars();
+        let mut chars = raw_line.chars();
         let Some(prefix) = chars.next() else {
             continue;
         };
@@ -114,6 +142,14 @@ pub(super) fn parse_edited_hunk(raw: &str, original: &Hunk) -> Result<Hunk, CliE
         return Err(CliError::Integrate(
             "edited hunk is empty; nothing to apply".to_owned(),
         ));
+    }
+
+    if uniform_crlf {
+        for line in &mut lines {
+            if line.has_newline && !line.content.ends_with(b"\r") {
+                line.content.push(b'\r');
+            }
+        }
     }
 
     let mut old_count = 0usize;
@@ -164,10 +200,14 @@ pub(super) fn edit_hunk_in_editor(
     path: &[u8],
     hunk: &Hunk,
     base_bytes: &[u8],
+    editor: &Result<EditorCommand, CliError>,
 ) -> Result<Hunk, CliError> {
-    let spec = resolve_editor_command()?;
+    let spec = match editor {
+        Ok(spec) => spec,
+        Err(err) => return Err(CliError::Editor(err.to_string())),
+    };
     let template = format_hunk_for_editor(path, hunk);
-    let raw = prompt_raw_with(&spec, "ord-hunk-edit.diff", &template)?;
+    let raw = prompt_raw_with(spec, "ord-hunk-edit.diff", &template)?;
     let edited = parse_edited_hunk(&raw, hunk)?;
     apply_hunks_exact(base_bytes, std::slice::from_ref(&edited)).map_err(|err| {
         CliError::Integrate(format!(
@@ -270,40 +310,4 @@ pub(super) fn format_selection_summary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
-
-    #[test]
-    fn parse_edited_hunk_recounts_and_applies_cleanly() {
-        let before = b"a\nb\nc\nd\n";
-        let after = b"a\nB1\nB2\nc\nd\n";
-        let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
-        assert_eq!(hunks.len(), 1);
-
-        let template = format_hunk_for_editor(b"demo.txt", &hunks[0]);
-        // Drop the "+B2" line from the formatted hunk.
-        let edited_text: String = template
-            .lines()
-            .filter(|l| *l != "+B2")
-            .map(|l| format!("{l}\n"))
-            .collect();
-
-        let edited = parse_edited_hunk(&edited_text, &hunks[0]).unwrap();
-        assert_eq!(edited.old_count, 4);
-        assert_eq!(edited.new_count, 4);
-        assert_eq!(
-            apply_hunks_exact(before, &[edited]).unwrap(),
-            b"a\nB1\nc\nd\n"
-        );
-    }
-
-    #[test]
-    fn parse_edited_hunk_rejects_invalid_prefix() {
-        let before = b"a\nb\n";
-        let after = b"a\nB\n";
-        let hunks = diff_text_hunks(before, after, DEFAULT_CONTEXT_LINES);
-        let err = parse_edited_hunk("@@ -1,2 +1,2 @@\n!bad line\n", &hunks[0]).unwrap_err();
-        assert!(err.to_string().contains("unexpected line prefix"), "{err}");
-    }
-}
+mod tests;

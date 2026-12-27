@@ -289,3 +289,35 @@ fn stat_entries_align_paths_and_render_colored_bars() {
     assert!(colored.contains("\x1b[32m+++++++++++++++\x1b[0m\x1b[31m-----\x1b[0m"));
     assert_eq!(strip_ansi(&colored), plain);
 }
+
+#[test]
+fn render_hunk_styled_strips_single_trailing_cr_on_crlf_lines_only() {
+    let before = b"ctx\r\nold\rinner\r\ndouble\r\r\n\x1b[31mctl\r\neof_bare\r";
+    let after = b"ctx\r\nnew\rinner\r\ndouble\r\r\n\x1b[32mctl\r\neof_bare\r";
+    let hunks = crate::commands::file_diff::diff_text_hunks(
+        before,
+        after,
+        crate::commands::file_diff::DEFAULT_CONTEXT_LINES,
+    );
+    assert_eq!(hunks.len(), 1);
+
+    let mut plain = String::new();
+    let mut colored = String::new();
+    render_hunk_styled(&mut plain, &hunks[0], Style::plain());
+    render_hunk_styled(&mut colored, &hunks[0], Style::colored());
+
+    assert_eq!(strip_ansi(&colored), plain);
+    assert!(plain.contains(" ctx\n"), "{plain}");
+    assert!(plain.contains("-old\\x0dinner\n"), "{plain}");
+    assert!(plain.contains("+new\\x0dinner\n"), "{plain}");
+    assert!(plain.contains(" double\\x0d\n"), "{plain}");
+    assert!(plain.contains("-\\x1b[31mctl\n"), "{plain}");
+    assert!(plain.contains("+\\x1b[32mctl\n"), "{plain}");
+    assert!(
+        plain.contains(" eof_bare\\x0d\n\\ No newline at end of file\n"),
+        "{plain}"
+    );
+    assert!(!plain.contains("ctx\\x0d"), "{plain}");
+    assert!(!plain.contains("inner\\x0d"), "{plain}");
+    assert!(!plain.contains("ctl\\x0d"), "{plain}");
+}

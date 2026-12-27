@@ -17,6 +17,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
 };
 
+use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection, SelectedFile,
 };
@@ -99,7 +100,7 @@ fn restore_with_terminal_and_input(
         ));
     }
     let interactive: Option<(HunkSelection, ObjectId, String)> = if args.patch {
-        let (candidates, expected_wc_tree, source_label) = {
+        let (candidates, expected_wc_tree, source_label, editor) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             super::undo::refuse_git_in_progress(&repo, args.force)?;
@@ -144,7 +145,8 @@ fn restore_with_terminal_and_input(
             if candidates.is_empty() {
                 return write_stdout(ctx, "no changes to restore\n");
             }
-            (candidates, current.tree, source_label)
+            let editor = resolve_editor_for_repo(&repo);
+            (candidates, current.tree, source_label, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -154,6 +156,7 @@ fn restore_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            &editor,
         )?;
         if !selection.has_accepted() {
             return write_stdout(ctx, "no hunks selected to restore\n");
