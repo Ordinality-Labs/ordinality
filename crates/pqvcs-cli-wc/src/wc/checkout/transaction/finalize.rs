@@ -1,0 +1,211 @@
+//! Step 5 coalesced finalization helpers for [`super::execute_transaction`].
+
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::fs::File;
+use std::io;
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
+
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::repo::{flush_dir, Repo};
+use pqvcs_kernel::hash::ObjectId;
+
+use super::CoalescedRun;
+#[cfg(target_os = "linux")]
+use crate::wc::checkout::sync::syncfs_dir;
+use crate::wc::checkout::{
+    is_real_dir, marker_path, remove_marker, CheckoutReport, Ctx, MarkerDirty,
+};
+use crate::wc::state::{Entry, WcState};
+use crate::wc::tree::CachedTrees;
+
+/// Removes `.ord/checkout-pending` without calling `flush_dir` (caller flushes
+/// via coalesced `syncfs(2)` or a deduplicated `flush_dir`).
+fn remove_marker_nosync(repo: &Repo) -> Result<(), CliError> {
+    let path = marker_path(repo);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
+    }
+}
+
+/// Step 5 coalesced finalization: persists `.ord/wc-state`, commits `.ord/head`,
+/// removes `.ord/checkout-pending`, and flushes surviving dirty directories in
+/// one final `syncfs(2)` barrier on Linux same-mount (or `SyncPool` +
+/// deduplicated `flush_dir` on cross-mount / fallback / non-Linux).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wc::checkout) fn finalize_coalesced(
+    ctx: Ctx<'_>,
+    repo: &Repo,
+    from: &ObjectId,
+    to: &ObjectId,
+    from_empty: bool,
+    (to_saw_submodule, to_saw_empty_dir): (bool, bool),
+    coalesced: CoalescedRun,
+) -> Result<(CheckoutReport, WcState, CachedTrees), CliError> {
+    let synced = !to_saw_submodule
+        && (ctx.old.base_tree.as_ref() == Some(from) || (from_empty && ctx.old.records.is_empty()));
+
+    // Collect surviving dirty working-copy directories before consuming `ctx`.
+    let surviving = collect_surviving_dirty_dirs(&ctx)?;
+    #[cfg(target_os = "linux")]
+    let syncfs_enabled = ctx.syncfs_enabled;
+    let current_view = ctx.idx.current_view().cloned();
+    let sync_pool = crate::wc::checkout::sync::SyncPool::shared();
+    let (report, mut next, delta, cached_trees) =
+        ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);
+
+    #[cfg(target_os = "linux")]
+    let can_coalesce_syncfs = coalesced.coalesce_final_syncfs
+        && syncfs_enabled
+        && super::repo_and_wc_same_dev(repo)
+            .is_some_and(|dev| super::all_dirs_on_dev(&surviving, dev));
+
+    #[cfg(target_os = "linux")]
+    if can_coalesce_syncfs {
+        if delta.is_some() || !next.has_on_disk_base() {
+            next.save_with_delta(repo, delta.as_ref())?;
+        }
+        if let Some(head) = coalesced.staged_head {
+            head.commit_nosync()?;
+        }
+        remove_marker_nosync(repo)?;
+
+        #[cfg(test)]
+        for dir in &surviving {
+            pqvcs_cli_core::repo::dir_flush_log::record(dir);
+        }
+
+        let ws_dir =
+            File::open(repo.workspace_dir()).map_err(|e| CliError::io(repo.workspace_dir(), e))?;
+        match syncfs_dir(&ws_dir) {
+            Ok(()) => {
+                repo.sync_wc_rev_from_view_id(current_view.as_ref());
+                return Ok((report, next, cached_trees));
+            }
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(code)
+                        if code == rustix::io::Errno::NOSYS.raw_os_error()
+                            || code == rustix::io::Errno::PERM.raw_os_error()
+                ) =>
+            {
+                // Fall back to deduplicated directory flushes via SyncPool.
+                let mut dirs = surviving;
+                push_unique_dir(&mut dirs, repo.workspace_dir());
+                push_unique_dir(&mut dirs, repo.dir());
+                sync_pool.flush_dirs(dirs)?;
+                repo.sync_wc_rev_from_view_id(current_view.as_ref());
+                return Ok((report, next, cached_trees));
+            }
+            Err(err) => return Err(CliError::io(repo.workspace_dir(), err)),
+        }
+    }
+
+    // Cross-mount, Linux `syncfs` fallback, or non-Linux path:
+    // 1. Flush surviving dirty working-copy directories BEFORE removing the
+    //    checkout marker so WC mutations are durable prior to marker removal.
+    flush_surviving_dirs_fallback(&surviving, &sync_pool)?;
+
+    // 2. Persist `.ord/wc-state` (rebuildable cache, no fsync).
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
+
+    // 3. Commit `.ord/head` (syncing its temp file first if needed) and remove
+    //    `.ord/checkout-pending`, then share one deduplicated `flush_dir`.
+    if let Some(head) = coalesced.staged_head {
+        if coalesced.head_needs_file_sync {
+            head.sync_file()?;
+        }
+        head.commit_nosync()?;
+        remove_marker_nosync(repo)?;
+        flush_dir(repo.workspace_dir())?;
+        if repo.dir() != repo.workspace_dir() {
+            flush_dir(repo.dir())?;
+        }
+    } else {
+        remove_marker(repo)?;
+    }
+    repo.sync_wc_rev_from_view_id(current_view.as_ref());
+    Ok((report, next, cached_trees))
+}
+
+fn collect_surviving_dirty_dirs(ctx: &Ctx<'_>) -> Result<Vec<PathBuf>, CliError> {
+    let mut surviving = Vec::with_capacity(ctx.dirty_dirs.len());
+    for dir in &ctx.dirty_dirs {
+        match fs::symlink_metadata(dir) {
+            Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir.clone()),
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(CliError::io(dir, e)),
+        }
+    }
+    Ok(surviving)
+}
+
+#[cfg(target_os = "linux")]
+fn push_unique_dir(dirs: &mut Vec<PathBuf>, candidate: &Path) {
+    if !dirs.iter().any(|d| d == candidate) {
+        dirs.push(candidate.to_path_buf());
+    }
+}
+
+pub(in crate::wc::checkout) fn note_resume_dirty_dirs(
+    ctx: &mut Ctx<'_>,
+    removals: &[Vec<u8>],
+    empty_dirs: &[Vec<u8>],
+    writes: &[(Vec<u8>, Entry)],
+) -> Result<(), CliError> {
+    match ctx.marker.take().map(|m| m.dirty) {
+        Some(MarkerDirty::Planned(dirs)) => {
+            for dir in &dirs {
+                ctx.note_surviving_dir(dir)?;
+            }
+        }
+        Some(MarkerDirty::Legacy) => {
+            for path in removals
+                .iter()
+                .chain(empty_dirs.iter())
+                .chain(writes.iter().map(|(p, _)| p))
+            {
+                ctx.note_surviving_ancestors(path)?;
+            }
+        }
+        Some(MarkerDirty::Pending) | None => {}
+    }
+    Ok(())
+}
+
+fn flush_surviving_dirs_fallback(
+    surviving: &[PathBuf],
+    sync_pool: &crate::wc::checkout::sync::SyncPool,
+) -> Result<(), CliError> {
+    if surviving.is_empty() {
+        return Ok(());
+    }
+    #[cfg(test)]
+    for dir in surviving {
+        pqvcs_cli_core::repo::dir_flush_log::record(dir);
+    }
+    #[cfg(unix)]
+    {
+        if let [only] = surviving {
+            return pqvcs_cli_core::repo::flush_dir_raw(only);
+        }
+        sync_pool.flush_dirs(surviving.to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sync_pool;
+        Ok(())
+    }
+}

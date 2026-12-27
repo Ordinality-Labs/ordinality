@@ -781,47 +781,14 @@ fn apply_resolution(
         rewrite,
     } = result.map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
 
-    let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    let op_kind = if rewrite.created.len() == 1 {
-        op_type::RESTORE
-    } else {
-        op_type::REBASE
-    };
-    let batch = repo.store().batch();
-    batch
-        .put(&rewrite.next_view.encode()?)
-        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err.into()))?;
-    let tx_result = checkout::execute_transaction(
-        &repo,
-        &mut idx,
-        &signer,
-        checkout::CheckoutTx {
-            from: &rewrite.old_wc_tree,
-            to: &rewrite.new_wc_tree,
-            ops: &[PendingOp {
-                op_type: op_kind,
-                view: &rewrite.next_view,
-                created: &rewrite.created,
-                second_input: None,
-            }],
-            batch: Some(batch),
-            wc_state: bridge.take_wc_state(),
-            head_transition: None,
-            skip_checkout: !needs_checkout,
-        },
-    )
-    .map_err(|err| {
-        if matches!(err, CliError::RecordedThenFailed { .. }) {
-            err
-        } else {
-            after_snapshot(snapshot_op.as_ref(), err)
-        }
-    })?;
-    let op = tx_result.op;
-    if let Some(wc_state) = tx_result.wc_state {
-        bridge.set_wc_state(wc_state);
-    }
-    let checkout_report = needs_checkout.then_some(tx_result.report);
+    let (op, checkout_report) = execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)
+        .map_err(|err| {
+            if matches!(err, CliError::RecordedThenFailed { .. }) {
+                err
+            } else {
+                after_snapshot(snapshot_op.as_ref(), err)
+            }
+        })?;
 
     if as_json {
         let out = json_output::format_apply_json(
@@ -1171,6 +1138,24 @@ fn commit_tool_resolution(
         )
     })?;
 
+    let (op, checkout_report) =
+        execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)?;
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
+        CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        }
+    })?;
+    Ok((rewrite.resolved_id, checkout_report))
+}
+
+fn execute_rewrite_tx(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl crate::keys::SignerProvider + ?Sized),
+    rewrite: &RewritePlan,
+    bridge: &mut super::BridgeContext,
+) -> Result<(ObjectId, Option<checkout::CheckoutReport>), CliError> {
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
     let op_kind = if rewrite.created.len() == 1 {
         op_type::RESTORE
@@ -1180,9 +1165,9 @@ fn commit_tool_resolution(
     let batch = repo.store().batch();
     batch.put(&rewrite.next_view.encode()?)?;
     let tx_result = checkout::execute_transaction(
-        &repo,
-        &mut idx,
-        &signer,
+        repo,
+        idx,
+        signer,
         checkout::CheckoutTx {
             from: &rewrite.old_wc_tree,
             to: &rewrite.new_wc_tree,
@@ -1194,22 +1179,18 @@ fn commit_tool_resolution(
             }],
             batch: Some(batch),
             wc_state: bridge.take_wc_state(),
+            cached_trees: bridge.take_cached_trees(),
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
     )?;
-    let op = tx_result.op;
     if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
     }
-    let checkout_report = needs_checkout.then_some(tx_result.report);
-    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
-        CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        }
-    })?;
-    Ok((rewrite.resolved_id, checkout_report))
+    if let Some(cached_trees) = tx_result.cached_trees {
+        bridge.set_cached_trees(cached_trees);
+    }
+    Ok((tx_result.op, needs_checkout.then_some(tx_result.report)))
 }
 
 fn rewrite_and_replay_in(
