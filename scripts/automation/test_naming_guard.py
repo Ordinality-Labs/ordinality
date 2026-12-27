@@ -1,5 +1,4 @@
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -12,8 +11,18 @@ from pathlib import Path
 
 try:
     from scripts.automation.harness_helpers import git, write_text
+    from scripts.automation.naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 except ModuleNotFoundError:
     from harness_helpers import git, write_text
+    from naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
@@ -37,19 +46,14 @@ LEGACY_BRAND_SPACED = "Successor " + "Ordinal"
 LEGACY_BRAND_B = "ordinality" + "labs"
 
 
+from scripts import naming_guard as NG
+
+
 def load_module():
-    spec = importlib.util.spec_from_file_location("naming_guard", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return NG
 
 
-NG = load_module()
-
-
-class NamingGuardUnitTest(unittest.TestCase):
+class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
     def test_path_checks_detect_brand_wire_and_legacy_segments(self) -> None:
         bad_cases = (
             (f"docs/{LEGACY_BRAND_A}-spec.md", "ordinality / Ordinality"),
@@ -122,6 +126,7 @@ class NamingGuardUnitTest(unittest.TestCase):
                 "crates: pqvcs-kernel pqvcs-cli pqvcs-sign pqvcs-keystore pqvcs-build-firewall",
                 "post-migration: ord Ordinality .ord refs/ord/ ord-change ORD~1",
                 "english words: sort SortOrder SortKey Source cursor Cursor advisory processor sponsor sensor",
+                "camel english: cursorChange sensorChange cursorDir sensorConfig processorRepo sponsorLink sortOrder",
                 "legal notice: Copyright 2026 Ordinality Labs",
             ]
         )
@@ -183,6 +188,23 @@ class NamingGuardUnitTest(unittest.TestCase):
         self.assertEqual(scan.brand_hits, ())
         self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
+
+    def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
+        payload = (
+            b"let x = b\"prefix\x00suffix\";\xff\n"
+            + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
+        )
+        self.assertTrue(NG.is_binary_content(payload))
+        for text_path in ("crates/example/src/lib.rs", "scripts/Example.PY"):
+            with self.subTest(text_path=text_path):
+                self.assertTrue(NG.is_known_text_path(text_path))
+                scan = NG.scan_content(text_path, payload)
+                self.assertEqual((len(scan.brand_hits), len(scan.wire_hits), len(scan.legacy_hits)), (1, 1, 1))
+        for bin_path in ("a/f.bin", "a/f.bundle", "a/f.txt.pqsig", "a/f.ocp"):
+            with self.subTest(bin_path=bin_path):
+                self.assertFalse(NG.is_known_text_path(bin_path))
+                scan = NG.scan_content(bin_path, payload)
+                self.assertEqual((scan.brand_hits, scan.wire_hits, scan.legacy_hits), ((), (), ()))
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
@@ -338,6 +360,8 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             (LEGACY_DOT_TMP, ".ord"),
             (f"{LEGACY_REFS}main", "refs/ord/"),
             (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (LEGACY_CAMEL_CHANGE, "ord-change"),
+            (LEGACY_PASCAL_CHANGE, "ord-change"),
             (f"foo{LEGACY_ALIAS}1", "ORD~"),
         )
         for token, expected_hint in wire_cases:
@@ -742,9 +766,9 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
             self.repo / "scripts" / "test_doc_honesty.py",
             "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
         )
-        write_text(self.repo / "scripts" / "m8-lab" / ".gitkeep", "")
+        write_text(self.repo / "scripts" / "m8_lab" / ".gitkeep", "")
         write_text(
-            self.repo / "scripts" / "m8-lab" / "test_sample.py",
+            self.repo / "scripts" / "m8_lab" / "test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
         )
         write_text(
@@ -872,8 +896,9 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
         # (including detached HEAD), caught on baseline edit, and newly introduced legacy tokens fail scoped push.
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        shutil.copy2(ROOT / "scripts" / "naming_guard.py", self.repo / "scripts" / "naming_guard.py")
         write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
-        git(self.repo, "add", "scripts/guard_git.py", "scripts/naming-guard.py", "docs/preexisting.md")
+        git(self.repo, "add", "scripts/guard_git.py", "scripts/naming-guard.py", "scripts/naming_guard.py", "docs/preexisting.md")
         git(self.repo, "commit", "-m", "real guard and preexisting legacy")
         real_base = git(self.repo, "rev-parse", "HEAD")
         real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
@@ -934,9 +959,10 @@ class PrePushNamingGuardHookTest(unittest.TestCase):
 
         # Install real naming-guard.py and commit a baselined legacy file.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        shutil.copy2(ROOT / "scripts" / "naming_guard.py", self.repo / "scripts" / "naming_guard.py")
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         write_text(self.repo / "docs" / "legacy-baselined.md", f"first: {LEGACY_WORD}\nsecond: Root{LEGACY_CAMEL}\n")
-        git(self.repo, "add", "scripts/naming-guard.py", "scripts/guard_git.py", "docs/legacy-baselined.md")
+        git(self.repo, "add", "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/guard_git.py", "docs/legacy-baselined.md")
         git(self.repo, "commit", "-m", "add real guard and legacy doc")
         subprocess.run(
             [sys.executable, "scripts/naming-guard.py", "--update-baseline"],

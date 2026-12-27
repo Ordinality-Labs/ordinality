@@ -144,9 +144,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
     ),
     "scripts/ci-scope-graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_scope_graph.py": (*CI_SCOPE_MODULES, "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/ci_runner_staleness.py": ("test_ci_runner",),
     "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
+    "scripts/aws_lc_prefix.py": ("test_aws_lc_prefix",),
     "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
     "scripts/check.sh": (
@@ -171,38 +174,66 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_windows_secondary_sharding",
     ),
     "scripts/generate-firewall-graph.py": ("test_generate_firewall_graph",),
-    ".config/linux-shard-weights.json": ("test_ci_scope",),
+    "scripts/generate_firewall_graph.py": ("test_generate_firewall_graph",),
+    ".config/linux-shard-weights.json": ("test_ci_scope", "test_macos_weighted_shard"),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
+    ".config/nextest.toml": ("test_macos_weighted_shard",),
     ".config/nextest-archive-bins.txt": (
         "test_check_archive_bin_allowlist",
         "test_check_debuginfo",
         "test_check_static_workers",
     ),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
+    "scripts/update_windows_shard_weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks_guards"),
+    "scripts/check_action_pins.py": ("test_check_action_pins", "test_githooks_guards"),
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
+    "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
+    "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
+    "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
+    "scripts/check_file_size_ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
+    "scripts/check_visibility_ratchet.py": ("test_visibility_ratchet",),
     "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
     "scripts/check-no-path-attrs.py": (
         "test_check_no_path_attrs",
         "test_check_rust_static_guards",
     ),
+    "scripts/check_no_path_attrs.py": (
+        "test_check_no_path_attrs",
+        "test_check_rust_static_guards",
+    ),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
+    "scripts/check_wildcard_reexports.py": ("test_check_rust_static_guards",),
+    "scripts/rust_lexer.py": (
+        "test_check_cli_mldsa_cfg",
+        "test_check_rust_static_guards",
+        "test_rust_lexer",
+        "test_visibility_ratchet",
+    ),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks_guards"),
+    "scripts/privacy_guard.py": ("test_privacy_guard", "test_githooks_guards"),
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks_guards"),
+    "scripts/naming_guard.py": ("test_naming_guard", "test_githooks_guards"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
+    "scripts/prune_target_cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": (
         "test_gha_sccache_and_scoped_caches",
         "test_prune_gha_target_caches",
     ),
+    "scripts/prune_gha_target_caches.py": (
+        "test_gha_sccache_and_scoped_caches",
+        "test_prune_gha_target_caches",
+    ),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "scripts/diff_pe_summary.py": ("test_diff_pe_summary",),
     "scripts/install-ord.sh": ("test_install_ord",),
     "scripts/install-ord.ps1": ("test_install_ord",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
@@ -228,6 +259,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
+    "scripts/automation/macos_weighted_shard.py": ("test_macos_weighted_shard",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/automation/stitch_snapshot_support.py": ("test_stitch_snapshot",),
@@ -245,7 +277,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_script_only_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_workers_contract_test.py": ("test_check_static_workers",),
+    "scripts/automation/ci_scope_secondary_windows_test.py": ("test_ci_scope_secondary_lanes",),
+    "scripts/automation/ci_scope_toolchain_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_macos_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": (
         "test_githooks_pre_commit",
@@ -256,6 +291,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_pre_push",
     ),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
+    "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
         "test_githooks_zero_diff",
@@ -434,7 +470,13 @@ _SLOW_METHOD_WEIGHTS: dict[str, float] = {
     "test_repo_passes_with_full_coverage": 83.0,
     "test_clean_workspace_passes": 82.0,
     "test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open": 44.0,
+    "test_rejects_mldsa_context_cfg_gates_in_all_cli_crates": 35.0,
     "test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required": 34.0,
+    "test_check_sh_active_units_capture_for_ci_build_static_and_lanes": 30.0,
+    "test_lane_cache_hash_is_scoped_to_transitive_crate_closure": 25.0,
+    "test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only": 25.0,
+    "test_ci_static_scopes_secondary_clippy_and_fails_closed": 22.0,
+    "test_check_sh_debuginfo_defaults_overrides_and_opt_in_flag": 22.0,
 }
 
 
@@ -543,6 +585,12 @@ def main(argv: list[str] | None = None) -> int:
 
     start_dir = args.start_directory.resolve()
     start_dir_str = str(start_dir)
+    repo_root = AUTOMATION_DIR.parents[1]
+    use_repo_top_level = (
+        start_dir == AUTOMATION_DIR.resolve()
+        and (repo_root / "scripts" / "__init__.py").is_file()
+    )
+    top_level_dir = str(repo_root) if use_repo_top_level else None
 
     # Prevent temporary test Git repositories from spawning detached
     # fsmonitor--daemon background processes when a developer enables
@@ -577,12 +625,25 @@ def main(argv: list[str] | None = None) -> int:
         discovered = unittest.TestSuite()
         for mod_name in selected_modules:
             try:
-                discovered.addTest(loader.loadTestsFromName(mod_name))
+                if top_level_dir is not None:
+                    discovered.addTest(
+                        loader.discover(
+                            start_dir=start_dir_str,
+                            pattern=f"{mod_name}.py",
+                            top_level_dir=top_level_dir,
+                        )
+                    )
+                else:
+                    discovered.addTest(loader.loadTestsFromName(mod_name))
             except BaseException:
                 total_run += 1
                 errors.append((mod_name, traceback.format_exc()))
     else:
-        discovered = loader.discover(start_dir=start_dir_str, pattern=args.pattern)
+        discovered = loader.discover(
+            start_dir=start_dir_str,
+            pattern=args.pattern,
+            top_level_dir=top_level_dir,
+        )
 
     test_ids: list[str] = []
     discovery_failures: list[unittest.TestCase] = []

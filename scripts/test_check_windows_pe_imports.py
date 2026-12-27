@@ -1,29 +1,16 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/check-windows-pe-imports.py."""
+"""Unit tests for scripts/check_windows_pe_imports.py."""
 
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import io
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_PATH = ROOT / "scripts" / "check-windows-pe-imports.py"
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("check_windows_pe_imports", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    import sys
-
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+from scripts import check_windows_pe_imports
 
 
 def _build_synthetic_pe(
@@ -111,9 +98,7 @@ def _build_synthetic_pe(
 
 
 class CheckWindowsPeImportsTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.mod = _load_module()
+    mod = check_windows_pe_imports
 
     def test_parses_pe32_plus_eager_and_delay_imports(self) -> None:
         pe = _build_synthetic_pe(

@@ -57,6 +57,8 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "README.md",
             "CONTRIBUTING.md",
             "SECURITY.md",
+            "deploy/appliance/README.md",
+            "deploy/appliance/Dockerfile",
             "docs/guides/integration-and-conflicts.md",
             "sidecars/sentry-telemetry/README.md",
             ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -87,7 +89,10 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 
         for audit_script in (
             "scripts/test_doc_honesty.py",
+            "scripts/doc_honesty_scanner.py",
+            "scripts/doc_honesty_appliance.py",
             "scripts/check-cli-docs-coverage.py",
+            "scripts/cli_docs_parity.py",
         ):
             with self.subTest(audit_script=audit_script):
                 out = self.classify_stdin(f"{audit_script}\n", mode="check")
@@ -95,9 +100,32 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["static_scripts"], "true")
                 self.assertEqual(out["linux_rust"], "false")
 
-        cli_out = self.classify_stdin("crates/pqvcs-cli/src/cli.rs\n", mode="check")
-        self.assertEqual(cli_out["docs_static"], "true")
-        self.assertEqual(cli_out["linux_rust"], "true")
+        for expanded_non_rust_docs_path in (
+            "AGENTS.md",
+            "actions/sign/action.yml",
+            "actions/verify-proof/action.yml",
+            "deploy/appliance/README.md",
+            "infra/pulumi/README.md",
+        ):
+            with self.subTest(expanded_non_rust_docs_path=expanded_non_rust_docs_path):
+                out = self.classify_stdin(f"{expanded_non_rust_docs_path}\n", mode="check")
+                self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["linux_rust"], "false")
+
+        for cli_src_path in (
+            "crates/pqvcs-cli/src/cli.rs",
+            "crates/pqvcs-cli/src/cli/help.rs",
+            "crates/pqvcs-cli/src/cli/dispatch.rs",
+            "crates/pqvcs-cli/src/commands/status.rs",
+            "crates/pqvcs-cli-hosted/src/hosted.rs",
+            "crates/pqvcs-cli-mutate/src/commands/git/clone_pull.rs",
+            "crates/pqvcs-cli-proof/src/commands/proof/mod.rs",
+            "crates/pqvcs-sign/src/main.rs",
+        ):
+            with self.subTest(cli_src_path=cli_src_path):
+                cli_out = self.classify_stdin(f"{cli_src_path}\n", mode="check")
+                self.assertEqual(cli_out["docs_static"], "true")
+                self.assertEqual(cli_out["linux_rust"], "true")
 
         non_docs_rust = self.classify_stdin("crates/pqvcs-kernel/src/lib.rs\n", mode="check")
         self.assertEqual(non_docs_rust["docs_static"], "false")
