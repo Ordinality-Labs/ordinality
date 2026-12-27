@@ -12,8 +12,8 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge::looks_binary;
 use crate::wc::state::Entry;
-use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree::{CachedTrees, TreeCache};
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 use super::binary::{apply_binary_block, BinaryBlockKind};
 use super::hunk::{
@@ -51,9 +51,13 @@ pub(super) fn plan_apply(
     view: &View,
     patches: &[FilePatch],
     three_way: bool,
+    cached_trees: Option<CachedTrees>,
 ) -> Result<ApplyPlan, CliError> {
     let current = load_change(store, &view.working_copy)?;
-    let mut cache = TreeCache::new(store);
+    let mut cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(store, cached),
+        None => TreeCache::new(store),
+    };
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_base: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
@@ -523,8 +527,8 @@ pub(super) fn plan_apply(
             combined_theirs.insert(path, entry);
         }
         let theirs_tree = cache.patch_tree(store, &current.tree, &combined_theirs)?;
-        let merged = merge_trees(
-            store,
+        let merged = merge_trees_with_cache(
+            &mut cache,
             hash_alg,
             &base_tree,
             &current.tree,

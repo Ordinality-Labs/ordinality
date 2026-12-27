@@ -167,12 +167,15 @@ impl TreeCache<'_> {
                         continue;
                     }
                     let Some(sub_tree) = self.try_load(&child_id)? else {
+                        self.insert_stats(child_id, None);
                         frame.stats.add_entry(name_len, None)?;
                         frame.leaves = frame.leaves.saturating_add(1);
                         continue;
                     };
                     if sub_tree.entries().is_empty() {
-                        frame.stats.add_entry(name_len, None)?;
+                        let empty_stats = TreeStats::default();
+                        self.insert_stats(child_id, Some(empty_stats));
+                        frame.stats.add_entry(name_len, Some(empty_stats))?;
                         frame.leaves = frame.leaves.saturating_add(1);
                         continue;
                     }
@@ -193,6 +196,7 @@ impl TreeCache<'_> {
             let Some(frame) = stack.pop() else {
                 return Ok(0);
             };
+            self.insert_stats(frame.id.clone(), Some(frame.stats));
             memo.insert(frame.id, (frame.stats, frame.leaves));
             if let Some(parent) = stack.last_mut() {
                 if let Some(name_len) = frame.parent_name_len {

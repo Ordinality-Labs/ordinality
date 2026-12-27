@@ -159,6 +159,11 @@ impl RevisionScan {
     pub fn persist_state(&mut self, repo: &Repo) -> Result<(), CliError> {
         self.state.save_with_delta(repo, self.state_delta.as_ref())
     }
+
+    /// Takes the retained [`SnapshotTreeState`] from this scan, if any.
+    pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
+        self.snapshot_tree.take()
+    }
 }
 
 #[cfg(any(test, debug_assertions))]
@@ -735,7 +740,7 @@ pub fn scan_revision_with_store_and_rules(
         git_rules,
         cached_wc_state,
         true,
-        false,
+        true,
     )
 }
 

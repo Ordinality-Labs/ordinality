@@ -57,7 +57,7 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, true)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
