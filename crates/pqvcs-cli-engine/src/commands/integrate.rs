@@ -196,15 +196,12 @@ pub fn resolve_single(
 /// [`EntryKind::Conflict`](pqvcs_kernel::history::EntryKind::Conflict).
 pub fn ensure_no_existing_conflicts(
     cache: &mut TreeCache<'_>,
-    clean_trees: &mut HashSet<ObjectId>,
     rev_id: &ObjectId,
     change: &Change,
     working_copy: &ObjectId,
     verb: &str,
 ) -> Result<(), CliError> {
-    if let Some(path) =
-        tree_merge::first_conflict_path_with_cache(cache, clean_trees, &change.tree)?
-    {
+    if let Some(path) = tree_merge::first_conflict_path_with_cache(cache, &change.tree)? {
         let prefix = rev_prefix(rev_id);
         let hint_cmd = if rev_id == working_copy {
             "ord resolve --list".to_owned()
