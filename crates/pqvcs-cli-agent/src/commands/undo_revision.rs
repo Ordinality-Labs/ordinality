@@ -59,7 +59,7 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -76,7 +76,7 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
         None,
         &include,
         &exclude,
-        case_insensitive,
+        folding,
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
@@ -202,7 +202,7 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
-        let case_insensitive = state.repo.config().case_insensitive;
+        let folding = state.repo.config().name_folding();
         let prepared = prepare_revision(
             state.repo,
             state.overlay,
@@ -211,7 +211,7 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
             state.simulated_view.clone(),
             &include,
             &exclude,
-            case_insensitive,
+            folding,
         )?;
         let style = ctx.presentation().style();
         if let Some(plan) = prepared
@@ -262,7 +262,7 @@ fn prepare_revision(
     simulated_view: Option<View>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<PreparedRevision, CliError> {
     let rev_expr = args
         .revision
@@ -298,13 +298,12 @@ fn prepare_revision(
 
     let mut changed_set = BTreeSet::new();
     tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed_set)?;
-    let changed =
-        filter_changed_paths_with(&changed_set, include, exclude, case_insensitive, |path| {
-            CliError::PathNotChangedByRevision {
-                path,
-                revision: rev_expr.to_owned(),
-            }
-        })?;
+    let changed = filter_changed_paths_with(&changed_set, include, exclude, folding, |path| {
+        CliError::PathNotChangedByRevision {
+            path,
+            revision: rev_expr.to_owned(),
+        }
+    })?;
 
     let current_change =
         load_change_from_store(store, repo.workspace_working_copy(&current_view)?)?;

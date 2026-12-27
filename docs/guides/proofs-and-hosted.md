@@ -111,14 +111,14 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ## Hosted controls and opt-in appliance sync: `ord hosted`
 
-### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | policy-pull | proof-push | sync-status>`
+### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | login | policy-pull | proof-push | sync-status>`
 
-**Default vs. opt-in boundary:** Default `ord` builds exclude the `hosted-client` feature so `ord hosted` makes **zero network calls** and manages only local enrollment pins, local trusted policy-publisher public keys, local signed policy release activation, and the local client transfer gate. To synchronize policies or push `.ocp` proofs over mutual TLS 1.3 with a self-hosted single-tenant governance appliance (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md)), build `ord` with `--features hosted-client`. No multi-tenant hosted SaaS or production-certified service is offered.
+**Default vs. opt-in boundary:** Default `ord` builds exclude the `hosted-client` feature so `ord hosted` makes **zero network calls** and manages only local enrollment pins, local trusted policy-publisher public keys, local signed policy release activation, and the local client transfer gate. To authenticate via OIDC, synchronize policies, or push `.ocp` proofs over mutual TLS 1.3 with a self-hosted single-tenant governance appliance (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md) for Docker Compose and [`deploy/helm/ordinality-appliance/README.md`](../../deploy/helm/ordinality-appliance/README.md) for Kubernetes Helm), build `ord` with `--features hosted-client`. Every `.ocp` proof remains independently verifiable offline via `ord proof verify`. No multi-tenant hosted SaaS or production-certified service is offered.
 
 #### Lock modes
 
 - Shared read lock (read-only): `preview`, `status`, `policy-import --dry-run`, and (with `--features hosted-client`) `policy-pull --dry-run`, `proof-push`, and `sync-status`.
-- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, `enable-sync`, and (with `--features hosted-client`) `policy-pull` (without `--dry-run`).
+- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, `enable-sync`, and (with `--features hosted-client`) `login` and `policy-pull` (without `--dry-run`).
 
 #### Subcommands (always available in default offline builds)
 
@@ -135,21 +135,28 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 #### Opt-in TLS appliance sync subcommands (`--features hosted-client`)
 
-The following subcommands are compiled only when building `ord` with `--features hosted-client` (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md) for appliance bootstrap and enrollment steps). Each checks the local sync gate (`disable-sync` and pinned transfer choices) before opening any socket:
+The following subcommands are compiled only when building `ord` with `--features hosted-client` (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md) and [`deploy/helm/ordinality-appliance/README.md`](../../deploy/helm/ordinality-appliance/README.md) for appliance bootstrap and enrollment steps). Each checks the local sync gate (`disable-sync` and pinned transfer choices) before opening any socket:
 
+- `ord hosted login [--id-token <JWT> | --id-token-env <VAR> | --device-authorization-endpoint <URL> --token-endpoint <URL> --client-id <ID>] [--endpoint <URL>] [--output <PATH>] [--json]`: authenticates against the appliance's TLS 1.3 OIDC token-exchange endpoint and writes short-lived per-user mTLS credentials (mode `0600`) bound to your OIDC subject, updating `.ord/hosted-transport`.
 - `ord hosted policy-pull [--credentials <path>] [--timeout-ms <ms>] [--dry-run] [--json]`: fetches, verifies, and activates the latest signed policy release from the pinned appliance over mutual TLS 1.3. Pass `--dry-run` (`-n`) to verify without staging or activating locally.
 - `ord hosted proof-push <proof> [--credentials <path>] [--timeout-ms <ms>] [--json]`: pushes a local `.ocp` change proof bundle to the pinned appliance over mutual TLS 1.3 for evidence retention.
 - `ord hosted sync-status [--credentials <path>] [--timeout-ms <ms>] [--json]`: queries remote policy sync status from the pinned appliance over mutual TLS 1.3.
 
-Example (offline local preview and status check in default builds):
+Example (offline local preview and opt-in appliance sync):
 
 ```console
 # Inspect a local signed enrollment bundle without network I/O
 ord hosted preview --from-bundle ./enrollment-bundle.txt --json
 
-# Inspect current local enrollment and sync gate state
+# Inspect current local enrollment and sync gate state (offline)
 ord hosted status --json
 
-# Verify a local signed policy release without activating it
-ord hosted policy-import /path/to/policy-release.bin --dry-run --json
+# Exchange an OIDC ID token for short-lived per-user mTLS credentials
+ord hosted login --id-token-env ORD_OIDC_ID_TOKEN
+
+# Pull and activate the latest signed policy release
+ord hosted policy-pull --json
+
+# Push an offline-verifiable .ocp change proof to the appliance
+ord hosted proof-push /tmp/change.ocp --json
 ```

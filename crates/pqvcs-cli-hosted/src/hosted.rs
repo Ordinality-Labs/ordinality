@@ -7,8 +7,8 @@
 //! `--approve-digest` repeats the preview digest. `disable-sync` changes only
 //! the transfer gate: it does not delete proofs, alter local policy, rewrite
 //! the active policy pin, or relax offline verification. With
-//! `--features hosted-client`, `policy-pull`, `proof-push`, `sync-status`, and
-//! HTTPS `--from-bundle` fetches contact the pinned governance appliance over
+//! `--features hosted-client`, `login`, `policy-pull`, `proof-push`, `sync-status`,
+//! and HTTPS `--from-bundle` fetches contact the pinned governance appliance over
 //! TLS when sync is enabled.
 
 use std::collections::BTreeSet;
@@ -39,7 +39,7 @@ use super::hosted_bundle::{
     OptionalPreviewEnrollmentArgs,
 };
 #[cfg(feature = "hosted-client")]
-pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
+pub use super::hosted_online::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
@@ -105,7 +105,7 @@ const HOSTED_COMMAND_ABOUT: &str =
 const HOSTED_COMMAND_LONG_ABOUT: &str = "Local-only enrollment pin, signed policy, and sync-gate management (offline build by default).\n\nIn default builds, these subcommands manage local pins and policy state offline and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
 
 #[cfg(feature = "hosted-client")]
-const HOSTED_COMMAND_LONG_ABOUT: &str = "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
+const HOSTED_COMMAND_LONG_ABOUT: &str = "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
 
 #[cfg(not(feature = "hosted-client"))]
 const FROM_BUNDLE_HELP: &str = "Path to a local signed enrollment bundle file exported by an appliance (HTTPS URLs require building ord with --features hosted-client)";
@@ -135,6 +135,9 @@ pub enum HostedCommand {
     DisableSync,
     /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
+    /// Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance.
+    #[cfg(feature = "hosted-client")]
+    Login(LoginArgs),
     /// Fetch, verify, and activate the latest signed policy release from the pinned appliance over TLS.
     #[cfg(feature = "hosted-client")]
     PolicyPull(PolicyPullArgs),
@@ -293,7 +296,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
         #[cfg(feature = "hosted-client")]
-        HostedCommand::PolicyPull(_) => LockMode::Write,
+        HostedCommand::Login(_) | HostedCommand::PolicyPull(_) => LockMode::Write,
     };
     let repo = ctx.open_repo(mode)?;
     match command {
@@ -305,6 +308,8 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         HostedCommand::PolicyImport(args) => policy_import(&repo, args, ctx),
         HostedCommand::DisableSync => set_sync(&repo, false, ctx),
         HostedCommand::EnableSync => set_sync(&repo, true, ctx),
+        #[cfg(feature = "hosted-client")]
+        HostedCommand::Login(args) => super::hosted_online::login(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]
         HostedCommand::PolicyPull(args) => super::hosted_online::policy_pull(&repo, args, ctx),
         #[cfg(feature = "hosted-client")]

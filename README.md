@@ -9,14 +9,16 @@
 > software under active development with zero hosted network calls, no
 > background daemon, and no multi-tenant hosted SaaS or production service. An
 > opt-in self-hosted single-tenant governance appliance is packaged separately
-> in [`deploy/appliance/README.md`](deploy/appliance/README.md) for use with
-> `--features hosted-client` builds. Checksummed `v0.1.0-preview.N` prerelease
-> binaries (Linux `x86_64`/`aarch64`, Windows `x86_64`/`aarch64`, and ad-hoc
-> signed / unsigned macOS Apple Silicon `aarch64-apple-darwin` and Intel
-> `x86_64-apple-darwin`, not Apple Developer notarized) and the GHCR evaluation
-> container are provided for inspecting and evaluating the implementation; this
-> is not a numbered stable release, a production-readiness claim, or a
-> compatibility promise.
+> in [`deploy/appliance/README.md`](deploy/appliance/README.md) (Docker Compose)
+> and [`deploy/helm/ordinality-appliance/README.md`](deploy/helm/ordinality-appliance/README.md)
+> (Kubernetes Helm) for use with `--features hosted-client` builds. Checksummed
+> `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`, Windows
+> `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
+> `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
+> notarized) and GHCR evaluation and appliance containers are provided for
+> inspecting and evaluating the implementation; this is not a numbered stable
+> release, a production-readiness claim, a compatibility promise, or a
+> cryptographic certification claim.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -135,13 +137,13 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 50 visible local commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 51 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord restore`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord resolve` |
-| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key`, `ord hosted` |
 | **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
@@ -161,7 +163,7 @@ The `ord` CLI ships 50 visible local commands across five workflow groups (see t
 Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 
 - **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
-- **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
+- **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
 - **GitHub Actions & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 

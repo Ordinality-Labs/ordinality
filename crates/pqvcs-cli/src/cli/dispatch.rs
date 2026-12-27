@@ -301,7 +301,8 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted)
+        let _ = self;
+        false
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -337,7 +338,7 @@ impl TopCommand {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
             Self::Pull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch"
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
@@ -502,7 +503,7 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
         }
         if matches!(
             text,
-            "--no-pager" | "--json" | "-q" | "--quiet" | "-v" | "--verbose"
+            "--no-pager" | "--json" | "--non-interactive" | "-q" | "--quiet" | "-v" | "--verbose"
         ) {
             idx = idx.saturating_add(1);
             continue;

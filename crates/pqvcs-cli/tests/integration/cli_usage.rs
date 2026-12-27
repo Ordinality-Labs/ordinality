@@ -229,6 +229,8 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "coding-agent attribution",
         "offline proof verification",
         "daemon",
+        "self-hosted",
+        "hosted",
         "--features hosted-client",
     ] {
         assert!(
@@ -275,7 +277,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     );
     #[cfg(feature = "hosted-client")]
     {
-        for needle in ["policy-pull", "proof-push", "sync-status"] {
+        for needle in ["login", "policy-pull", "proof-push", "sync-status"] {
             assert!(
                 hosted_stdout.contains(needle),
                 "expected {needle:?} in hosted-client `ord hosted --help`:\n{hosted_stdout}"
@@ -286,7 +288,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
                 && !hosted_stdout.contains("no remote server"),
             "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_stdout}"
         );
-        for sub in ["policy-pull", "proof-push", "sync-status"] {
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
             let sub_help = ord.run(["hosted", sub, "--help"]);
             assert_eq!(
                 sub_help.status.code(),
@@ -298,7 +300,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     }
     #[cfg(not(feature = "hosted-client"))]
     {
-        for sub in ["policy-pull", "proof-push", "sync-status"] {
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
             let sub_help = ord.run(["hosted", sub, "--help"]);
             assert_ne!(
                 sub_help.status.code(),
@@ -587,12 +589,12 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        50,
-        "expected 50 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        51,
+        "expected 51 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
-        !listed_commands.contains(&"hosted"),
-        "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"hosted"),
+        "expected `hosted` to be visible in default Commands: list:\n{commands_section}"
     );
     assert!(
         listed_commands.contains(&"rehearse"),
@@ -623,6 +625,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "provenance",
         "pr",
         "workspace",
+        "hosted",
         "completions",
         "bugreport",
     ] {
@@ -632,17 +635,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         );
     }
 
-    // Explicit hidden-command notice points opted-in users to the preview commands.
-    assert!(
-        top_text.contains("Experimental preview commands"),
-        "expected experimental preview notice in `ord --help`:\n{top_text}"
-    );
-    assert!(
-        top_text.contains("ord hosted --help") && !top_text.contains("ord rehearse --help"),
-        "expected hosted opt-in help pointer without rehearse hidden caveat in `ord --help`:\n{top_text}"
-    );
-
-    // Hidden preview commands remain fully invocable.
+    // Both hosted and rehearse are visible and fully invocable.
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0));
 
