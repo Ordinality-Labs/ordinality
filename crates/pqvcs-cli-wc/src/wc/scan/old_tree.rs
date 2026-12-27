@@ -30,6 +30,10 @@ impl<'a> OldTree<'a> {
         }
     }
 
+    pub(super) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
     pub(super) fn index_of(self, path: &[u8]) -> Option<usize> {
         match self {
             Self::Flattened(f) => f.index_of(path),

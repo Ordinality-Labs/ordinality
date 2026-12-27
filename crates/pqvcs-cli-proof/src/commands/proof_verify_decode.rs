@@ -1,17 +1,273 @@
 //! Structured offline bundle decode error mapping for `ord proof verify`.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 use pqvcs_wire::wire::WireErrorKind;
 use pqvcs_wire_proofs::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofVersion, RefusalCode, CHANGE_PROOF_TAG_V2,
 };
 use pqvcs_wire_proofs::offline_bundle::OfflineBundleError;
+use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES};
 
 use super::proof_output;
+use super::proof_trust::TrustAnchorLoadError;
+use super::proof_verify::{load_witness_trust_anchors, read_repo_config, MAX_REPO_CONFIG_BYTES};
 use crate::error::CliError;
 use crate::json::Json;
+use crate::repo::Config;
 use crate::term::Style;
+
+/// Context for formatting structured `ord proof verify` refusals.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VerifyRefusalContext {
+    pub(crate) evaluation_time: Option<u64>,
+    pub(crate) version: ProofVersion,
+    pub(crate) json: bool,
+    pub(crate) style: Style,
+}
+
+pub(crate) fn format_verify_input_refusal(
+    refusal: &PccRefusal,
+    cause: Json,
+    ctx: VerifyRefusalContext,
+) -> CliError {
+    proof_output::verify_error(
+        proof_output::format_verify_refusal_styled(
+            refusal,
+            None,
+            Some(cause),
+            ctx.evaluation_time,
+            ctx.version,
+            ctx.json,
+            ctx.style,
+        ),
+        1,
+        ctx.json,
+    )
+}
+
+pub(crate) fn map_trust_anchor_load_error(
+    error: TrustAnchorLoadError,
+    ctx: VerifyRefusalContext,
+) -> CliError {
+    match error {
+        TrustAnchorLoadError::Io(io_err) => io_err,
+        TrustAnchorLoadError::TooLarge {
+            field,
+            resource,
+            limit,
+            detail,
+        } => {
+            let refusal = PccRefusal::new(RefusalCode::PccResourceLimit, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("resource_limit")),
+                ("code", Json::text("ERR_RESOURCE_LIMIT")),
+                ("field", Json::text(field)),
+                ("resource", Json::text(resource)),
+                ("limit", Json::Number(limit)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+        TrustAnchorLoadError::Symlink { field, detail } => {
+            let refusal = PccRefusal::new(RefusalCode::PccNoncanonical, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("trust_anchors")),
+                ("code", Json::text("ERR_TRUST_ANCHOR_SYMLINK")),
+                ("field", Json::text(field)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+        TrustAnchorLoadError::NotRegular { field, detail } => {
+            let refusal = PccRefusal::new(RefusalCode::PccNoncanonical, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("trust_anchors")),
+                ("code", Json::text("ERR_TRUST_ANCHOR_NOT_REGULAR")),
+                ("field", Json::text(field)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+        TrustAnchorLoadError::NotDirectory { field, detail } => {
+            let refusal = PccRefusal::new(RefusalCode::PccNoncanonical, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("trust_anchors")),
+                ("code", Json::text("ERR_TRUST_ANCHOR_NOT_DIRECTORY")),
+                ("field", Json::text(field)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+        TrustAnchorLoadError::Malformed { field, detail } => {
+            let refusal = PccRefusal::new(RefusalCode::PccNoncanonical, field);
+            let cause = Json::Object(vec![
+                ("category", Json::text("trust_anchors")),
+                ("code", Json::text("ERR_TRUST_ANCHOR_MALFORMED")),
+                ("field", Json::text(field)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+        TrustAnchorLoadError::Refusal {
+            mut refusal,
+            detail,
+        } => {
+            if !refusal.field.contains('.') {
+                refusal.field = "trustAnchors.keys";
+            }
+            let cause = Json::Object(vec![
+                ("category", Json::text("trust_anchors")),
+                ("code", Json::text(refusal.code_str())),
+                ("field", Json::text(refusal.field)),
+                ("detail", Json::text(detail)),
+            ]);
+            format_verify_input_refusal(&refusal, cause, ctx)
+        }
+    }
+}
+
+pub(crate) fn map_resource_limit_refusal(
+    field: &'static str,
+    resource: &'static str,
+    limit: u64,
+    detail: impl Into<String>,
+    ctx: VerifyRefusalContext,
+) -> CliError {
+    let refusal = PccRefusal::new(RefusalCode::PccResourceLimit, field);
+    let cause = Json::Object(vec![
+        ("category", Json::text("resource_limit")),
+        ("code", Json::text("ERR_RESOURCE_LIMIT")),
+        ("field", Json::text(field)),
+        ("resource", Json::text(resource)),
+        ("limit", Json::Number(limit)),
+        ("detail", Json::text(detail)),
+    ]);
+    format_verify_input_refusal(&refusal, cause, ctx)
+}
+
+pub(crate) fn map_noncanonical_input_refusal(
+    field: &'static str,
+    category: &'static str,
+    cause_code: &'static str,
+    detail: impl Into<String>,
+    ctx: VerifyRefusalContext,
+) -> CliError {
+    let refusal = PccRefusal::new(RefusalCode::PccNoncanonical, field);
+    let cause = Json::Object(vec![
+        ("category", Json::text(category)),
+        ("code", Json::text(cause_code)),
+        ("field", Json::text(field)),
+        ("detail", Json::text(detail)),
+    ]);
+    format_verify_input_refusal(&refusal, cause, ctx)
+}
+
+pub(crate) fn load_verify_witness_trust_anchors(
+    path: &Path,
+    refusal_ctx: VerifyRefusalContext,
+) -> Result<WitnessTrustAnchors, CliError> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| CliError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(map_noncanonical_input_refusal(
+            "witnessTrustAnchors.path",
+            "witness",
+            "ERR_WITNESS_TRUST_ANCHORS_SYMLINK",
+            format!(
+                "witness trust anchors path {} must not be a symlink",
+                path.display()
+            ),
+            refusal_ctx,
+        ));
+    }
+    load_witness_trust_anchors(path).map_err(|err| match err {
+        CliError::Io { .. } => err,
+        CliError::Proof(detail) if detail.contains("exceeds maximum byte limit") => {
+            map_resource_limit_refusal(
+                "witnessTrustAnchors.bytes",
+                "witness trust anchors bytes",
+                MAX_TRUST_ANCHORS_BYTES as u64,
+                detail,
+                refusal_ctx,
+            )
+        }
+        other => map_noncanonical_input_refusal(
+            "witnessTrustAnchors.format",
+            "witness",
+            "ERR_WITNESS_TRUST_ANCHORS_MALFORMED",
+            other.to_string(),
+            refusal_ctx,
+        ),
+    })
+}
+
+pub(crate) fn load_verify_repo_config(
+    repo: &Path,
+    refusal_ctx: VerifyRefusalContext,
+) -> Result<Option<Config>, CliError> {
+    let ord_dir = repo.join(".ord");
+    if let Ok(ord_meta) = fs::symlink_metadata(&ord_dir)
+        && ord_meta.file_type().is_symlink()
+    {
+        return Err(map_noncanonical_input_refusal(
+            "repository.metadata",
+            "trust_anchors",
+            "ERR_TRUST_ANCHOR_SYMLINK",
+            format!(
+                "repository metadata directory {} must not be a symlink",
+                ord_dir.display()
+            ),
+            refusal_ctx,
+        ));
+    }
+    let config_path = ord_dir.join("config");
+    match fs::symlink_metadata(&config_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(map_noncanonical_input_refusal(
+                "repository.config",
+                "config",
+                "ERR_CONFIG_SYMLINK",
+                format!(
+                    "repository config path {} must not be a symlink",
+                    config_path.display()
+                ),
+                refusal_ctx,
+            ));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(CliError::Io {
+                path: config_path,
+                source,
+            });
+        }
+    }
+    read_repo_config(repo).map_err(|err| match err {
+        CliError::Io { .. } => err,
+        CliError::Config { key, value } if key == "config" && value == "too large" => {
+            map_resource_limit_refusal(
+                "repository.config",
+                "repository config bytes",
+                MAX_REPO_CONFIG_BYTES,
+                "repository config file exceeds maximum byte limit",
+                refusal_ctx,
+            )
+        }
+        other => map_noncanonical_input_refusal(
+            "repository.config",
+            "config",
+            "ERR_CONFIG_INVALID",
+            other.to_string(),
+            refusal_ctx,
+        ),
+    })
+}
 
 pub(crate) fn detect_proof_version(bytes: &[u8]) -> ProofVersion {
     if bytes.starts_with(CHANGE_PROOF_TAG_V2) {
