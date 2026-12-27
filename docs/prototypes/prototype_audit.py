@@ -26,76 +26,59 @@ Usage:
 
 from __future__ import annotations
 
-import argparse
-import json
-import re
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 
+if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
+    try:
+        from prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from docs.prototypes.prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors
+    _report = _fast_audit_readme_anchors(PROTOTYPE_DIR, _FAST_README_MD)
+    if "--json" in sys.argv[1:]:
+        import json
+        print(json.dumps(_report, indent=2))
+        raise SystemExit(0 if _report["passed"] else 1)
+    print(f"README ANCHORS: checked={_report['checked_anchor_count']}, errors={_report['error_count']}")
+    for _err in _report["errors"]:
+        print(f"  FAIL: {_err['file']}:{_err['line']}: {_err['error']}", file=sys.stderr)
+    if not _report["passed"]:
+        print(f"AUDIT FAILED: Prototype README anchor audit failed: {_report['error_count']} error(s)", file=sys.stderr)
+        raise SystemExit(1)
+    raise SystemExit(0)
+
+import argparse
+import json
+import re
+from dataclasses import dataclass
+
 try:
     from docs.prototypes.prototype_audit_a11y import (
-        StructuralA11yParser,
-        _IconAndWordmarkA11yParser,
-        audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y,
-        audit_page_structural_a11y,
-        audit_prototype_html_a11y,
-        audit_target_size_rules,
-        audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y,
+        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
+        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
+        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
     from docs.prototypes.prototype_content_audit import (
-        CLI_COMMAND_DIRS,
-        CLI_COMMANDS_DIR,
-        CLI_RS,
-        FIREWALL_RS,
-        HOME_STAGING_PATTERNS,
-        README_MD,
-        audit_cli_commands,
-        audit_distribution_honesty,
-        audit_forbidden_crypto,
-        audit_live_prototype_execution,
-        audit_readme_anchors,
-        collect_prototype_files,
-        extract_ord_commands_from_text,
-        github_heading_slugs,
-        load_forbidden_crypto_tokens,
-        load_ord_cli_schema,
-        validate_ord_command,
+        CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
+        audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
+        audit_live_prototype_execution, audit_readme_anchors, collect_prototype_files,
+        extract_ord_commands_from_text, github_heading_slugs, load_forbidden_crypto_tokens,
+        load_ord_cli_schema, validate_ord_command,
     )
 except ModuleNotFoundError:
     from prototype_audit_a11y import (  # type: ignore[import-not-found,no-redef]
-        StructuralA11yParser,
-        _IconAndWordmarkA11yParser,
-        audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y,
-        audit_page_structural_a11y,
-        audit_prototype_html_a11y,
-        audit_target_size_rules,
-        audit_walkthrough_chrome_css,
-        audit_walkthrough_structural_a11y,
+        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
+        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
+        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
     )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
-        CLI_COMMAND_DIRS,
-        CLI_COMMANDS_DIR,
-        CLI_RS,
-        FIREWALL_RS,
-        HOME_STAGING_PATTERNS,
-        README_MD,
-        audit_cli_commands,
-        audit_distribution_honesty,
-        audit_forbidden_crypto,
-        audit_live_prototype_execution,
-        audit_readme_anchors,
-        collect_prototype_files,
-        extract_ord_commands_from_text,
-        github_heading_slugs,
-        load_forbidden_crypto_tokens,
-        load_ord_cli_schema,
-        validate_ord_command,
+        CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
+        audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
+        audit_live_prototype_execution, audit_readme_anchors, collect_prototype_files,
+        extract_ord_commands_from_text, github_heading_slugs, load_forbidden_crypto_tokens,
+        load_ord_cli_schema, validate_ord_command,
     )
 
 ASSET_FILES = (
@@ -904,6 +887,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit the JSON audit report for the core workflow prototype suite.",
     )
     parser.add_argument(
+        "--readme-anchors-only",
+        action="store_true",
+        help="Audit only prototype README.md fragment anchors (fast path for README.md edits).",
+    )
+    parser.add_argument(
         "--exec-ord-bin",
         type=Path,
         default=None,
@@ -916,6 +904,20 @@ def main(argv: list[str] | None = None) -> int:
         help="HTML files or directories to audit (defaults to docs/prototypes/).",
     )
     args = parser.parse_args(argv)
+
+    if args.readme_anchors_only:
+        report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return 0 if report["passed"] else 1
+        print(
+            f"README ANCHORS: checked={report['checked_anchor_count']}, "
+            f"errors={report['error_count']}"
+        )
+        for err in report["errors"]:
+            print(f"  FAIL: {err['file']}:{err['line']}: {err['error']}", file=sys.stderr)
+        assert report["passed"], f"Prototype README anchor audit failed: {json.dumps(report)}"
+        return 0
 
     if args.json:
         report = audit(exec_ord_bin=args.exec_ord_bin)
