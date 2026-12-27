@@ -93,7 +93,7 @@ pub fn apply_binary_block(block: &BinaryBlock, source: Option<&[u8]>) -> Result<
 }
 
 /// Decodes Git's base85 line format into raw compressed bytes.
-pub fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
+pub(crate) fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
     let mut out = Vec::new();
     for &line in lines {
         let Some(&len_char) = line.first() else {
