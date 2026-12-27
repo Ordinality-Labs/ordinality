@@ -194,9 +194,11 @@ fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
         for invocation_name in std::iter::once(top_name).chain(aliases.iter()) {
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "--help"]);
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "-h"]);
+            assert_parse_matches_full_cli(&mut full, &["help", invocation_name]);
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "--no-such-flag-xyz"]);
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "-V"]);
             assert_parse_matches_full_cli(&mut full, &["-C", ".", invocation_name, "--help"]);
+            assert_parse_matches_full_cli(&mut full, &["-C", ".", "help", invocation_name]);
 
             if *has_subcommands {
                 assert_parse_matches_full_cli(&mut full, &[invocation_name]);
@@ -208,6 +210,10 @@ fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
                         &[invocation_name, child_name, "--help"],
                     );
                     assert_parse_matches_full_cli(&mut full, &[invocation_name, child_name, "-h"]);
+                    assert_parse_matches_full_cli(
+                        &mut full,
+                        &["help", invocation_name, child_name],
+                    );
                     assert_parse_matches_full_cli(
                         &mut full,
                         &[invocation_name, child_name, "--no-such-flag-xyz"],

@@ -2,6 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pqvcs_cli_engine::commands::apply_core::hunk::{
+    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
+    expected_deleted_file, materialize_created_file, synthesize_absent_file_three_way,
+    synthesize_three_way, HunkFailure, LineEndingMismatch,
+};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{ConflictOrigin, EntryKind, View};
@@ -18,11 +23,6 @@ use crate::wc::tree_merge::merge_trees_with_cache;
 use super::binary::{apply_binary_block, BinaryBlockKind};
 use super::parser::{FilePatch, Hunk, PatchOp};
 use super::{ApplyPlan, FileOutcome, FileOutcomeStatus};
-use pqvcs_cli_engine::commands::apply_core::hunk::{
-    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
-    expected_deleted_file, materialize_created_file, synthesize_absent_file_three_way,
-    synthesize_three_way, HunkFailure, LineEndingMismatch,
-};
 
 #[derive(Debug, Clone)]
 enum StagedFile {

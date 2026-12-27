@@ -97,14 +97,20 @@ fn is_excluded_trunk_uses_remote_head_or_falls_back_to_main_and_master() {
 #[test]
 fn format_push_dry_run_includes_remote_branches_and_force_mode() {
     let specs = vec!["feat-1".to_owned(), "feat-2".to_owned()];
-    let out = format_push_dry_run("origin", &specs, true);
+    let out = format_push_dry_run("origin", &specs, true, false, false);
     assert_eq!(
         out,
         "Would push feat-1, feat-2 to origin (--force-with-lease).\n"
     );
     assert!(!out.contains("Exported "));
 
-    let plain = format_push_dry_run("upstream", &["feat-1".to_owned()], false);
+    let plain = format_push_dry_run("upstream", &["feat-1".to_owned()], false, false, false);
     assert_eq!(plain, "Would push feat-1 to upstream.\n");
     assert!(!plain.contains("Exported "));
+
+    let tags = format_push_dry_run("origin", &[], false, true, false);
+    assert_eq!(tags, "Would push tags to origin.\n");
+
+    let delete = format_push_dry_run("origin", &["old-branch".to_owned()], false, false, true);
+    assert_eq!(delete, "Would delete old-branch on origin.\n");
 }
