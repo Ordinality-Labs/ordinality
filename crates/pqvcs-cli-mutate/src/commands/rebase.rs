@@ -306,13 +306,11 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change(store, dest_id)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             dest_id,
             &dest_change,
             &view.working_copy,
@@ -337,7 +335,6 @@ fn compute_rebase(
         let target_change = load_change(store, &target)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &target,
             &target_change,
             &view.working_copy,
@@ -350,7 +347,6 @@ fn compute_rebase(
             let desc_change = load_change(store, desc_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 desc_id,
                 &desc_change,
                 &view.working_copy,
@@ -425,7 +421,6 @@ fn compute_rebase(
             let change = load_change(store, rev_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 rev_id,
                 &change,
                 &view.working_copy,
@@ -484,7 +479,6 @@ fn compute_rebase(
             let change = load_change(store, rev_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 rev_id,
                 &change,
                 &view.working_copy,
