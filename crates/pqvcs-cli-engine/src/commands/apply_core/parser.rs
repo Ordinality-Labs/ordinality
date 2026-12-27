@@ -792,6 +792,18 @@ fn parse_hunk(lines: &[&[u8]], start_idx: usize) -> Result<(Hunk, usize), CliErr
                 new_seen = new_seen.saturating_add(1);
                 idx = idx.saturating_add(1);
             }
+            Some(b'\r') if raw == b"\r\n" => {
+                // Tolerate empty CRLF context line whose leading space was stripped,
+                // preserving its `\r\n` bytes verbatim.
+                body.push(HunkLine {
+                    kind: HunkLineKind::Context,
+                    content: vec![b'\r'],
+                    has_newline: true,
+                });
+                old_seen = old_seen.saturating_add(1);
+                new_seen = new_seen.saturating_add(1);
+                idx = idx.saturating_add(1);
+            }
             Some(_) => {
                 return Err(CliError::Apply(format!(
                     "malformed hunk line in {header_str}: {}",

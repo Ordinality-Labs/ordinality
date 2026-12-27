@@ -53,10 +53,22 @@ pub mod metric {
     pub const SHARED_CHUNKS: &str = "shared_chunks";
     /// Deduplication between the two versions: shared chunks (or bytes) over the edited version's.
     pub const DEDUP_RATIO: &str = "dedup_ratio";
-    /// Elapsed wall-clock time of `store_file` for one version of the chunking report's file.
+    /// Median elapsed wall-clock time of `store_file` for one version of the chunking report's file.
     pub(crate) const CHUNK_STORE_TIME: &str = "chunk_store_time";
     /// Effective `store_file` throughput in MiB/s for one version of the chunking report's file.
     pub(crate) const CHUNK_THROUGHPUT: &str = "chunk_throughput";
+    /// Median elapsed wall-clock time of `store_file_reader` on `MemoryStore`.
+    pub(crate) const CHUNK_READER_STORE_TIME: &str = "chunk_reader_store_time";
+    /// Effective `store_file_reader` throughput on `MemoryStore` in MiB/s.
+    pub(crate) const CHUNK_READER_THROUGHPUT: &str = "chunk_reader_throughput";
+    /// Median elapsed wall-clock time of `store_file_reader` into `FsStoreBatch`.
+    pub(crate) const CHUNK_FS_BATCH_INGEST_TIME: &str = "chunk_fs_batch_ingest_time";
+    /// Median elapsed wall-clock time of `FsStoreBatch::finish`.
+    pub(crate) const CHUNK_FS_BATCH_COMMIT_TIME: &str = "chunk_fs_batch_commit_time";
+    /// Median end-to-end wall-clock time of `store_file_reader` + `FsStoreBatch::finish`.
+    pub(crate) const CHUNK_FS_BATCH_TOTAL_TIME: &str = "chunk_fs_batch_total_time";
+    /// Effective end-to-end `FsStoreBatch` throughput in MiB/s.
+    pub(crate) const CHUNK_FS_BATCH_THROUGHPUT: &str = "chunk_fs_batch_throughput";
 }
 
 /// The CSV header row.
@@ -341,6 +353,82 @@ fn chunking_csv_rows(c: &ChunkingReport, out: &mut String) {
         format!("{:.2}", c.edited.throughput_mib_s),
         "MiB/s",
     );
+    row(
+        metric::CHUNK_READER_STORE_TIME,
+        "original",
+        c.original.reader_store_ns.to_string(),
+        "ns",
+    );
+    row(
+        metric::CHUNK_READER_STORE_TIME,
+        "edited",
+        c.edited.reader_store_ns.to_string(),
+        "ns",
+    );
+    row(
+        metric::CHUNK_READER_THROUGHPUT,
+        "original",
+        format!("{:.2}", c.original.reader_throughput_mib_s),
+        "MiB/s",
+    );
+    row(
+        metric::CHUNK_READER_THROUGHPUT,
+        "edited",
+        format!("{:.2}", c.edited.reader_throughput_mib_s),
+        "MiB/s",
+    );
+    if let Some(fs) = c.original.fs_batch {
+        row(
+            metric::CHUNK_FS_BATCH_INGEST_TIME,
+            "original",
+            fs.ingest_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_COMMIT_TIME,
+            "original",
+            fs.finish_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_TOTAL_TIME,
+            "original",
+            fs.total_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_THROUGHPUT,
+            "original",
+            format!("{:.2}", fs.throughput_mib_s),
+            "MiB/s",
+        );
+    }
+    if let Some(fs) = c.edited.fs_batch {
+        row(
+            metric::CHUNK_FS_BATCH_INGEST_TIME,
+            "edited",
+            fs.ingest_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_COMMIT_TIME,
+            "edited",
+            fs.finish_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_TOTAL_TIME,
+            "edited",
+            fs.total_ns.to_string(),
+            "ns",
+        );
+        row(
+            metric::CHUNK_FS_BATCH_THROUGHPUT,
+            "edited",
+            format!("{:.2}", fs.throughput_mib_s),
+            "MiB/s",
+        );
+    }
 }
 /// The text of `results.csv`.
 pub fn render_csv(results: &[ConfigResult], chunking: &[ChunkingReport]) -> String {
@@ -474,7 +562,8 @@ fn chunking_markdown(chunking: &[ChunkingReport]) -> String {
         "A seeded {} MiB file and a version of it with {DEFAULT_EDITS} seeded edits (inserts, \
 deletes and overwrites), chunked with each parameter set. Shared chunks are chunks of the \
 edited version whose Object_ID the original also holds; deduplication is shared chunks (or \
-bytes) over the edited version's. Sizes are in KiB.\n",
+bytes) over the edited version's. Sizes are in KiB. Timings are medians across measured trials \
+after warmup.\n",
         first.original.file_len >> 20
     );
     s.push_str(
@@ -501,6 +590,45 @@ Chunk dedup | Byte dedup | Original (ms) | Original (MiB/s) | Edited (ms) | Edit
             c.original.throughput_mib_s,
             millis(c.edited.store_ns),
             c.edited.throughput_mib_s,
+        );
+    }
+    s.push_str("\n### Streaming and FsStoreBatch timings\n\n");
+    s.push_str(
+        "Median `store_file_reader` latency and throughput on `MemoryStore`, and median \
+`store_file_reader` ingestion, `FsStoreBatch::finish` commit, and end-to-end throughput on \
+`FsStore`.\n\n",
+    );
+    s.push_str(
+        "| Parameters | Reader orig (ms) | Reader orig (MiB/s) | Reader edit (ms) | \
+Reader edit (MiB/s) | FsBatch orig ingest (ms) | FsBatch orig commit (ms) | FsBatch orig (MiB/s) | \
+FsBatch edit ingest (ms) | FsBatch edit commit (ms) | FsBatch edit (MiB/s) |\n",
+    );
+    s.push_str("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    for c in chunking {
+        let [oi, oc, ot] = match c.original.fs_batch {
+            Some(fs) => [
+                millis(fs.ingest_ns),
+                millis(fs.finish_ns),
+                format!("{:.2}", fs.throughput_mib_s),
+            ],
+            None => ["n/a".to_string(), "n/a".to_string(), "n/a".to_string()],
+        };
+        let [ei, ec, et] = match c.edited.fs_batch {
+            Some(fs) => [
+                millis(fs.ingest_ns),
+                millis(fs.finish_ns),
+                format!("{:.2}", fs.throughput_mib_s),
+            ],
+            None => ["n/a".to_string(), "n/a".to_string(), "n/a".to_string()],
+        };
+        let _ = writeln!(
+            s,
+            "| {} | {} | {:.2} | {} | {:.2} | {oi} | {oc} | {ot} | {ei} | {ec} | {et} |",
+            c.label,
+            millis(c.original.reader_store_ns),
+            c.original.reader_throughput_mib_s,
+            millis(c.edited.reader_store_ns),
+            c.edited.reader_throughput_mib_s,
         );
     }
     s
@@ -689,7 +817,13 @@ mod tests {
 
     #[test]
     fn chunking_appears_in_both_files() {
-        let reports = crate::chunking::run_chunking(1, 1).unwrap();
+        let scratch =
+            std::env::temp_dir().join(format!("pqvcs-bench-out-chunking-{}", std::process::id()));
+        fs::create_dir_all(&scratch).unwrap();
+        let reports = crate::chunking::run_chunking(1, 1, Some(&scratch)).unwrap();
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+        fs::remove_dir_all(&scratch).unwrap();
+
         assert!(reports.len() >= 3);
         let csv = render_csv(&[], &reports);
         assert!(csv.lines().all(|l| l.split(',').count() == 8));
@@ -700,12 +834,41 @@ mod tests {
         assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_store_time,edited,"));
         assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_throughput,original,"));
         assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_throughput,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_reader_store_time,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_reader_store_time,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_reader_throughput,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_reader_throughput,edited,"));
+        assert!(
+            csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_ingest_time,original,")
+        );
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_ingest_time,edited,"));
+        assert!(
+            csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_commit_time,original,")
+        );
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_commit_time,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_total_time,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_total_time,edited,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_throughput,original,"));
+        assert!(csv.contains("chunking:default-64K/256K/1M,,,,chunk_fs_batch_throughput,edited,"));
         assert!(csv.contains(",MiB/s\n"));
         let md = render_markdown(&Environment::detect(1), &config(), &[], &reports);
         assert!(md.contains("\n## Chunking\n"));
         assert!(md.contains("| Original (ms) | Original (MiB/s) | Edited (ms) | Edited (MiB/s) |"));
         assert!(md.contains("| default 64K/256K/1M | 64 | 256 | 1024 |"));
+        assert!(md.contains("\n### Streaming and FsStoreBatch timings\n"));
+        assert!(md.contains("FsBatch orig ingest (ms)"));
         assert!(md.contains("## Checkpoints, full-log verification and throughput"));
+    }
+
+    #[test]
+    fn chunking_without_scratch_omits_fs_batch_csv_rows_and_shows_na_in_markdown() {
+        let reports = crate::chunking::run_chunking(1, 1, None).unwrap();
+        let csv = render_csv(&[], &reports);
+        assert!(csv.lines().all(|l| l.split(',').count() == 8));
+        assert!(csv.contains("chunk_reader_store_time,original,"));
+        assert!(!csv.contains("chunk_fs_batch_"));
+        let md = render_markdown(&Environment::detect(1), &config(), &[], &reports);
+        assert!(md.contains("| n/a | n/a | n/a | n/a | n/a | n/a |"));
     }
 
     #[test]

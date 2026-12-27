@@ -198,6 +198,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
 dependencies = [
  "clap",
+ "clap_lex",
+ "is_executable",
+ "shlex",
 ]
 
 [[package]]
@@ -480,6 +483,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "is_executable"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1360,6 +1372,7 @@ name = "pqvcs-server-sim"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "crc32c",
  "getrandom 0.4.3",
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",

@@ -572,8 +572,8 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
         .unwrap()
         .checked_sub(boundary_fixture.signed.proof_bytes.len())
         .unwrap();
-    let mut filler = Vec::with_capacity(filler_len + 1);
-    filler.resize(filler_len, 7);
+    let mut filler = vec![0u8; filler_len + 1];
+    filler.truncate(filler_len);
     let mut budget_input = boundary_fixture.proof_input_raw_objects(vec![ArchiveObjectInput {
         name: "objects/z-filler.bin".to_owned(),
         kind: ArchiveObjectKind::Dependency,
@@ -597,7 +597,7 @@ fn m6_archive_negative_scope_closure_digest_proof_and_budget_fail_closed() {
             .unwrap_err(),
         HostedArchiveError::MalformedInput("unselected closure object")
     ));
-    budget_input.objects[0].bytes.push(7);
+    budget_input.objects[0].bytes.push(0);
     let mut over_byte_archive = HostedArchiveService::new();
     let mut over_byte_store = SimArchiveStore::new();
     let error = over_byte_archive

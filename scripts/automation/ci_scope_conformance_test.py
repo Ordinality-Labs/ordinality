@@ -6,6 +6,8 @@ import re
 import textwrap
 from pathlib import Path
 
+from docs.prototypes.run_browser_tests import discover_playwright_suites
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CHECK_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "check.yml"
 
@@ -18,6 +20,8 @@ BASE_LINUX_GATE_ENV = {
     "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "SCOPE_PULUMI": "false",
     "LINUX_PULUMI_RESULT": "skipped",
+    "SCOPE_APPLIANCE_CONTAINER": "false",
+    "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
     "SCOPE_VERIFY_PROOF_ACTION": "false",
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
@@ -42,6 +46,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "SCOPE_ACTIONS": "false",
                 "SCOPE_SIGN_ACTION": "false",
                 "SCOPE_PULUMI": "false",
+                "SCOPE_APPLIANCE_CONTAINER": "false",
                 "SCOPE_FAULT": "false",
                 "SCOPE_NO_DEFAULT": "false",
                 "SCOPE_E5": "false",
@@ -52,6 +57,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_DOCS_STATIC_RESULT": docs_result,
                 "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
                 "LINUX_PULUMI_RESULT": "skipped",
+                "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
@@ -407,9 +413,34 @@ class CiScopeConformanceMixin:
         self.assertIn("playwright==${PLAYWRIGHT_VERSION}", browser_block)
         self.assertIn('printf \'%s\\n\' "${PLAYWRIGHT_VENV}/bin" >> "$GITHUB_PATH"', browser_block)
         self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
-        self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_conflict_resolver_keyboard.py", browser_block)
-        self.assertIn("python3 docs/prototypes/test_action_log_cli_drawer.py", browser_block)
+        self.assertIn("python3 docs/prototypes/run_browser_tests.py", browser_block)
+        self.assertNotIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
+
+        discovered = [p.name for p in discover_playwright_suites()]
+        self.assertEqual(discovered, sorted(discovered))
+        expected_suites = {
+            "test_action_log_cli_drawer.py",
+            "test_conflict_resolver_keyboard.py",
+            "test_cross_view_state_sync.py",
+            "test_focus_manager.py",
+            "test_git_bridge_workbench.py",
+            "test_home_workbench.py",
+            "test_keyboard_widgets.py",
+            "test_more_views_workbench.py",
+            "test_offline_proofs_lab.py",
+            "test_pr_workbench_and_cli_coverage.py",
+            "test_sticky_header_focus.py",
+        }
+        self.assertTrue(
+            expected_suites.issubset(discovered),
+            f"Missing expected Playwright suites: {sorted(expected_suites - set(discovered))}",
+        )
+        for static_audit_mod in (
+            "test_prototype_audit.py",
+            "test_prototype_cli_audit.py",
+            "test_prototype_audit_parity.py",
+        ):
+            self.assertNotIn(static_audit_mod, discovered)
 
         linux_gate_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         self.assertIn("linux_prototype_browser", linux_gate_body)
