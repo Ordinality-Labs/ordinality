@@ -27,6 +27,7 @@ class CiScopeToolchainContractsMixin:
             "windows_sentry_sidecar",
             "macos_build",
             "macos_clippy",
+            "macos_extra_checks",
             "macos_secondary",
         )
         for job_name in compile_jobs:
@@ -164,5 +165,12 @@ class CiScopeToolchainContractsMixin:
                 )
                 self.assertEqual(
                     parse_kv(graph_proc.stdout),
-                    {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                    {
+                        "fault": "false",
+                        "no_default": "false",
+                        "e5": "false",
+                        "doctest": "false",
+                        "sign_action": "false",
+                        "verify_proof_action": "false",
+                    },
                 )
