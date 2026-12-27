@@ -54,12 +54,18 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
     assert!(installed.is_file(), "expected signer file at {installed:?}");
     assert_eq!(fs::read(&installed).unwrap(), file_bytes);
 
-    // `ord key list` shows both keys in human text and stable JSON envelope.
+    // `ord key list` shows compact 12-char prefixes by default, full 96-char IDs with `--full`,
+    // and stable JSON envelope.
+    let laptop_prefix = &laptop_id[..12];
     let list_text = stdout(&ok(desktop.run_in_process(["key", "list"])));
-    assert!(list_text.contains(&laptop_id), "{list_text}");
+    assert!(list_text.contains(laptop_prefix), "{list_text}");
+    assert!(!list_text.contains(&laptop_id), "{list_text}");
     assert!(list_text.contains("trusted"), "{list_text}");
     assert!(list_text.contains("global"), "{list_text}");
     assert!(list_text.contains("laptop"), "{list_text}");
+
+    let list_full = stdout(&ok(desktop.run_in_process(["key", "list", "--full"])));
+    assert!(list_full.contains(&laptop_id), "{list_full}");
 
     let list_json = stdout(&ok(desktop.run_in_process(["key", "list", "--json"])));
     assert!(
@@ -362,7 +368,10 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
     );
 
     let list_ok = stdout(&ok(ord.run(["key", "list"])));
-    assert!(list_ok.contains(&full_id), "{list_ok}");
+    assert!(list_ok.contains(you12), "{list_ok}");
+    assert!(!list_ok.contains(&full_id), "{list_ok}");
+    let list_full = stdout(&ok(ord.run(["key", "list", "--full"])));
+    assert!(list_full.contains(&full_id), "{list_full}");
 
     let outside = ord.dir().join("outside-repo");
     fs::create_dir_all(&outside).unwrap();
@@ -507,6 +516,122 @@ fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns(
         log_err.contains("PQVCS_KEY_DIR") || log_err.contains("key"),
         "expected keystore error details in warning: {log_err}"
     );
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn key_presentation_compact_ids_full_flag_color_quiet_and_json_parity() {
+    let ord = OrdHarness::new("key-presentation");
+    ok(ord.run_in_process(["init", "--no-git"]));
+
+    let pub_bytes = ok(ord.run_in_process(["key", "export"])).stdout;
+    let decoded = PublicKeyFile::decode(&pub_bytes).unwrap();
+    let full_id = hex::encode(decoded.key.key_id().as_bytes());
+    let prefix12 = &full_id[..12];
+
+    // Trust with a standard label and check styled confirmation + quiet suppression.
+    let trust_colored = ok(ord.run_in_process([
+        "--color=always",
+        "key",
+        "trust",
+        &full_id,
+        "--label",
+        "work-laptop",
+    ]));
+    let trust_text = stdout(&trust_colored);
+    assert!(
+        trust_text.contains("\x1b[1;32mtrusted\x1b[0m"),
+        "{trust_text:?}"
+    );
+    assert!(
+        trust_text.contains("\x1b[1;36mwork-laptop\x1b[0m"),
+        "{trust_text:?}"
+    );
+    assert!(strip_ansi(&trust_text).contains(&full_id), "{trust_text:?}");
+
+    // Default `key list` uses 12-char prefixes and fits within 80 columns.
+    let colored = ok(ord.run_in_process(["--color=always", "--no-pager", "key", "list"]));
+    let plain = ok(ord.run_in_process(["--color=never", "--no-pager", "key", "list"]));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(colored_text.contains("\x1b[1;34m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[0m\x1b[2m"), "{colored_text:?}");
+    assert!(
+        colored_text.contains("\x1b[1;32mtrusted\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    for line in plain_text.lines() {
+        assert!(
+            line.len() <= 80,
+            "expected row <= 80 cols ({}): {line}",
+            line.len()
+        );
+    }
+    assert!(plain_text.contains(prefix12), "{plain_text}");
+    assert!(!plain_text.contains(&full_id), "{plain_text}");
+
+    // `--full` prints full 96-char hex IDs with color parity.
+    let full_colored = ok(ord.run_in_process(["--color=always", "key", "list", "--full"]));
+    let full_plain = ok(ord.run_in_process(["--color=never", "key", "list", "--full"]));
+    assert!(
+        stdout(&full_plain).contains(&full_id),
+        "{}",
+        stdout(&full_plain)
+    );
+    assert_eq!(strip_ansi(&stdout(&full_colored)), stdout(&full_plain));
+
+    // `--quiet` suppresses list and mutation stdout.
+    assert!(stdout(&ok(ord.run_in_process(["--quiet", "key", "list"]))).is_empty());
+    assert!(stdout(&ok(
+        ord.run_in_process(["--quiet", "key", "label", &full_id, "renamed"])
+    ))
+    .is_empty());
+    assert!(stdout(&ok(
+        ord.run_in_process(["--quiet", "key", "untrust", &full_id])
+    ))
+    .is_empty());
+
+    // Untrusted key renders bold yellow `untrusted` badge.
+    let untrusted_colored = stdout(&ok(ord.run_in_process(["--color=always", "key", "list"])));
+    assert!(
+        untrusted_colored.contains("\x1b[1;33muntrusted\x1b[0m"),
+        "{untrusted_colored:?}"
+    );
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&ok(ord.run_in_process([
+        "--color=always",
+        "key",
+        "list",
+        "--json",
+    ])));
+    let json_plain = stdout(&ok(ord.run_in_process([
+        "--color=never",
+        "key",
+        "list",
+        "--json",
+    ])));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
 }
 
 #[test]

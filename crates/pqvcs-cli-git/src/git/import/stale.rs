@@ -1,5 +1,7 @@
 //! Read-only detection of colocated Git drift from the last recorded sync point.
 
+use std::collections::HashSet;
+
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
@@ -24,12 +26,16 @@ pub(super) fn sync_head_commit(
     sync: &GitSyncRecord,
     sync_override: Option<&GitSyncRecord>,
 ) -> Result<Option<GitId>, CliError> {
+    let ws_name = repo.workspace_name().as_bytes();
+    let Some(ws_head) = sync.head_for_workspace(ws_name) else {
+        return Ok(None);
+    };
     let refs = sync_refs(sync);
-    if let Some(id) = head_commit(&sync.head, &refs) {
+    if let Some(id) = head_commit(ws_head, &refs) {
         return Ok(Some(id));
     }
     if sync_override.is_none()
-        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
+        && matches!(ws_head, HeadState::Attached(name) if !refs.contains_key(name))
         && let Some(op) = idx
             .ops()
             .iter()
@@ -50,14 +56,54 @@ pub(super) fn sync_head_commit(
     Ok(None)
 }
 
-pub(super) fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
-    state.head == sync.head
+pub(super) fn same_state(repo: &Repo, state: &GitState, sync: &GitSyncRecord) -> bool {
+    sync.head_for_workspace(repo.workspace_name().as_bytes()) == Some(&state.head)
         && state.refs.len() == sync.refs().len()
         && state
             .refs
             .iter()
             .zip(sync.refs())
             .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+fn state_values(state: &GitState) -> Vec<GitId> {
+    let mut values: Vec<GitId> = state.refs.values().cloned().collect();
+    if let Some(head) = state.head_commit().cloned() {
+        values.push(head);
+    }
+    values.sort();
+    values.dedup();
+    values
+}
+
+pub(super) fn changed_values(
+    ws_name: &[u8],
+    state: &GitState,
+    sync: Option<&GitSyncRecord>,
+) -> Vec<GitId> {
+    let Some(sync) = sync else {
+        return state_values(state);
+    };
+    let old_refs = sync_refs(sync);
+    let mut names: HashSet<&[u8]> = state.refs.keys().map(Vec::as_slice).collect();
+    names.extend(old_refs.keys().map(Vec::as_slice));
+    let mut values = Vec::new();
+    for name in names {
+        if state.refs.get(name) != old_refs.get(name)
+            && let Some(id) = state.refs.get(name)
+        {
+            values.push(id.clone());
+        }
+    }
+    let ws_sync_head = sync.head_for_workspace(ws_name);
+    let old_head = ws_sync_head.and_then(|head| head_commit(head, &old_refs));
+    let new_head = state.head_commit().cloned();
+    if ws_sync_head != Some(&state.head) || new_head != old_head {
+        values.extend(new_head);
+    }
+    values.sort();
+    values.dedup();
+    values
 }
 
 pub(super) fn same_state_for_sync(
@@ -69,7 +115,7 @@ pub(super) fn same_state_for_sync(
     sync_override: Option<&GitSyncRecord>,
     allow_write: bool,
 ) -> Result<bool, CliError> {
-    if !same_state(state, sync) {
+    if !same_state(repo, state, sync) {
         return Ok(false);
     }
     if state.head_commit.is_some() {
@@ -165,7 +211,7 @@ fn has_pending_import_inner(
         effective_sync,
     ) {
         FastFilesRead::State(state) => {
-            return Ok(state_is_stale(&state, effective_sync));
+            return Ok(state_is_stale(repo, &state, effective_sync));
         }
         FastFilesRead::Fallback {
             git_dir,

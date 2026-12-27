@@ -1,8 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
 
-use super::{print_git_ownership_refused, print_git_unavailable, Interference, Marker};
+use super::{
+    current_view, fault, load, print_git_ownership_refused, print_git_unavailable, store,
+    Interference, Marker,
+};
 use crate::bridge_context::{BridgeContext, BridgeContextGitExt};
 use crate::git::binary::Git;
 use crate::git::colocate;
@@ -12,7 +18,7 @@ use crate::git::refs::{GitState, RefError, RefUpdate};
 use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::ops::{record, record_batch_coalesced, OpIndex, PendingOp};
 use pqvcs_cli_core::repo::Repo;
 
 pub(super) fn resolve_git_and_config(
@@ -164,29 +170,96 @@ pub(super) fn same_git_state(left: &GitState, right: &GitState) -> bool {
     left.head == right.head && left.refs == right.refs
 }
 
-pub(super) fn state_from_sync(sync: &GitSyncRecord) -> GitState {
-    GitState {
-        head: sync.head.clone(),
+pub(super) fn state_from_sync(ws_name: &[u8], sync: &GitSyncRecord) -> Option<GitState> {
+    let head = sync.head_for_workspace(ws_name)?.clone();
+    Some(GitState {
+        head,
         head_commit: None,
         refs: sync.refs().iter().cloned().collect(),
         raw_tag_oids: BTreeMap::new(),
-    }
+    })
 }
 
 pub(super) fn sync_for_state(
+    ws_name: &[u8],
     format: ObjectFormat,
     state: &GitState,
 ) -> Result<GitSyncRecord, CliError> {
-    Ok(GitSyncRecord::new(
+    let refs: Vec<(Vec<u8>, GitId)> = state
+        .refs
+        .iter()
+        .map(|(name, id)| (name.clone(), id.clone()))
+        .collect();
+    if ws_name == View::DEFAULT_WORKSPACE {
+        Ok(GitSyncRecord::new(
+            format,
+            state.head.clone(),
+            refs,
+            Vec::new(),
+            Vec::new(),
+        )?)
+    } else {
+        Ok(GitSyncRecord::new_with_workspaces(
+            format,
+            state.head.clone(),
+            refs,
+            Vec::new(),
+            Vec::new(),
+            vec![(ws_name.to_vec(), state.head.clone())],
+        )?)
+    }
+}
+
+/// Builds a `GitSyncRecord` for the active workspace `repo.workspace_name()`,
+/// preserving other workspaces' recorded `HEAD` states from `previous` that
+/// remain present in `view` (pruning forgotten workspaces) and updating only
+/// the active workspace's `HEAD`.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::git) fn build_sync_record(
+    repo: &Repo,
+    view: &View,
+    previous: Option<&GitSyncRecord>,
+    format: ObjectFormat,
+    active_head: HeadState,
+    refs: Vec<(Vec<u8>, GitId)>,
+    commits: Vec<ObjectId>,
+    revisions: Vec<ObjectId>,
+) -> Result<GitSyncRecord, CliError> {
+    let ws_name = repo.workspace_name().as_bytes();
+    let is_default = ws_name == View::DEFAULT_WORKSPACE;
+    let default_head = if is_default {
+        active_head.clone()
+    } else {
+        previous
+            .map(|sync| sync.head.clone())
+            .unwrap_or_else(|| active_head.clone())
+    };
+    let mut workspace_heads: Vec<(Vec<u8>, HeadState)> = previous
+        .map(|sync| {
+            sync.workspace_heads()
+                .iter()
+                .filter(|(name, _)| view.workspace(name).is_some())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if !is_default && view.workspace(ws_name).is_some() {
+        match workspace_heads.binary_search_by(|(n, _)| n.as_slice().cmp(ws_name)) {
+            Ok(i) => {
+                if let Some(slot) = workspace_heads.get_mut(i) {
+                    slot.1 = active_head;
+                }
+            }
+            Err(i) => workspace_heads.insert(i, (ws_name.to_vec(), active_head)),
+        }
+    }
+    Ok(GitSyncRecord::new_with_workspaces(
         format,
-        state.head.clone(),
-        state
-            .refs
-            .iter()
-            .map(|(name, id)| (name.clone(), id.clone()))
-            .collect::<Vec<_>>(),
-        Vec::new(),
-        Vec::new(),
+        default_head,
+        refs,
+        commits,
+        revisions,
+        workspace_heads,
     )?)
 }
 
@@ -363,6 +436,16 @@ pub fn detect_interference(
     marker: &Marker,
     planned: &GitSyncRecord,
 ) -> Interference {
+    detect_interference_for_workspace(View::DEFAULT_WORKSPACE, current, previous, marker, planned)
+}
+
+pub(super) fn detect_interference_for_workspace(
+    ws_name: &[u8],
+    current: &GitState,
+    previous: Option<&GitSyncRecord>,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> Interference {
     let planned_refs = sync_ref_map(planned);
     let mut keys = recovery_ref_keys(previous, marker, planned);
     keys.extend(current.refs.keys().cloned());
@@ -375,11 +458,12 @@ pub fn detect_interference(
             interference.refs.insert(name);
         }
     }
+    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
     let before_head = marker
         .before_head
         .clone()
-        .or_else(|| previous.map(|sync| sync.head.clone()));
-    if current.head != planned.head
+        .or_else(|| previous.and_then(|sync| sync.head_for_workspace(ws_name).cloned()));
+    if current.head != *planned_head
         && before_head.is_some_and(|before| {
             !head_matches_before_during_recovery(&current.head, &before, &planned_refs)
         })
@@ -389,7 +473,11 @@ pub fn detect_interference(
     interference
 }
 
-pub(super) fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
+pub(super) fn planned_interference(
+    ws_name: &[u8],
+    planned: &GitSyncRecord,
+    actual: &GitState,
+) -> Interference {
     let planned_refs = sync_ref_map(planned);
     let mut names: BTreeSet<Vec<u8>> = planned_refs.keys().cloned().collect();
     names.extend(actual.refs.keys().cloned());
@@ -399,7 +487,8 @@ pub(super) fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -
             interference.refs.insert(name);
         }
     }
-    interference.head = planned.head != actual.head;
+    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
+    interference.head = *planned_head != actual.head;
     interference
 }
 
@@ -419,6 +508,95 @@ pub(super) fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
         .collect()
 }
 
+pub(super) fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
+    idx.operation(position)
+        .ok()
+        .and_then(|operation| operation.outputs.get(1).cloned())
+}
+
+fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize) -> bool {
+    idx.ops().iter().skip(cursor).any(|indexed| {
+        indexed.op_type == op_type::GIT_EXPORT
+            && export_operation_sync(idx, indexed.position).as_ref() == Some(sync_id)
+    })
+}
+
+pub(super) fn record_export_operation(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    format: ObjectFormat,
+    state: GitState,
+    commits: &[ObjectId],
+    dedupe_after: Option<usize>,
+) -> Result<ObjectId, CliError> {
+    record_export_operation_with_barrier(
+        repo,
+        idx,
+        signer,
+        format,
+        state,
+        commits,
+        dedupe_after,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_export_operation_with_barrier(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    format: ObjectFormat,
+    state: GitState,
+    commits: &[ObjectId],
+    dedupe_after: Option<usize>,
+    force_syncfs: bool,
+) -> Result<ObjectId, CliError> {
+    let view = current_view(repo, idx)?;
+    let previous_sync = idx
+        .git_syncs()
+        .last()
+        .map(|id| load::<GitSyncRecord>(repo, id))
+        .transpose()?;
+    let refs: Vec<(Vec<u8>, GitId)> = state.refs.into_iter().collect();
+    let sync = build_sync_record(
+        repo,
+        &view,
+        previous_sync.as_ref(),
+        format,
+        state.head,
+        refs,
+        commits.to_vec(),
+        Vec::new(),
+    )?;
+    let sync_id = store(repo, &sync)?;
+    if dedupe_after.is_some_and(|cursor| export_sync_already_recorded(idx, &sync_id, cursor)) {
+        return Ok(sync_id);
+    }
+    if force_syncfs {
+        let pending = [PendingOp {
+            op_type: op_type::GIT_EXPORT,
+            view: &view,
+            created: std::slice::from_ref(&sync_id),
+            second_input: None,
+        }];
+        record_batch_coalesced(repo, idx, signer.resolve()?, &pending, None, true)?;
+    } else {
+        record(
+            repo,
+            idx,
+            signer.resolve()?,
+            op_type::GIT_EXPORT,
+            &view,
+            std::slice::from_ref(&sync_id),
+            None,
+        )?;
+    }
+    fault::hit(fault::Point::OperationRecorded)?;
+    Ok(sync_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn import_interference_if_needed(
     repo: &Repo,
@@ -434,12 +612,10 @@ pub(super) fn import_interference_if_needed(
         return Ok(());
     }
     let logical = logical_sync_state(source, actual, interference);
-    let baseline = GitSyncRecord::new(
+    let baseline = sync_for_state(
+        repo.workspace_name().as_bytes(),
         cfg.object_format,
-        logical.head,
-        logical.refs.into_iter().collect(),
-        Vec::new(),
-        Vec::new(),
+        &logical,
     )?;
     let mut import_ctx = BridgeContext::default();
     import_ctx.set_git(git.clone());

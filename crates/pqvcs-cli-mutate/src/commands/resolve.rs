@@ -8,6 +8,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{ArgGroup, Args};
+use pqvcs_cli_core::helpers::{
+    classify_metadata, classify_metadata_at, is_symlink_or_reparse, FsEntryKind,
+};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -1641,62 +1644,62 @@ fn apply_disk_state_for_platform(
         }
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        let link = fs::read_link(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-            KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-        ))?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        target_flat.insert(
-            path.to_vec(),
-            Entry {
-                kind: EntryKind::Symlink,
-                target,
-            },
-        );
-        return Ok(());
-    }
-    if ft.is_file() {
-        let bytes = fs::read(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        if !allow_markers && conflict::contains_markers(&bytes) {
-            return Err(conflict_markers_error(path));
+    match classify_metadata_at(&abs, &meta) {
+        FsEntryKind::Symlink => {
+            let link = fs::read_link(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
+            ))?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            target_flat.insert(
+                path.to_vec(),
+                Entry {
+                    kind: EntryKind::Symlink,
+                    target,
+                },
+            );
+            Ok(())
         }
-        let kind = file_kind::classify_resolved_file_for_platform(
-            is_unix,
-            file_kind::owner_exec_bit(&meta),
-            path,
-            ConflictSideKinds::from_multi_conflict(conflict),
-            wc_state.records.get(path).map(|r| &r.state),
-        )?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        target_flat.insert(path.to_vec(), Entry { kind, target });
-        return Ok(());
+        FsEntryKind::RealFile => {
+            let bytes = fs::read(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            if !allow_markers && conflict::contains_markers(&bytes) {
+                return Err(conflict_markers_error(path));
+            }
+            let kind = file_kind::classify_resolved_file_for_platform(
+                is_unix,
+                file_kind::owner_exec_bit(&meta),
+                path,
+                ConflictSideKinds::from_multi_conflict(conflict),
+                wc_state.records.get(path).map(|r| &r.state),
+            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            target_flat.insert(path.to_vec(), Entry { kind, target });
+            Ok(())
+        }
+        FsEntryKind::RealDir => {
+            let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
+            scan_dir_into_flat(
+                repo,
+                store,
+                &abs,
+                path,
+                wc_state,
+                &dir_sides,
+                is_unix,
+                target_flat,
+            )
+        }
+        FsEntryKind::ReparsePoint | FsEntryKind::Other => Err(CliError::Resolve(format!(
+            "cannot mark {} resolved: unsupported file type on disk",
+            escape(path)
+        ))),
     }
-    if ft.is_dir() {
-        let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
-        scan_dir_into_flat(
-            repo,
-            store,
-            &abs,
-            path,
-            wc_state,
-            &dir_sides,
-            is_unix,
-            target_flat,
-        )?;
-        return Ok(());
-    }
-    Err(CliError::Resolve(format!(
-        "cannot mark {} resolved: unsupported file type on disk",
-        escape(path)
-    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1747,41 +1750,49 @@ fn scan_dir_into_flat(
             path: child_abs.clone(),
             source,
         })?;
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-            ))?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(
-                child_rel,
-                Entry {
-                    kind: EntryKind::Symlink,
-                    target,
-                },
-            );
-        } else if ft.is_file() {
-            let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let kind = file_kind::classify_resolved_file_for_platform(
-                is_unix,
-                file_kind::owner_exec_bit(&meta),
-                &child_rel,
-                dir_sides.side_kinds(&child_rel),
-                wc_state.records.get(&child_rel).map(|r| &r.state),
-            )?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(child_rel, Entry { kind, target });
-        } else if ft.is_dir() {
-            scan_dir_into_flat(
-                repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
-            )?;
+        match classify_metadata_at(&child_abs, &meta) {
+            FsEntryKind::Symlink => {
+                let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                    KernelError::InvalidParams(
+                        "symlink target is not valid Unicode on this platform",
+                    ),
+                ))?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(
+                    child_rel,
+                    Entry {
+                        kind: EntryKind::Symlink,
+                        target,
+                    },
+                );
+            }
+            FsEntryKind::RealFile => {
+                let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let kind = file_kind::classify_resolved_file_for_platform(
+                    is_unix,
+                    file_kind::owner_exec_bit(&meta),
+                    &child_rel,
+                    dir_sides.side_kinds(&child_rel),
+                    wc_state.records.get(&child_rel).map(|r| &r.state),
+                )?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(child_rel, Entry { kind, target });
+            }
+            FsEntryKind::RealDir => {
+                scan_dir_into_flat(
+                    repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+                )?;
+            }
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
         }
     }
     Ok(())
@@ -1919,20 +1930,6 @@ fn extract_trusted_anchor<'a>(cwd: &'a Path, dest: &Path, dest_abs: &Path) -> Op
     dest_abs.starts_with(cwd).then_some(cwd)
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
 fn symlink_extract_error(path: &Path) -> CliError {
     CliError::Resolve(format!(
         "cannot extract through symlink {}",
@@ -2017,7 +2014,7 @@ fn ensure_dir_no_symlinks(dir: &Path, trusted_anchor: Option<&Path>) -> Result<(
                     Ok(meta) if is_symlink_or_reparse(&meta) => {
                         return Err(symlink_extract_error(&cur));
                     }
-                    Ok(meta) if meta.file_type().is_dir() => {}
+                    Ok(meta) if classify_metadata(&meta) == FsEntryKind::RealDir => {}
                     Ok(_) => {
                         return Err(CliError::Resolve(format!(
                             "cannot extract through non-directory {}",
@@ -2038,7 +2035,7 @@ fn ensure_dir_no_symlinks(dir: &Path, trusted_anchor: Option<&Path>) -> Result<(
                                 if is_symlink_or_reparse(&meta) {
                                     return Err(symlink_extract_error(&cur));
                                 }
-                                if !meta.file_type().is_dir() {
+                                if classify_metadata(&meta) != FsEntryKind::RealDir {
                                     return Err(CliError::Resolve(format!(
                                         "cannot extract through non-directory {}",
                                         escape(cur.as_os_str().as_encoded_bytes())

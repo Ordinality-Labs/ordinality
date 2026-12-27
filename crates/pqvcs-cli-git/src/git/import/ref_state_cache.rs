@@ -158,9 +158,9 @@ struct RefStateCache {
     dirs: Vec<(Vec<u8>, Option<StatFingerprint>)>,
 }
 
-/// Path to `.ord/git/ref-state-cache`.
+/// Path to the workspace-local `ref-state-cache` (`.ord/git/ref-state-cache` in the default workspace).
 pub(crate) fn cache_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join("ref-state-cache")
+    repo.workspace_dir().join("git").join("ref-state-cache")
 }
 
 /// Current wall-clock time in nanoseconds since the Unix epoch, or `0` on error.

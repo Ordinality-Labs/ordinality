@@ -86,11 +86,11 @@ use fast_files::{
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
+use stale::{changed_values, same_state, same_state_for_sync, sync_head_commit};
 pub use stale::{
     has_pending_import, stale_git_warning, stale_git_warning_with_bridge,
     stale_git_warning_with_mapping,
 };
-use stale::{same_state, same_state_for_sync, sync_head_commit};
 
 #[doc(hidden)]
 pub fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
@@ -306,7 +306,10 @@ fn reachable_from_sync(
         return Ok(reachable);
     };
     let refs = sync_refs(sync);
-    let mut work: Vec<GitId> = head_commit(&sync.head, &refs).into_iter().collect();
+    let mut work: Vec<GitId> = sync
+        .all_heads()
+        .filter_map(|(_, head)| head_commit(head, &refs))
+        .collect();
     work.extend(sync.refs().iter().map(|(_, id)| id.clone()));
     while let Some(id) = work.pop() {
         if mapping.revision_for_git(&id).is_some() || !reachable.insert(id.clone()) {
@@ -604,41 +607,6 @@ fn latest_revisions(
     Ok(latest)
 }
 
-fn state_values(state: &GitState) -> Vec<GitId> {
-    let mut values: Vec<GitId> = state.refs.values().cloned().collect();
-    if let Some(head) = state.head_commit().cloned() {
-        values.push(head);
-    }
-    values.sort();
-    values.dedup();
-    values
-}
-
-fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> {
-    let Some(sync) = sync else {
-        return state_values(state);
-    };
-    let old_refs = sync_refs(sync);
-    let mut names: HashSet<&[u8]> = state.refs.keys().map(Vec::as_slice).collect();
-    names.extend(old_refs.keys().map(Vec::as_slice));
-    let mut values = Vec::new();
-    for name in names {
-        if state.refs.get(name) != old_refs.get(name)
-            && let Some(id) = state.refs.get(name)
-        {
-            values.push(id.clone());
-        }
-    }
-    let old_head = head_commit(&sync.head, &old_refs);
-    let new_head = state.head_commit().cloned();
-    if state.head != sync.head || new_head != old_head {
-        values.extend(new_head);
-    }
-    values.sort();
-    values.dedup();
-    values
-}
-
 fn revision_for_git(
     mapping: &Mapping,
     imported: &HashMap<GitId, ObjectId>,
@@ -904,7 +872,8 @@ pub fn prepare_import(
     let old_wc_id = repo.workspace_working_copy(&old_view)?;
     let old_working: Change = load(object_store, old_wc_id)?;
     let tips_only = sync.is_none();
-    let values = changed_values(state, sync);
+    let ws_name = repo.workspace_name().as_bytes();
+    let values = changed_values(ws_name, state, sync);
     let roots: Vec<GitId> = values
         .into_iter()
         .filter(|id| mapping.revision_for_git(id).is_none())
@@ -1173,8 +1142,12 @@ pub fn prepare_import(
         &mut numbering,
     )?;
     let mut working_copy = repo.workspace_working_copy(&old_view)?.clone();
+    let ws_sync_head = sync.and_then(|sync| sync.head_for_workspace(ws_name));
     let old_head = match sync {
-        Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
+        Some(sync) if ws_sync_head.is_some() => {
+            sync_head_commit(repo, idx, mapping, sync, sync_override)?
+        }
+        Some(_) => wc_first_git.cloned(),
         None => None,
     };
     let new_head = state.head_commit().cloned();
@@ -1187,7 +1160,7 @@ pub fn prepare_import(
             _ => true,
         }
     };
-    let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
+    let git_head_changed = ws_sync_head != Some(&state.head) || new_head != old_head;
     let adopted_git_head = git_head_changed && !repo_head_changed;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
     let mut wc_state = None;
@@ -1376,7 +1349,7 @@ fn import_impl(
             effective_sync,
         ) {
             FastFilesRead::State(state) => {
-                if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
                     if publish.is_none() {
                         ref_state_cache::refresh_if_needed(
                             repo,
@@ -1501,25 +1474,31 @@ fn import_impl(
             .collect(),
         unavailable: false,
     };
-    let (sync_head, sync_refs) = if let Some(publish) = publish {
-        (publish.head.clone(), publish.refs().to_vec())
+    let sync = if let Some(publish) = publish {
+        GitSyncRecord::new_with_workspaces(
+            cfg.object_format,
+            publish.head.clone(),
+            publish.refs().to_vec(),
+            prepared.commits,
+            prepared.revisions,
+            publish.workspace_heads().to_vec(),
+        )?
     } else {
-        (
+        super::sync::state::build_sync_record(
+            repo,
+            &prepared.view,
+            mapping.sync_point(),
+            cfg.object_format,
             state.head.clone(),
             state
                 .refs
                 .iter()
                 .map(|(name, id)| (name.clone(), id.clone()))
                 .collect(),
-        )
+            prepared.commits,
+            prepared.revisions,
+        )?
     };
-    let sync = GitSyncRecord::new(
-        cfg.object_format,
-        sync_head,
-        sync_refs,
-        prepared.commits,
-        prepared.revisions,
-    )?;
     let sync_id = store(&batch, &sync)?;
     store(&batch, &prepared.view)?;
     batch.finish()?;
