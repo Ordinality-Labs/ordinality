@@ -15,7 +15,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
 Early developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.";
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -73,6 +73,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "rebase",
             "merge",
             "duplicate",
+            "cherry-pick",
             "resolve",
         ],
     },
@@ -309,5 +310,14 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     }
 }
 
+mod top_level;
+
 #[cfg(test)]
-mod tests;
+pub(super) use top_level::{
+    match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI,
+    TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+};
+pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
+
+#[cfg(test)]
+pub(super) mod tests;
