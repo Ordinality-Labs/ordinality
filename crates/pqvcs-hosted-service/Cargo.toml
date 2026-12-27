@@ -39,6 +39,7 @@ pqvcs-server-proofs-custody.workspace = true
 pqvcs-server-proofs-witness.workspace = true
 pqvcs-wire.workspace = true
 rcgen.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
