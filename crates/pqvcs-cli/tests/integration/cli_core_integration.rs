@@ -9,6 +9,7 @@ mod cli_doctor_gc;
 mod cli_doctor_keystore;
 mod cli_doctor_local_metadata;
 mod cli_doctor_lock;
+mod cli_doctor_oplog_integrity;
 mod cli_dsl_diagnostics;
 mod cli_ergonomics;
 mod cli_file;
