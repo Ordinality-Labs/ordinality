@@ -125,7 +125,7 @@ pub fn record_save_commit(
 /// attached branch (or `main`) to an already-persisted revision inside an
 /// existing object-store batch.
 #[allow(clippy::too_many_arguments)]
-pub fn stage_saved_revision_in_batch(
+pub(crate) fn stage_saved_revision_in_batch(
     repo: &Repo,
     idx: &OpIndex,
     store: &dyn ObjectStore,

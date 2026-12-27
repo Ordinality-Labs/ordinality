@@ -13,8 +13,8 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::identity::verify_delegation;
 use pqvcs_kernel::record::{
-    op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
-    AgentChangeWarrant, SignedRecord, StoredRecord,
+    sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType, AgentChangeWarrant,
+    SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -30,10 +30,12 @@ use super::proof_output;
 use super::RunContext;
 use crate::error::CliError;
 use crate::keys::Signer;
-use crate::ops::{record_batch_coalesced, OpIndex, PendingOp};
+use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
+
+mod persist;
 
 /// Arguments of `ord proof create`.
 #[derive(Debug, Args)]
@@ -707,92 +709,30 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         validate_output_target(output_path)?;
     }
     let scan_change = Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams("proof create needs init"))?;
-    let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let now = SystemClock.now();
-    let batch = repo.store().batch();
-    overlay.persist_into(&batch)?;
-    if let Some(signed_warrant) = &signed_warrant {
-        batch.put(&signed_warrant.payload)?;
-    }
-    let (next, next_view) = super::save::stage_saved_revision_in_batch(
-        &repo,
-        &idx,
-        &batch,
-        &view,
-        &scan_revision,
-        &scan_change,
-        now,
-    )?;
-    let (mut staged_export, git_unavailable) = match crate::git::sync::try_stage_save_export(
-        &repo,
-        &idx,
-        &signer,
-        &batch,
-        &next_view,
-        &captured.scan.state,
-        &mut bridge,
-    )? {
-        crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
-        crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
-        crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
-    };
-    if let Some(staged) = &mut staged_export {
-        staged.flush_with_batch(&repo, batch)?;
-    } else {
-        batch.finish()?;
-    }
-
-    let save_created = [scan_revision, next];
-    let pending_ops = [PendingOp {
-        op_type: op_type::SAVE,
-        view: &next_view,
-        created: &save_created,
-        second_input: None,
-    }];
-    let mut wc_state_persisted = false;
-    let operation_cursor = idx.ops().len().saturating_add(pending_ops.len());
-    let mut pre_sync = || -> Result<(), CliError> {
-        captured.scan.state.save(&repo)?;
-        wc_state_persisted = true;
-        if let Some(staged) = &mut staged_export {
-            staged.write_marker_for_oplog(&repo, operation_cursor)?;
-        }
-        Ok(())
-    };
-    let op_ids = record_batch_coalesced(
+    let persisted = persist::stage_and_record_proof_save(
         &repo,
         &mut idx,
         &signer,
-        &pending_ops,
-        Some(&mut pre_sync),
-        false,
+        &overlay,
+        signed_warrant.as_ref(),
+        &scan_revision,
+        &scan_change,
+        &captured.scan.state,
+        &mut bridge,
     )?;
-    let save_op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
-        "proof create recorded no operation",
-    ))?;
-    let save_position = idx
-        .ops()
-        .iter()
-        .find(|op| op.op_id == save_op)
-        .map(|op| op.position as u64)
-        .unwrap_or(0);
+    let save_op = persisted.save_op.clone();
+    let save_position = persisted.save_position;
+    let now = persisted.now;
 
     (|| -> Result<String, CliError> {
-        if !wc_state_persisted {
-            captured.scan.state.save(&repo)?;
-        }
-        bridge.set_wc_state(captured.scan.state);
-        if !git_unavailable {
-            if let Some(staged) = staged_export {
-                staged.finish(&repo, &mut idx, &signer, &mut bridge)?;
-            } else {
-                super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-            }
-        }
+        persist::finish_persisted_proof_export(
+            &repo,
+            &mut idx,
+            &signer,
+            captured.scan.state,
+            persisted,
+            &mut bridge,
+        )?;
 
         let integrated_tree = scan_change.tree.digest().to_vec();
         let unsigned_integration = integration_record(IntegrationRecordFields {

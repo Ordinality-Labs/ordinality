@@ -840,9 +840,9 @@ fn resolve_signer_kind_with_cached<'a>(
 }
 
 mod commit;
+pub(crate) use commit::stage_saved_revision_in_batch;
 pub use commit::{
-    record_save_commit, record_saved_revision, stage_save_objects_in_batch,
-    stage_saved_revision_in_batch, RecordedSave,
+    record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
 };
 use commit::{stage_save_objects_with_trees_in_batch, stage_saved_revision_with_next_tree};
 

@@ -42,8 +42,7 @@ use pqvcs_wire_proofs::change_proof::{
 };
 
 use crate::git::{
-    binary::Git,
-    colocate, config, mapping, refs,
+    colocate, mapping, refs,
     validate::{self, BridgeViolation},
 };
 use crate::keys::Signer;
@@ -1488,97 +1487,8 @@ fn object_format_name(format: ObjectFormat) -> &'static [u8] {
     }
 }
 
-fn resolve_git_and_config_read_only(
-    repo: &Repo,
-    bridge: Option<&mut BridgeContext>,
-) -> Result<(Git, config::GitConfig), ProofSnapshotError> {
-    if let Some(bridge) = bridge {
-        if let (Some(git), Some(cfg)) = (bridge.git(), bridge.config()) {
-            return Ok((git.clone(), cfg.clone()));
-        }
-        let (git, cfg) = match config::find_and_read_read_only(repo)? {
-            config::FoundGitConfig::Ready(git, cfg) => (git, *cfg),
-            config::FoundGitConfig::Unavailable(err) => {
-                return Err(ProofSnapshotError::GitUnavailable(err.0));
-            }
-        };
-        bridge.set_git(git.clone());
-        bridge.set_config(cfg.clone());
-        return Ok((git, cfg));
-    }
-    match config::find_and_read_read_only(repo)? {
-        config::FoundGitConfig::Ready(git, cfg) => Ok((git, *cfg)),
-        config::FoundGitConfig::Unavailable(err) => Err(ProofSnapshotError::GitUnavailable(err.0)),
-    }
-}
-
-fn observe_git(
-    repo: &Repo,
-    idx: &OpIndex,
-    mut bridge: Option<&mut BridgeContext>,
-) -> Result<GitObservationSnapshot, ProofSnapshotError> {
-    let Some(bridge_cfg) = (match bridge.as_deref_mut() {
-        Some(bridge) => bridge.bridge_config(repo)?,
-        None => colocate::read_config(repo)?,
-    }) else {
-        return Ok(GitObservationSnapshot::absent());
-    };
-    let (git, git_config) = resolve_git_and_config_read_only(repo, bridge)?;
-    if git_config.object_format != bridge_cfg.object_format {
-        return Err(ProofSnapshotError::GitFormatMismatch);
-    }
-    let state = refs::read_state(git.git_dir(), &git_config, &git)?;
-    let head_id = match &state.head {
-        HeadState::Attached(name) => Some(
-            state
-                .refs
-                .get(name)
-                .cloned()
-                .ok_or(CliError::GitData("Git HEAD ref is missing"))?,
-        ),
-        HeadState::Detached(id) => Some(id.clone()),
-        HeadState::Unborn(_) => None,
-    };
-    let branch = match &state.head {
-        HeadState::Attached(name) | HeadState::Unborn(name) => name.clone(),
-        HeadState::Detached(_) => Vec::new(),
-    };
-    let mapping = mapping::load(repo, idx)?;
-    if mapping
-        .sync_point()
-        .is_some_and(|sync| sync.format != git_config.object_format)
-    {
-        return Err(ProofSnapshotError::GitFormatMismatch);
-    }
-    let mapping_record = idx
-        .git_syncs()
-        .last()
-        .map(object48)
-        .transpose()?
-        .map_or_else(Vec::new, |digest| digest.to_vec());
-    let mut head = Vec::new();
-    let mut ordinal_revision = Vec::new();
-    if let Some(head_id) = head_id {
-        if head_id.format() != git_config.object_format {
-            return Err(ProofSnapshotError::GitFormatMismatch);
-        }
-        head = head_id.bytes().to_vec();
-        ordinal_revision = mapping
-            .revision_for_git(&head_id)
-            .map(object48)
-            .transpose()?
-            .map_or_else(Vec::new, |digest| digest.to_vec());
-    }
-    Ok(GitObservationSnapshot {
-        present: true,
-        object_format: object_format_name(git_config.object_format).to_vec(),
-        branch,
-        head,
-        mapping_record,
-        ordinal_revision,
-        conversion: GIT_CONVERSION.to_vec(),
-    })
-}
+mod git_bridge;
+use git_bridge::{observe_git, resolve_git_and_config_read_only};
 
 /// Captures a typed proof snapshot from an already computed scan.
 ///
@@ -1810,5 +1720,7 @@ pub fn capture_working_copy_ephemeral_for_run(
 
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod coalesced_export_tests;
 #[cfg(test)]
 mod tests;
