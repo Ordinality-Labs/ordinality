@@ -32,7 +32,7 @@ use super::{
     remove_marker, remove_marker_coalesced, resolve_git_and_config, same_git_state,
     state_from_sync, store_in, summarize_ref_updates, sync_ref_map, write_marker,
     write_marker_with_durability, ApplyRefsError, ApplyRefsOutcome, AttemptError, AttemptOutcome,
-    BridgeContext, ExportSummary, MarkPlan, Marker,
+    BridgeContext, ExportSummary, MarkPlan, Marker, PendingStage,
 };
 use crate::bridge_context::{BridgeContextGitExt, DesiredHead};
 
@@ -75,6 +75,22 @@ pub(super) fn export_once(
         return Ok(AttemptOutcome::Unavailable);
     };
     let interrupted_export = marker_exists(repo);
+    let operation = index::in_progress(git.git_dir())?;
+    if interrupted_export && let Some(operation) = operation {
+        let state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
+        print_warning(&format!(
+            "deferred Git export while a pending export waits for a Git {operation} in progress; finish or abort it in Git, then run 'ord git sync'"
+        ));
+        if let Some(ctx) = ctx {
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+        }
+        return Ok(AttemptOutcome::NoWrite {
+            state,
+            reconciled: false,
+            summary: ExportSummary::default(),
+        });
+    }
     let observed = ctx
         .as_deref_mut()
         .and_then(BridgeContextGitExt::take_git_state);
@@ -117,7 +133,6 @@ pub(super) fn export_once(
         print_warning(warning);
     }
 
-    let operation = index::in_progress(git.git_dir())?;
     let attached = match &report.observed.head {
         HeadState::Attached(name) | HeadState::Unborn(name) => Some(name.as_slice()),
         HeadState::Detached(_) => None,
@@ -252,6 +267,38 @@ pub(super) fn export_once(
         export_batch.finish()?;
     }
     let from = idx.git_syncs().last().cloned();
+    let planned_head_commit = head_commit(&planned.head, &sync_ref_map(&planned)).or_else(|| {
+        if matches!(&planned.head, HeadState::Attached(_)) {
+            report.observed.head_commit().cloned()
+        } else {
+            None
+        }
+    });
+    let (carried_index, carried_rescue) = match old_marker {
+        Some(old) => {
+            let carried_index = old.index.and_then(|mut pending| match pending.stage {
+                PendingStage::Reset | PendingStage::Capture => {
+                    if planned_head_commit != report.observed.head_commit().cloned() {
+                        pending.target = Some(
+                            planned_head_commit
+                                .clone()
+                                .map_or(index::ResetTarget::Empty, index::ResetTarget::Commit),
+                        );
+                    }
+                    Some(pending)
+                }
+                PendingStage::Mark => {
+                    if planned_head_commit != index_base_commit {
+                        None
+                    } else {
+                        Some(pending)
+                    }
+                }
+            });
+            (carried_index, old.rescue)
+        }
+        None => (None, None),
+    };
     let mut marker = Marker {
         sync: planned_id,
         from,
@@ -271,8 +318,8 @@ pub(super) fn export_once(
             }
             before
         }),
-        index: None,
-        rescue: None,
+        index: carried_index,
+        rescue: carried_rescue,
         exported: None,
         operation_cursor: Some(idx.ops().len()),
     };
@@ -343,6 +390,7 @@ pub(super) fn export_once(
         repo,
         idx,
         signer,
+        &git,
         &cfg,
         Some(&report.observed),
         &actual_state,
@@ -519,6 +567,7 @@ impl StagedSaveExport {
             repo,
             idx,
             signer,
+            &self.git,
             &self.cfg,
             Some(&self.report.observed),
             &actual_state,

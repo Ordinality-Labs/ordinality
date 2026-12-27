@@ -50,3 +50,25 @@ pub(super) fn wait_for_index_retry(ms: u64) {
         }
     }
 }
+
+pub(super) fn pending_index_for_in_progress(
+    resume_reset: Option<crate::git::index::PendingReset>,
+    target: &crate::git::index::ResetTarget,
+    staged: Option<pqvcs_kernel::git::GitId>,
+) -> super::PendingIndex {
+    if let Some(pending) = resume_reset {
+        super::PendingIndex {
+            stage: super::PendingStage::Reset,
+            target: Some(pending.target),
+            sparse: pending.sparse,
+            staged,
+        }
+    } else {
+        super::PendingIndex {
+            stage: super::PendingStage::Capture,
+            target: Some(target.clone()),
+            sparse: Vec::new(),
+            staged,
+        }
+    }
+}
