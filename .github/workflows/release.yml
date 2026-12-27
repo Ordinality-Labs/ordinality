@@ -130,6 +130,8 @@ jobs:
 
       - name: Restore Cargo registry cache
         uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
 
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
@@ -279,6 +281,8 @@ jobs:
 
       - name: Restore Cargo registry cache
         uses: ./actions/cargo-registry-cache
+        with:
+          save: "false"
 
       - name: Record deterministic release-dist build
         shell: pwsh
