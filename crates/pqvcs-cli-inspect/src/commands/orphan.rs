@@ -22,6 +22,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::local_metadata::{inspect_local_metadata, MarkerStatus};
 use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::git::binary::Git;
@@ -239,16 +240,19 @@ pub(crate) fn scan_repo(
     let colocated = colocate::is_colocated(repo);
     let mut items = Vec::new();
     let mut unsaved_paths = Vec::new();
-    let mut metadata_errors = Vec::new();
-    let mut journal_truncated_tail = false;
+    let local_metadata = inspect_local_metadata(repo);
+    let mut metadata_errors = local_metadata.error_messages();
+    let mut journal_truncated_tail = local_metadata.has_truncated_journal_tail();
 
     // Class 1: Dead agent wrappers.
     let known_run_hexes = scan_dead_agent_runs(repo, idx, &mut items)?;
 
     // Class 2: Unsaved working-copy files (ephemeral ScanOverlayStore).
-    match scan_unsaved_files(repo, idx, &mut items, &mut unsaved_paths) {
-        Ok(truncated_tail) => journal_truncated_tail = truncated_tail,
-        Err(err) => metadata_errors.push(err.to_string()),
+    if !local_metadata.has_wc_cache_corruption() {
+        match scan_unsaved_files(repo, idx, &mut items, &mut unsaved_paths) {
+            Ok(truncated_tail) => journal_truncated_tail |= truncated_tail,
+            Err(err) => metadata_errors.push(err.to_string()),
+        }
     }
 
     // Shared read-only Git context for Classes 3 and 6 (if colocated).
@@ -262,10 +266,10 @@ pub(crate) fn scan_repo(
     scan_unpublished_revisions(repo, idx, colocated, git_ctx.as_ref(), &mut items)?;
 
     // Class 4: Interrupted checkouts.
-    scan_interrupted_checkout(repo, &mut items, &mut metadata_errors);
+    scan_interrupted_checkout(&local_metadata.checkout_pending, &mut items);
 
     // Class 5: Interrupted Git exports.
-    scan_interrupted_git_export(repo, &mut items);
+    scan_interrupted_git_export(&local_metadata.git_export_pending, &mut items);
 
     // Class 6: Parked Git commits.
     scan_parked_git_commits(repo, idx, git_ctx.as_ref(), &mut items)?;
@@ -279,14 +283,6 @@ pub(crate) fn scan_repo(
         &known_run_hexes,
         &mut items,
     )?;
-
-    // Read-only validation of local HEAD and bisect session state files.
-    if let Err(err) = pqvcs_cli_core::head::read(repo) {
-        metadata_errors.push(err.to_string());
-    }
-    if let Err(err) = super::bisect::state::BisectState::load(repo) {
-        metadata_errors.push(err.to_string());
-    }
 
     let metadata_status = if !metadata_errors.is_empty() {
         WorkingCopyMetadataStatus::Error(metadata_errors.join("; "))
@@ -687,14 +683,10 @@ fn change_differs_from_parent(repo: &Repo, change: &Change, empty_tree: &ObjectI
 }
 
 /// Class 4: Interrupted checkouts via `.ord/checkout-pending`.
-fn scan_interrupted_checkout(
-    repo: &Repo,
-    items: &mut Vec<OrphanItem>,
-    metadata_errors: &mut Vec<String>,
-) {
-    match pqvcs_cli_wc::wc::checkout::validate_marker(repo) {
-        Ok(false) => {}
-        Ok(true) => {
+fn scan_interrupted_checkout(status: &MarkerStatus, items: &mut Vec<OrphanItem>) {
+    match status {
+        MarkerStatus::Absent => {}
+        MarkerStatus::Valid => {
             items.push(OrphanItem {
                 class: OrphanClass::InterruptedCheckout,
                 id: checkout::MARKER.to_owned(),
@@ -706,8 +698,7 @@ fn scan_interrupted_checkout(
                 blocks_gc: true,
             });
         }
-        Err(err) => {
-            metadata_errors.push(err.to_string());
+        MarkerStatus::Corrupt(_) => {
             items.push(OrphanItem {
                 class: OrphanClass::InterruptedCheckout,
                 id: checkout::MARKER.to_owned(),
@@ -722,18 +713,33 @@ fn scan_interrupted_checkout(
 }
 
 /// Class 5: Interrupted Git exports via `.ord/git/export-pending`.
-fn scan_interrupted_git_export(repo: &Repo, items: &mut Vec<OrphanItem>) {
-    if git_sync::has_pending_export(repo) {
-        items.push(OrphanItem {
-            class: OrphanClass::InterruptedGitExport,
-            id: git_sync::MARKER.to_owned(),
-            summary: "an interrupted Git export marker (.ord/git/export-pending) is present"
-                .to_owned(),
-            reachable_elsewhere: false,
-            reachability_locations: Vec::new(),
-            recovery: RecoveryGuidance::command("ord git sync"),
-            blocks_gc: true,
-        });
+fn scan_interrupted_git_export(status: &MarkerStatus, items: &mut Vec<OrphanItem>) {
+    match status {
+        MarkerStatus::Absent => {}
+        MarkerStatus::Valid => {
+            items.push(OrphanItem {
+                class: OrphanClass::InterruptedGitExport,
+                id: git_sync::MARKER.to_owned(),
+                summary: "an interrupted Git export marker (.ord/git/export-pending) is present"
+                    .to_owned(),
+                reachable_elsewhere: false,
+                reachability_locations: Vec::new(),
+                recovery: RecoveryGuidance::command("ord git sync"),
+                blocks_gc: true,
+            });
+        }
+        MarkerStatus::Corrupt(_) => {
+            items.push(OrphanItem {
+                class: OrphanClass::InterruptedGitExport,
+                id: git_sync::MARKER.to_owned(),
+                summary: "corrupt Git export marker (.ord/git/export-pending) is present"
+                    .to_owned(),
+                reachable_elsewhere: false,
+                reachability_locations: Vec::new(),
+                recovery: RecoveryGuidance::command("ord verify --repair"),
+                blocks_gc: true,
+            });
+        }
     }
 }
 
