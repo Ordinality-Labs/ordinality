@@ -7,19 +7,41 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::{
-    cli_git_status, files_ignorecase, os_name, read_head_link, rev_parse_head, valid_head_ref_name,
-    HeadLink, HeadUpdate, RefError, RefUpdate, SYMREF_TXN_VERSION,
+    files_ignorecase, os_name, read_head_link, valid_head_ref_name, HeadLink, HeadUpdate, RefError,
+    RefUpdate, SYMREF_TXN_VERSION,
 };
 use pqvcs_cli_core::wc::portable::fold_key;
 use pqvcs_cli_core::CliError;
 
 pub(super) enum HeadTxnOp<'a> {
-    SymrefUpdateFromRef { new: &'a [u8], old: &'a [u8] },
-    SymrefUpdateFromOid { new: &'a [u8], old: &'a GitId },
-    SymrefVerify { old: &'a [u8] },
+    SymrefUpdateFromRef {
+        new: &'a [u8],
+        old: &'a [u8],
+    },
+    SymrefUpdateFromOid {
+        new: &'a [u8],
+        old: &'a GitId,
+    },
+    SymrefVerify {
+        old: &'a [u8],
+    },
     AlreadySymbolicVerifyPre,
-    DetachedUpdate { new: &'a GitId, old: &'a GitId },
-    DetachedVerify { old: &'a GitId },
+    DetachedUpdate {
+        new: &'a GitId,
+        old: &'a GitId,
+    },
+    DetachedVerify {
+        old: &'a GitId,
+    },
+    DetachFromSymbolic {
+        new: &'a GitId,
+        old_oid: Option<GitId>,
+    },
+}
+
+pub(super) struct VerifiedHead {
+    pub(super) link: HeadLink,
+    pub(super) old_commit: Option<GitId>,
 }
 
 pub(super) fn plan_unified_head<'a>(
@@ -64,7 +86,19 @@ pub(super) fn plan_unified_head<'a>(
                 })
             }
         }
-        (HeadState::Attached(_) | HeadState::Unborn(_), HeadState::Detached(_)) => None,
+        (
+            HeadState::Attached(old_name) | HeadState::Unborn(old_name),
+            HeadState::Detached(new_id),
+        ) => {
+            if updates.iter().any(|u| u.name == *old_name) {
+                None
+            } else {
+                Some(HeadTxnOp::DetachFromSymbolic {
+                    new: new_id,
+                    old_oid: None,
+                })
+            }
+        }
     }
 }
 
@@ -165,6 +199,15 @@ pub(super) fn transaction_input_with_head(
                 input.extend_from_slice(hex::encode(old.bytes()).as_bytes());
                 input.push(0);
             }
+            HeadTxnOp::DetachFromSymbolic { new, old_oid } => {
+                input.extend_from_slice(b"option no-deref\0update HEAD\0");
+                input.extend_from_slice(hex::encode(new.bytes()).as_bytes());
+                input.push(0);
+                if let Some(old) = old_oid {
+                    input.extend_from_slice(hex::encode(old.bytes()).as_bytes());
+                }
+                input.push(0);
+            }
         }
     }
     input.extend_from_slice(b"prepare\0commit\0");
@@ -209,19 +252,47 @@ pub fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -
     }
 }
 
+/// Batches all `update.old.is_none()` absence checks on Reftable (Git 2.46–2.51)
+/// into a single `git update-ref --stdin -z` transaction using `symref-verify`
+/// followed by `prepare` and `abort`.
+pub(super) fn reftable_expected_absence_holds(
+    git: &Git,
+    updates: &[RefUpdate],
+) -> Result<bool, CliError> {
+    let mut input = Vec::new();
+    let mut has_any = false;
+    for update in updates.iter().filter(|u| u.old.is_none()) {
+        if !has_any {
+            input.extend_from_slice(b"start\0");
+            has_any = true;
+        }
+        input.extend_from_slice(b"option no-deref\0symref-verify ");
+        input.extend_from_slice(&update.name);
+        input.extend_from_slice(b"\0\0");
+    }
+    if !has_any {
+        return Ok(true);
+    }
+    input.extend_from_slice(b"prepare\0abort\0");
+    let update_ref = OsStr::new("update-ref");
+    let stdin = OsStr::new("--stdin");
+    let nul = OsStr::new("-z");
+    match git.run(&[update_ref, stdin, nul], &input) {
+        Ok(_) => Ok(true),
+        Err(error) if moved_error(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn update_head(
     cfg: &GitConfig,
     git: &Git,
     update: &HeadUpdate,
+    verified: VerifiedHead,
     message: &str,
 ) -> Result<(), RefError> {
-    let ignorecase = files_ignorecase(cfg);
-    let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-    if !head_link_matches(&link, &update.old, ignorecase) {
-        return Err(RefError::Moved);
-    }
     let target = &update.new;
-    if head_link_matches(&link, target, false) {
+    if head_link_matches(&verified.link, target, false) {
         return Ok(());
     }
     let reason = OsString::from(message);
@@ -253,22 +324,20 @@ pub(super) fn update_head(
                 &[],
             );
             result.map_err(ref_error)?;
+            let after = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+            if head_link_matches(&after, target, false) {
+                Ok(())
+            } else {
+                Err(RefError::Moved)
+            }
         }
         HeadState::Detached(id) => {
-            let old_commit = match &link {
-                HeadLink::Detached(old_id) => Some(old_id.clone()),
-                HeadLink::Symbolic(_) => match rev_parse_head(git) {
-                    Ok(commit) => Some(commit),
-                    Err(error) if cli_git_status(&error) == Some(128) => None,
-                    Err(error) => return Err(RefError::Cli(error)),
-                },
-            };
             let update_ref = OsStr::new("update-ref");
             let message_arg = OsStr::new("-m");
             let no_deref = OsStr::new("--no-deref");
             let new_hex = hex::encode(id.bytes());
             let new_os = OsStr::new(&new_hex);
-            if let Some(old) = &old_commit {
+            if let Some(old) = &verified.old_commit {
                 let old_hex = hex::encode(old.bytes());
                 let old_os = OsStr::new(&old_hex);
                 let result = git.run(
@@ -300,13 +369,8 @@ pub(super) fn update_head(
                 );
                 result.map_err(ref_error)?;
             }
+            Ok(())
         }
-    }
-    let after = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-    if head_link_matches(&after, target, false) {
-        Ok(())
-    } else {
-        Err(RefError::Moved)
     }
 }
 
