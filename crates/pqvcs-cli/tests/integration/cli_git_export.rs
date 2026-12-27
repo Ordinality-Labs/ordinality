@@ -23,7 +23,7 @@ mod tests {
     use pqvcs_cli_test_support::OrdHarness;
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
-    const POLL: Duration = Duration::from_millis(10);
+    const POLL: Duration = Duration::from_millis(2);
     const MARKER: &str = ".ord/git/export-pending";
 
     fn save(ord: &OrdHarness, text: &str) {
@@ -350,7 +350,7 @@ mod tests {
         wait.env(LOCK_WAIT_ENV, "60000");
         let mut waiting = Running::start(wait);
 
-        for wait_ms in [0, 250] {
+        for wait_ms in [0, 50] {
             let mut probe = ord_command(&ord, &["git", "sync"]);
             probe.env(LOCK_WAIT_ENV, wait_ms.to_string());
             let start = Instant::now();
