@@ -32,7 +32,8 @@ fn agent_result_json_writes_summary_file_preserving_child_streams_and_exit_code(
 
     let result_path = ord.work().join("agent-result.json");
     let result_arg = result_path.to_str().unwrap().to_owned();
-    let bin_str = env!("CARGO_BIN_EXE_ord");
+    let ord_bin = pqvcs_cli_test_support::binary();
+    let bin_str = ord_bin.to_str().unwrap();
 
     // Success run using portable `ord version` child.
     let run_ok = ord.run([
