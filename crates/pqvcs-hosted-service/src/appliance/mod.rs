@@ -28,7 +28,7 @@ use pqvcs_hosted_net::tls::cert_digest;
 use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_ops::hosted_terms::G1Signature;
+use pqvcs_server_hosted_ops::hosted_terms::G1Signature;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,

@@ -60,7 +60,7 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, true)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
@@ -161,6 +161,30 @@ pub fn scan_revision_with_store(
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
+}
+
+/// [`scan_revision_with_store`] that retains [`SnapshotTreeState`] on the
+/// returned [`RevisionScan`] for downstream read-only callers such as
+/// `ord apply --dry-run`.
+pub(crate) fn scan_revision_with_store_retaining_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_and_rules_options(
+        repo,
+        idx,
+        include,
+        &[],
+        scan_store,
+        None,
+        rules,
+        None,
+        true,
+        true,
+    )
 }
 
 /// Read-only working-copy scan comparing the files on disk against an explicit

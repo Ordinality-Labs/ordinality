@@ -795,8 +795,15 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output =
-            proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+        let output = proof_output::format_verify_refusal_styled(
+            &refusal,
+            None,
+            None,
+            None,
+            ProofVersion::V1,
+            true,
+            crate::term::Style::plain(),
+        );
         assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
         assert!(output.contains("\"ok\":false"));
         assert!(output.contains("\"kind\":\"proof_refused\""));

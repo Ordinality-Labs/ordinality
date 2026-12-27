@@ -112,7 +112,14 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             return Ok(0);
         }
 
-        let to_verify = {
+        let to_verify = if let Some(ref reader) = self.reader {
+            let mut entries = Vec::with_capacity(uncached.len());
+            for (entry_id, index) in uncached {
+                let stored = reader.get(index)?;
+                entries.push((entry_id, stored));
+            }
+            entries
+        } else {
             let storage = self.lock_storage()?;
             let mut entries = Vec::with_capacity(uncached.len());
             for (entry_id, index) in uncached {

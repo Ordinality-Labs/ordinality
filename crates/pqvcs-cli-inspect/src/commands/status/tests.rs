@@ -481,7 +481,7 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
         portability: vec![],
         warnings: vec![],
     };
-    let rendered = status_json::render_status_json(&status);
+    let rendered = render_status_json(&status);
     assert!(rendered.ends_with('\n'));
     assert!(rendered.starts_with(
         "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
@@ -493,6 +493,12 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     );
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
+}
+
+fn render_status_json(status: &StatusReport) -> String {
+    let mut buf = Vec::new();
+    status_json::write_status_json(&mut buf, status).unwrap();
+    String::from_utf8(buf).unwrap()
 }
 
 #[test]
@@ -612,7 +618,7 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
         portability: vec![],
         warnings: vec![],
     };
-    let json = status_json::render_status_json(&status);
+    let json = render_status_json(&status);
     let slash_hex = "22".repeat(20);
     let percent_hex = "33".repeat(20);
     let both_hex = "44".repeat(20);
@@ -892,7 +898,7 @@ fn status_renders_bisect_banner_and_json_fields() {
     let inactive = base_report(None);
     let inactive_text = status_render::render_status_text(&inactive, Style::plain());
     assert!(!inactive_text.contains("bisect:"), "{inactive_text}");
-    let inactive_json = status_json::render_status_json(&inactive);
+    let inactive_json = render_status_json(&inactive);
     assert!(inactive_json.contains("\"bisect\":null"), "{inactive_json}");
 
     // Active in-progress bisect renders candidate + original + reset hint and JSON object.
@@ -922,7 +928,7 @@ fn status_renders_bisect_banner_and_json_fields() {
     );
     assert!(text.contains("ord bisect status"), "{text}");
     assert!(text.contains("ord bisect reset"), "{text}");
-    let json = status_json::render_status_json(&in_progress);
+    let json = render_status_json(&in_progress);
     assert!(
         json.contains("\"bisect\":{\"state\":\"in_progress\""),
         "{json}"
@@ -959,7 +965,7 @@ fn status_renders_bisect_banner_and_json_fields() {
         )),
         "{iso_text}"
     );
-    let iso_json = status_json::render_status_json(&isolated);
+    let iso_json = render_status_json(&isolated);
     assert!(
         iso_json.contains("\"bisect\":{\"state\":\"isolated\""),
         "{iso_json}"
