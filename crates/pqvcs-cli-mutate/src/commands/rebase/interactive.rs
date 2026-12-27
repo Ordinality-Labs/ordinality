@@ -355,7 +355,6 @@ fn discover_linear_stack(
     let active_wc = repo.workspace_working_copy(view)?.clone();
     let children = reachable_children(store, view)?;
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     if args.destination.len() > 1 {
         return Err(CliError::Integrate(
@@ -480,27 +479,13 @@ fn discover_linear_stack(
     // Validate no existing conflicts on base, stack revisions, and trailing WC.
     if let Some(base_id) = &target_base {
         let base_change = load_change(store, base_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            base_id,
-            &base_change,
-            &view.working_copy,
-            "rebase onto",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, base_id, &base_change, &active_wc, "rebase onto")?;
     }
 
     let mut stack = Vec::with_capacity(rev_ids.len());
     for rev_id in &rev_ids {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &active_wc, "rebase")?;
         stack.push(StackItem {
             rev_id: rev_id.clone(),
             description: change.description,
@@ -508,14 +493,7 @@ fn discover_linear_stack(
     }
     if let Some(wc_id) = &trailing_wc {
         let wc_change = load_change(store, wc_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            wc_id,
-            &wc_change,
-            &view.working_copy,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, wc_id, &wc_change, &active_wc, "rebase")?;
     }
 
     Ok(DiscoveredStack {
@@ -810,9 +788,9 @@ fn execute_interactive_plan(
     // If the working copy itself was dropped (e.g. dirty/described `@` was
     // dropped in the plan), create a fresh empty `@` on the fallback parent.
     let mut wc_override: Option<ObjectId> = None;
-    if dropped_fallback.contains_key(&view.working_copy) {
+    if dropped_fallback.contains_key(&active_wc) {
         let wc_parents: Vec<ObjectId> = dropped_fallback
-            .get(&view.working_copy)
+            .get(&active_wc)
             .and_then(|opt| opt.clone())
             .into_iter()
             .collect();
@@ -820,7 +798,7 @@ fn execute_interactive_plan(
         let new_wc = Change {
             id: ChangeId::random()?,
             parents: wc_parents,
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: parent_res.tree,
             description: Vec::new(),
             time: now,
@@ -834,11 +812,11 @@ fn execute_interactive_plan(
     } else if created.is_empty() {
         // `op_type::REBASE` requires at least one created revision in `outputs`
         // (e.g., when every commit in a non-WC branch stack was dropped).
-        let old_wc_change = load_change(store, &view.working_copy)?;
+        let old_wc_change = load_change(store, &active_wc)?;
         let kept_wc = Change {
             id: old_wc_change.id,
             parents: old_wc_change.parents,
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: old_wc_change.tree,
             description: old_wc_change.description,
             time: now,

@@ -24,7 +24,7 @@
 //!
 //! Opening doesn't verify signatures; `ord verify` does.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, BufReader};
 #[cfg(not(unix))]
 use std::io::{Seek, SeekFrom};
@@ -261,12 +261,23 @@ impl OpLogFile {
     /// recovery complete without frame-level corruption.
     pub fn open_and_stream<E>(
         path: impl AsRef<Path>,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, OpenReport, Option<E>), KernelError> {
+        Self::open_and_stream_verified(path, |_, _| Ok(()), visit)
+    }
+
+    /// [`open_and_stream`](Self::open_and_stream), calling `verify_file` on
+    /// the opened handle and its metadata before reading any frames.
+    #[doc(hidden)]
+    pub fn open_and_stream_verified<E>(
+        path: impl AsRef<Path>,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
         mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
     ) -> Result<(Self, OpenReport, Option<E>), KernelError> {
         let path = path.as_ref().to_path_buf();
         let mut position: usize = 0;
         let mut first_err: Option<E> = None;
-        let opened = frames::open(&path, STRICT_TAIL_RULE, |body| {
+        let opened = frames::open_verified(&path, STRICT_TAIL_RULE, verify_file, |body| {
             let (payload, decoded) =
                 StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
             if first_err.is_none()
@@ -306,6 +317,28 @@ impl OpLogFile {
         start_offset: u64,
         prefix_frames: Vec<Frame>,
         expected_last_payload: impl FnOnce(&[u8]) -> bool,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<Option<(Self, OpenReport, Option<E>)>, KernelError> {
+        Self::open_from_offset_and_stream_verified(
+            path,
+            start_offset,
+            prefix_frames,
+            |_, _| Ok(()),
+            expected_last_payload,
+            visit,
+        )
+    }
+
+    /// [`open_from_offset_and_stream`](Self::open_from_offset_and_stream),
+    /// calling `verify_file` on the opened handle and its metadata before
+    /// reading any frames.
+    #[doc(hidden)]
+    pub fn open_from_offset_and_stream_verified<E>(
+        path: impl AsRef<Path>,
+        start_offset: u64,
+        prefix_frames: Vec<Frame>,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+        expected_last_payload: impl FnOnce(&[u8]) -> bool,
         mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
     ) -> Result<Option<(Self, OpenReport, Option<E>)>, KernelError> {
         let path = path.as_ref().to_path_buf();
@@ -318,6 +351,7 @@ impl OpLogFile {
             STRICT_TAIL_RULE,
             start_offset,
             prefix_frames,
+            verify_file,
             |file, _file_len| {
                 if start_offset == 0 {
                     return Ok(prefix_len == 0);
@@ -401,12 +435,24 @@ impl OpLogFile {
     /// or truncated.
     pub fn open_read_only_and_stream<E>(
         path: impl AsRef<Path>,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<(Self, ReadReport, Option<E>), KernelError> {
+        Self::open_read_only_and_stream_verified(path, |_, _| Ok(()), visit)
+    }
+
+    /// [`open_read_only_and_stream`](Self::open_read_only_and_stream), calling
+    /// `verify_file` on the opened handle and its metadata before reading any
+    /// frames.
+    #[doc(hidden)]
+    pub fn open_read_only_and_stream_verified<E>(
+        path: impl AsRef<Path>,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
         mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
     ) -> Result<(Self, ReadReport, Option<E>), KernelError> {
         let path = path.as_ref().to_path_buf();
         let mut position: usize = 0;
         let mut first_err: Option<E> = None;
-        let read = frames::read(&path, STRICT_TAIL_RULE, |body| {
+        let read = frames::read_verified(&path, STRICT_TAIL_RULE, verify_file, |body| {
             let (payload, decoded) =
                 StoredRecord::decode_borrowed_signed_payload::<LocalOperationRecord>(body).ok()?;
             if first_err.is_none()
@@ -448,6 +494,28 @@ impl OpLogFile {
         start_offset: u64,
         prefix_frames: Vec<Frame>,
         expected_last_payload: impl FnOnce(&[u8]) -> bool,
+        visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
+    ) -> Result<Option<(Self, ReadReport, Option<E>)>, KernelError> {
+        Self::open_read_only_from_offset_and_stream_verified(
+            path,
+            start_offset,
+            prefix_frames,
+            |_, _| Ok(()),
+            expected_last_payload,
+            visit,
+        )
+    }
+
+    /// [`open_read_only_from_offset_and_stream`](Self::open_read_only_from_offset_and_stream),
+    /// calling `verify_file` on the opened handle and its metadata before
+    /// reading any frames.
+    #[doc(hidden)]
+    pub fn open_read_only_from_offset_and_stream_verified<E>(
+        path: impl AsRef<Path>,
+        start_offset: u64,
+        prefix_frames: Vec<Frame>,
+        verify_file: impl FnOnce(&File, &Metadata) -> io::Result<()>,
+        expected_last_payload: impl FnOnce(&[u8]) -> bool,
         mut visit: impl FnMut(usize, &[u8], LocalOperationRecord) -> Result<(), E>,
     ) -> Result<Option<(Self, ReadReport, Option<E>)>, KernelError> {
         let path = path.as_ref().to_path_buf();
@@ -460,6 +528,7 @@ impl OpLogFile {
             STRICT_TAIL_RULE,
             start_offset,
             prefix_frames,
+            verify_file,
             |file, _file_len| {
                 if start_offset == 0 {
                     return Ok(prefix_len == 0);

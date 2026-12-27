@@ -208,7 +208,7 @@ fn view_v2_vectors() {
     for case in &cases {
         let branch_names = case.all("branch_name");
         let tag_names = case.all("tag_name");
-        let view = View::new_with_tags(
+        let view = View::new_with_workspaces(
             one_id(case, "working_copy").unwrap(),
             branch_names
                 .iter()
@@ -220,6 +220,7 @@ fn view_v2_vectors() {
                 .map(|n| n.to_vec())
                 .zip(present_ids(case, "tag"))
                 .collect(),
+            Vec::new(),
         )
         .unwrap();
         check_object(case, &view);

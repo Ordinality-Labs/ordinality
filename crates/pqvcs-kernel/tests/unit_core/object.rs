@@ -532,10 +532,11 @@ fn child_refs_extracts_all_object_edges_and_expectations() {
 
     let id = |s: &[u8]| ObjectId::of_encoded(HashAlgorithm::Sha384, s);
     let (wc, br, tag) = (id(b"wc"), id(b"br"), id(b"tag"));
-    let view = View::new_with_tags(
+    let view = View::new_with_workspaces(
         wc.clone(),
         vec![(b"main".to_vec(), br.clone())],
         vec![(b"v1".to_vec(), tag.clone())],
+        Vec::new(),
     )
     .unwrap();
     assert_eq!(
