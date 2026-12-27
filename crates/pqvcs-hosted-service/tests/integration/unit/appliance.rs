@@ -420,6 +420,301 @@ fn multi_repo_oidc_rbac_revocation_and_siem_audit_end_to_end() {
 }
 
 #[test]
+fn resolve_grants_for_groups_enforces_homogeneous_unscoped_scopes() {
+    use pqvcs_hosted_service::appliance::{
+        resolve_grants_for_groups, OidcConfig, OidcGroupBinding,
+    };
+    use pqvcs_wire::hosted_enrollment::HostedGrant;
+    use std::collections::BTreeSet;
+
+    let repo_a = "11111111111111111111111111111111".to_owned();
+    let repo_b = "22222222222222222222222222222222".to_owned();
+    let repo_a_upper = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned();
+    let repo_a_lower = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+
+    let cfg = OidcConfig {
+        issuer: "https://idp.example.com".to_owned(),
+        audience: "ordinality-appliance".to_owned(),
+        groups_claim: "groups".to_owned(),
+        cert_ttl_secs: 1800,
+        jwks: Vec::new(),
+        group_bindings: vec![
+            OidcGroupBinding {
+                group: "org-auditors".to_owned(),
+                grants: vec!["audit-reader".to_owned()],
+                repository_ids: Vec::new(),
+            },
+            OidcGroupBinding {
+                group: "global-readers".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: Vec::new(),
+            },
+            OidcGroupBinding {
+                group: "team-a-admins".to_owned(),
+                grants: vec!["policy-publisher".to_owned()],
+                repository_ids: vec![repo_a.clone()],
+            },
+            OidcGroupBinding {
+                group: "team-b-readers".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: vec![repo_b.clone()],
+            },
+            OidcGroupBinding {
+                group: "team-a-readers".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: vec![repo_a.clone()],
+            },
+            OidcGroupBinding {
+                group: "case-upper".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: vec![repo_a_upper.clone(), repo_a_lower.clone()],
+            },
+            OidcGroupBinding {
+                group: "case-lower".to_owned(),
+                grants: vec!["evidence-writer".to_owned()],
+                repository_ids: vec![repo_a_lower.clone()],
+            },
+        ],
+    };
+
+    // (a) Global + repo-A-only with omitted repository_id must be rejected.
+    let mixed_global = vec!["org-auditors".to_owned(), "team-a-admins".to_owned()];
+    let err = resolve_grants_for_groups(&cfg, &mixed_global, None)
+        .expect_err("mixed global and repo-scoped groups must fail when unscoped");
+    assert!(
+        err.starts_with("host-deny-scope:"),
+        "unexpected error: {err}"
+    );
+
+    // (b) Same user specifying repo_a gets both grants; specifying repo_b gets only audit-reader.
+    let (grants_a, _) =
+        resolve_grants_for_groups(&cfg, &mixed_global, Some(&repo_a)).expect("scoped repo_a");
+    assert_eq!(
+        grants_a,
+        BTreeSet::from([HostedGrant::AuditReader, HostedGrant::PolicyPublisher])
+    );
+    let (grants_b, _) =
+        resolve_grants_for_groups(&cfg, &mixed_global, Some(&repo_b)).expect("scoped repo_b");
+    assert_eq!(grants_b, BTreeSet::from([HostedGrant::AuditReader]));
+
+    // (c) Two distinct repo-scoped groups with different grants omitting repository_id -> rejected.
+    let mixed_repos = vec!["team-a-admins".to_owned(), "team-b-readers".to_owned()];
+    let err = resolve_grants_for_groups(&cfg, &mixed_repos, None)
+        .expect_err("distinct repo-scoped groups with different grants must fail when unscoped");
+    assert!(
+        err.starts_with("host-deny-scope:"),
+        "unexpected error: {err}"
+    );
+
+    // Multiple global groups omitting repository_id -> union of global grants.
+    let multi_global = vec!["org-auditors".to_owned(), "global-readers".to_owned()];
+    let (global_grants, global_repos) =
+        resolve_grants_for_groups(&cfg, &multi_global, None).expect("multi-global unscoped");
+    assert_eq!(
+        global_grants,
+        BTreeSet::from([HostedGrant::AuditReader, HostedGrant::EnrolledReader])
+    );
+    assert!(global_repos.is_empty());
+
+    // Casing/duplicate differences on the same repository scope -> normalized and allowed.
+    let same_repo_case = vec!["case-upper".to_owned(), "case-lower".to_owned()];
+    let (case_grants, case_repos) =
+        resolve_grants_for_groups(&cfg, &same_repo_case, None).expect("normalized same scope");
+    assert_eq!(
+        case_grants,
+        BTreeSet::from([HostedGrant::EnrolledReader, HostedGrant::EvidenceWriter])
+    );
+    assert_eq!(case_repos, vec![repo_a_lower]);
+
+    // Distinct repo-scoped groups with identical grants -> allowed across union of repos.
+    let same_grants = vec!["team-a-readers".to_owned(), "team-b-readers".to_owned()];
+    let (shared_grants, shared_repos) =
+        resolve_grants_for_groups(&cfg, &same_grants, None).expect("identical grants unscoped");
+    assert_eq!(shared_grants, BTreeSet::from([HostedGrant::EnrolledReader]));
+    assert_eq!(shared_repos, vec![repo_a, repo_b]);
+}
+
+#[test]
+fn mixed_scope_unscoped_oidc_exchange_rejected_and_scoped_exchanges_isolated() {
+    use pqvcs_hosted_service::appliance::{
+        configure_oidc, export_audit_jsonl, generate_es256_signing_key, register_repository,
+        sign_es256_jwt, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
+    };
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+    use std::net::SocketAddr;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-appliance-mixed-scope-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let repo_a_bytes = [0x11u8; 16];
+    let repo_b_bytes = [0x22u8; 16];
+    let repo_a_hex = hex::encode(repo_a_bytes);
+    let repo_b_hex = hex::encode(repo_b_bytes);
+
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        repository_id: Some(repo_a_bytes),
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap should succeed");
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let now_ms = now_secs * 1000;
+
+    let repo_b = register_repository(
+        &dir,
+        &RegisterRepoOptions {
+            repository_id: Some(repo_b_bytes),
+            target: "refs/heads/main".to_owned(),
+            now_ms,
+            ..RegisterRepoOptions::default()
+        },
+    )
+    .expect("register repo B");
+    assert_eq!(repo_b.repository_id_hex, repo_b_hex);
+
+    let idp_key = generate_es256_signing_key().expect("es256 key");
+    let carol_claims = json!({
+        "iss": "https://idp.example.com",
+        "aud": "ordinality-appliance",
+        "sub": "carol@example.com",
+        "email": "carol@example.com",
+        "groups": ["org-auditors", "team-a-admins"],
+        "iat": now_secs.saturating_sub(10),
+        "exp": now_secs + 600,
+    });
+    let (carol_jwt, jwk) = sign_es256_jwt(&idp_key, "idp-key-1", &carol_claims).expect("carol jwt");
+
+    let dave_claims = json!({
+        "iss": "https://idp.example.com",
+        "aud": "ordinality-appliance",
+        "sub": "dave@example.com",
+        "email": "dave@example.com",
+        "groups": ["team-a-admins", "team-b-readers"],
+        "iat": now_secs.saturating_sub(10),
+        "exp": now_secs + 600,
+    });
+    let (dave_jwt, _) = sign_es256_jwt(&idp_key, "idp-key-1", &dave_claims).expect("dave jwt");
+
+    let oidc_cfg = OidcConfig {
+        issuer: "https://idp.example.com".to_owned(),
+        audience: "ordinality-appliance".to_owned(),
+        groups_claim: "groups".to_owned(),
+        cert_ttl_secs: 1800,
+        jwks: vec![jwk],
+        group_bindings: vec![
+            OidcGroupBinding {
+                group: "org-auditors".to_owned(),
+                grants: vec!["audit-reader".to_owned()],
+                repository_ids: Vec::new(),
+            },
+            OidcGroupBinding {
+                group: "team-a-admins".to_owned(),
+                grants: vec!["policy-publisher".to_owned()],
+                repository_ids: vec![repo_a_hex.clone()],
+            },
+            OidcGroupBinding {
+                group: "team-b-readers".to_owned(),
+                grants: vec!["enrolled-reader".to_owned()],
+                repository_ids: vec![repo_b_hex.clone()],
+            },
+        ],
+    };
+    configure_oidc(&dir, oidc_cfg, now_ms + 1).expect("configure_oidc");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind OIDC server");
+    let handle = server.spawn().expect("spawn OIDC server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca.der");
+
+    let post_exchange = |body: &Value| {
+        let body_str = body.to_string();
+        let req = format!(
+            "POST /v1/oidc/exchange HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body_str.len(),
+            body_str
+        );
+        tls13_http_request(handle.addr(), &ca_der, "appliance.ordinality.local", &req)
+    };
+
+    // (a) Carol omits repository_id -> HTTP 403 host-deny-scope.
+    let (unscoped_status, unscoped_resp) = post_exchange(&json!({"id_token": carol_jwt}));
+    assert_eq!(
+        unscoped_status, 403,
+        "mixed global + repo-A unscoped exchange must be denied: {unscoped_resp}"
+    );
+    assert!(unscoped_resp.contains("host-deny-scope"));
+
+    // (b) Carol specifies repo_a -> both grants scoped only to repo A.
+    let (repo_a_status, repo_a_resp_str) =
+        post_exchange(&json!({"id_token": carol_jwt, "repository_id": repo_a_hex}));
+    assert_eq!(repo_a_status, 200, "carol repo_a: {repo_a_resp_str}");
+    let repo_a_resp: Value = serde_json::from_str(&repo_a_resp_str).expect("repo_a json");
+    let repo_a_grants: BTreeSet<&str> = repo_a_resp["grants"]
+        .as_array()
+        .expect("grants array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        repo_a_grants,
+        BTreeSet::from(["audit-reader", "policy-publisher"])
+    );
+    assert_eq!(repo_a_resp["repository_ids"], json!([repo_a_hex]));
+
+    // (b') Carol specifies repo_b -> only audit-reader scoped to repo B.
+    let (repo_b_status, repo_b_resp_str) =
+        post_exchange(&json!({"id_token": carol_jwt, "repository_id": repo_b_hex}));
+    assert_eq!(repo_b_status, 200, "carol repo_b: {repo_b_resp_str}");
+    let repo_b_resp: Value = serde_json::from_str(&repo_b_resp_str).expect("repo_b json");
+    assert_eq!(repo_b_resp["grants"], json!(["audit-reader"]));
+    assert_eq!(repo_b_resp["repository_ids"], json!([repo_b_hex]));
+
+    // (c) Dave in two distinct repo-scoped groups with different grants omits repository_id -> 403.
+    let (dave_status, dave_resp) = post_exchange(&json!({"id_token": dave_jwt}));
+    assert_eq!(
+        dave_status, 403,
+        "distinct repo-scoped unscoped exchange must be denied: {dave_resp}"
+    );
+    assert!(dave_resp.contains("host-deny-scope"));
+
+    handle.shutdown();
+
+    // Verify SIEM audit log recorded host-deny-scope outcomes for both rejected exchanges.
+    let jsonl = export_audit_jsonl(&dir, None).expect("export SIEM JSONL");
+    let records: Vec<Value> = jsonl
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSONL line"))
+        .collect();
+    assert!(
+        records.iter().any(|r| {
+            r["principal_identity"].as_str() == Some("carol@example.com")
+                && r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-deny-scope")
+        }),
+        "expected host-deny-scope audit event for carol"
+    );
+    assert!(
+        records.iter().any(|r| {
+            r["principal_identity"].as_str() == Some("dave@example.com")
+                && r["action"].as_str() == Some("oidc-login")
+                && r["outcome"].as_str() == Some("host-deny-scope")
+        }),
+        "expected host-deny-scope audit event for dave"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn oidc_server_rejects_overflowing_oversized_and_malformed_content_length() {
     use pqvcs_hosted_service::appliance::OidcExchangeServer;
     use std::net::SocketAddr;
