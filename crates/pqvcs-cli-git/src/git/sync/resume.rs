@@ -1,6 +1,6 @@
 //! Resuming interrupted Git exports and pending Git index updates.
 
-use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 
@@ -9,12 +9,13 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
+use super::super::refs::{HeadUpdate, RefUpdate};
 use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
-    copy_state, detect_interference_for_workspace, export_operation_sync, finish_interrupted_refs,
-    head_commit, import_interference_if_needed, load, marker_exists, marker_observed_state,
-    parse_marker, perform_index_update_with_barrier, planned_interference, print_warning,
-    record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
+    apply_refs_and_head, copy_state, detect_interference_for_workspace, export_operation_sync,
+    finish_interrupted_refs, head_commit, import_interference_if_needed, load, marker_exists,
+    marker_observed_state, parse_marker, perform_index_update_with_barrier, planned_interference,
+    print_warning, record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
     state_from_sync, sync_ref_map, write_marker, Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
@@ -168,6 +169,38 @@ fn resume_export_with_policy(
     // Replaying the mapping validates that every commit record the marker's
     // operation will name is still decodable before refs are touched.
     let _mapping = super::super::mapping::load(repo, idx)?;
+    let ws_name = repo.workspace_name().as_bytes();
+    if marker.exported.is_none()
+        && marker
+            .operation_cursor
+            .is_some_and(|cursor| idx.ops().len() < cursor)
+    {
+        if let Some(operation) = index::in_progress(git.git_dir())? {
+            print_warning(&format!(
+                "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
+            ));
+            if let Some(ctx) = ctx {
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+            }
+            return Ok(());
+        }
+        rollback_uncommitted_export(ws_name, &cfg, &git, &marker, &planned)?;
+        remove_marker(repo)?;
+        super::super::import::ref_state_cache::refresh_after_write(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+        );
+        if let Some(ctx) = ctx {
+            ctx.invalidate_after_export();
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+        }
+        return Ok(());
+    }
     let recorded_sync = export_recorded_sync(idx, &marker);
     let recorded = recorded_sync.is_some();
     if marker.exported.is_none()
@@ -176,7 +209,6 @@ fn resume_export_with_policy(
         marker.exported = Some(sync);
         write_marker(repo, &marker)?;
     }
-    let ws_name = repo.workspace_name().as_bytes();
     let interference_previous =
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref(), &planned)?;
     let interference = if !recorded {
@@ -247,20 +279,24 @@ fn resume_export_with_policy(
             )
         })
     };
-    let pending = perform_index_update_with_barrier(
-        repo,
-        idx,
-        signer,
-        &git,
-        &cfg,
-        old_commit.as_ref(),
-        &_mapping,
-        &planned,
-        &mut marker,
-        None,
-        false,
-        None,
-    )?;
+    let pending = matches!(
+        perform_index_update_with_barrier(
+            repo,
+            idx,
+            signer,
+            &git,
+            &cfg,
+            old_commit.as_ref(),
+            &_mapping,
+            &planned,
+            &mut marker,
+            None,
+            false,
+            None,
+            None,
+        )?,
+        super::IndexUpdateOutcome::Pending
+    );
 
     if !recorded {
         let actual_state = refs::read_state(git.git_dir(), &cfg, &git)?;
@@ -318,6 +354,63 @@ fn resume_export_with_policy(
         ctx.set_git(git);
         ctx.set_config(cfg);
     }
+    Ok(())
+}
+
+/// Rolls back Git refs and `HEAD` moved by an interrupted coalesced save whose
+/// `operation_cursor` was never reached in `.ord/oplog`. Only refs/HEAD that
+/// match `planned` (i.e. were moved by the uncommitted save) are restored to
+/// `before_refs` / `before_head`; any independent external Git changes are left
+/// untouched.
+fn rollback_uncommitted_export(
+    ws_name: &[u8],
+    cfg: &super::super::config::GitConfig,
+    git: &super::super::binary::Git,
+    marker: &Marker,
+    planned: &GitSyncRecord,
+) -> Result<(), CliError> {
+    let current = refs::read_state(git.git_dir(), cfg, git)?;
+    let planned_refs = sync_ref_map(planned);
+    let mut updates = Vec::new();
+    if let Some(before_refs) = &marker.before_refs {
+        for (name, before) in before_refs {
+            let target = planned_refs.get(name).cloned();
+            let now = current.refs.get(name).cloned();
+            if now != *before && now == target {
+                updates.push(RefUpdate {
+                    name: name.clone(),
+                    old: current.raw_ref_oid(name).cloned(),
+                    new: before.clone(),
+                });
+            }
+        }
+    }
+    let planned_head = planned.head_for_workspace(ws_name).unwrap_or(&planned.head);
+    let head_update = marker.before_head.as_ref().and_then(|before_head| {
+        if current.head == *before_head {
+            return None;
+        }
+        // Deleting a newly created branch already turns an attached HEAD on
+        // that branch back into an unborn HEAD on the same branch name.
+        if let (HeadState::Attached(cur_name), HeadState::Unborn(before_name)) =
+            (&current.head, before_head)
+            && cur_name == before_name
+        {
+            return None;
+        }
+        if current.head == *planned_head {
+            Some(HeadUpdate {
+                new: before_head.clone(),
+                old: current.head.clone(),
+            })
+        } else {
+            None
+        }
+    });
+    if !updates.is_empty() || head_update.is_some() {
+        apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
+    }
+    index::recover_interrupted_index_update(git.git_dir())?;
     Ok(())
 }
 
