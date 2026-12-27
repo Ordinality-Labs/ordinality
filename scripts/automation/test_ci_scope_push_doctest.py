@@ -494,6 +494,121 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
             )
             self.assertEqual(win_proc_bad.returncode, 1, win_proc_bad.stdout + win_proc_bad.stderr)
 
+    def test_coalesced_main_push_logs_resolved_base_and_commit_count_in_step_summary(self) -> None:
+        repo, green_base = self.harness.init_workspace_repo()
+        # Simulate 3 commits coalesced into a single serialized main push run:
+        # commit 1 modifies Rust, commits 2 and 3 modify docs only.
+        sign_lib = repo / "crates" / "pqvcs-sign" / "src" / "lib.rs"
+        sign_lib.parent.mkdir(parents=True, exist_ok=True)
+        sign_lib.write_text("// coalesced change 1\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-sign/src/lib.rs")
+        git(repo, "commit", "-m", "coalesced commit 1 (rust)")
+
+        (repo / "README.md").write_text("coalesced change 2\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "coalesced commit 2 (docs)")
+        push_before = git(repo, "rev-parse", "HEAD")
+
+        (repo / "README.md").write_text("coalesced change 3\n", encoding="utf-8")
+        git(repo, "add", "README.md")
+        git(repo, "commit", "-m", "coalesced commit 3 (docs)")
+        head = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, _ = self.harness.install_gh_json_stub()
+        config_path.write_text(
+            json.dumps(
+                {
+                    "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs": {
+                        "json": {
+                            "workflow_runs": [
+                                {
+                                    "id": 910,
+                                    "event": "push",
+                                    "conclusion": "success",
+                                    "head_sha": green_base,
+                                }
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        summary_file = self.harness.tmp_root / "step_summary_local.md"
+        out = self.harness.run_gha_mode(
+            repo,
+            {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "GH_API_CONFIG": str(config_path),
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": push_before,
+                "HEAD_SHA": head,
+                "GH_REPO": "danielrwhitaker/ordinality",
+                "WORKFLOW_FILE": "check.yml",
+                "REF_NAME": "main",
+                "CURRENT_RUN_ID": "911",
+                "GITHUB_STEP_SUMMARY": str(summary_file),
+            },
+            mode="check",
+        )
+        # Diffing from green_base..head picks up commit 1's Rust change even though push_before..head is docs-only.
+        self.assertEqual(out["rust"], "true")
+        summary_text = summary_file.read_text(encoding="utf-8")
+        self.assertIn(f"Resolved base SHA: `{green_base}`", summary_text)
+        self.assertIn(f"Head SHA: `{head}`", summary_text)
+        self.assertIn("Commits in diff: `3`", summary_text)
+
+        # Compare-API fallback when resolved_base is absent locally still records resolved_base with unknown count.
+        remote_base = "2" * 40
+        config_path.write_text(
+            json.dumps(
+                {
+                    "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs": {
+                        "json": {
+                            "workflow_runs": [
+                                {
+                                    "id": 912,
+                                    "event": "push",
+                                    "conclusion": "success",
+                                    "head_sha": remote_base,
+                                }
+                            ]
+                        }
+                    },
+                    f"repos/danielrwhitaker/ordinality/compare/{remote_base}...{head}": {
+                        "json": {
+                            "status": "ahead",
+                            "files": [{"filename": "README.md"}],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        summary_remote = self.harness.tmp_root / "step_summary_remote.md"
+        remote_out = self.harness.run_gha_mode(
+            repo,
+            {
+                "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                "GH_API_CONFIG": str(config_path),
+                "EVENT_NAME": "push",
+                "EVENT_FORCED": "false",
+                "BASE_SHA": push_before,
+                "HEAD_SHA": head,
+                "GH_REPO": "danielrwhitaker/ordinality",
+                "WORKFLOW_FILE": "check.yml",
+                "REF_NAME": "main",
+                "CURRENT_RUN_ID": "913",
+                "GITHUB_STEP_SUMMARY": str(summary_remote),
+            },
+            mode="check",
+        )
+        self.assertEqual(remote_out["rust"], "false")
+        remote_summary_text = summary_remote.read_text(encoding="utf-8")
+        self.assertIn(f"Resolved base SHA: `{remote_base}`", remote_summary_text)
+        self.assertIn("Commits in diff: `unknown`", remote_summary_text)
+
 
 if __name__ == "__main__":
     unittest.main()

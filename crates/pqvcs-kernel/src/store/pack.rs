@@ -33,6 +33,9 @@ mod window;
 mod writer;
 
 pub(super) use base_cache::{DeltaBaseCache, DEFAULT_DELTA_CACHE_BYTES};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use frame::read_exact_vectored_at_with;
 use frame::{read_and_decode_frame, read_exact_at, DecodedFrame};
 pub use rebuild::{inspect_pack_indexes, rebuild_pack_index, PackIndexIssue, PackIndexIssueKind};
 #[cfg(debug_assertions)]

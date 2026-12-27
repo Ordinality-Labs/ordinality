@@ -80,6 +80,8 @@ fn default_git_config() -> GitConfig {
         editor: None,
         excludes_file: None,
         attributes_file: None,
+        attributes_file_exists: false,
+        info_attributes_exists: false,
         lfs_storage: None,
         hooks_path: None,
         object_format: ObjectFormat::Sha1,
