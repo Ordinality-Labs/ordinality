@@ -179,6 +179,10 @@ pub struct ResolveArgs {
     #[arg(short = 'f', long)]
     pub force: bool,
 
+    /// Preview conflict resolution and descendant replays without mutating `.ord/` or the working copy.
+    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "tool"])]
+    pub dry_run: bool,
+
     /// Conflicted paths to inspect or resolve.
     pub paths: Vec<PathBuf>,
 }
@@ -196,6 +200,17 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         return extract_side(ctx, rev_expr, dest, side, &args.paths, ctx.is_json());
     }
     if let Some(side) = args.take {
+        if args.dry_run {
+            return dry_run::apply_resolution_dry_run(
+                ctx,
+                rev_expr,
+                args.force,
+                args.all,
+                &args.paths,
+                ResolutionMode::Take(side),
+                ctx.is_json(),
+            );
+        }
         return apply_resolution(
             ctx,
             rev_expr,
@@ -207,17 +222,34 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     if args.mark_resolved {
+        let mode = ResolutionMode::MarkResolved {
+            allow_markers: args.allow_markers,
+        };
+        if args.dry_run {
+            return dry_run::apply_resolution_dry_run(
+                ctx,
+                rev_expr,
+                args.force,
+                args.all,
+                &args.paths,
+                mode,
+                ctx.is_json(),
+            );
+        }
         return apply_resolution(
             ctx,
             rev_expr,
             args.force,
             args.all,
             &args.paths,
-            ResolutionMode::MarkResolved {
-                allow_markers: args.allow_markers,
-            },
+            mode,
             ctx.is_json(),
         );
+    }
+    if args.dry_run {
+        return Err(CliError::Resolve(
+            "--dry-run requires --take or --mark-resolved".to_owned(),
+        ));
     }
     if ctx.is_json() {
         return Err(CliError::Resolve(
@@ -330,6 +362,7 @@ struct RewritePlan {
     resolved_id: ObjectId,
     next_view: View,
     created: Vec<ObjectId>,
+    conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
     old_wc_tree: ObjectId,
     new_wc_tree: ObjectId,
 }
@@ -339,52 +372,7 @@ struct PreparedResolution {
     rewrite: RewritePlan,
 }
 
-fn format_conflict_entry(
-    path: &[u8],
-    summary: &conflict::ConflictSummary,
-    modified: bool,
-) -> String {
-    let status = if modified { " (modified on disk)" } else { "" };
-    let kind_desc = match conflict::origin_label(summary.origin) {
-        Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
-        None => summary.kind.as_str().to_owned(),
-    };
-    let mut out = if summary.is_multi_sided() {
-        format!(
-            "{} [{kind_desc}, {} sides]{status}\n",
-            escape(path),
-            summary.adds.len(),
-        )
-    } else {
-        format!("{} [{kind_desc}]{status}\n", escape(path))
-    };
-    if let Some(hunks) = summary.hunk_count {
-        let word = if hunks == 1 { "hunk" } else { "hunks" };
-        out.push_str(&format!("  hunks:   {hunks} conflicting {word}\n"));
-    }
-    if summary.is_multi_sided() {
-        for (idx, side) in summary.adds.iter().enumerate() {
-            let prefix = format!("side {}:", idx.saturating_add(1));
-            out.push_str(&format!("  {prefix:<8} {}\n", side.render_detailed()));
-        }
-        for (idx, base) in summary.bases.iter().enumerate() {
-            let prefix = format!("base {}:", idx.saturating_add(1));
-            out.push_str(&format!("  {prefix:<8} {}\n", base.render_detailed()));
-        }
-    } else {
-        let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
-        let cur_prefix = format!("{cur_label}:");
-        let base_prefix = format!("{base_label}:");
-        let oth_prefix = format!("{oth_label}:");
-        out.push_str(&format!(
-            "  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
-            summary.current.render_detailed(),
-            summary.after.render_detailed(),
-            summary.before.render_detailed(),
-        ));
-    }
-    out
-}
+use format::{format_conflict_entry, render_partial_tool_summary, render_resolved};
 
 fn render_conflict_list(
     ctx: &RunContext,
@@ -1255,6 +1243,7 @@ fn rewrite_and_replay_in(
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     rewritten.insert(target_rev.clone(), resolved_id.clone());
     let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
+    let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
 
     for desc_id in desc_order {
         let desc_change = super::integrate::load_change(store, &desc_id)?;
@@ -1265,7 +1254,7 @@ fn rewrite_and_replay_in(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, _conflicts) = replay_revision(
+        let (new_id, conflicts) = replay_revision(
             &mut cache,
             hash_alg,
             &desc_id,
@@ -1274,7 +1263,10 @@ fn rewrite_and_replay_in(
             now,
         )?;
         rewritten.insert(desc_id, new_id.clone());
-        created.push(new_id);
+        created.push(new_id.clone());
+        if !conflicts.is_empty() {
+            conflicted_revs.push((new_id, conflicts));
+        }
     }
 
     let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
@@ -1298,21 +1290,10 @@ fn rewrite_and_replay_in(
         resolved_id,
         next_view,
         created,
+        conflicted_revs,
         old_wc_tree,
         new_wc_tree,
     })
-}
-
-fn render_partial_tool_summary(committed: &[Vec<u8>], remaining: &[Vec<u8>]) -> String {
-    let saved_list: Vec<String> = committed.iter().map(|p| escape(p)).collect();
-    let remaining_list: Vec<String> = remaining.iter().map(|p| escape(p)).collect();
-    format!(
-        "saved {} resolved file(s): {}\nremaining conflict(s) ({}): {}\n",
-        committed.len(),
-        saved_list.join(", "),
-        remaining.len(),
-        remaining_list.join(", "),
-    )
 }
 
 fn load_target_revision(
@@ -1327,22 +1308,21 @@ fn load_target_revision(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
+    load_target_revision_in(repo, repo.store(), idx, &view, rev_expr)
+}
+
+fn load_target_revision_in(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    rev_expr: Option<&str>,
+) -> Result<TargetRevision, CliError> {
     let rev_id = match rev_expr {
         None => view.working_copy.clone(),
-        Some(expr) => resolve_single(repo, repo.store(), idx, &view, expr)?,
+        Some(expr) => resolve_single(repo, store, idx, view, expr)?,
     };
-    let is_wc = rev_id == view.working_copy;
-    let change = Change::decode(&repo.store().get(&rev_id)?).map_err(KernelError::from)?;
-    let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
-    let mut flat = BTreeMap::new();
-    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
-    Ok(TargetRevision {
-        view,
-        rev_id,
-        is_wc,
-        change,
-        flat,
-    })
+    load_revision_by_id_in(store, view.clone(), &rev_id)
 }
 
 fn load_revision_by_id(
@@ -1357,11 +1337,19 @@ fn load_revision_by_id(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
+    load_revision_by_id_in(repo.store(), view, rev_id)
+}
+
+fn load_revision_by_id_in(
+    store: &dyn ObjectStore,
+    view: View,
+    rev_id: &ObjectId,
+) -> Result<TargetRevision, CliError> {
     let is_wc = rev_id == &view.working_copy;
-    let change = Change::decode(&repo.store().get(rev_id)?).map_err(KernelError::from)?;
-    let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let change = Change::decode(&store.get(rev_id)?).map_err(KernelError::from)?;
+    let root = Tree::decode(&store.get(&change.tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
-    flatten(repo.store(), &root, &mut flat, None, EmptyDirs::Keep)?;
+    flatten(store, &root, &mut flat, None, EmptyDirs::Keep)?;
     Ok(TargetRevision {
         view,
         rev_id: rev_id.clone(),
@@ -1379,7 +1367,11 @@ fn conflict_entries(flat: &BTreeMap<Vec<u8>, Entry>) -> BTreeMap<Vec<u8>, Entry>
 }
 
 fn load_conflict(repo: &Repo, id: &ObjectId) -> Result<MultiConflict, CliError> {
-    Ok(MultiConflict::decode_any(&repo.store().get(id)?).map_err(KernelError::from)?)
+    load_conflict_in(repo.store(), id)
+}
+
+fn load_conflict_in(store: &dyn ObjectStore, id: &ObjectId) -> Result<MultiConflict, CliError> {
+    Ok(MultiConflict::decode_any(&store.get(id)?).map_err(KernelError::from)?)
 }
 
 fn select_side<'a>(
@@ -2198,29 +2190,8 @@ fn bytes_to_os(bytes: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
-fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutReport>) -> String {
-    let mut out = String::new();
-    for (path, how) in resolved {
-        out.push_str(&format!("resolved {} ({how})\n", escape(path)));
-    }
-    if let Some(report) = report {
-        for rescue in &report.rescues {
-            let change: String = rescue.change.render().chars().take(8).collect();
-            out.push_str(&format!(
-                "rescued {} files into {change}\n",
-                rescue.paths.len()
-            ));
-        }
-        for path in &report.unmaterialized {
-            out.push_str(&format!("unmaterialized {}\n", escape(path)));
-        }
-        for path in &report.pending {
-            out.push_str(&format!("pending {}\n", escape(path)));
-        }
-    }
-    out
-}
-
+mod dry_run;
+mod format;
 mod interactive;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
