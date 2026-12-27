@@ -18,15 +18,50 @@ use pqvcs_wire_proofs::offline_bundle::{
 
 use crate::error::CliError;
 
+/// Verified summary extracted from an offline `.ocp` change proof bundle.
 #[derive(Debug, Clone)]
-pub(super) struct ProofReceiptSummary {
-    pub(super) schema: String,
-    pub(super) proof_digest: String,
-    pub(super) bundle_id: String,
-    pub(super) change_id: String,
-    pub(super) proposal_digest: String,
-    pub(super) capsule_digest: String,
-    pub(super) display_path: String,
+pub struct ProofReceiptSummary {
+    /// Proof schema identifier (for example `pqvcs/change-proof/v1`).
+    pub schema: String,
+    /// Canonical transport digest (`sha384:...`).
+    pub proof_digest: String,
+    /// Bundle ID hex string.
+    pub bundle_id: String,
+    /// Change ID hex string.
+    pub change_id: String,
+    /// Proposal digest hex string.
+    pub proposal_digest: String,
+    /// Capsule digest hex string.
+    pub capsule_digest: String,
+    /// Repository-relative or caller-provided path to the `.ocp` file.
+    pub display_path: String,
+}
+
+/// Result of checking for and verifying a matching offline `.ocp` proof bundle.
+#[derive(Debug, Clone)]
+pub enum ProofCheckOutcome {
+    /// A matching `.ocp` proof bundle was found and verified offline.
+    Verified(ProofReceiptSummary),
+    /// No matching `.ocp` proof bundle was found in `.ord/proofs/`.
+    Missing,
+    /// A `.ocp` proof bundle was found but refused offline verification.
+    Refused {
+        /// Path to the refused `.ocp` bundle.
+        path: String,
+        /// Refusal reason code.
+        code: String,
+        /// Field name reported by the verifier.
+        field: String,
+        /// Human-readable refusal summary.
+        message: String,
+    },
+    /// A `.ocp` proof bundle could not be verified due to missing inputs or local objects.
+    Incomplete {
+        /// Path to the `.ocp` bundle.
+        path: String,
+        /// Human-readable incompleteness summary.
+        message: String,
+    },
 }
 
 pub(super) fn append_proof_summary(body: &mut String, summary: &ProofReceiptSummary) {
@@ -152,6 +187,199 @@ pub(super) fn load_and_verify_proof_for_branch(
         .to_string_lossy()
         .into_owned();
     verify_proof_file(repo_root, &chosen, display)
+}
+
+/// Checks for a matching offline `.ocp` proof bundle in `.ord/proofs/` (or at
+/// `explicit_path`) and evaluates it without mutating the repository.
+pub fn check_proof_for_branch(
+    repo_root: &Path,
+    branch: &str,
+    head_rev: Option<&ObjectId>,
+    git_head: Option<&str>,
+    explicit_path: Option<&Path>,
+) -> Result<ProofCheckOutcome, CliError> {
+    if let Some(path) = explicit_path {
+        let display = path
+            .strip_prefix(repo_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        return check_proof_file(repo_root, path, display);
+    }
+
+    let proofs_dir = repo_root.join(".ord").join("proofs");
+    let entries = match fs::read_dir(&proofs_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ProofCheckOutcome::Missing);
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: proofs_dir,
+                source,
+            });
+        }
+    };
+
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(OsStr::to_str) == Some("ocp"))
+        .collect();
+    paths.sort();
+
+    let expected_ref = format!("refs/heads/{branch}");
+    let mut best_match: Option<(u8, u64, PathBuf)> = None;
+
+    for path in paths {
+        let Ok(BoundedFile::Bytes(bytes)) = regular_file::read_bounded(&path, PCC_MAX_BYTES as u64)
+        else {
+            continue;
+        };
+        let Ok(envelope) = change_proof::decode(&bytes) else {
+            continue;
+        };
+        let timestamp = envelope
+            .record(RecordKind::Header)
+            .and_then(|r| r.uint(7))
+            .unwrap_or(0);
+        let pub_rec = envelope.record(RecordKind::Publication);
+        let matches_rev = head_rev.is_some_and(|rev| {
+            pub_rec
+                .and_then(|r| r.bytes(6))
+                .is_some_and(|b| b == rev.digest())
+        });
+        let matches_git = git_head.is_some_and(|hex_oid| {
+            pub_rec
+                .and_then(|r| r.bytes(4))
+                .is_some_and(|b| hex::encode(b).eq_ignore_ascii_case(hex_oid))
+        });
+        let matches_branch = pub_rec
+            .and_then(|r| r.bytes(2))
+            .is_some_and(|b| b == expected_ref.as_bytes());
+        let score = if matches_rev || matches_git {
+            3
+        } else if matches_branch {
+            2
+        } else {
+            0
+        };
+        if score == 0 {
+            continue;
+        }
+        let replace = match &best_match {
+            None => true,
+            Some((best_score, best_ts, _)) => {
+                score > *best_score || (score == *best_score && timestamp >= *best_ts)
+            }
+        };
+        if replace {
+            best_match = Some((score, timestamp, path));
+        }
+    }
+
+    let Some((_, _, chosen)) = best_match else {
+        return Ok(ProofCheckOutcome::Missing);
+    };
+    let display = chosen
+        .strip_prefix(repo_root)
+        .unwrap_or(&chosen)
+        .to_string_lossy()
+        .into_owned();
+    check_proof_file(repo_root, &chosen, display)
+}
+
+fn check_proof_file(
+    repo_root: &Path,
+    path: &Path,
+    display_path: String,
+) -> Result<ProofCheckOutcome, CliError> {
+    let bytes = match regular_file::read_bounded(path, PCC_MAX_BYTES as u64) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::TooLarge) => {
+            return Ok(ProofCheckOutcome::Refused {
+                path: display_path,
+                code: "size_limit".to_owned(),
+                field: "bundle".to_owned(),
+                message: "proof bundle exceeds canonical byte limit".to_owned(),
+            });
+        }
+        Ok(BoundedFile::NotFound) => {
+            return Ok(ProofCheckOutcome::Incomplete {
+                path: display_path,
+                message: "explicit proof bundle path was not found".to_owned(),
+            });
+        }
+        Ok(BoundedFile::NotRegular) => {
+            return Ok(ProofCheckOutcome::Refused {
+                path: display_path,
+                code: "not_regular".to_owned(),
+                field: "bundle".to_owned(),
+                message: "proof bundle path is not a regular file".to_owned(),
+            });
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let mut source = SliceBundleBytes::new(&bytes);
+    let bundle = match read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()) {
+        Ok(bundle) => bundle,
+        Err(err) => {
+            return Ok(ProofCheckOutcome::Refused {
+                path: display_path,
+                code: "invalid_bundle".to_owned(),
+                field: "bundle".to_owned(),
+                message: format!("invalid `.ocp` proof bundle: {err:?}"),
+            });
+        }
+    };
+
+    let mut objects = BTreeMap::new();
+    let initial_missing = missing_dependencies(&bundle.envelope, &BTreeSet::new());
+    let objects_dir = repo_root.join(".ord").join("objects");
+    if !initial_missing.is_empty() && objects_dir.is_dir() {
+        for dep in initial_missing {
+            if let MissingDependency::Object { object_id, .. } = dep {
+                let hex_id = hex::encode(&object_id);
+                if hex_id.len() == 96 {
+                    let shard = hex_id.get(..2).unwrap_or_default();
+                    let rest = hex_id.get(2..).unwrap_or_default();
+                    let candidate = objects_dir.join("sha384").join(shard).join(rest);
+                    if let Ok(BoundedFile::Bytes(obj_bytes)) =
+                        regular_file::read_bounded(&candidate, PCC_MAX_BYTES as u64)
+                    {
+                        objects.insert(object_id, obj_bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    match evaluate_at_with_objects_and_witness(&bytes, None, &objects, None) {
+        ProofVerdict::Accepted(_) => Ok(ProofCheckOutcome::Verified(extract_proof_summary(
+            &bundle.envelope,
+            display_path,
+        ))),
+        ProofVerdict::Refused(refusal) => Ok(ProofCheckOutcome::Refused {
+            path: display_path,
+            code: refusal.code_str().to_owned(),
+            field: refusal.field.to_owned(),
+            message: format!(
+                "proof bundle refused offline verification: {} at {}",
+                refusal.code_str(),
+                refusal.field
+            ),
+        }),
+        ProofVerdict::Incomplete(_) => Ok(ProofCheckOutcome::Incomplete {
+            path: display_path,
+            message: "proof bundle is incomplete (missing local objects)".to_owned(),
+        }),
+    }
 }
 
 fn verify_proof_file(
