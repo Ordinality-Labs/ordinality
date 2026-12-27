@@ -393,7 +393,6 @@ fn restore_patch_discards_selected_hunk_and_keeps_skipped_hunk() {
     write(&ord, "app.txt", edited.as_bytes());
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
     let args = RestoreArgs {
         from: None,
         force: false,
@@ -404,7 +403,7 @@ fn restore_patch_discards_selected_hunk_and_keeps_skipped_hunk() {
 
     // Discard hunk 1 (`y`), keep hunk 2 (`n`).
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+    restore_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
     let expected_after = base.replacen("line 10\n", "KEEP FEATURE\n", 1);
     let on_disk = fs::read_to_string(ord.work().join("app.txt")).unwrap();
@@ -438,7 +437,6 @@ fn restore_patch_from_revision_restores_selected_hunk_and_rejects_at() {
     ok(ord.run(["save", "-m", "rev2"]));
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
 
     // Restoring from `@` must be rejected with RestoreFromWorkingCopy.
     let bad_args = RestoreArgs {
@@ -449,14 +447,8 @@ fn restore_patch_from_revision_restores_selected_hunk_and_rejects_at() {
         paths: Vec::new(),
     };
     let mut empty_input = Cursor::new(Vec::new());
-    let err = restore_with_terminal_and_input_for_test(
-        &bad_args,
-        &ctx,
-        &key_store,
-        true,
-        &mut empty_input,
-    )
-    .unwrap_err();
+    let err = restore_with_terminal_and_input_for_test(&bad_args, &ctx, true, &mut empty_input)
+        .unwrap_err();
     assert!(
         matches!(err, CliError::RestoreFromWorkingCopy),
         "expected RestoreFromWorkingCopy, got: {err:?}"
@@ -471,7 +463,7 @@ fn restore_patch_from_revision_restores_selected_hunk_and_rejects_at() {
         paths: Vec::new(),
     };
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+    restore_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
     let expected = rev1.replacen("line 10\n", "REV2 TEN\n", 1);
     assert_eq!(
@@ -498,7 +490,6 @@ fn restore_patch_dry_run_previews_without_mutating() {
     let ops_before = stdout(&ok(ord.run(["op", "log"])));
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
     let args = RestoreArgs {
         from: None,
         force: false,
@@ -507,7 +498,7 @@ fn restore_patch_dry_run_previews_without_mutating() {
         paths: Vec::new(),
     };
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+    restore_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
     // Disk file and oplog must be untouched.
     assert_eq!(
@@ -533,7 +524,6 @@ fn shelve_patch_shelves_selected_hunk_and_pop_recombines_cleanly() {
     write(&ord, "work.txt", edited.as_bytes());
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
     let args = ShelvePushArgs {
         name: "wip".to_owned(),
         message: Some("park hunk 1".to_owned()),
@@ -543,13 +533,17 @@ fn shelve_patch_shelves_selected_hunk_and_pop_recombines_cleanly() {
         paths: Vec::new(),
     };
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    shelve_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
-        .unwrap();
+    shelve_push_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
-    // Shelf manifest exists with pqvcs/shelf/v1 schema.
-    let shelf_path = ord.work().join(".ord").join("shelves").join("wip.json");
-    let manifest_text = fs::read_to_string(&shelf_path).unwrap();
-    assert!(manifest_text.contains("pqvcs/shelf/v1"), "{manifest_text}");
+    // Shelf is stored in the unified signed stash store (no legacy JSON written).
+    let list_text = stdout(&ok(ord.run(["shelve", "list"])));
+    assert!(list_text.contains("wip"), "{list_text}");
+    assert!(!ord
+        .work()
+        .join(".ord")
+        .join("shelves")
+        .join("wip.json")
+        .exists());
 
     // Working copy keeps only hunk 2.
     let expected_wc = base.replacen("line 10\n", "KEPT HUNK\n", 1);
@@ -569,7 +563,10 @@ fn shelve_patch_shelves_selected_hunk_and_pop_recombines_cleanly() {
         fs::read_to_string(ord.work().join("work.txt")).unwrap(),
         edited
     );
-    assert!(!shelf_path.exists());
+    assert_eq!(
+        stdout(&ok(ord.run(["shelve", "list"]))).trim(),
+        "no stashes"
+    );
     ok(ord.run(["verify"]));
 }
 
@@ -590,7 +587,6 @@ fn shelve_patch_dry_run_previews_without_mutating() {
     let ops_before = stdout(&ok(ord.run(["op", "log"])));
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
     let args = ShelvePushArgs {
         name: "preview".to_owned(),
         message: None,
@@ -600,15 +596,12 @@ fn shelve_patch_dry_run_previews_without_mutating() {
         paths: Vec::new(),
     };
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    shelve_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
-        .unwrap();
+    shelve_push_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
-    assert!(!ord
-        .work()
-        .join(".ord")
-        .join("shelves")
-        .join("preview.json")
-        .exists());
+    assert_eq!(
+        stdout(&ok(ord.run(["shelve", "list"]))).trim(),
+        "no stashes"
+    );
     assert_eq!(
         fs::read_to_string(ord.work().join("work.txt")).unwrap(),
         edited
@@ -631,15 +624,16 @@ fn stash_patch_stashes_selected_hunk_and_pop_recombines_cleanly() {
     write(&ord, "work.txt", edited.as_bytes());
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
     let args = StashPushArgs {
+        name: None,
         message: Some("partial stash".to_owned()),
-        force: false,
         patch: true,
+        force: false,
+        dry_run: false,
         paths: Vec::new(),
     };
     let mut input = Cursor::new(b"y\nn\n".to_vec());
-    stash_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+    stash_push_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap();
 
     // Working copy keeps only hunk 2.
     let expected_wc = base.replacen("line 10\n", "KEPT HUNK\n", 1);
@@ -737,7 +731,6 @@ fn patch_mode_aborts_on_concurrent_working_copy_or_oplog_modification() {
     write(&ord, "app.txt", edited.as_bytes());
 
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
-    let key_store = KeyStore::file(ord.key_dir());
 
     // 1. Concurrent working-copy file edit during `ord restore -p` prompt aborts cleanly.
     let newer_edit = base.replacen("line 1\n", "NEWER CONCURRENT EDIT\n", 1);
@@ -756,8 +749,7 @@ fn patch_mode_aborts_on_concurrent_working_copy_or_oplog_modification() {
         dry_run: false,
         paths: Vec::new(),
     };
-    let err = restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
-        .unwrap_err();
+    let err = restore_with_terminal_and_input_for_test(&args, &ctx, true, &mut input).unwrap_err();
     assert!(
         err.to_string().contains("please retry"),
         "expected retry error on concurrent WC change, got: {err}"
@@ -777,19 +769,15 @@ fn patch_mode_aborts_on_concurrent_working_copy_or_oplog_modification() {
         }),
     };
     let stash_args = StashPushArgs {
+        name: None,
         message: Some("should abort".to_owned()),
-        force: false,
         patch: true,
+        force: false,
+        dry_run: false,
         paths: Vec::new(),
     };
-    let err2 = stash_push_with_terminal_and_input_for_test(
-        &stash_args,
-        &ctx,
-        &key_store,
-        true,
-        &mut input2,
-    )
-    .unwrap_err();
+    let err2 = stash_push_with_terminal_and_input_for_test(&stash_args, &ctx, true, &mut input2)
+        .unwrap_err();
     assert!(
         err2.to_string().contains("please retry"),
         "expected retry error on concurrent oplog change, got: {err2}"

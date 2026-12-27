@@ -438,6 +438,10 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
 
 /// A Git configuration colocation refuses (Requirement 4.5), checked before
 /// any history probe by both [`preflight_init`] and [`colocate`].
+///
+/// Partial-clone promisor repositories (`extensions.partialclone` or
+/// `remote.<name>.promisor = true`) are accepted; `LazyCatFile`'s
+/// `GIT_NO_LAZY_FETCH=1` promisor guard avoids unguarded per-blob network stalls.
 #[derive(Debug, Clone, Copy)]
 enum UnsupportedLayout {
     Bare,

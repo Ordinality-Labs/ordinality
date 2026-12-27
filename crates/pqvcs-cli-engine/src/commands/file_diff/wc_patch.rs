@@ -163,7 +163,7 @@ where
             &spec.diff_base_tree,
             &spec.diff_target_tree,
             &spec.include_paths,
-            repo.config().case_insensitive,
+            repo.config().name_folding(),
         )?;
         if candidates.is_empty() {
             return Err(empty_err());

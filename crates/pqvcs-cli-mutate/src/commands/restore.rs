@@ -11,7 +11,6 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
@@ -76,7 +75,7 @@ struct RestorePlan {
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    restore_with_terminal_and_input(args, ctx, None, stdin.is_terminal(), &mut input)
+    restore_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -85,17 +84,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
 pub fn restore_with_terminal_and_input_for_test<R: BufRead>(
     args: &RestoreArgs,
     ctx: &RunContext,
-    key_store: &KeyStore,
     is_terminal: bool,
     input: &mut R,
 ) -> Result<(), CliError> {
-    restore_with_terminal_and_input(args, ctx, Some(key_store), is_terminal, input)
+    restore_with_terminal_and_input(args, ctx, is_terminal, input)
 }
 
 fn restore_with_terminal_and_input(
     args: &RestoreArgs,
     ctx: &RunContext,
-    test_key_store: Option<&KeyStore>,
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
@@ -110,9 +107,8 @@ fn restore_with_terminal_and_input(
             input,
             |repo, store, idx, view, current| {
                 super::bisect::refuse_bisect_in_progress(repo)?;
-                let active_wc = repo.workspace_working_copy(view)?;
                 let (source_tree, _) =
-                    resolve_restore_source(repo, store, idx, view, active_wc, current, from_expr)?;
+                    resolve_restore_source(repo, store, idx, view, current, from_expr)?;
                 let include_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
                 if from_expr.is_some() {
                     Ok(WorkingCopyPatchSpec {
@@ -148,15 +144,8 @@ fn restore_with_terminal_and_input(
     if let Some(patch) = interactive.as_ref() {
         patch.verify_oplog_unchanged(&idx)?;
     }
-    let owned_key_store;
-    let key_store = match test_key_store {
-        Some(ks) => ks,
-        None => {
-            owned_key_store = ctx.key_store()?;
-            &owned_key_store
-        }
-    };
-    let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     if let Some(from_expr) = args.from.as_deref()
         && let Some(view_id) = idx.current_view()
@@ -339,10 +328,10 @@ fn resolve_restore_source(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
-    active_wc: &ObjectId,
     current: &Change,
     from: Option<&str>,
 ) -> Result<(ObjectId, String), CliError> {
+    let active_wc = repo.workspace_working_copy(view)?;
     match from {
         Some(from_expr) => {
             let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
@@ -380,7 +369,7 @@ fn plan_restore(
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
     let (source_tree, source_label) =
-        resolve_restore_source(repo, store, idx, view, active_wc, &current, from)?;
+        resolve_restore_source(repo, store, idx, view, &current, from)?;
 
     let (target_tree, resolved_paths) = if let Some(patch) = interactive {
         patch.verify_trees_unchanged(&current.tree, &source_tree)?;
