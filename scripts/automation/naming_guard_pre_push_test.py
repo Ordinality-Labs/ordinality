@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 import sys
-import tempfile
-from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import git, write_text
+    from scripts.automation.githooks_test_support import (
+        ROOT,
+        git,
+        write_executable,
+        write_text,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import git, write_text
+    from githooks_test_support import (
+        ROOT,
+        git,
+        write_executable,
+        write_text,
+    )
 
-ROOT = Path(__file__).resolve().parents[2]
-NOREPLY_EMAIL = "12345+naming-guard-test@users.noreply.github.com"
 LEGACY_WORD = "s" + "or"
 LEGACY_CAMEL = "S" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
@@ -25,111 +30,27 @@ class PrePushNamingGuardHookMixin:
     ZERO_OID = "0" * 40
     PINNED_SHA = "a" * 40
 
-    @staticmethod
-    def _write_executable(path: Path, content: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-        path.chmod(0o755)
-        if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-            sh_exe = shutil.which("sh")
-            if sh_exe:
-                cmd_path = path.with_suffix(".cmd")
-                with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                    handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
-
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
-        self.repo = self.tmp_root / "repo"
-        self.repo.mkdir()
-        self.sh = shutil.which("sh")
-        assert self.sh is not None
-
-        git(self.repo, "init")
-        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(self.repo, "config", "user.name", "Hook Test")
-        git(self.repo, "config", "user.email", NOREPLY_EMAIL)
-        git(self.repo, "config", "commit.gpgsign", "false")
-        for relative in (".githooks/pre-push", "scripts/ci-scope.sh"):
-            target = self.repo / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / relative, target)
-        self._write_executable(
-            self.repo / "scripts" / "cargo-env.sh",
-            "#!/bin/sh\necho 'cargo-env should not be sourced' >&2\nexit 99\n",
-        )
-        for stub_path in (
-            "scripts/privacy-guard.py",
-            "scripts/naming-guard.py",
-            "scripts/check-action-pins.py",
-            "scripts/automation/run_tests.py",
-            "scripts/check-cli-docs-coverage.py",
-            "docs/prototypes/prototype_audit.py",
-        ):
-            write_text(self.repo / stub_path, "# no-op test stub\n")
-        write_text(
-            self.repo / "scripts" / "test_doc_honesty.py",
-            "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        write_text(self.repo / "scripts" / "m8_lab" / ".gitkeep", "")
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
-        write_text(
-            self.repo / ".github" / "workflows" / "sample.yml",
-            f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{self.PINNED_SHA}\n",
-        )
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
-        )
-        self._write_executable(
-            self.repo / "scripts" / "check.sh",
-            "#!/usr/bin/env bash\n"
-            "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
-            "  printf 'git environment leaked\\n' >&2\n"
-            "  exit 99\n"
-            "fi\n"
-            "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
-        )
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "initial")
+        super().setUp()
+        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
 
     def _run_pre_push(
         self, env: dict[str, str], stdin_text: str
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [self.sh, ".githooks/pre-push", "origin"],
-            cwd=self.repo,
-            env=env,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return self.run_hook(".githooks/pre-push", env, stdin_text, "origin")
 
     def test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required(self) -> None:
-        bin_dir = self.tmp_root / "bin"
-        bin_dir.mkdir()
-        self._write_executable(
-            bin_dir / "cargo",
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOOK_TEST_CARGO_LOG\"\nexit 0\n",
-        )
-        self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
-        self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
             bin_dir / "pwsh",
             "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
         )
         check_log, args_log = self.tmp_root / "check.log", self.tmp_root / "naming_args.log"
-        env = os.environ.copy()
-        env.pop("OS", None)
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        env["HOOK_TEST_CHECK_LOG"] = str(check_log).replace("\\", "/")
-        env["HOOK_TEST_NAMING_ARGS_LOG"] = str(args_log).replace("\\", "/")
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CHECK_LOG=check_log,
+            HOOK_TEST_NAMING_ARGS_LOG=args_log,
+        )
 
         def commit(rel: str, content: str, msg: str) -> str:
             write_text(self.repo / rel, content)
@@ -250,20 +171,13 @@ class PrePushNamingGuardHookMixin:
         self.assertIn("docs/new-legacy.md:1:", det_bad.stderr)
 
     def test_pre_push_enforces_strict_naming_guard_baseline(self) -> None:
-        bin_dir = self.tmp_root / "strict_bin"
-        bin_dir.mkdir()
-        self._write_executable(bin_dir / "cargo", "#!/bin/sh\nexit 0\n")
-        self._write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
-        self._write_executable(bin_dir / "rustfmt", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
             bin_dir / "pwsh",
             "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
         )
         check_log = self.tmp_root / "strict-baseline-check.log"
-        env = os.environ.copy()
-        env.pop("OS", None)
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        env["HOOK_TEST_CHECK_LOG"] = str(check_log).replace("\\", "/")
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
 
         # Install real naming-guard.py and commit a baselined legacy file.
         shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")

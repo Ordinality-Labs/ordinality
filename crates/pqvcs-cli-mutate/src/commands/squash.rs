@@ -179,7 +179,13 @@ fn squash_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Squash", input, &mut out_writer)?;
+        let selection = prompt_select_hunks(
+            &candidates,
+            "Squash",
+            input,
+            &mut out_writer,
+            ctx.presentation().style(),
+        )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
                 "no hunks selected to squash".to_owned(),

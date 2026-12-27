@@ -19,6 +19,17 @@ import unittest
 import zipfile
 from pathlib import Path
 
+try:
+    from scripts.release_workflow_test_support import (
+        assert_preview_workflow_publish_isolation,
+        assert_release_preview_tag_disjointness,
+    )
+except ModuleNotFoundError:
+    from release_workflow_test_support import (
+        assert_preview_workflow_publish_isolation,
+        assert_release_preview_tag_disjointness,
+    )
+
 ROOT = Path(__file__).resolve().parents[1]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"
 PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
@@ -561,6 +572,9 @@ exit 0
 class PreviewReleaseContractTests(unittest.TestCase):
     def test_preview_release_workflow_contracts(self) -> None:
         text = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
+        release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        assert_release_preview_tag_disjointness(self, release_text, text)
+        assert_preview_workflow_publish_isolation(self, text)
         self.assertIn("v0.1.0-preview.*", text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)

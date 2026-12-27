@@ -30,7 +30,7 @@ except ModuleNotFoundError:
 class PrePushZeroDiffTest(GitHooksTestBase):
 
     def test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open(self):
-        self.init_hook_repo(real_privacy_guard=True, real_naming_guard=True, real_action_pins=True, real_m8_lab=True)
+        self.init_hook_repo(real_m8_lab=True)
         write_executable(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > \"$HOOK_TEST_CHECK_LOG\"\n")
         write_text(self.repo / "crates" / "pqvcs-server-ops" / "Cargo.toml", '[package]\nname = "pqvcs-server-ops"\nversion = "0.1.0"\nedition = "2024"\n')
         write_text(self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs", "pub fn base() -> u32 { 1 }\n")
@@ -92,6 +92,7 @@ class PrePushZeroDiffTest(GitHooksTestBase):
         self.assertIn("skipping remaining checks", res_clean.stdout)
         self.assertNotIn("automation unit tests", res_clean.stdout)
         self.assertFalse(check_log.exists())
+        self.install_real_privacy_guard()
         git(self.repo, "checkout", "-b", "empty-bad", base_sha)
         bad_env = dict(env, GIT_AUTHOR_EMAIL=BAD_EMAIL, GIT_COMMITTER_EMAIL=BAD_EMAIL)
         subprocess.run(["git", "-C", str(self.repo), "commit", "--allow-empty", "-m", "bad email"], check=True, capture_output=True, env=bad_env)

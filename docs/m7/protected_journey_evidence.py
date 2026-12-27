@@ -19,8 +19,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 try:
-    from docs.m7 import m7_wire as wire
+    from docs.m7 import m7_mldsa_boundary as mldsa_boundary, m7_wire as wire
 except ModuleNotFoundError:
+    import m7_mldsa_boundary as mldsa_boundary
     import m7_wire as wire
 
 # ---------------------------------------------------------------------------
@@ -353,12 +354,25 @@ def _ml_pack_hint(h_vec: list[list[int]]) -> bytes:
 
 
 class MLDSA87PrivateKey:
-    """Minimal deterministic FIPS 204 ML-DSA-87 signer using Python stdlib."""
+    """FIPS 204 ML-DSA-87 signer delegating to aws_lc_primitive_boundary with stdlib fallback."""
 
-    def __init__(self, seed: bytes) -> None:
+    def __init__(self, seed: bytes, *, allow_native: bool = True) -> None:
         if len(seed) != 32:
             raise ValueError("ML-DSA-87 seed must be 32 bytes")
-        expanded = hashlib.shake_256(seed + bytes([_ML_K, _ML_L])).digest(128)
+        self._seed = bytes(seed)
+        self._native_key_id: str | None = None
+        self._py_initialized = False
+        if allow_native:
+            native = mldsa_boundary.generate_seed_key(self._seed)
+            if native is not None:
+                self._native_key_id, self._public = native
+                return
+        self._init_pure_python()
+
+    def _init_pure_python(self) -> None:
+        if self._py_initialized:
+            return
+        expanded = hashlib.shake_256(self._seed + bytes([_ML_K, _ML_L])).digest(128)
         rho = expanded[:32]
         rho_prime = expanded[32:96]
         self._k_seed = expanded[96:128]
@@ -378,10 +392,11 @@ class MLDSA87PrivateKey:
             p1, p0 = _ml_power2round(poly)
             t1_vec.append(p1)
             t0_vec.append(p0)
-        self._t0_vec: list[list[int]] | None = t0_vec
-        self._t0_hat: list[list[int]] | None = None
+        self._t0_vec = t0_vec
+        self._t0_hat = None
         self._public = rho + _ml_pack_t1(t1_vec)
-        self._tr: bytes | None = None
+        self._tr = None
+        self._py_initialized = True
 
     @classmethod
     def from_seed_bytes(cls, seed: bytes) -> MLDSA87PrivateKey:
@@ -391,6 +406,12 @@ class MLDSA87PrivateKey:
         return self._public
 
     def sign(self, message: bytes) -> bytes:
+        if self._native_key_id is not None:
+            sig = mldsa_boundary.sign_with_key(self._native_key_id, message)
+            if sig is not None:
+                return sig
+            self._native_key_id = None
+        self._init_pure_python()
         # Pure ML-DSA-87 (FIPS 204 Algorithm 2 with empty context string).
         if self._tr is None:
             self._tr = hashlib.shake_256(self._public).digest(64)

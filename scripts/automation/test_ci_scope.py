@@ -800,7 +800,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "deploy/appliance/README.md", "deploy/appliance/docker-compose.yml",
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
-            "scripts/__init__.py", "scripts/render-homebrew-formula.py",
+            "scripts/__init__.py", "scripts/release_workflow_test_support.py",
+            "scripts/render-homebrew-formula.py",
             "scripts/fetch-release-binary.sh", "scripts/test_preview_release.py",
             "scripts/test_release_distribution.py",
         )

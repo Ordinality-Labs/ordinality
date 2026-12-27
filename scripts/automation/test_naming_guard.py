@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.githooks_test_support import GitHooksTestBase
     from scripts.automation.harness_helpers import git, write_text
     from scripts.automation.naming_guard_pre_push_test import PrePushNamingGuardHookMixin
     from scripts.automation.naming_guard_regex_test import (
@@ -18,6 +19,7 @@ try:
         NamingGuardRegexMixin,
     )
 except ModuleNotFoundError:
+    from githooks_test_support import GitHooksTestBase
     from harness_helpers import git, write_text
     from naming_guard_pre_push_test import PrePushNamingGuardHookMixin
     from naming_guard_regex_test import (
@@ -696,11 +698,7 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
-    "hook regression tests need git, sh, and bash",
-)
-class PrePushNamingGuardHookTest(PrePushNamingGuardHookMixin, unittest.TestCase):
+class PrePushNamingGuardHookTest(PrePushNamingGuardHookMixin, GitHooksTestBase):
     pass
 
 

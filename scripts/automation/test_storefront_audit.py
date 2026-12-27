@@ -84,7 +84,26 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         drift.extend(storefront_audit.find_community_health_drift(profile_data))
         drift.extend(storefront_audit.find_workflow_badge_drift(workflow_runs))
         drift.extend(storefront_audit.find_branch_count_drift(branches, max_branches=50))
+        drift.extend(
+            storefront_audit.find_bot_pr_backlog_drift([], max_open_bot_prs=25)
+        )
         self.assertEqual(drift, [])
+
+    def test_bot_pr_backlog_drift_counts_only_configured_bot_author(self) -> None:
+        open_prs = [
+            {"number": 1, "user": {"login": "google-labs-stitch[bot]"}},
+            {"number": 2, "user": {"login": "Google-Labs-Stitch[bot]"}},
+            {"number": 3, "user": {"login": "human-contributor"}},
+            {"number": 4, "user": {"login": "dependabot[bot]"}},
+        ]
+        self.assertEqual(storefront_audit.count_open_bot_prs(open_prs), 2)
+        self.assertEqual(
+            storefront_audit.find_bot_pr_backlog_drift(open_prs, max_open_bot_prs=2),
+            [],
+        )
+        drift = storefront_audit.find_bot_pr_backlog_drift(open_prs, max_open_bot_prs=1)
+        self.assertEqual(len(drift), 1)
+        self.assertIn("2 open google-labs-stitch[bot] pull requests exceeds threshold of 1", drift[0])
 
     def test_topic_drift_detects_empty_missing_and_dishonest_topics(self) -> None:
         self.assertTrue(storefront_audit.find_topic_drift([]))
@@ -504,6 +523,7 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("contents: read", text)
+        self.assertIn("--max-open-bot-prs", text)
         self.assertIsNone(re.search(r":\s*write\b", text), "storefront-drift.yml must not request write permissions")
         self.assertEqual(
             wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
@@ -515,6 +535,15 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertTrue((template_dir / "config.yml").is_file())
         self.assertTrue((template_dir / "bug_report.yml").is_file())
         self.assertTrue((template_dir / "feature_request.yml").is_file())
+
+        root_md_template = ROOT / ".github" / "ISSUE_TEMPLATE.md"
+        self.assertTrue(
+            root_md_template.is_file(),
+            ".github/ISSUE_TEMPLATE.md is required so GitHub /community/profile reports non-null issue_template",
+        )
+        root_md_text = root_md_template.read_text(encoding="utf-8")
+        self.assertIn("Ordinality-Labs/ordinality/security/advisories/new", root_md_text)
+        self.assertIn("Ordinality-Labs/ordinality/discussions", root_md_text)
 
         md_templates = sorted(template_dir.glob("*.md"))
         self.assertTrue(
