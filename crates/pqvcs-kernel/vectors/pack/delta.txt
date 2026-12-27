@@ -1,0 +1,63 @@
+# Golden vectors for the custom LEB128 copy-and-insert byte-delta wire format.
+# Valid cases carry `base`, `target`, and `delta` (or `base_len` + `fill_byte` for the 64 KiB
+# zero-length COPY case). Negative cases carry `base`, `delta`, and `error` (ASCII error name).
+
+tcId = copy-and-insert
+# Copies a 16-byte prefix at offset 0, inserts 3 literal bytes, then copies 3 bytes at offset 22.
+base = 303132333435363738396162636465666768696a6b6c6d6e6f707172737475767778797a
+target = 3031323334353637383961626364656658595a6d6e6f
+delta = 241690100358595a911603
+
+tcId = insert-only
+# Replaces a 3-byte base with 4 literal bytes via a single INSERT (0x04).
+base = 6f6c64
+target = 6e657721
+delta = 0304046e657721
+
+tcId = copy-zero-len-64k
+# COPY opcode 0x80 (offset=0, copy_len=0) copies 0x10000 (65,536) bytes from base.
+base_len = 0000000000010000
+fill_byte = 41
+delta = 80800480800480
+
+tcId = invalid-opcode-zero
+# Reserved opcode 0x00 must be rejected as invalid-opcode.
+base = 61626364
+delta = 040400
+error = 696e76616c69642d6f70636f6465
+
+tcId = base-len-mismatch
+# Declared base_len (5) differs from actual base length (4).
+base = 61626364
+delta = 05040461626364
+error = 626173652d6c656e6774682d6d69736d61746368
+
+tcId = copy-out-of-bounds
+# COPY requests 5 bytes from a 4-byte base.
+base = 61626364
+delta = 04059005
+error = 636f70792d6f75742d6f662d626f756e6473
+
+tcId = truncated-copy
+# COPY command sets length-byte bit 0x10 but omits the length byte.
+base = 61626364
+delta = 040490
+error = 7472756e6361746564
+
+tcId = truncated-insert
+# INSERT command declares 4 literal bytes but only 2 remain.
+base = 61626364
+delta = 0404046162
+error = 7472756e6361746564
+
+tcId = output-len-mismatch
+# Stream ends after emitting 2 bytes when target_len is 4.
+base = 61626364
+delta = 0404026162
+error = 6f75747075742d6c656e6774682d6d69736d61746368
+
+tcId = varint-overflow
+# LEB128 varint overflows u64 after 10 continuation bytes.
+base = 61626364
+delta = 808080808080808080800104
+error = 766172696e742d6f766572666c6f77

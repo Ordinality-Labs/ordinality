@@ -143,7 +143,6 @@ fn restore_with_terminal_and_input(
         return restore_dry_run(args, ctx, interactive.as_ref());
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     if let Some(patch) = interactive.as_ref() {
