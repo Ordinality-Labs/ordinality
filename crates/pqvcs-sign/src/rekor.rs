@@ -16,7 +16,7 @@ use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::error::ToolError;
 use crate::https::https_post_json_utf8;
 use crate::json::Json;
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 use crate::tlog::VerifiedTlogProof;
 
 /// Schema identifier for Rekor transparency log proof sidecar files.
