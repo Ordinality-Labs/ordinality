@@ -7,6 +7,8 @@
 //! data, concurrent repack, or exceeded bounds) returns `None` so callers fall
 //! back cleanly to `git cat-file`.
 
+mod delta_cache;
+
 use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -19,6 +21,7 @@ use super::zlib::{
     MAX_LOOSE_INFLATE_UNCOMPRESSED_BYTES,
 };
 use super::CAT_FILE_OBJECT_LIMIT;
+use delta_cache::DeltaBaseCache;
 
 /// Pack index v2 magic bytes (`\xfftOc`).
 const IDX_V2_MAGIC: [u8; 4] = [0xff, 0x74, 0x4f, 0x63];
@@ -45,6 +48,68 @@ const MAX_PACK_DELTA_DEPTH: usize = 64;
 /// Maximum initial bytes read for an entry header (type/size varint +
 /// OFS_DELTA varint or 32-byte REF_DELTA base OID).
 const ENTRY_HEADER_READ_LEN: usize = 64;
+
+/// Initial combined read size (entry header + compressed payload) in bytes.
+/// Covers typical commits, trees, deltas, and small blobs in a single seek+read.
+const INITIAL_ENTRY_READ_LEN: usize = 8 * 1024;
+
+/// Maximum scratch buffer capacity retained across reads (256 KiB).
+const MAX_RETAINED_SCRATCH_CAPACITY: usize = 256 * 1024;
+
+/// Debug-only counters recorded during [`PackStore`] reads on the current thread.
+#[cfg(debug_assertions)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct PackReadStats {
+    /// Number of delta-base cache hits in [`PackStore::read_at`].
+    pub delta_cache_hits: usize,
+    /// Number of pack entry zlib payloads inflated.
+    pub entry_inflations: usize,
+    /// Number of `File::seek` calls issued while reading pack entries.
+    pub pack_seeks: usize,
+    /// Number of `read_up_to` calls issued while reading pack entries.
+    pub pack_reads: usize,
+}
+
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static PACK_DELTA_CACHE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PACK_ENTRY_INFLATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PACK_SEEKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PACK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+fn record_delta_cache_hit() {
+    PACK_DELTA_CACHE_HITS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(debug_assertions)]
+fn record_entry_inflation() {
+    PACK_ENTRY_INFLATIONS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(debug_assertions)]
+fn record_pack_seek() {
+    PACK_SEEKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(debug_assertions)]
+fn record_pack_read() {
+    PACK_READS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Resets and returns the [`PackReadStats`] recorded on the current thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_pack_read_stats() -> PackReadStats {
+    PackReadStats {
+        delta_cache_hits: PACK_DELTA_CACHE_HITS.with(|c| c.replace(0)),
+        entry_inflations: PACK_ENTRY_INFLATIONS.with(|c| c.replace(0)),
+        pack_seeks: PACK_SEEKS.with(|c| c.replace(0)),
+        pack_reads: PACK_READS.with(|c| c.replace(0)),
+    }
+}
 
 /// Parsed Git pack index v2 (`.idx`) supporting SHA-1 and SHA-256 with 32-bit
 /// and 64-bit packfile offsets.
@@ -232,6 +297,26 @@ enum EntryHeader {
     },
 }
 
+/// Decoded packfile entry (header + inflated payload) produced by a single
+/// combined read-and-inflate step.
+#[derive(Debug)]
+enum DecodedEntry {
+    Full {
+        kind: GitObjectType,
+        body: Vec<u8>,
+    },
+    OfsDelta {
+        base_offset: u64,
+        delta: Vec<u8>,
+        delta_size: usize,
+    },
+    RefDelta {
+        base_id: GitId,
+        delta: Vec<u8>,
+        delta_size: usize,
+    },
+}
+
 /// In-process packfile store for a single Git `objects/` directory and
 /// [`ObjectFormat`].
 #[derive(Debug)]
@@ -240,6 +325,8 @@ pub struct PackStore {
     objects_dir: PathBuf,
     format: ObjectFormat,
     packs: Vec<PackEntry>,
+    delta_cache: DeltaBaseCache,
+    scratch: Vec<u8>,
 }
 
 impl PackStore {
@@ -270,6 +357,8 @@ impl PackStore {
                     objects_dir: objects_dir.to_path_buf(),
                     format,
                     packs: Vec::new(),
+                    delta_cache: DeltaBaseCache::default(),
+                    scratch: Vec::new(),
                 });
             }
             Err(_) => return None,
@@ -306,12 +395,37 @@ impl PackStore {
             objects_dir: objects_dir.to_path_buf(),
             format,
             packs,
+            delta_cache: DeltaBaseCache::default(),
+            scratch: Vec::new(),
         })
     }
 
     /// Returns the format this store was opened for.
     pub fn format(&self) -> ObjectFormat {
         self.format
+    }
+
+    /// Overrides the delta-base cache entry count, total uncompressed bytes,
+    /// and per-entry uncompressed byte limits.
+    pub fn set_delta_cache_limits(
+        &mut self,
+        max_entries: usize,
+        max_bytes: usize,
+        max_entry_bytes: usize,
+    ) {
+        self.delta_cache
+            .set_limits(max_entries, max_bytes, max_entry_bytes);
+    }
+
+    /// Returns the number of entries currently stored in the delta-base cache.
+    pub fn delta_cache_len(&self) -> usize {
+        self.delta_cache.len()
+    }
+
+    /// Returns the total uncompressed bytes currently stored in the delta-base
+    /// cache.
+    pub fn delta_cache_bytes(&self) -> usize {
+        self.delta_cache.total_bytes()
     }
 
     fn locate(&self, id: &GitId) -> Option<(usize, u64)> {
@@ -331,6 +445,9 @@ impl PackStore {
     pub fn object_type(&mut self, id: &GitId) -> Option<GitObjectType> {
         let (mut pack_idx, mut offset) = self.locate(id)?;
         for _ in 0..=MAX_PACK_DELTA_DEPTH {
+            if let Some(kind) = self.delta_cache.peek_kind((pack_idx, offset)) {
+                return Some(kind);
+            }
             match self.read_entry_header(pack_idx, offset)? {
                 EntryHeader::Full { kind, .. } => return Some(kind),
                 EntryHeader::OfsDelta { base_offset, .. } => {
@@ -366,50 +483,50 @@ impl PackStore {
     ) -> Option<(GitObjectType, Vec<u8>)> {
         let mut pack_idx = start_pack;
         let mut offset = start_offset;
-        // Stack of raw (inflated) delta buffers from target down to base.
-        let mut deltas: Vec<Vec<u8>> = Vec::new();
+        // Stack of `(pack_idx, offset, delta_bytes)` from target down to base.
+        let mut deltas: Vec<(usize, u64, Vec<u8>)> = Vec::new();
         let mut total_delta_bytes = 0usize;
+        let max_out = max_uncompressed_limit();
 
         let (base_kind, mut body) = loop {
-            match self.read_entry_header(pack_idx, offset)? {
-                EntryHeader::Full {
-                    kind,
-                    size,
-                    data_offset,
-                } => {
-                    let body = self.inflate_entry(pack_idx, data_offset, size)?;
+            if let Some((kind, cached)) = self.delta_cache.get((pack_idx, offset)) {
+                #[cfg(debug_assertions)]
+                record_delta_cache_hit();
+                if let Some((hop_pack, hop_offset, first_delta)) = deltas.pop() {
+                    let applied = apply_delta(cached, &first_delta, max_out)?;
+                    if self.delta_cache.can_fit(applied.len()) {
+                        self.delta_cache
+                            .insert((hop_pack, hop_offset), kind, applied.clone());
+                    }
+                    break (kind, applied);
+                }
+                return Some((kind, cached.to_vec()));
+            }
+
+            match self.read_and_inflate_entry(pack_idx, offset, deltas.len(), total_delta_bytes)? {
+                DecodedEntry::Full { kind, body } => {
+                    if self.delta_cache.can_fit(body.len()) {
+                        self.delta_cache
+                            .insert((pack_idx, offset), kind, body.clone());
+                    }
                     break (kind, body);
                 }
-                EntryHeader::OfsDelta {
+                DecodedEntry::OfsDelta {
                     base_offset,
+                    delta,
                     delta_size,
-                    data_offset,
                 } => {
-                    if deltas.len() >= MAX_PACK_DELTA_DEPTH {
-                        return None;
-                    }
                     total_delta_bytes = total_delta_bytes.checked_add(delta_size)?;
-                    if total_delta_bytes > MAX_PACK_INFLATE_UNCOMPRESSED_BYTES {
-                        return None;
-                    }
-                    let delta = self.inflate_entry(pack_idx, data_offset, delta_size)?;
-                    deltas.push(delta);
+                    deltas.push((pack_idx, offset, delta));
                     offset = base_offset;
                 }
-                EntryHeader::RefDelta {
+                DecodedEntry::RefDelta {
                     base_id,
+                    delta,
                     delta_size,
-                    data_offset,
                 } => {
-                    if deltas.len() >= MAX_PACK_DELTA_DEPTH {
-                        return None;
-                    }
                     total_delta_bytes = total_delta_bytes.checked_add(delta_size)?;
-                    if total_delta_bytes > MAX_PACK_INFLATE_UNCOMPRESSED_BYTES {
-                        return None;
-                    }
-                    let delta = self.inflate_entry(pack_idx, data_offset, delta_size)?;
-                    deltas.push(delta);
+                    deltas.push((pack_idx, offset, delta));
                     if let Some((next_pack, next_offset)) = self.locate(&base_id) {
                         pack_idx = next_pack;
                         offset = next_offset;
@@ -421,9 +538,12 @@ impl PackStore {
             }
         };
 
-        let max_out = max_uncompressed_limit();
-        for delta in deltas.into_iter().rev() {
+        for (hop_pack, hop_offset, delta) in deltas.into_iter().rev() {
             body = apply_delta(&body, &delta, max_out)?;
+            if self.delta_cache.can_fit(body.len()) {
+                self.delta_cache
+                    .insert((hop_pack, hop_offset), base_kind, body.clone());
+            }
         }
         Some((base_kind, body))
     }
@@ -445,141 +565,244 @@ impl PackStore {
         file.seek(SeekFrom::Start(offset)).ok()?;
         let read_len = read_up_to(file, header_slice).ok()?;
         let header_bytes = header_slice.get(..read_len)?;
-
-        let mut pos = 0usize;
-        let first = *header_bytes.get(pos)?;
-        pos = pos.checked_add(1)?;
-        let obj_type = (first >> 4) & 0x07;
-        let mut size = u64::from(first & 0x0f);
-        let mut shift = 4u32;
-        let mut c = first;
-        while (c & 0x80) != 0 {
-            if shift >= 64 {
-                return None;
-            }
-            c = *header_bytes.get(pos)?;
-            pos = pos.checked_add(1)?;
-            let part = u64::from(c & 0x7f).checked_shl(shift)?;
-            size |= part;
-            shift = shift.checked_add(7)?;
-        }
-        let max_out = u64::try_from(max_uncompressed_limit()).ok()?;
-        if size > max_out {
-            return None;
-        }
-        let size_usize = usize::try_from(size).ok()?;
-
-        match obj_type {
-            1..=4 => {
-                let kind = match obj_type {
-                    1 => GitObjectType::Commit,
-                    2 => GitObjectType::Tree,
-                    3 => GitObjectType::Blob,
-                    4 => GitObjectType::Tag,
-                    _ => return None,
-                };
-                let data_offset = offset.checked_add(u64::try_from(pos).ok()?)?;
-                Some(EntryHeader::Full {
-                    kind,
-                    size: size_usize,
-                    data_offset,
-                })
-            }
-            6 => {
-                let mut b = *header_bytes.get(pos)?;
-                pos = pos.checked_add(1)?;
-                let mut rel = u64::from(b & 0x7f);
-                while (b & 0x80) != 0 {
-                    b = *header_bytes.get(pos)?;
-                    pos = pos.checked_add(1)?;
-                    rel = rel
-                        .checked_add(1)?
-                        .checked_shl(7)?
-                        .checked_add(u64::from(b & 0x7f))?;
-                }
-                if rel == 0 {
-                    return None;
-                }
-                let base_offset = offset.checked_sub(rel)?;
-                if base_offset < PACK_HEADER_LEN {
-                    return None;
-                }
-                let data_offset = offset.checked_add(u64::try_from(pos).ok()?)?;
-                Some(EntryHeader::OfsDelta {
-                    base_offset,
-                    delta_size: size_usize,
-                    data_offset,
-                })
-            }
-            7 => {
-                let oid_end = pos.checked_add(hash_len)?;
-                let raw_oid = header_bytes.get(pos..oid_end)?;
-                let base_id = GitId::new(self.format, raw_oid).ok()?;
-                let data_offset = offset.checked_add(u64::try_from(oid_end).ok()?)?;
-                Some(EntryHeader::RefDelta {
-                    base_id,
-                    delta_size: size_usize,
-                    data_offset,
-                })
-            }
-            _ => None,
-        }
+        let (header, _) = parse_entry_header(header_bytes, offset, self.format)?;
+        Some(header)
     }
 
-    fn inflate_entry(
+    fn read_and_inflate_entry(
         &mut self,
         pack_idx: usize,
-        data_offset: u64,
-        expected_size: usize,
-    ) -> Option<Vec<u8>> {
+        offset: u64,
+        delta_depth: usize,
+        total_delta_bytes: usize,
+    ) -> Option<DecodedEntry> {
         let max_out = max_uncompressed_limit();
-        if expected_size > max_out {
-            return None;
-        }
         let hash_len = self.format.digest_len();
+        let format = self.format;
         let pack = self.packs.get_mut(pack_idx)?;
         let (file, pack_len) = pack.open_pack(hash_len)?;
         let data_end = pack_len.checked_sub(u64::try_from(hash_len).ok()?)?;
-        if data_offset >= data_end {
+        if offset < PACK_HEADER_LEN || offset >= data_end {
             return None;
         }
-        let available = usize::try_from(data_end.checked_sub(data_offset)?)
+
+        let available_from_offset =
+            usize::try_from(data_end.checked_sub(offset)?).unwrap_or(usize::MAX);
+        let initial_len = INITIAL_ENTRY_READ_LEN.min(available_from_offset);
+        if initial_len == 0 {
+            return None;
+        }
+
+        self.scratch.resize(initial_len, 0);
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        #[cfg(debug_assertions)]
+        record_pack_seek();
+        let dest = self.scratch.get_mut(..initial_len)?;
+        let mut total_read = read_up_to(file, dest).ok()?;
+        #[cfg(debug_assertions)]
+        record_pack_read();
+        self.scratch.truncate(total_read);
+
+        let header_slice = self.scratch.get(..total_read)?;
+        let (header, header_len) = parse_entry_header(header_slice, offset, format)?;
+
+        let (expected_size, data_offset) = match &header {
+            EntryHeader::Full {
+                size, data_offset, ..
+            } => (*size, *data_offset),
+            EntryHeader::OfsDelta {
+                delta_size,
+                data_offset,
+                ..
+            }
+            | EntryHeader::RefDelta {
+                delta_size,
+                data_offset,
+                ..
+            } => {
+                if delta_depth >= MAX_PACK_DELTA_DEPTH {
+                    return None;
+                }
+                let next_total = total_delta_bytes.checked_add(*delta_size)?;
+                if next_total > MAX_PACK_INFLATE_UNCOMPRESSED_BYTES {
+                    return None;
+                }
+                (*delta_size, *data_offset)
+            }
+        };
+
+        if expected_size > max_out || data_offset >= data_end {
+            return None;
+        }
+        let available_payload = usize::try_from(data_end.checked_sub(data_offset)?)
             .unwrap_or(MAX_PACK_INFLATE_COMPRESSED_BYTES)
             .min(MAX_PACK_INFLATE_COMPRESSED_BYTES);
 
-        // Start with a tight estimate covering almost all compressed and
-        // incompressible streams in a single read syscall, growing only on
-        // UnexpectedEof.
-        let mut chunk_len = expected_size
-            .saturating_add(expected_size.checked_div(64).unwrap_or(0))
-            .saturating_add(256)
-            .clamp(512, MAX_PACK_INFLATE_COMPRESSED_BYTES)
-            .min(available);
-
-        let mut buf = Vec::new();
-        loop {
-            let already_read = buf.len();
-            if chunk_len <= already_read {
-                return None;
-            }
-            buf.resize(chunk_len, 0);
-            let seek_pos = data_offset.checked_add(u64::try_from(already_read).ok()?)?;
-            file.seek(SeekFrom::Start(seek_pos)).ok()?;
-            let dest = buf.get_mut(already_read..chunk_len)?;
-            let n = read_up_to(file, dest).ok()?;
-            buf.truncate(already_read.checked_add(n)?);
-
-            match inflate_zlib_embedded(&buf, expected_size, max_out) {
-                Ok(out) => return Some(out),
+        let inflated = loop {
+            let payload_read = total_read.checked_sub(header_len)?.min(available_payload);
+            let payload_end = header_len.checked_add(payload_read)?;
+            let payload = self.scratch.get(header_len..payload_end)?;
+            match inflate_zlib_embedded(payload, expected_size, max_out) {
+                Ok(out) => {
+                    #[cfg(debug_assertions)]
+                    record_entry_inflation();
+                    break out;
+                }
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                    if buf.len() >= available {
+                    if payload_read >= available_payload {
                         return None;
                     }
-                    chunk_len = buf.len().saturating_mul(2).min(available);
+                    let estimated = expected_size
+                        .saturating_add(expected_size.checked_div(64).unwrap_or(0))
+                        .saturating_add(256)
+                        .clamp(512, MAX_PACK_INFLATE_COMPRESSED_BYTES);
+                    let next_payload_len = payload_read
+                        .saturating_mul(2)
+                        .max(estimated)
+                        .min(available_payload);
+                    let target_total = header_len.checked_add(next_payload_len)?;
+                    if target_total <= total_read {
+                        return None;
+                    }
+                    self.scratch.resize(target_total, 0);
+                    let ext_dest = self.scratch.get_mut(total_read..target_total)?;
+                    let n = read_up_to(file, ext_dest).ok()?;
+                    #[cfg(debug_assertions)]
+                    record_pack_read();
+                    if n == 0 {
+                        return None;
+                    }
+                    total_read = total_read.checked_add(n)?;
+                    self.scratch.truncate(total_read);
                 }
                 Err(_) => return None,
             }
+        };
+
+        if self.scratch.capacity() > MAX_RETAINED_SCRATCH_CAPACITY {
+            self.scratch.clear();
+            self.scratch.shrink_to(MAX_RETAINED_SCRATCH_CAPACITY);
         }
+
+        match header {
+            EntryHeader::Full { kind, .. } => Some(DecodedEntry::Full {
+                kind,
+                body: inflated,
+            }),
+            EntryHeader::OfsDelta {
+                base_offset,
+                delta_size,
+                ..
+            } => Some(DecodedEntry::OfsDelta {
+                base_offset,
+                delta: inflated,
+                delta_size,
+            }),
+            EntryHeader::RefDelta {
+                base_id,
+                delta_size,
+                ..
+            } => Some(DecodedEntry::RefDelta {
+                base_id,
+                delta: inflated,
+                delta_size,
+            }),
+        }
+    }
+}
+
+fn parse_entry_header(
+    header_bytes: &[u8],
+    offset: u64,
+    format: ObjectFormat,
+) -> Option<(EntryHeader, usize)> {
+    let hash_len = format.digest_len();
+    let mut pos = 0usize;
+    let first = *header_bytes.get(pos)?;
+    pos = pos.checked_add(1)?;
+    let obj_type = (first >> 4) & 0x07;
+    let mut size = u64::from(first & 0x0f);
+    let mut shift = 4u32;
+    let mut c = first;
+    while (c & 0x80) != 0 {
+        if shift >= 64 {
+            return None;
+        }
+        c = *header_bytes.get(pos)?;
+        pos = pos.checked_add(1)?;
+        let part = u64::from(c & 0x7f).checked_shl(shift)?;
+        size |= part;
+        shift = shift.checked_add(7)?;
+    }
+    let max_out = u64::try_from(max_uncompressed_limit()).ok()?;
+    if size > max_out {
+        return None;
+    }
+    let size_usize = usize::try_from(size).ok()?;
+
+    match obj_type {
+        1..=4 => {
+            let kind = match obj_type {
+                1 => GitObjectType::Commit,
+                2 => GitObjectType::Tree,
+                3 => GitObjectType::Blob,
+                4 => GitObjectType::Tag,
+                _ => return None,
+            };
+            let data_offset = offset.checked_add(u64::try_from(pos).ok()?)?;
+            Some((
+                EntryHeader::Full {
+                    kind,
+                    size: size_usize,
+                    data_offset,
+                },
+                pos,
+            ))
+        }
+        6 => {
+            let mut b = *header_bytes.get(pos)?;
+            pos = pos.checked_add(1)?;
+            let mut rel = u64::from(b & 0x7f);
+            while (b & 0x80) != 0 {
+                b = *header_bytes.get(pos)?;
+                pos = pos.checked_add(1)?;
+                rel = rel
+                    .checked_add(1)?
+                    .checked_shl(7)?
+                    .checked_add(u64::from(b & 0x7f))?;
+            }
+            if rel == 0 {
+                return None;
+            }
+            let base_offset = offset.checked_sub(rel)?;
+            if base_offset < PACK_HEADER_LEN {
+                return None;
+            }
+            let data_offset = offset.checked_add(u64::try_from(pos).ok()?)?;
+            Some((
+                EntryHeader::OfsDelta {
+                    base_offset,
+                    delta_size: size_usize,
+                    data_offset,
+                },
+                pos,
+            ))
+        }
+        7 => {
+            let oid_end = pos.checked_add(hash_len)?;
+            let raw_oid = header_bytes.get(pos..oid_end)?;
+            let base_id = GitId::new(format, raw_oid).ok()?;
+            let data_offset = offset.checked_add(u64::try_from(oid_end).ok()?)?;
+            Some((
+                EntryHeader::RefDelta {
+                    base_id,
+                    delta_size: size_usize,
+                    data_offset,
+                },
+                oid_end,
+            ))
+        }
+        _ => None,
     }
 }
 

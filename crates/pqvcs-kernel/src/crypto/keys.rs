@@ -585,11 +585,11 @@ impl KeyPair {
         if alg == SigAlgorithm::CompositeMlDsa87EcdsaP384 && !default_backend().supports_context() {
             return Err(KernelError::ContextUnavailable);
         }
-        Self::from_parts(
-            alg,
-            default_backend().generate()?,
-            Some(EcdsaPrivate::generate()?),
-        )
+        let (ecdsa, mldsa) =
+            super::composite_worker::generate_ecdsa_and_run(|| default_backend().generate());
+        let mldsa = mldsa?;
+        let ecdsa = ecdsa?;
+        Self::from_parts(alg, mldsa, Some(ecdsa))
     }
 
     /// Assembles a key pair. `ecdsa` must be present exactly when `alg` is composite.

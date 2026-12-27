@@ -32,6 +32,7 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
 
+mod dry_run;
 mod format;
 mod patch;
 mod paths;
@@ -84,6 +85,9 @@ pub struct SaveArgs {
         visible_alias = "interactive"
     )]
     pub patch: bool,
+    /// Preview the save without writing to `.ord/`, running hooks, or opening an editor.
+    #[arg(long, conflicts_with = "patch")]
+    pub dry_run: bool,
     /// Save only changes under these paths (default: all working-copy changes).
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -91,6 +95,10 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        let _git_guard = ctx.scope_git_executable();
+        return dry_run::save_dry_run(args, ctx);
+    }
     let key_store = ctx.key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -145,6 +153,14 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.dry_run {
+        if args.patch {
+            return Err(CliError::Editor(
+                "ord save -p/--patch cannot be combined with --dry-run".to_owned(),
+            ));
+        }
+        return dry_run::save_dry_run(args, ctx);
+    }
     if args.patch && ctx.is_json() {
         return Err(CliError::Editor(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
@@ -704,6 +720,7 @@ fn save_with_terminal_and_input(
         let out = json::success_stream("save", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", SAVE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_str("change_id", &saved_change_id.render());
                 obj.field_str("revision", &save_created[0].render());
