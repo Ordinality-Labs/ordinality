@@ -312,7 +312,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
@@ -357,6 +357,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -377,6 +378,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
@@ -465,7 +467,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
@@ -510,6 +512,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -530,6 +533,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
