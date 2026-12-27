@@ -30,7 +30,7 @@ human reconstruct it from pull requests.
 ## Try it now
 
 - **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
-- **Interactive browser walkthrough (no install):** Launch [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). This is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures with zero external requests and no backend or daemon.
+- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (interactive browser walkthrough, no install) or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). This is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures with zero external requests and no backend or daemon.
 - **Five-minute proof demo:** Run `bash scripts/m5-demo-contract.sh` (Linux) or `pwsh scripts/m5-demo-contract.ps1` (Windows) and follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md).
 
 ## How it works
