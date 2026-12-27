@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::ObjectKind;
 
@@ -154,6 +155,7 @@ pub(super) fn plan_and_diff_trees(
         BTreeSet::new()
     };
     let child_depth = depth.saturating_add(1);
+    prefetch_target_objects(cache, from, to, &losers, prefix, prior_unmat, in_unmat);
     let mut from_iter = from.into_iter().flat_map(|t| t.entries().iter()).peekable();
     let mut to_iter = to.entries().iter().enumerate().peekable();
 
@@ -249,6 +251,73 @@ pub(super) fn plan_and_diff_trees(
     Ok(())
 }
 
+fn unmat_name_reason(name: &[u8], to_idx: usize, losers: &BTreeSet<usize>) -> Option<Vec<u8>> {
+    if is_hfs_repository_alias(name) {
+        Some(REPOSITORY_ALIAS.to_vec())
+    } else {
+        let name_problem =
+            name_problem_for_platform(name, cfg!(windows), cfg!(target_os = "macos"));
+        name_problem
+            .or_else(|| losers.contains(&to_idx).then_some(Problem::CaseClash))
+            .map(reason_of)
+    }
+}
+
+fn prefetch_target_objects(
+    cache: &mut TreeCache<'_>,
+    from: Option<&Tree>,
+    to: &Tree,
+    losers: &BTreeSet<usize>,
+    prefix: &[u8],
+    prior_unmat: &BTreeSet<Vec<u8>>,
+    in_unmat: bool,
+) {
+    let mut to_prefetch: Vec<&ObjectId> = Vec::new();
+    let mut from_iter = from.into_iter().flat_map(|t| t.entries().iter()).peekable();
+    let mut to_iter = to.entries().iter().enumerate().peekable();
+    loop {
+        let (from_e, to_idx, to_e) = match (from_iter.peek(), to_iter.peek()) {
+            (Some(&fe), Some(&(i, te))) => match fe.name.cmp(&te.name) {
+                Ordering::Less => {
+                    from_iter.next();
+                    continue;
+                }
+                Ordering::Greater => {
+                    to_iter.next();
+                    (None, i, te)
+                }
+                Ordering::Equal => {
+                    from_iter.next();
+                    to_iter.next();
+                    (Some(fe), i, te)
+                }
+            },
+            (Some(_), None) => break,
+            (None, Some(&(i, te))) => {
+                to_iter.next();
+                (None, i, te)
+            }
+            (None, None) => break,
+        };
+        if unmat_name_reason(&to_e.name, to_idx, losers).is_some() {
+            continue;
+        }
+        let same_entry = from_e.is_some_and(|h| h.kind == to_e.kind && h.target == to_e.target);
+        if same_entry && !in_unmat {
+            let path = join(prefix, &to_e.name);
+            if !has_at_or_below(prior_unmat, &path) {
+                continue;
+            }
+        }
+        if !cache.is_inspected(&to_e.target) {
+            to_prefetch.push(&to_e.target);
+        }
+    }
+    if !to_prefetch.is_empty() {
+        cache.prefetch_objects(&to_prefetch);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_to_entry(
     cache: &mut TreeCache<'_>,
@@ -276,16 +345,7 @@ fn plan_to_entry(
     let any_sub = sub_in_from || sub_in_to;
     let same_entry = from_e.is_some_and(|h| h.kind == to_e.kind && h.target == to_e.target);
 
-    let unmat_name_reason = if is_hfs_repository_alias(&to_e.name) {
-        Some(REPOSITORY_ALIAS.to_vec())
-    } else {
-        let name_problem =
-            name_problem_for_platform(&to_e.name, cfg!(windows), cfg!(target_os = "macos"));
-        name_problem
-            .or_else(|| losers.contains(&to_idx).then_some(Problem::CaseClash))
-            .map(reason_of)
-    };
-    if let Some(why) = unmat_name_reason {
+    if let Some(why) = unmat_name_reason(&to_e.name, to_idx, losers) {
         plan.unmat.insert(path, (entry, why));
         if let Some(from_e) = from_e {
             collect_from_entry_leaves(cache, from_e, prefix, depth, any_sub, !same_entry, plan)?;
