@@ -215,9 +215,11 @@ fn archive_objects_for_proof(work: &Path, proof_bytes: &[u8]) -> Vec<ArchiveObje
             .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
-        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+        let raw = fs::read(&store_path).unwrap_or_else(|error| {
             panic!("read closure object {}: {error}", store_path.display())
         });
+        let bytes = pqvcs_kernel::store::decode_loose_sha384_bytes(object_id, raw)
+            .expect("decode loose closure object");
         assert_eq!(sha384(&bytes), *object_id, "store object digest mismatch");
         objects.push(evidence_object(
             &format!("objects/{hex}"),
