@@ -182,7 +182,11 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
+            "$prCoreTargetArgs = Resolve-ArchiveTargetArgs -Packages $prCorePackages",
+            text,
+        )
+        self.assertIn(
+            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 6 --locked @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs }',
             text,
         )
         self.assertIn(
@@ -350,7 +354,11 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertIn("--lib", invocations[0])
+        self.assertIn("--tests", invocations[0])
+        self.assertIn("ord", invocations[0])
+        self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
         self.assertIn("not test(/prop_/)", invocations[1])
 

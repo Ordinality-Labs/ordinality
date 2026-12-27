@@ -51,6 +51,9 @@ class CiScopeToolchainContractsMixin:
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
+                if job_name in ("linux_build", "windows_build", "windows_pr_core_build", "macos_build"):
+                    self.assertIn("CARGO_PROFILE_DEV_STRIP: symbols", env_lines)
+                    self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", env_lines)
 
     def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
