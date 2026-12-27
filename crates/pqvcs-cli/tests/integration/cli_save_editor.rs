@@ -266,6 +266,7 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         amend: false,
         verbose: false,
         patch: false,
+        dry_run: false,
         paths: Vec::new(),
     };
     write(&ord, "a.txt", b"one\n");
