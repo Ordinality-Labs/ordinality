@@ -3,8 +3,10 @@ use super::{filler, MIB};
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::map_reader_chunk;
 use pqvcs_kernel::chunk::pipeline::{
-    peek_owned_chunks, peek_slice_chunks, run_pipelined_owned_chunks, store_owned_chunks_serial,
+    peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_owned_chunks,
+    store_owned_chunks_serial,
 };
+use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 use pqvcs_kernel::store::MemoryStore;
 
 #[test]
@@ -25,64 +27,62 @@ fn hash_chunk_matches_encode_chunk_object_id() {
     }
 }
 
+struct CountingPreparedStore {
+    inner: MemoryStore,
+    contains_calls: std::cell::Cell<usize>,
+    put_calls: std::cell::Cell<usize>,
+    put_prepared_batches: std::cell::Cell<usize>,
+    put_prepared_objects: std::cell::Cell<usize>,
+}
+
+impl CountingPreparedStore {
+    fn new(alg: HashAlgorithm) -> Self {
+        Self {
+            inner: MemoryStore::new(alg),
+            contains_calls: std::cell::Cell::new(0),
+            put_calls: std::cell::Cell::new(0),
+            put_prepared_batches: std::cell::Cell::new(0),
+            put_prepared_objects: std::cell::Cell::new(0),
+        }
+    }
+
+    fn reset(&self) {
+        self.contains_calls.set(0);
+        self.put_calls.set(0);
+        self.put_prepared_batches.set(0);
+        self.put_prepared_objects.set(0);
+    }
+}
+
+impl ObjectStore for CountingPreparedStore {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        self.put_calls.set(self.put_calls.get() + 1);
+        self.inner.put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        self.inner.get(id)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        self.contains_calls.set(self.contains_calls.get() + 1);
+        self.inner.contains(id)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<pqvcs_kernel::store::PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        self.put_prepared_batches
+            .set(self.put_prepared_batches.get() + 1);
+        self.put_prepared_objects
+            .set(self.put_prepared_objects.get() + objects.len());
+        self.inner.put_prepared_batch(objects)
+    }
+}
+
 #[test]
 fn store_file_skips_encoding_and_writing_duplicate_chunks() {
-    use std::cell::Cell;
-
-    struct CountingPreparedStore {
-        inner: MemoryStore,
-        contains_calls: Cell<usize>,
-        put_calls: Cell<usize>,
-        put_prepared_batches: Cell<usize>,
-        put_prepared_objects: Cell<usize>,
-    }
-
-    impl CountingPreparedStore {
-        fn new(alg: HashAlgorithm) -> Self {
-            Self {
-                inner: MemoryStore::new(alg),
-                contains_calls: Cell::new(0),
-                put_calls: Cell::new(0),
-                put_prepared_batches: Cell::new(0),
-                put_prepared_objects: Cell::new(0),
-            }
-        }
-
-        fn reset(&self) {
-            self.contains_calls.set(0);
-            self.put_calls.set(0);
-            self.put_prepared_batches.set(0);
-            self.put_prepared_objects.set(0);
-        }
-    }
-
-    impl ObjectStore for CountingPreparedStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.put_calls.set(self.put_calls.get() + 1);
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.contains_calls.set(self.contains_calls.get() + 1);
-            self.inner.contains(id)
-        }
-
-        fn put_prepared_batch(
-            &self,
-            objects: Vec<pqvcs_kernel::store::PreparedObject>,
-        ) -> Result<Vec<ObjectId>, KernelError> {
-            self.put_prepared_batches
-                .set(self.put_prepared_batches.get() + 1);
-            self.put_prepared_objects
-                .set(self.put_prepared_objects.get() + objects.len());
-            self.inner.put_prepared_batch(objects)
-        }
-    }
-
     let store = CountingPreparedStore::new(HashAlgorithm::Sha384);
     let data = filler(2 * MIB);
     let params = ChunkerParams {
@@ -536,7 +536,7 @@ fn run_pipelined_owned_chunks_reports_lowest_index_error_deterministically() {
                 let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
                 return Err(KernelError::NotFound(id));
             }
-            prepare_chunk(HashAlgorithm::Sha384, content)
+            prepare_chunk(HashAlgorithm::Sha384, &content)
         },
     )
     .unwrap_err();
@@ -570,7 +570,7 @@ fn run_pipelined_owned_chunks_reports_lowest_index_error_deterministically() {
                 let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
                 return Err(KernelError::NotFound(id));
             }
-            prepare_chunk(HashAlgorithm::Sha384, content)
+            prepare_chunk(HashAlgorithm::Sha384, &content)
         },
     )
     .unwrap_err();
@@ -594,7 +594,7 @@ fn run_pipelined_owned_chunks_propagates_worker_panic_without_deadlock() {
         if idx == 5 {
             panic!("synthetic owned-chunk worker panic for deadlock regression test");
         }
-        prepare_chunk(HashAlgorithm::Sha384, content)
+        prepare_chunk(HashAlgorithm::Sha384, &content)
     })
     .unwrap_err();
 
@@ -606,60 +606,7 @@ fn run_pipelined_owned_chunks_propagates_worker_panic_without_deadlock() {
 
 #[test]
 fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
-    use std::cell::Cell;
-
-    struct CountingStore {
-        inner: MemoryStore,
-        contains_calls: Cell<usize>,
-        put_calls: Cell<usize>,
-        put_prepared_batches: Cell<usize>,
-        put_prepared_objects: Cell<usize>,
-    }
-
-    impl CountingStore {
-        fn new(alg: HashAlgorithm) -> Self {
-            Self {
-                inner: MemoryStore::new(alg),
-                contains_calls: Cell::new(0),
-                put_calls: Cell::new(0),
-                put_prepared_batches: Cell::new(0),
-                put_prepared_objects: Cell::new(0),
-            }
-        }
-
-        fn reset(&self) {
-            self.contains_calls.set(0);
-            self.put_calls.set(0);
-            self.put_prepared_batches.set(0);
-            self.put_prepared_objects.set(0);
-        }
-    }
-
-    impl ObjectStore for CountingStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.put_calls.set(self.put_calls.get() + 1);
-            self.inner.put(encoded)
-        }
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.inner.get(id)
-        }
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.contains_calls.set(self.contains_calls.get() + 1);
-            self.inner.contains(id)
-        }
-        fn put_prepared_batch(
-            &self,
-            objects: Vec<pqvcs_kernel::store::PreparedObject>,
-        ) -> Result<Vec<ObjectId>, KernelError> {
-            self.put_prepared_batches
-                .set(self.put_prepared_batches.get() + 1);
-            self.put_prepared_objects
-                .set(self.put_prepared_objects.get() + objects.len());
-            self.inner.put_prepared_batch(objects)
-        }
-    }
-
-    let store = CountingStore::new(HashAlgorithm::Sha384);
+    let store = CountingPreparedStore::new(HashAlgorithm::Sha384);
     let data = filler(2 * MIB);
     let params = ChunkerParams {
         min: 16 << 10,
@@ -667,10 +614,10 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
         max: 256 << 10,
         normalization: 1,
     };
-    let parallel_reader = pqvcs_kernel::store::available_parallel_workers() >= 2;
 
-    // Parallel store_file_reader uses push_prepared (0 contains calls); single-worker runs
-    // (e.g. NEXTEST=1) take store_owned_chunks_serial and check store.contains() pre-encode.
+    // Both single-worker (store_owned_chunks_serial) and multi-worker
+    // (run_pipelined_owned_chunks) store_file_reader paths feed pre-encoded chunks
+    // into push_prepared, skipping pre-flush store.contains() calls.
     let (first_id, first_len) = store_file_reader(
         &store,
         HashAlgorithm::Sha384,
@@ -679,7 +626,7 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
     )
     .unwrap();
     assert_eq!(first_len, data.len() as u64);
-    assert_eq!(store.contains_calls.get() == 0, parallel_reader);
+    assert_eq!(store.contains_calls.get(), 0);
     assert!(store.put_prepared_batches.get() >= 1);
     assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
     assert_eq!(read_file(&store, &first_id).unwrap(), data);
@@ -693,14 +640,14 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
     )
     .unwrap();
     assert_eq!((&second_id, second_len), (&first_id, first_len));
-    assert_eq!(store.contains_calls.get() == 0, parallel_reader);
-    assert_eq!(store.put_prepared_batches.get() >= 1, parallel_reader);
+    assert_eq!(store.contains_calls.get(), 0);
+    assert!(store.put_prepared_batches.get() >= 1);
     assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
     assert_eq!(read_file(&store, &second_id).unwrap(), data);
 
     // Deterministically exercise multi-worker push_prepared even under NEXTEST=1: initial
     // store and re-store skip store.contains() while preserving window_seen deduplication.
-    let intra_store = CountingStore::new(HashAlgorithm::Sha384);
+    let intra_store = CountingPreparedStore::new(HashAlgorithm::Sha384);
     let repeated_chunk = filler(32 << 10);
     let unique_chunk = vec![0x5Au8; 32 << 10];
     let items: Vec<(Vec<u8>, u64)> = vec![
@@ -714,7 +661,7 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
         HashAlgorithm::Sha384,
         items.clone().into_iter().map(Ok),
         2,
-        |_, content| prepare_chunk(HashAlgorithm::Sha384, content),
+        |_, content| prepare_chunk(HashAlgorithm::Sha384, &content),
     )
     .unwrap();
     assert_eq!(chunks.len(), 4);
@@ -730,12 +677,75 @@ fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
         HashAlgorithm::Sha384,
         items.into_iter().map(Ok),
         2,
-        |_, content| prepare_chunk(HashAlgorithm::Sha384, content),
+        |_, content| prepare_chunk(HashAlgorithm::Sha384, &content),
     )
     .unwrap();
     assert_eq!(re_stored, chunks);
     assert_eq!(intra_store.contains_calls.get(), 0);
     assert_eq!(intra_store.put_prepared_objects.get(), 2);
+}
+
+#[test]
+fn reader_cdc_cursor_compaction_pre_prefixed_and_max_size_16mib() {
+    // 1. Multiple cursor compactions, partial reads, and EINTR retries with small max_size.
+    let data = filler(2 * MIB + 17_321);
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+    let config = CdcConfig::from_params(&params).unwrap();
+    let cdc = ReaderCdc::new(ShortReader::new(&data, 4_099), config);
+
+    let mut reassembled = Vec::with_capacity(data.len());
+    let mut chunk_count = 0usize;
+    for item in cdc {
+        let encoded = item.unwrap();
+        assert!(encoded.len() > CHUNK_HEADER_LEN);
+        let payload = &encoded[CHUNK_HEADER_LEN..];
+        let expected_header = chunk_header(payload.len()).unwrap();
+        assert_eq!(&encoded[..CHUNK_HEADER_LEN], &expected_header);
+        assert_eq!(encoded, encode_chunk(payload).unwrap());
+
+        let prepared_in_place = prepare_encoded_chunk(HashAlgorithm::Sha384, encoded.clone());
+        let prepared_from_slice = prepare_chunk(HashAlgorithm::Sha384, payload).unwrap();
+        assert_eq!(prepared_in_place.id(), prepared_from_slice.id());
+        assert_eq!(prepared_in_place.as_bytes(), prepared_from_slice.as_bytes());
+
+        reassembled.extend_from_slice(payload);
+        chunk_count += 1;
+    }
+    assert!(
+        chunk_count > 64,
+        "expected many cuts across multiple buffer compactions"
+    );
+    assert_eq!(reassembled, data);
+
+    // 2. Maximum supported max_size (16 MiB) preserves exact parity with store_file.
+    let max16_params = ChunkerParams {
+        min: 1 << 20,
+        avg: 4 << 20,
+        max: 16 << 20,
+        normalization: 1,
+    };
+    let big_data = filler(17 * MIB + 123);
+    let s_slice = MemoryStore::new(HashAlgorithm::Sha384);
+    let s_reader = MemoryStore::new(HashAlgorithm::Sha384);
+    let id_slice = store_file(&s_slice, HashAlgorithm::Sha384, &big_data, &max16_params).unwrap();
+    let (id_reader, len_reader) = store_file_reader(
+        &s_reader,
+        HashAlgorithm::Sha384,
+        ShortReader::new(&big_data, 512 << 10),
+        &max16_params,
+    )
+    .unwrap();
+    assert_eq!(id_reader, id_slice);
+    assert_eq!(len_reader, big_data.len() as u64);
+    assert_eq!(
+        s_reader.get(&id_reader).unwrap(),
+        s_slice.get(&id_slice).unwrap()
+    );
 }
 
 #[test]

@@ -395,7 +395,14 @@ impl MerkleTree {
     /// Appends a leaf, storing `H(0x00 || leaf_data)` (Requirement 10.1).
     pub fn push(&mut self, leaf_data: &[u8]) {
         let hash = leaf_hash_with(&self.alg, leaf_data);
-        self.levels.push(&self.alg, hash);
+        self.push_leaf_hash(hash);
+    }
+
+    /// Appends a precomputed leaf hash `H(0x00 || leaf_data)` directly so
+    /// callers that already hashed the leaf do not hash it a second time.
+    pub(crate) fn push_leaf_hash(&mut self, leaf_hash: Vec<u8>) {
+        debug_assert_eq!(leaf_hash.len(), self.alg.len());
+        self.levels.push(&self.alg, leaf_hash);
     }
 
     /// `size` as a leaf count, or [`ProofError::InvalidSizes`] if the tree
