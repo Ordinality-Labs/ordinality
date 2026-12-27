@@ -31,12 +31,16 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 )
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
-# allowlisted to share a single serializing group (`cancel-in-progress: false`)
-# so overlapping main pushes queue instead of flooding the GitHub Actions cache
-# service while never cancelling the active cache-publishing run.
-MAIN_PUSH_SERIALIZING_ALLOWLIST: frozenset[str] = frozenset(
+# allowlisted to share a serialized group (`cancel-in-progress: false`) so
+# cache-publishing CI runs, deployments, security scans, and drift audits queue
+# cleanly without aborting in-progress runs.
+MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
         "check.yml",
+        "pages.yml",
+        "codeql.yml",
+        "ruleset-drift.yml",
+        "storefront-drift.yml",
     }
 )
 
@@ -345,7 +349,7 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
     }
 
     allow_main_coalescing = workflow_name in MAIN_PUSH_COALESCING_ALLOWLIST
-    allow_main_serializing = workflow_name in MAIN_PUSH_SERIALIZING_ALLOWLIST
+    allow_main_serialized = workflow_name in MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST
 
     for config in configs:
         cancels_main = eval_cancel_in_progress(config.cancel_in_progress, main_push_run_a)
@@ -355,7 +359,7 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
                 f"for push events on refs/heads/main ({config.cancel_in_progress!r})"
             )
 
-    if "push" in triggers and trigger_targets_main(triggers["push"]) and not allow_main_serializing:
+    if not allow_main_serialized and "push" in triggers and trigger_targets_main(triggers["push"]):
         workflow_configs = [c for c in configs if c.scope == "workflow"]
         for config in workflow_configs:
             group_a = eval_group(config.group, main_push_run_a)
@@ -544,7 +548,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         self.assertEqual(eval_group(config.group, dispatch_a), "check-5003")
         self.assertEqual(eval_group(config.group, dispatch_b), "check-5004")
 
-    def test_codeql_scopes_non_pr_events_by_run_id_without_cancellation(self) -> None:
+    def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
         workflow_configs = [
@@ -566,8 +570,47 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                     "github.run_id": "3002",
                 }
                 self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
-                self.assertEqual(eval_group(config.group, ctx_a), "codeql-3001")
-                self.assertEqual(eval_group(config.group, ctx_b), "codeql-3002")
+                self.assertEqual(eval_group(config.group, ctx_a), "codeql-refs/heads/main")
+                self.assertEqual(eval_group(config.group, ctx_b), "codeql-refs/heads/main")
+
+    def test_serialized_main_workflows_share_groups_without_cancellation(self) -> None:
+        cases = (
+            ("pages.yml", ("push", "workflow_dispatch"), "pages"),
+            (
+                "ruleset-drift.yml",
+                ("push", "schedule", "workflow_dispatch"),
+                "ruleset-drift-refs/heads/main",
+            ),
+            (
+                "storefront-drift.yml",
+                ("push", "schedule", "workflow_dispatch"),
+                "storefront-drift-refs/heads/main",
+            ),
+        )
+        for filename, events, expected_group in cases:
+            workflow_path = WORKFLOWS_DIR / filename
+            text = workflow_path.read_text(encoding="utf-8")
+            workflow_configs = [
+                c for c in extract_concurrency_configs(text) if c.scope == "workflow"
+            ]
+            self.assertEqual(len(workflow_configs), 1, filename)
+            config = workflow_configs[0]
+
+            for event_name in events:
+                with self.subTest(workflow=filename, event_name=event_name):
+                    ctx_a = {
+                        "github.event_name": event_name,
+                        "github.ref": "refs/heads/main",
+                        "github.run_id": "3101",
+                    }
+                    ctx_b = {
+                        "github.event_name": event_name,
+                        "github.ref": "refs/heads/main",
+                        "github.run_id": "3102",
+                    }
+                    self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
+                    self.assertEqual(eval_group(config.group, ctx_a), expected_group)
+                    self.assertEqual(eval_group(config.group, ctx_b), expected_group)
 
     def test_contract_detects_main_push_cancellation_regressions(self) -> None:
         regressed_expr = (
@@ -633,6 +676,45 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         )
         self.assertTrue(
             any("cancel-in-progress evaluates to true" in v for v in non_allowlisted_violations)
+        )
+
+        serialized_no_cancel = (
+            "name: Serialized\n"
+            "on:\n"
+            "  push:\n"
+            "    branches: [main]\n"
+            "concurrency:\n"
+            "  group: pages\n"
+            "  cancel-in-progress: false\n"
+        )
+        self.assertEqual(
+            check_workflow_main_push_safety("pages.yml", serialized_no_cancel),
+            [],
+        )
+        non_allowlisted_shared_group = check_workflow_main_push_safety(
+            "other-main.yml", serialized_no_cancel
+        )
+        self.assertTrue(
+            any("share the same concurrency group" in v for v in non_allowlisted_shared_group)
+        )
+
+        serialized_with_cancel = (
+            "name: SerializedCancel\n"
+            "on:\n"
+            "  push:\n"
+            "    branches: [main]\n"
+            "concurrency:\n"
+            "  group: pages\n"
+            "  cancel-in-progress: true\n"
+        )
+        allowlisted_cancel_violations = check_workflow_main_push_safety(
+            "pages.yml", serialized_with_cancel
+        )
+        self.assertTrue(
+            any(
+                "cancel-in-progress evaluates to true" in v
+                for v in allowlisted_cancel_violations
+            )
         )
 
 

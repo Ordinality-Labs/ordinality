@@ -24,7 +24,7 @@ use crate::git::convert::{self, Cleaned};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use super::dirc::stat_fields_from_mtime;
-use super::dirc::{parse_dirc, system_time_to_u32_secs, StatFields};
+use super::dirc::{parse_dirc, system_time_to_u32_secs, DircEntry, StatFields};
 
 /// Upper bound on file size read in process for blob-OID verification.
 /// Larger files are left with zeroed stat fields so Git checks them on demand.
@@ -45,11 +45,61 @@ pub enum TargetedRefresh {
     FallbackToGit,
 }
 
-struct ZeroedEntry {
-    offset: usize,
+struct ZeroedTarget<'a> {
+    /// Entry byte offset in a raw DIRC buffer, or slice index in `&mut [DircEntry]`.
+    slot: usize,
     mode: u32,
-    oid: Vec<u8>,
-    path: Vec<u8>,
+    oid: &'a [u8],
+    path: &'a [u8],
+}
+
+/// Attempts to refresh zeroed stat entries directly on in-memory [`DircEntry`]
+/// items before serialization. Returns [`TargetedRefresh::FallbackToGit`]
+/// whenever unreadable/missing tracked attribute files or failing delegated
+/// filters require falling back to Git.
+#[doc(hidden)]
+pub fn refresh_dirc_entries(
+    git: &Git,
+    cfg: &GitConfig,
+    entries: &mut [DircEntry],
+    index_write_time: SystemTime,
+) -> TargetedRefresh {
+    let mut tracked_attr_dirs = HashSet::new();
+    let mut zeroed = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if let Some(dir) = tracked_gitattributes_dir(&entry.path, cfg.ignorecase) {
+            tracked_attr_dirs.insert(dir);
+        }
+        if entry.stat.is_zeroed() {
+            zeroed.push(ZeroedTarget {
+                slot: idx,
+                mode: entry.mode,
+                oid: entry.oid.as_slice(),
+                path: entry.path.as_slice(),
+            });
+        }
+    }
+
+    if zeroed.is_empty() {
+        return TargetedRefresh::Unchanged;
+    }
+
+    let Some(updates) =
+        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
+    else {
+        return TargetedRefresh::FallbackToGit;
+    };
+
+    if updates.is_empty() {
+        return TargetedRefresh::Unchanged;
+    }
+
+    for (idx, stat) in updates {
+        if let Some(entry) = entries.get_mut(idx) {
+            entry.stat = stat;
+        }
+    }
+    TargetedRefresh::Updated
 }
 
 /// Attempts to refresh zeroed stat entries in a DIRC v2/v3 index buffer in
@@ -64,7 +114,6 @@ pub fn refresh_zeroed_entries(
     buf: &mut [u8],
     index_write_time: SystemTime,
 ) -> TargetedRefresh {
-    let index_write_sec = system_time_to_u32_secs(index_write_time);
     let Some(parsed) = parse_dirc(cfg.object_format, buf) else {
         return TargetedRefresh::FallbackToGit;
     };
@@ -82,25 +131,65 @@ pub fn refresh_zeroed_entries(
             && !entry.skip_worktree
             && !entry.intent_to_add
         {
-            zeroed.push(ZeroedEntry {
-                offset: entry.offset,
+            zeroed.push(ZeroedTarget {
+                slot: entry.offset,
                 mode: entry.mode,
-                oid: entry.oid.to_vec(),
-                path: entry.path.to_vec(),
+                oid: entry.oid,
+                path: entry.path,
             });
         }
     }
-    drop(parsed);
 
     if zeroed.is_empty() {
         return TargetedRefresh::Unchanged;
     }
 
+    let Some(updates) =
+        compute_zeroed_stat_updates(git, cfg, &tracked_attr_dirs, &zeroed, index_write_time)
+    else {
+        return TargetedRefresh::FallbackToGit;
+    };
+    drop(zeroed);
+    drop(parsed);
+
+    let mut updated = false;
+    for (offset, stat) in updates {
+        if stat.write_into(buf, offset).is_some() {
+            updated = true;
+        }
+    }
+
+    if updated {
+        let Some(body) = buf.get(..body_end) else {
+            return TargetedRefresh::FallbackToGit;
+        };
+        let checksum = git_index_checksum(cfg.object_format, body);
+        let Some(dest) = buf.get_mut(body_end..) else {
+            return TargetedRefresh::FallbackToGit;
+        };
+        dest.copy_from_slice(&checksum);
+        TargetedRefresh::Updated
+    } else {
+        TargetedRefresh::Unchanged
+    }
+}
+
+/// Computes refreshed [`StatFields`] for matching zeroed targets without
+/// mutating caller state. Returns `None` when Git fallback is required.
+fn compute_zeroed_stat_updates(
+    git: &Git,
+    cfg: &GitConfig,
+    tracked_attr_dirs: &HashSet<Vec<u8>>,
+    zeroed: &[ZeroedTarget<'_>],
+    index_write_time: SystemTime,
+) -> Option<Vec<(usize, StatFields)>> {
+    let index_write_sec = system_time_to_u32_secs(index_write_time);
+
     // Collect ancestor directories of all zeroed entries and load working-tree
     // attributes (core.attributesFile, root/ancestor .gitattributes, and
     // $GIT_DIR/info/attributes).
     let mut ancestor_dirs: Vec<&[u8]> = Vec::new();
-    for entry in &zeroed {
+    for entry in zeroed {
         for (offset, &byte) in entry.path.iter().enumerate() {
             if byte == b'/'
                 && let Some(dir) = entry.path.get(..offset)
@@ -109,17 +198,13 @@ pub fn refresh_zeroed_entries(
             }
         }
     }
-    let Ok(attrs) = Attributes::from_work_tree(git, cfg, ancestor_dirs, &tracked_attr_dirs) else {
-        return TargetedRefresh::FallbackToGit;
-    };
+    let attrs = Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs).ok()?;
 
-    // Resolve attributes for every zeroed regular file before mutating `buf`.
+    // Resolve attributes for every zeroed regular file before computing updates.
     let mut regular_attrs = Vec::with_capacity(zeroed.len());
-    for entry in &zeroed {
+    for entry in zeroed {
         if matches!(entry.mode, 0o100644 | 0o100755) {
-            let Ok(path_attrs) = attrs.for_path(&entry.path) else {
-                return TargetedRefresh::FallbackToGit;
-            };
+            let path_attrs = attrs.for_path(entry.path).ok()?;
             regular_attrs.push(Some(path_attrs));
         } else {
             regular_attrs.push(None);
@@ -127,10 +212,10 @@ pub fn refresh_zeroed_entries(
     }
 
     let root = git.work_tree();
-    let mut updated = false;
-    let mut delegated_candidates: Vec<(&ZeroedEntry, PathBuf, fs::Metadata)> = Vec::new();
+    let mut updates = Vec::new();
+    let mut delegated_candidates: Vec<(&ZeroedTarget<'_>, PathBuf, fs::Metadata)> = Vec::new();
     for (entry, path_attrs) in zeroed.iter().zip(regular_attrs.iter()) {
-        let Some(rel) = relative_index_path(&entry.path) else {
+        let Some(rel) = relative_index_path(entry.path) else {
             continue;
         };
         let wt_path = root.join(rel);
@@ -166,22 +251,20 @@ pub fn refresh_zeroed_entries(
                         delegated_candidates.push((entry, wt_path, meta));
                         continue;
                     }
-                    Err(_) => return TargetedRefresh::FallbackToGit,
+                    Err(_) => return None,
                 };
                 let actual = git_object_id(cfg.object_format, GitObjectType::Blob, &cleaned);
-                let mut matches_index = actual.bytes() == entry.oid.as_slice();
+                let mut matches_index = actual.bytes() == entry.oid;
                 if !matches_index && convert::needs_parent(path_attrs, cfg, &contents) {
                     let raw = git_object_id(cfg.object_format, GitObjectType::Blob, &contents);
-                    matches_index = raw.bytes() == entry.oid.as_slice();
+                    matches_index = raw.bytes() == entry.oid;
                 }
                 if !matches_index {
                     continue;
                 }
                 if let Some(mut stat) = StatFields::from_metadata(&meta) {
                     stat.smudge_if_racy(index_write_sec);
-                    if stat.write_into(buf, entry.offset).is_some() {
-                        updated = true;
-                    }
+                    updates.push((entry.slot, stat));
                 }
             }
             0o120000 =>
@@ -203,14 +286,12 @@ pub fn refresh_zeroed_entries(
                         GitObjectType::Blob,
                         target.as_os_str().as_bytes(),
                     );
-                    if actual.bytes() != entry.oid.as_slice() {
+                    if actual.bytes() != entry.oid {
                         continue;
                     }
                     if let Some(mut stat) = StatFields::from_metadata(&meta) {
                         stat.smudge_if_racy(index_write_sec);
-                        if stat.write_into(buf, entry.offset).is_some() {
-                            updated = true;
-                        }
+                        updates.push((entry.slot, stat));
                     }
                 }
             }
@@ -219,36 +300,19 @@ pub fn refresh_zeroed_entries(
     }
 
     if !delegated_candidates.is_empty() {
-        let Some(matched_indices) =
-            verify_delegated_entries(git, cfg.object_format, &delegated_candidates)
-        else {
-            return TargetedRefresh::FallbackToGit;
-        };
+        let matched_indices =
+            verify_delegated_entries(git, cfg.object_format, &delegated_candidates)?;
         for idx in matched_indices {
             if let Some((entry, _, meta)) = delegated_candidates.get(idx)
                 && let Some(mut stat) = StatFields::from_metadata(meta)
             {
                 stat.smudge_if_racy(index_write_sec);
-                if stat.write_into(buf, entry.offset).is_some() {
-                    updated = true;
-                }
+                updates.push((entry.slot, stat));
             }
         }
     }
 
-    if updated {
-        let Some(body) = buf.get(..body_end) else {
-            return TargetedRefresh::FallbackToGit;
-        };
-        let checksum = git_index_checksum(cfg.object_format, body);
-        let Some(dest) = buf.get_mut(body_end..) else {
-            return TargetedRefresh::FallbackToGit;
-        };
-        dest.copy_from_slice(&checksum);
-        TargetedRefresh::Updated
-    } else {
-        TargetedRefresh::Unchanged
-    }
+    Some(updates)
 }
 
 fn tracked_gitattributes_dir(name: &[u8], ignore_case: bool) -> Option<Vec<u8>> {
@@ -328,12 +392,12 @@ fn os_str_from_bytes(bytes: &[u8]) -> Option<&OsStr> {
 fn verify_delegated_entries(
     git: &Git,
     format: ObjectFormat,
-    candidates: &[(&ZeroedEntry, PathBuf, fs::Metadata)],
+    candidates: &[(&ZeroedTarget<'_>, PathBuf, fs::Metadata)],
 ) -> Option<Vec<usize>> {
     let mut batch_indices = Vec::new();
     let mut single_indices = Vec::new();
     for (idx, (entry, _, _)) in candidates.iter().enumerate() {
-        if is_safe_stdin_path(&entry.path) {
+        if is_safe_stdin_path(entry.path) {
             batch_indices.push(idx);
         } else {
             single_indices.push(idx);
@@ -346,7 +410,7 @@ fn verify_delegated_entries(
         let mut stdin = Vec::new();
         for &idx in &batch_indices {
             let (entry, _, _) = candidates.get(idx)?;
-            stdin.extend_from_slice(&entry.path);
+            stdin.extend_from_slice(entry.path);
             stdin.push(b'\n');
         }
         let stdout = git
@@ -365,7 +429,7 @@ fn verify_delegated_entries(
         for (&idx, line) in batch_indices.iter().zip(lines.iter()) {
             let oid = parse_hex_oid(format, line)?;
             let (entry, _, _) = candidates.get(idx)?;
-            if oid.as_slice() == entry.oid.as_slice() {
+            if oid.as_slice() == entry.oid {
                 matched.push(idx);
             }
         }
@@ -376,7 +440,7 @@ fn verify_delegated_entries(
         let Ok(contents) = fs::read(wt_path) else {
             continue;
         };
-        let path_arg = os_str_from_bytes(&entry.path)?;
+        let path_arg = os_str_from_bytes(entry.path)?;
         let stdout = git
             .run(
                 &[
@@ -390,7 +454,7 @@ fn verify_delegated_entries(
             .ok()?;
         let trimmed = stdout.strip_suffix(b"\n").unwrap_or(&stdout);
         let oid = parse_hex_oid(format, trimmed)?;
-        if oid.as_slice() == entry.oid.as_slice() {
+        if oid.as_slice() == entry.oid {
             matched.push(idx);
         }
     }
