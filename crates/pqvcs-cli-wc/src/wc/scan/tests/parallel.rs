@@ -26,6 +26,7 @@ fn scan_with_config(
         None,
         true,
         true,
+        None,
         Some(workers),
         min_entries,
     )
