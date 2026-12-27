@@ -9,7 +9,7 @@ Two signature profiles are available:
 | `default` | Composite ML-DSA-87 + ECDSA P-384 ([RFC 10073](https://www.rfc-editor.org/rfc/rfc10073)), `id-MLDSA87-ECDSA-P384-SHA512` | Most projects. It stays secure if either algorithm is broken. |
 | `strict` | ML-DSA-87 only | Projects that want a post-quantum algorithm only. |
 
-The byte formats are in [format.md](format.md). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md), with a copy-pasteable starter workflow in [examples/ci/sign-release.yml](../../examples/ci/sign-release.yml).
+The byte formats and sidecar verification contracts are in [format.md](format.md), with published JSON Schemas in [schemas/](schemas/). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md), with a copy-pasteable starter workflow in [examples/ci/sign-release.yml](../../examples/ci/sign-release.yml).
 
 ## Install
 
@@ -300,6 +300,18 @@ GPG-compatible `gpg.program` adapter for signing and verifying Git commits and t
 
 - **`sign --key-file <F>`, `key --key-file <F>`, `key rotate|revoke|attest-oidc --key-file <F>`, and `git-signer --key-file <F>`** load a **private signing key file** (taking precedence over `PQVCS_SIGNING_KEY` and the laptop key).
 - **`verify --key-file <PATH>`** loads a **pinned public Key_ID list** (one 96-character hex Key_ID per line, ignoring blank lines and `#` comments, repeatable, up to 64 KiB per file).
+
+### Environment variables
+
+| Variable | Used by | Effect |
+| --- | --- | --- |
+| `PQVCS_SIGNING_KEY` | `sign`, `key`, `key rotate`, `key revoke`, `key attest-oidc`, `git-signer` | Private signing key (`Secret_Key_Text`), used when `--key-file` is not passed. |
+| `PQVCS_SIGN_KEY_DIR` | `sign`, `key`, `verify` (OIDC cache) | Override the default key-store and OIDC JWKS cache directory. |
+| `PQVCS_TLOG_URL` | `sign` | Default HTTPS transparency log URL when `--tlog-url` is not passed. |
+| `PQVCS_OIDC_TOKEN` | `key attest-oidc` | Raw compact OIDC JWT bound to `pqvcs-sign:<ephemeral_key_id>`. |
+| `PQVCS_OIDC_JWKS_FILE` | `verify` | Default offline OIDC JWKS JSON snapshot path when `--oidc-jwks` is not passed. |
+| `PQVCS_TSA_CERT_FILE` | `verify` | Default trusted RFC 3161 TSA certificate path (PEM or DER) when `--tsa-cert` is not passed. |
+| `PQVCS_CA_BUNDLE` | `sign`, `verify`, `key` | Default PEM CA bundle for HTTPS transparency log, OIDC discovery, or custom HTTPS cloud KMS bridge (`PQVCS_KMS_ENDPOINT`) endpoints when `--ca-bundle` is not passed. |
 
 ### Flag-conflict and single-input rules
 
