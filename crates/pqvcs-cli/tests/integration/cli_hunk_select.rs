@@ -1,14 +1,19 @@
 //! Integration tests for interactive hunk selection (`-p`/`--patch`, `-i`/`--interactive`)
-//! across `ord save`, `ord split`, and `ord squash`.
+//! across `ord save`, `ord split`, `ord squash`, `ord restore`, `ord shelve push`,
+//! and `ord stash push`.
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{self, BufRead, Cursor, Read};
 use std::path::PathBuf;
 
+use pqvcs_cli::commands::restore::{restore_with_terminal_and_input_for_test, RestoreArgs};
 use pqvcs_cli::commands::save::{save_with_terminal_and_input_for_test, SaveArgs};
+use pqvcs_cli::commands::shelve::{shelve_push_with_terminal_and_input_for_test, ShelvePushArgs};
 use pqvcs_cli::commands::split::{split_with_terminal_and_input_for_test, SplitArgs};
 use pqvcs_cli::commands::squash::{squash_with_terminal_and_input_for_test, SquashArgs};
+use pqvcs_cli::commands::stash::{stash_push_with_terminal_and_input_for_test, StashPushArgs};
 use pqvcs_cli::commands::RunContext;
+use pqvcs_cli::error::CliError;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::{
@@ -317,4 +322,475 @@ fn patch_mode_rejected_in_non_tty_and_with_json() {
         squash_err.contains("interactive terminal"),
         "expected interactive terminal error, got:\n{squash_err}"
     );
+
+    // Modify working copy so restore/shelve/stash have changes to inspect.
+    write(&ord, "a.txt", b"changed again\n");
+
+    // 5. `ord restore -p` non-TTY and `--json` rejected.
+    let restore_tty = ord.run(["restore", "-p"]);
+    assert!(!restore_tty.status.success());
+    assert!(
+        stderr(&restore_tty).contains("interactive terminal"),
+        "expected interactive terminal error, got:\n{}",
+        stderr(&restore_tty)
+    );
+    let restore_json = ord.run(["restore", "-i", "--json"]);
+    assert!(!restore_json.status.success());
+    assert!(
+        stderr(&restore_json).contains("--json"),
+        "expected --json incompatibility error, got:\n{}",
+        stderr(&restore_json)
+    );
+
+    // 6. `ord shelve push -p` non-TTY and `--json` rejected.
+    let shelve_tty = ord.run(["shelve", "push", "wip", "-p"]);
+    assert!(!shelve_tty.status.success());
+    assert!(
+        stderr(&shelve_tty).contains("interactive terminal"),
+        "expected interactive terminal error, got:\n{}",
+        stderr(&shelve_tty)
+    );
+    let shelve_json = ord.run(["shelve", "push", "wip", "-i", "--json"]);
+    assert!(!shelve_json.status.success());
+    assert!(
+        stderr(&shelve_json).contains("--json"),
+        "expected --json incompatibility error, got:\n{}",
+        stderr(&shelve_json)
+    );
+
+    // 7. `ord stash push -p` non-TTY and `--json` rejected.
+    let stash_tty = ord.run(["stash", "push", "-p"]);
+    assert!(!stash_tty.status.success());
+    assert!(
+        stderr(&stash_tty).contains("interactive terminal"),
+        "expected interactive terminal error, got:\n{}",
+        stderr(&stash_tty)
+    );
+    let stash_json = ord.run(["stash", "push", "-i", "--json"]);
+    assert!(!stash_json.status.success());
+    assert!(
+        stderr(&stash_json).contains("--json"),
+        "expected --json incompatibility error, got:\n{}",
+        stderr(&stash_json)
+    );
+}
+
+#[test]
+fn restore_patch_discards_selected_hunk_and_keeps_skipped_hunk() {
+    let ord = OrdHarness::new("restore-patch-discard");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "app.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited =
+        base.replacen("line 1\n", "DEBUG LOG\n", 1)
+            .replacen("line 10\n", "KEEP FEATURE\n", 1);
+    write(&ord, "app.txt", edited.as_bytes());
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = RestoreArgs {
+        from: None,
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: vec![PathBuf::from("app.txt")],
+    };
+
+    // Discard hunk 1 (`y`), keep hunk 2 (`n`).
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+
+    let expected_after = base.replacen("line 10\n", "KEEP FEATURE\n", 1);
+    let on_disk = fs::read_to_string(ord.work().join("app.txt")).unwrap();
+    assert_eq!(on_disk, expected_after);
+
+    let diff_text = stdout(&ok(ord.run(["diff"])));
+    assert!(diff_text.contains("KEEP FEATURE"), "{diff_text}");
+    assert!(!diff_text.contains("DEBUG LOG"), "{diff_text}");
+
+    let op_log = stdout(&ok(ord.run(["op", "log"])));
+    assert!(
+        op_log.to_ascii_lowercase().contains("restore"),
+        "expected RESTORE op in op log:\n{op_log}"
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[test]
+fn restore_patch_from_revision_restores_selected_hunk_and_rejects_at() {
+    let ord = OrdHarness::new("restore-patch-from-rev");
+    init_repo(&ord);
+
+    let rev1 = base_ten_lines();
+    write(&ord, "app.txt", rev1.as_bytes());
+    ok(ord.run(["save", "-m", "rev1"]));
+
+    let rev2 = rev1
+        .replacen("line 1\n", "REV2 ONE\n", 1)
+        .replacen("line 10\n", "REV2 TEN\n", 1);
+    write(&ord, "app.txt", rev2.as_bytes());
+    ok(ord.run(["save", "-m", "rev2"]));
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+
+    // Restoring from `@` must be rejected with RestoreFromWorkingCopy.
+    let bad_args = RestoreArgs {
+        from: Some("@".to_owned()),
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    let mut empty_input = Cursor::new(Vec::new());
+    let err = restore_with_terminal_and_input_for_test(
+        &bad_args,
+        &ctx,
+        &key_store,
+        true,
+        &mut empty_input,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CliError::RestoreFromWorkingCopy),
+        "expected RestoreFromWorkingCopy, got: {err:?}"
+    );
+
+    // Restore only hunk 1 from `@--` (rev1), keeping hunk 2 from rev2.
+    let args = RestoreArgs {
+        from: Some("@--".to_owned()),
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+
+    let expected = rev1.replacen("line 10\n", "REV2 TEN\n", 1);
+    assert_eq!(
+        fs::read_to_string(ord.work().join("app.txt")).unwrap(),
+        expected
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[test]
+fn restore_patch_dry_run_previews_without_mutating() {
+    let ord = OrdHarness::new("restore-patch-dry-run");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "app.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited = base
+        .replacen("line 1\n", "HUNK ONE\n", 1)
+        .replacen("line 10\n", "HUNK TEN\n", 1);
+    write(&ord, "app.txt", edited.as_bytes());
+
+    let ops_before = stdout(&ok(ord.run(["op", "log"])));
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = RestoreArgs {
+        from: None,
+        force: false,
+        patch: true,
+        dry_run: true,
+        paths: Vec::new(),
+    };
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+
+    // Disk file and oplog must be untouched.
+    assert_eq!(
+        fs::read_to_string(ord.work().join("app.txt")).unwrap(),
+        edited
+    );
+    let ops_after = stdout(&ok(ord.run(["op", "log"])));
+    assert_eq!(ops_before, ops_after);
+}
+
+#[test]
+fn shelve_patch_shelves_selected_hunk_and_pop_recombines_cleanly() {
+    let ord = OrdHarness::new("shelve-patch-hunks");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "work.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited =
+        base.replacen("line 1\n", "SHELVED HUNK\n", 1)
+            .replacen("line 10\n", "KEPT HUNK\n", 1);
+    write(&ord, "work.txt", edited.as_bytes());
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = ShelvePushArgs {
+        name: "wip".to_owned(),
+        message: Some("park hunk 1".to_owned()),
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    shelve_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
+        .unwrap();
+
+    // Shelf manifest exists with pqvcs/shelf/v1 schema.
+    let shelf_path = ord.work().join(".ord").join("shelves").join("wip.json");
+    let manifest_text = fs::read_to_string(&shelf_path).unwrap();
+    assert!(manifest_text.contains("pqvcs/shelf/v1"), "{manifest_text}");
+
+    // Working copy keeps only hunk 2.
+    let expected_wc = base.replacen("line 10\n", "KEPT HUNK\n", 1);
+    assert_eq!(
+        fs::read_to_string(ord.work().join("work.txt")).unwrap(),
+        expected_wc
+    );
+
+    // Shelf diff contains only hunk 1.
+    let show_text = stdout(&ok(ord.run(["shelve", "show", "wip"])));
+    assert!(show_text.contains("SHELVED HUNK"), "{show_text}");
+    assert!(!show_text.contains("KEPT HUNK"), "{show_text}");
+
+    // `ord shelve pop wip` cleanly 3-way recombines both hunks.
+    ok(ord.run(["shelve", "pop", "wip"]));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("work.txt")).unwrap(),
+        edited
+    );
+    assert!(!shelf_path.exists());
+    ok(ord.run(["verify"]));
+}
+
+#[test]
+fn shelve_patch_dry_run_previews_without_mutating() {
+    let ord = OrdHarness::new("shelve-patch-dry-run");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "work.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited =
+        base.replacen("line 1\n", "SHELVED HUNK\n", 1)
+            .replacen("line 10\n", "KEPT HUNK\n", 1);
+    write(&ord, "work.txt", edited.as_bytes());
+
+    let ops_before = stdout(&ok(ord.run(["op", "log"])));
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = ShelvePushArgs {
+        name: "preview".to_owned(),
+        message: None,
+        force: false,
+        patch: true,
+        dry_run: true,
+        paths: Vec::new(),
+    };
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    shelve_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
+        .unwrap();
+
+    assert!(!ord
+        .work()
+        .join(".ord")
+        .join("shelves")
+        .join("preview.json")
+        .exists());
+    assert_eq!(
+        fs::read_to_string(ord.work().join("work.txt")).unwrap(),
+        edited
+    );
+    assert_eq!(ops_before, stdout(&ok(ord.run(["op", "log"]))));
+}
+
+#[test]
+fn stash_patch_stashes_selected_hunk_and_pop_recombines_cleanly() {
+    let ord = OrdHarness::new("stash-patch-hunks");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "work.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited =
+        base.replacen("line 1\n", "STASHED HUNK\n", 1)
+            .replacen("line 10\n", "KEPT HUNK\n", 1);
+    write(&ord, "work.txt", edited.as_bytes());
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = StashPushArgs {
+        message: Some("partial stash".to_owned()),
+        force: false,
+        patch: true,
+        paths: Vec::new(),
+    };
+    let mut input = Cursor::new(b"y\nn\n".to_vec());
+    stash_push_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input).unwrap();
+
+    // Working copy keeps only hunk 2.
+    let expected_wc = base.replacen("line 10\n", "KEPT HUNK\n", 1);
+    assert_eq!(
+        fs::read_to_string(ord.work().join("work.txt")).unwrap(),
+        expected_wc
+    );
+
+    let list_text = stdout(&ok(ord.run(["stash", "list"])));
+    assert!(list_text.contains("partial stash"), "{list_text}");
+
+    // `ord stash pop` cleanly 3-way merges hunk 1 back onto hunk 2.
+    ok(ord.run(["stash", "pop"]));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("work.txt")).unwrap(),
+        edited
+    );
+    ok(ord.run(["verify"]));
+}
+
+#[test]
+fn stash_push_with_paths_stashes_only_named_paths() {
+    let ord = OrdHarness::new("stash-push-paths");
+    init_repo(&ord);
+
+    write(&ord, "a.txt", b"base a\n");
+    write(&ord, "b.txt", b"base b\n");
+    ok(ord.run(["save", "-m", "base"]));
+
+    write(&ord, "a.txt", b"edited a\n");
+    write(&ord, "b.txt", b"edited b\n");
+
+    ok(ord.run(["stash", "push", "-m", "only a", "a.txt"]));
+
+    // `a.txt` was stashed and reverted; `b.txt` remains edited in working copy.
+    assert_eq!(
+        fs::read_to_string(ord.work().join("a.txt")).unwrap(),
+        "base a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ord.work().join("b.txt")).unwrap(),
+        "edited b\n"
+    );
+
+    // Popping merges `a.txt` back while keeping `b.txt` edits intact.
+    ok(ord.run(["stash", "pop"]));
+    assert_eq!(
+        fs::read_to_string(ord.work().join("a.txt")).unwrap(),
+        "edited a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ord.work().join("b.txt")).unwrap(),
+        "edited b\n"
+    );
+    ok(ord.run(["verify"]));
+}
+
+struct MutatingPromptInput<F: FnOnce()> {
+    inner: Cursor<Vec<u8>>,
+    hook: Option<F>,
+}
+
+impl<F: FnOnce()> Read for MutatingPromptInput<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(hook) = self.hook.take() {
+            hook();
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<F: FnOnce()> BufRead for MutatingPromptInput<F> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if let Some(hook) = self.hook.take() {
+            hook();
+        }
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+    }
+}
+
+#[test]
+fn patch_mode_aborts_on_concurrent_working_copy_or_oplog_modification() {
+    let ord = OrdHarness::new("patch-concurrent-modify");
+    init_repo(&ord);
+
+    let base = base_ten_lines();
+    write(&ord, "app.txt", base.as_bytes());
+    ok(ord.run(["save", "-m", "base"]));
+
+    let edited = base.replacen("line 1\n", "EDITED\n", 1);
+    write(&ord, "app.txt", edited.as_bytes());
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+
+    // 1. Concurrent working-copy file edit during `ord restore -p` prompt aborts cleanly.
+    let newer_edit = base.replacen("line 1\n", "NEWER CONCURRENT EDIT\n", 1);
+    let file_path = ord.work().join("app.txt");
+    let newer_clone = newer_edit.clone();
+    let mut input = MutatingPromptInput {
+        inner: Cursor::new(b"y\n".to_vec()),
+        hook: Some(move || {
+            fs::write(&file_path, newer_clone.as_bytes()).unwrap();
+        }),
+    };
+    let args = RestoreArgs {
+        from: None,
+        force: false,
+        patch: true,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    let err = restore_with_terminal_and_input_for_test(&args, &ctx, &key_store, true, &mut input)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("please retry"),
+        "expected retry error on concurrent WC change, got: {err}"
+    );
+    // Newer concurrent edit must NOT have been overwritten.
+    assert_eq!(
+        fs::read_to_string(ord.work().join("app.txt")).unwrap(),
+        newer_edit
+    );
+
+    // 2. Concurrent oplog mutation during `ord stash push -p` prompt proves no lock
+    //    is held while prompting and aborts cleanly before mutating.
+    let mut input2 = MutatingPromptInput {
+        inner: Cursor::new(b"y\n".to_vec()),
+        hook: Some(|| {
+            ok(ord.run(["save", "-m", "concurrent save"]));
+        }),
+    };
+    let stash_args = StashPushArgs {
+        message: Some("should abort".to_owned()),
+        force: false,
+        patch: true,
+        paths: Vec::new(),
+    };
+    let err2 = stash_push_with_terminal_and_input_for_test(
+        &stash_args,
+        &ctx,
+        &key_store,
+        true,
+        &mut input2,
+    )
+    .unwrap_err();
+    assert!(
+        err2.to_string().contains("please retry"),
+        "expected retry error on concurrent oplog change, got: {err2}"
+    );
+    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    ok(ord.run(["verify"]));
 }

@@ -8,6 +8,7 @@
 
 pub mod hunk_select;
 mod hunks;
+pub mod wc_patch;
 
 pub(crate) use hunks::diff_text_hunks;
 

@@ -3,6 +3,8 @@
 //! and `ord verify` cover stashes.
 
 use std::fmt::Write as _;
+use std::io::{self, BufRead, IsTerminal};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -12,11 +14,17 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::file_diff::hunk_select::{materialize_remaining_tree, materialize_selected_tree};
+use super::file_diff::wc_patch::{
+    select_working_copy_hunks, validate_patch_mode, WorkingCopyPatchSpec,
+};
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
-use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
+use super::restore::{apply_restore_paths, resolve_restore_path};
+use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
@@ -60,6 +68,17 @@ pub struct StashPushArgs {
     /// Allow stash push during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
+    /// Interactively select hunks to stash (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
+    /// Optional paths to stash (default: all modified paths).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord stash pop`.
@@ -184,13 +203,78 @@ fn resolve_stash<'a>(
     }
 }
 
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord stash push -p` deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn stash_push_with_terminal_and_input_for_test<R: BufRead>(
+    args: &StashPushArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    push_with_terminal_and_input(args, ctx, Some(key_store), is_terminal, input)
+}
+
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    push_with_terminal_and_input(args, ctx, None, stdin.is_terminal(), &mut input)
+}
+
+fn push_with_terminal_and_input(
+    args: &StashPushArgs,
+    ctx: &RunContext,
+    test_key_store: Option<&KeyStore>,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    let interactive = if args.patch {
+        validate_patch_mode("ord stash push", ctx, is_terminal)?;
+        Some(select_working_copy_hunks(
+            ctx,
+            args.force,
+            "stash requires the init operation first",
+            input,
+            |repo, store, _idx, _view, current| {
+                let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
+                let parent_tree = match current.parents.first() {
+                    Some(parent) => load_change(store, parent)?.tree,
+                    None => empty_tree,
+                };
+                let include_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+                Ok(WorkingCopyPatchSpec {
+                    diff_base_tree: parent_tree.clone(),
+                    diff_target_tree: current.tree.clone(),
+                    expected_base_tree: parent_tree,
+                    include_paths,
+                    verb: "Stash",
+                })
+            },
+            || CliError::Stash("no local changes to stash".to_owned()),
+            || CliError::Stash("no hunks selected to stash".to_owned()),
+        )?)
+    } else {
+        None
+    };
+
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = crate::keys::device_key_store()?;
+    if let Some(patch) = interactive.as_ref() {
+        patch.verify_oplog_unchanged(&idx)?;
+    }
+    let owned_key_store;
+    let key_store = match test_key_store {
+        Some(ks) => ks,
+        None => {
+            owned_key_store = ctx.key_store()?;
+            &owned_key_store
+        }
+    };
     let signer =
-        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
+    let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
@@ -210,7 +294,9 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(parent) => load_change(repo.store(), parent)?.tree,
             None => empty_tree,
         };
-        if current.tree == parent_tree {
+        if let Some(patch) = interactive.as_ref() {
+            patch.verify_trees_unchanged(&current.tree, &parent_tree)?;
+        } else if current.tree == parent_tree {
             return Err(CliError::Stash("no local changes to stash".to_owned()));
         }
         Ok((view, current, parent_tree))
@@ -219,25 +305,67 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let now = SystemClock.now();
     let description = args.message.as_deref().unwrap_or("").as_bytes().to_vec();
-    let stashed_change = Change {
-        id: ChangeId::random()?,
-        parents: current.parents.clone(),
-        predecessors: Vec::new(),
-        tree: current.tree.clone(),
-        description: description.clone(),
-        time: now,
-    };
-    let new_wc_change = Change {
-        id: ChangeId::random()?,
-        parents: current.parents.clone(),
-        predecessors: vec![view.working_copy.clone()],
-        tree: parent_tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
 
-    let (stashed_rev, new_wc_rev, next_view) = repo
+    let (stashed_change, stashed_rev, new_wc_rev, remaining_wc_tree, next_view) = repo
         .with_store_batch(|batch| {
+            let (stashed_tree, remaining_wc_tree) = if let Some(patch) = interactive.as_ref() {
+                let stashed_tree = materialize_selected_tree(
+                    batch,
+                    repo.config().hash,
+                    &parent_tree,
+                    &patch.selection,
+                )?;
+                if stashed_tree == parent_tree {
+                    return Err(CliError::Stash("no local changes to stash".to_owned()));
+                }
+                let remaining_wc_tree = materialize_remaining_tree(
+                    batch,
+                    repo.config().hash,
+                    &current.tree,
+                    &patch.selection,
+                )?;
+                (stashed_tree, remaining_wc_tree)
+            } else if !paths.is_empty() {
+                let mut cache = TreeCache::new(batch);
+                let folding = repo.config().name_folding();
+                let mut resolved_paths = Vec::with_capacity(paths.len());
+                for path in &paths {
+                    resolved_paths.push(resolve_restore_path(
+                        &mut cache,
+                        &current.tree,
+                        &parent_tree,
+                        path,
+                        folding,
+                    )?);
+                }
+                let stashed_tree =
+                    apply_restore_paths(&mut cache, &parent_tree, &current.tree, &resolved_paths)?;
+                if stashed_tree == parent_tree {
+                    return Err(CliError::Stash("no local changes to stash".to_owned()));
+                }
+                let remaining_wc_tree =
+                    apply_restore_paths(&mut cache, &current.tree, &parent_tree, &resolved_paths)?;
+                (stashed_tree, remaining_wc_tree)
+            } else {
+                (current.tree.clone(), parent_tree.clone())
+            };
+
+            let stashed_change = Change {
+                id: ChangeId::random()?,
+                parents: current.parents.clone(),
+                predecessors: Vec::new(),
+                tree: stashed_tree,
+                description: description.clone(),
+                time: now,
+            };
+            let new_wc_change = Change {
+                id: ChangeId::random()?,
+                parents: current.parents.clone(),
+                predecessors: vec![view.working_copy.clone()],
+                tree: remaining_wc_tree.clone(),
+                description: Vec::new(),
+                time: now,
+            };
             let stashed_rev = batch.put(&stashed_change.encode()?)?;
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
             let next_view = View::new_with_workspaces(
@@ -247,11 +375,17 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
                 view.workspaces().to_vec(),
             )?
             .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
-            Ok((stashed_rev, new_wc_rev, next_view))
+            Ok((
+                stashed_change,
+                stashed_rev,
+                new_wc_rev,
+                remaining_wc_tree,
+                next_view,
+            ))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-    checkout::begin(&repo, &current.tree, &parent_tree)
+    checkout::begin(&repo, &current.tree, &remaining_wc_tree)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let resolved_signer = signer
@@ -268,7 +402,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-    checkout::checkout(&repo, &mut idx, &signer, &current.tree, &parent_tree).map_err(
+    checkout::checkout(&repo, &mut idx, &signer, &current.tree, &remaining_wc_tree).map_err(
         |source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

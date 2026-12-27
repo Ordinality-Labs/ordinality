@@ -1,5 +1,6 @@
-//! `ord restore [--from R] [--force] [P...]` (Requirement 11.5).
+//! `ord restore [--from R] [--force] [-p|--patch] [-n|--dry-run] [P...]` (Requirement 11.5).
 
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -10,6 +11,7 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
 pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
@@ -28,6 +30,10 @@ use crate::revset;
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::tree::TreeCache;
 
+use super::file_diff::hunk_select::{materialize_remaining_tree, materialize_selected_tree};
+use super::file_diff::wc_patch::{
+    select_working_copy_hunks, validate_patch_mode, WorkingCopyPatchSelection, WorkingCopyPatchSpec,
+};
 use super::integrate::load_change;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
 use super::RunContext;
@@ -44,6 +50,14 @@ pub struct RestoreArgs {
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
+    /// Interactively select hunks to restore (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Show what restore would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -58,18 +72,92 @@ struct RestorePlan {
     source_label: String,
 }
 
-/// Takes paths from another revision and checks them out.
+/// Takes paths or interactively selected hunks from another revision and checks them out.
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    restore_with_terminal_and_input(args, ctx, None, stdin.is_terminal(), &mut input)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord restore -p` deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn restore_with_terminal_and_input_for_test<R: BufRead>(
+    args: &RestoreArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    restore_with_terminal_and_input(args, ctx, Some(key_store), is_terminal, input)
+}
+
+fn restore_with_terminal_and_input(
+    args: &RestoreArgs,
+    ctx: &RunContext,
+    test_key_store: Option<&KeyStore>,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    let interactive = if args.patch {
+        validate_patch_mode("ord restore", ctx, is_terminal)?;
+        let from_expr = args.from.as_deref();
+        Some(select_working_copy_hunks(
+            ctx,
+            args.force,
+            "restore needs the init operation first",
+            input,
+            |repo, store, idx, view, current| {
+                super::bisect::refuse_bisect_in_progress(repo)?;
+                let active_wc = repo.workspace_working_copy(view)?;
+                let (source_tree, _) =
+                    resolve_restore_source(repo, store, idx, view, active_wc, current, from_expr)?;
+                let include_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+                if from_expr.is_some() {
+                    Ok(WorkingCopyPatchSpec {
+                        diff_base_tree: current.tree.clone(),
+                        diff_target_tree: source_tree.clone(),
+                        expected_base_tree: source_tree,
+                        include_paths,
+                        verb: "Restore",
+                    })
+                } else {
+                    Ok(WorkingCopyPatchSpec {
+                        diff_base_tree: source_tree.clone(),
+                        diff_target_tree: current.tree.clone(),
+                        expected_base_tree: source_tree,
+                        include_paths,
+                        verb: "Discard",
+                    })
+                }
+            },
+            || CliError::Integrate("nothing to restore".to_owned()),
+            || CliError::Integrate("no hunks selected to restore".to_owned()),
+        )?)
+    } else {
+        None
+    };
+
     if args.dry_run {
-        return restore_dry_run(args, ctx);
+        return restore_dry_run(args, ctx, interactive.as_ref());
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     super::bisect::refuse_bisect_in_progress(&repo)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = ctx.key_store()?;
-    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    if let Some(patch) = interactive.as_ref() {
+        patch.verify_oplog_unchanged(&idx)?;
+    }
+    let owned_key_store;
+    let key_store = match test_key_store {
+        Some(ks) => ks,
+        None => {
+            owned_key_store = ctx.key_store()?;
+            &owned_key_store
+        }
+    };
+    let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     if let Some(from_expr) = args.from.as_deref()
         && let Some(view_id) = idx.current_view()
@@ -99,6 +187,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         &view,
         args.from.as_deref(),
         &paths,
+        interactive.as_ref(),
     )?;
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
@@ -183,8 +272,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Read-only preview of `ord restore --dry-run`. Opens under the shared lock
 /// and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the
 /// working copy.
-fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn restore_dry_run(
+    args: &RestoreArgs,
+    ctx: &RunContext,
+    interactive: Option<&WorkingCopyPatchSelection>,
+) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord restore", |state| {
+        if let Some(patch) = interactive {
+            patch.verify_oplog_unchanged(state.idx)?;
+        }
         let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let view = state.effective_view()?;
         let plan = plan_restore(
@@ -194,6 +290,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &view,
             args.from.as_deref(),
             &paths,
+            interactive,
         )?;
         if ctx.is_json() {
             let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
@@ -238,6 +335,40 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
     })
 }
 
+fn resolve_restore_source(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    active_wc: &ObjectId,
+    current: &Change,
+    from: Option<&str>,
+) -> Result<(ObjectId, String), CliError> {
+    match from {
+        Some(from_expr) => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+            if source_revision == *active_wc {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            Ok((
+                load_change(store, &source_revision)?.tree,
+                escape(from_expr.as_bytes()),
+            ))
+        }
+        None if current.parents.is_empty() => Ok((
+            super::integrate::empty_tree_id(store)?,
+            "empty tree".to_owned(),
+        )),
+        None => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
+            if source_revision == *active_wc {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            Ok((load_change(store, &source_revision)?.tree, "@-".to_owned()))
+        }
+    }
+}
+
 fn plan_restore(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -245,34 +376,22 @@ fn plan_restore(
     view: &View,
     from: Option<&str>,
     paths: &[Vec<u8>],
+    interactive: Option<&WorkingCopyPatchSelection>,
 ) -> Result<RestorePlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
-    let (source_tree, source_label) = match from {
-        Some(from_expr) => {
-            let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
-            if source_revision == *active_wc {
-                return Err(CliError::RestoreFromWorkingCopy);
-            }
-            (
-                load_change(store, &source_revision)?.tree,
-                escape(from_expr.as_bytes()),
-            )
-        }
-        None if current.parents.is_empty() => (
-            super::integrate::empty_tree_id(store)?,
-            "empty tree".to_owned(),
-        ),
-        None => {
-            let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
-            if source_revision == *active_wc {
-                return Err(CliError::RestoreFromWorkingCopy);
-            }
-            (load_change(store, &source_revision)?.tree, "@-".to_owned())
-        }
-    };
+    let (source_tree, source_label) =
+        resolve_restore_source(repo, store, idx, view, active_wc, &current, from)?;
 
-    let (target_tree, resolved_paths) = if paths.is_empty() {
+    let (target_tree, resolved_paths) = if let Some(patch) = interactive {
+        patch.verify_trees_unchanged(&current.tree, &source_tree)?;
+        let target_tree = if from.is_some() {
+            materialize_selected_tree(store, repo.config().hash, &current.tree, &patch.selection)?
+        } else {
+            materialize_remaining_tree(store, repo.config().hash, &current.tree, &patch.selection)?
+        };
+        (target_tree, patch.selection.accepted_paths())
+    } else if paths.is_empty() {
         (source_tree, Vec::new())
     } else {
         let mut cache = TreeCache::new(store);

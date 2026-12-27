@@ -1,5 +1,6 @@
 //! Shared interactive hunk selection (`-p`/`--patch`, `-i`/`--interactive`)
-//! for `ord save`, `ord split`, and `ord squash`.
+//! for `ord save`, `ord split`, `ord squash`, `ord restore`, `ord shelve push`,
+//! and `ord stash push`.
 //!
 //! Computes per-file unified diff hunks from `diff::plan::plan_tree_diffs` and
 //! `file_diff::diff_text_hunks`, prompts the user line-by-line while holding NO
@@ -108,6 +109,21 @@ impl HunkSelection {
             SelectedFile::TextHunks { accepted, .. } => !accepted.is_empty(),
             SelectedFile::WholeFile { accepted, .. } => *accepted,
         })
+    }
+
+    /// Returns the repository-relative paths of files with at least one
+    /// accepted hunk or accepted whole-file change.
+    pub fn accepted_paths(&self) -> Vec<Vec<u8>> {
+        self.files
+            .iter()
+            .filter_map(|f| match f {
+                SelectedFile::TextHunks { path, accepted, .. } if !accepted.is_empty() => {
+                    Some(path.clone())
+                }
+                SelectedFile::WholeFile { path, accepted, .. } if *accepted => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 

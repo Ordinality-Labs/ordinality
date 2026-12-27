@@ -3,6 +3,7 @@
 //! `.ord/shelves/<name>.json`.
 
 use std::fmt::Write as _;
+use std::io::{self, BufRead, IsTerminal};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -13,6 +14,7 @@ use pqvcs_kernel::history::{Change, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
 use super::diff::{
     compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
@@ -20,6 +22,10 @@ use super::diff::{
     PatchRenderMode,
 };
 use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::file_diff::hunk_select::{materialize_remaining_tree, materialize_selected_tree};
+use super::file_diff::wc_patch::{
+    select_working_copy_hunks, validate_patch_mode, WorkingCopyPatchSelection, WorkingCopyPatchSpec,
+};
 use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::{empty_tree_id, load_change};
 use super::restore::{apply_restore_paths, resolve_restore_path};
@@ -65,19 +71,27 @@ pub enum ShelveCommand {
 #[derive(Debug, Args)]
 pub struct ShelvePushArgs {
     /// Name for the new local shelf.
-    pub(crate) name: String,
+    pub name: String,
     /// Optional human-readable description for the shelf.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub(crate) message: Option<String>,
+    pub message: Option<String>,
     /// Allow shelving during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub(crate) force: bool,
+    pub force: bool,
+    /// Interactively select hunks to shelve (alias: `-i`/`--interactive`).
+    #[arg(
+        short = 'p',
+        long = "patch",
+        short_alias = 'i',
+        visible_alias = "interactive"
+    )]
+    pub patch: bool,
     /// Preview what would be shelved without writing a shelf or modifying the working copy.
     #[arg(short = 'n', long)]
-    pub(crate) dry_run: bool,
+    pub dry_run: bool,
     /// Optional paths to shelve (default: all modified paths).
     #[arg(value_name = "PATH")]
-    pub(crate) paths: Vec<PathBuf>,
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord shelve list`.
@@ -167,6 +181,19 @@ pub fn shelve(command: &ShelveCommand, ctx: &RunContext) -> Result<(), CliError>
     }
 }
 
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord shelve push -p` deterministically without allocating a platform PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn shelve_push_with_terminal_and_input_for_test<R: BufRead>(
+    args: &ShelvePushArgs,
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    push_with_terminal_and_input(args, ctx, Some(key_store), is_terminal, input)
+}
+
 struct PushPlan {
     current: Change,
     base_tree: ObjectId,
@@ -180,12 +207,46 @@ fn plan_push(
     store: &dyn ObjectStore,
     view: &View,
     paths: &[Vec<u8>],
+    interactive: Option<&WorkingCopyPatchSelection>,
 ) -> Result<PushPlan, CliError> {
     let current = load_change(store, &view.working_copy)?;
     let base_tree = match current.parents.first() {
         Some(parent_id) => load_change(store, parent_id)?.tree,
         None => empty_tree_id(store)?,
     };
+
+    if let Some(patch) = interactive {
+        patch.verify_trees_unchanged(&current.tree, &base_tree)?;
+        let shelf_tree =
+            materialize_selected_tree(store, repo.config().hash, &base_tree, &patch.selection)?;
+        if shelf_tree == base_tree {
+            return Err(CliError::Shelve("nothing to shelve".to_owned()));
+        }
+        let restore_target_tree =
+            materialize_remaining_tree(store, repo.config().hash, &current.tree, &patch.selection)?;
+        let stored_paths = if paths.is_empty() {
+            None
+        } else {
+            let mut out = Vec::with_capacity(paths.len());
+            for p in paths {
+                let s = std::str::from_utf8(p).map_err(|_| {
+                    CliError::Shelve(format!(
+                        "path '{}' is not valid UTF-8 and cannot be recorded in a shelf manifest",
+                        escape(p)
+                    ))
+                })?;
+                out.push(s.to_owned());
+            }
+            Some(out)
+        };
+        return Ok(PushPlan {
+            current,
+            base_tree,
+            shelf_tree,
+            restore_target_tree,
+            stored_paths,
+        });
+    }
 
     if paths.is_empty() {
         if current.tree == base_tree {
@@ -241,9 +302,55 @@ fn plan_push(
 }
 
 fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    push_with_terminal_and_input(args, ctx, None, stdin.is_terminal(), &mut input)
+}
+
+fn push_with_terminal_and_input(
+    args: &ShelvePushArgs,
+    ctx: &RunContext,
+    test_key_store: Option<&KeyStore>,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
+    let interactive = if args.patch {
+        validate_patch_mode("ord shelve push", ctx, is_terminal)?;
+        Some(select_working_copy_hunks(
+            ctx,
+            args.force,
+            "shelve push needs the init operation first",
+            input,
+            |repo, store, _idx, _view, current| {
+                if shelf_exists(repo, &args.name)? {
+                    return Err(CliError::Shelve(format!(
+                        "shelf '{}' already exists; drop it first or choose a different name",
+                        escape(args.name.as_bytes())
+                    )));
+                }
+                let base_tree = match current.parents.first() {
+                    Some(parent_id) => load_change(store, parent_id)?.tree,
+                    None => empty_tree_id(store)?,
+                };
+                let include_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+                Ok(WorkingCopyPatchSpec {
+                    diff_base_tree: base_tree.clone(),
+                    diff_target_tree: current.tree.clone(),
+                    expected_base_tree: base_tree,
+                    include_paths,
+                    verb: "Shelve",
+                })
+            },
+            || CliError::Shelve("nothing to shelve".to_owned()),
+            || CliError::Shelve("no hunks selected to shelve".to_owned()),
+        )?)
+    } else {
+        None
+    };
+
     if args.dry_run {
-        return push_dry_run(args, ctx);
+        return push_dry_run(args, ctx, interactive.as_ref());
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -256,9 +363,19 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = ctx.key_store()?;
+    if let Some(patch) = interactive.as_ref() {
+        patch.verify_oplog_unchanged(&idx)?;
+    }
+    let owned_key_store;
+    let key_store = match test_key_store {
+        Some(ks) => ks,
+        None => {
+            owned_key_store = ctx.key_store()?;
+            &owned_key_store
+        }
+    };
     let now = SystemClock.now();
-    let signer = LazySigner::new(&repo, &key_store, now)?.with_notice(ctx.stderr_writer());
+    let signer = LazySigner::new(&repo, key_store, now)?.with_notice(ctx.stderr_writer());
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
@@ -270,7 +387,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
             "shelve push needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let plan = plan_push(&repo, repo.store(), &view, &paths)?;
+    let plan = plan_push(&repo, repo.store(), &view, &paths, interactive.as_ref())?;
 
     let manifest = ShelfManifest {
         name: args.name.clone(),
@@ -353,8 +470,15 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
         })
 }
 
-fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn push_dry_run(
+    args: &ShelvePushArgs,
+    ctx: &RunContext,
+    interactive: Option<&WorkingCopyPatchSelection>,
+) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord shelve push", |state| {
+        if let Some(patch) = interactive {
+            patch.verify_oplog_unchanged(state.idx)?;
+        }
         if shelf_exists(state.repo, &args.name)? {
             return Err(CliError::Shelve(format!(
                 "shelf '{}' already exists; drop it first or choose a different name",
@@ -363,7 +487,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
         }
         let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let view = state.effective_view()?;
-        let plan = plan_push(state.repo, state.overlay, &view, &paths)?;
+        let plan = plan_push(state.repo, state.overlay, &view, &paths, interactive)?;
         if ctx.is_json() {
             let created_at = SystemClock.now();
             return json::print_success_stream(ctx, "shelve push", |w| {
