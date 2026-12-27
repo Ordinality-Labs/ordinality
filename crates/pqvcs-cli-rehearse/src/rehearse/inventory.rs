@@ -257,7 +257,7 @@ fn fetch_for_ref(name: &str, oid: &str) -> String {
     }
 }
 
-fn probe_explicit(spec: &str, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
+pub(super) fn probe_explicit(spec: &str, repo: &Repo, idx: &OpIndex, git: &GitAccess) -> Probe {
     if let Ok(id) = revset::resolve(repo, idx, spec) {
         return probe_ord(repo, &id);
     }
