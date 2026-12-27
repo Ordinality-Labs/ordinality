@@ -1,9 +1,9 @@
 //! Pure-Rust Graphviz DOT, Mermaid, and self-contained HTML DAG serializers for `ord log`.
 //!
-//! All untrusted text fields (`description`, `branches`, `tags`, `remotes`) must
-//! already be passed through [`crate::display::escape`] before reaching this
-//! module; this module applies format-specific quoting to prevent DOT, Mermaid,
-//! HTML, SVG, or inline-JSON injection.
+//! All untrusted text fields (`description`, `signer`, `branches`, `tags`,
+//! `remotes`) must already be passed through [`crate::display::escape`] before
+//! reaching this module; this module applies format-specific quoting to prevent
+//! DOT, Mermaid, HTML, SVG, or inline-JSON injection.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -27,6 +27,10 @@ pub struct ExportNode {
     pub rev_prefix: String,
     /// Already-escaped description (empty if none).
     pub description: String,
+    /// Already-escaped signer label (e.g. `you <key>` or `agent <run> <workload>`).
+    pub signer: String,
+    /// Formatted UTC timestamp string (e.g. `YYYY-MM-DDTHH:MM:SSZ`).
+    pub timestamp: String,
     /// Already-escaped branch names attached to this revision.
     pub branches: Vec<String>,
     /// Already-escaped tag names attached to this revision.

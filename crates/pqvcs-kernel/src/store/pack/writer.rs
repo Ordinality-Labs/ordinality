@@ -1,6 +1,6 @@
 //! Streaming v2 offset-delta packfile writer (and v1 writer for test coverage).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -320,8 +320,8 @@ where
         }
     }
 
-    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
-    ids.dedup();
+    let mut seen_ids = HashSet::with_capacity(ids.len());
+    ids.retain(|id| seen_ids.insert(id.clone()));
 
     let count_u32 = u32::try_from(ids.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
@@ -465,13 +465,14 @@ where
         Ok((index_entries, total_uncompressed, pack_bytes))
     })();
 
-    let (index_entries, uncompressed_bytes, pack_bytes) = match build_result {
+    let (mut index_entries, uncompressed_bytes, pack_bytes) = match build_result {
         Ok(res) => res,
         Err(e) => {
             let _ = fs::remove_file(&pack_temp);
             return Err(e);
         }
     };
+    index_entries.sort_by(|a, b| a.digest.cmp(&b.digest));
 
     let pack_digest = hash_ctx.finish();
     let id_slice = pack_digest
@@ -553,9 +554,10 @@ where
 /// and sorted `.idx` under `packs_dir`, publishing `.pack` then `.idx`
 /// atomically with fsync.
 ///
-/// Target IDs are validated, sorted by digest, and deduplicated before streaming
-/// so entries are written in deterministic order and every unique object is
-/// loaded once.
+/// Target IDs are validated and deduplicated deterministically in caller-provided
+/// order (keeping the first occurrence of each ID) so `.pack` entries follow
+/// the caller's locality order while `.idx` records are sorted strictly by
+/// cryptographic digest before publication. Every unique object is loaded once.
 #[doc(hidden)]
 pub fn write_pack_stream<F>(
     packs_dir: &Path,
@@ -572,7 +574,8 @@ where
 /// Writes `objects` into a new v2 delta-compressed `.pack` and sorted `.idx`
 /// under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
 ///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
+/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are
+/// deduplicated and entries are sorted by digest for order-invariant output.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub fn write_pack(
@@ -586,6 +589,7 @@ pub fn write_pack(
         ids.push(id.clone());
         payloads.entry(id).or_insert(bytes);
     }
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
     write_pack_stream(packs_dir, alg, ids, |id| {
         payloads
             .remove(id)
@@ -608,6 +612,7 @@ pub fn write_v1_pack(
         ids.push(id.clone());
         payloads.entry(id).or_insert(bytes);
     }
+    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
     write_pack_stream_with_version(
         packs_dir,
         alg,
