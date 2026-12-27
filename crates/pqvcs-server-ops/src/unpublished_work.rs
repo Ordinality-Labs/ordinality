@@ -25,7 +25,7 @@
 //! reductions and type-12 causal dispositions, so no restore or grant can be
 //! allocated from safety capacity by construction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
@@ -1286,6 +1286,258 @@ impl AccountingState {
     }
 }
 
+/// Encapsulated incremental secondary index over [`UnpublishedWorkLedger`] records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct UnpublishedWorkIndex {
+    active_by_sequence: BTreeMap<u64, ObligationId>,
+    latched_domains: BTreeSet<[u8; 16]>,
+    active_monitor_by_domain: BTreeMap<[u8; 16], u64>,
+    active_monitor_by_account: BTreeMap<([u8; 16], [u8; 16]), u64>,
+    active_idle_domains: BTreeSet<[u8; 16]>,
+    active_non_latch_by_domain: BTreeMap<[u8; 16], u64>,
+}
+
+impl UnpublishedWorkIndex {
+    fn active_count(&self) -> Result<u64, UnpublishedWorkError> {
+        u64::try_from(self.active_by_sequence.len())
+            .map_err(|_| UnpublishedWorkError::AccountingOverflow)
+    }
+
+    fn earliest_unpaid(&self) -> Option<ObligationId> {
+        self.active_by_sequence.first_key_value().map(|(_, &id)| id)
+    }
+
+    fn active_by_sequence(&self) -> Vec<ObligationId> {
+        self.active_by_sequence.values().copied().collect()
+    }
+
+    fn latch_present(&self) -> bool {
+        !self.latched_domains.is_empty()
+    }
+
+    fn domain_latch_present(&self, domain: [u8; 16]) -> bool {
+        self.latched_domains.contains(&domain)
+    }
+
+    fn active_monitor_domain_count(&self, domain: [u8; 16]) -> u64 {
+        self.active_monitor_by_domain
+            .get(&domain)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn active_monitor_account_count(&self, domain: [u8; 16], account: [u8; 16]) -> u64 {
+        self.active_monitor_by_account
+            .get(&(domain, account))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn active_idle_slots(&self) -> Result<u64, UnpublishedWorkError> {
+        u64::try_from(self.active_idle_domains.len())
+            .map_err(|_| UnpublishedWorkError::AccountingOverflow)
+    }
+
+    fn has_active_idle_domain(&self, domain: [u8; 16]) -> bool {
+        self.active_idle_domains.contains(&domain)
+    }
+
+    fn has_active_non_latch_work(&self, domain: [u8; 16]) -> bool {
+        self.active_non_latch_by_domain.contains_key(&domain)
+    }
+
+    fn record_reserve(
+        &mut self,
+        sequence: u64,
+        stored: &StoredObligation,
+    ) -> Result<(), UnpublishedWorkError> {
+        if self.active_by_sequence.contains_key(&sequence) {
+            return Err(UnpublishedWorkError::Internal);
+        }
+        let next_non_latch = if stored.kind == ObligationKind::ClosedLatch {
+            if self.latched_domains.contains(&stored.domain) {
+                return Err(UnpublishedWorkError::Internal);
+            }
+            None
+        } else {
+            let current = self
+                .active_non_latch_by_domain
+                .get(&stored.domain)
+                .copied()
+                .unwrap_or(0);
+            Some(checked_add_u64(current, 1)?)
+        };
+        let next_monitor = if stored.kind == ObligationKind::MonitorTicket {
+            let next_domain = checked_add_u64(self.active_monitor_domain_count(stored.domain), 1)?;
+            let next_account = checked_add_u64(
+                self.active_monitor_account_count(stored.domain, stored.account),
+                1,
+            )?;
+            Some((next_domain, next_account))
+        } else {
+            None
+        };
+        if stored.kind == ObligationKind::IdlePublicationPair
+            && self.active_idle_domains.contains(&stored.domain)
+        {
+            return Err(UnpublishedWorkError::Internal);
+        }
+
+        self.active_by_sequence.insert(sequence, stored.id);
+        if let Some(count) = next_non_latch {
+            self.active_non_latch_by_domain.insert(stored.domain, count);
+        } else {
+            self.latched_domains.insert(stored.domain);
+        }
+        if let Some((next_domain, next_account)) = next_monitor {
+            self.active_monitor_by_domain
+                .insert(stored.domain, next_domain);
+            self.active_monitor_by_account
+                .insert((stored.domain, stored.account), next_account);
+        }
+        if stored.kind == ObligationKind::IdlePublicationPair {
+            self.active_idle_domains.insert(stored.domain);
+        }
+        Ok(())
+    }
+
+    fn record_resolve(
+        &mut self,
+        sequence: u64,
+        stored: &StoredObligation,
+        outcome: ResolutionOutcome,
+    ) -> Result<(), UnpublishedWorkError> {
+        if self.active_by_sequence.get(&sequence) != Some(&stored.id) {
+            return Err(UnpublishedWorkError::Internal);
+        }
+        let next_non_latch = if stored.kind == ObligationKind::ClosedLatch {
+            if outcome == ResolutionOutcome::Aborted
+                && !self.latched_domains.contains(&stored.domain)
+            {
+                return Err(UnpublishedWorkError::Internal);
+            }
+            None
+        } else {
+            let current = self
+                .active_non_latch_by_domain
+                .get(&stored.domain)
+                .copied()
+                .ok_or(UnpublishedWorkError::Internal)?;
+            Some(checked_sub_u64(current, 1)?)
+        };
+        let next_monitor = if stored.kind == ObligationKind::MonitorTicket {
+            let current_domain = self
+                .active_monitor_by_domain
+                .get(&stored.domain)
+                .copied()
+                .ok_or(UnpublishedWorkError::Internal)?;
+            let current_account = self
+                .active_monitor_by_account
+                .get(&(stored.domain, stored.account))
+                .copied()
+                .ok_or(UnpublishedWorkError::Internal)?;
+            Some((
+                checked_sub_u64(current_domain, 1)?,
+                checked_sub_u64(current_account, 1)?,
+            ))
+        } else {
+            None
+        };
+        if stored.kind == ObligationKind::IdlePublicationPair
+            && !self.active_idle_domains.contains(&stored.domain)
+        {
+            return Err(UnpublishedWorkError::Internal);
+        }
+
+        self.active_by_sequence.remove(&sequence);
+        if let Some(count) = next_non_latch {
+            if count == 0 {
+                self.active_non_latch_by_domain.remove(&stored.domain);
+            } else {
+                self.active_non_latch_by_domain.insert(stored.domain, count);
+            }
+        } else if outcome == ResolutionOutcome::Aborted {
+            self.latched_domains.remove(&stored.domain);
+        }
+        if let Some((next_domain, next_account)) = next_monitor {
+            if next_domain == 0 {
+                self.active_monitor_by_domain.remove(&stored.domain);
+            } else {
+                self.active_monitor_by_domain
+                    .insert(stored.domain, next_domain);
+            }
+            if next_account == 0 {
+                self.active_monitor_by_account
+                    .remove(&(stored.domain, stored.account));
+            } else {
+                self.active_monitor_by_account
+                    .insert((stored.domain, stored.account), next_account);
+            }
+        }
+        if stored.kind == ObligationKind::IdlePublicationPair {
+            self.active_idle_domains.remove(&stored.domain);
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn from_records(
+        records: &BTreeMap<ObligationId, ObligationRecord>,
+    ) -> Result<Self, UnpublishedWorkError> {
+        let mut index = Self::default();
+        for record in records.values() {
+            if record.stored.kind == ObligationKind::ClosedLatch
+                && record.status != ObligationStatus::Aborted
+            {
+                index.latched_domains.insert(record.stored.domain);
+            }
+            if matches!(record.status, ObligationStatus::Active) {
+                if index
+                    .active_by_sequence
+                    .insert(record.reservation.sequence, record.reservation.id)
+                    .is_some()
+                {
+                    return Err(UnpublishedWorkError::Internal);
+                }
+                if record.stored.kind != ObligationKind::ClosedLatch {
+                    let count = index
+                        .active_non_latch_by_domain
+                        .get(&record.stored.domain)
+                        .copied()
+                        .unwrap_or(0);
+                    index
+                        .active_non_latch_by_domain
+                        .insert(record.stored.domain, checked_add_u64(count, 1)?);
+                }
+                if record.stored.kind == ObligationKind::MonitorTicket {
+                    let domain_count = index
+                        .active_monitor_by_domain
+                        .get(&record.stored.domain)
+                        .copied()
+                        .unwrap_or(0);
+                    index
+                        .active_monitor_by_domain
+                        .insert(record.stored.domain, checked_add_u64(domain_count, 1)?);
+                    let account_key = (record.stored.domain, record.stored.account);
+                    let account_count = index
+                        .active_monitor_by_account
+                        .get(&account_key)
+                        .copied()
+                        .unwrap_or(0);
+                    index
+                        .active_monitor_by_account
+                        .insert(account_key, checked_add_u64(account_count, 1)?);
+                }
+                if record.stored.kind == ObligationKind::IdlePublicationPair {
+                    index.active_idle_domains.insert(record.stored.domain);
+                }
+            }
+        }
+        Ok(index)
+    }
+}
+
 /// Durable scheduler reserve ledger for unpublished finite-domain work.
 #[derive(Debug, Clone)]
 pub struct UnpublishedWorkLedger<S> {
@@ -1297,6 +1549,8 @@ pub struct UnpublishedWorkLedger<S> {
     pub records: BTreeMap<ObligationId, ObligationRecord>,
     #[doc(hidden)]
     pub accounting: BTreeMap<[u8; 16], AccountingState>,
+    #[doc(hidden)]
+    pub index: UnpublishedWorkIndex,
     #[doc(hidden)]
     pub next_sequence: u64,
 }
@@ -1336,6 +1590,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                     )
                 })
                 .collect(),
+            index: UnpublishedWorkIndex::default(),
             next_sequence: 0,
         };
         let mut report = UnpublishedRecoveryReport::default();
@@ -1517,35 +1772,22 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
 
     /// Whether any domain has a completed durable latch allocation.
     pub fn latch_present(&self) -> bool {
-        self.records.values().any(|record| {
-            record.stored.kind == ObligationKind::ClosedLatch
-                && record.status != ObligationStatus::Aborted
-        })
+        self.index.latch_present()
     }
 
     /// Whether this domain has a completed durable latch allocation.
     pub fn domain_latch_present(&self, domain: [u8; 16]) -> bool {
-        self.records.values().any(|record| {
-            record.stored.domain == domain
-                && record.stored.kind == ObligationKind::ClosedLatch
-                && record.status != ObligationStatus::Aborted
-        })
+        self.index.domain_latch_present(domain)
     }
 
     /// Active obligations in reserve order.
     pub fn active_by_sequence(&self) -> Vec<ObligationId> {
-        let mut active = self
-            .records
-            .values()
-            .filter(|record| matches!(record.status, ObligationStatus::Active))
-            .collect::<Vec<_>>();
-        active.sort_by_key(|record| record.reservation.sequence);
-        active.iter().map(|record| record.reservation.id).collect()
+        self.index.active_by_sequence()
     }
 
     /// Earliest still-unpaid obligation in reserve order.
     pub fn earliest_unpaid(&self) -> Option<ObligationId> {
-        self.active_by_sequence().first().copied()
+        self.index.earliest_unpaid()
     }
 
     /// Current finite-horizon status, including all active reservations.
@@ -1614,8 +1856,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
             }
             return Err(UnpublishedWorkError::ObligationConflict(input.id));
         }
-        let active_count = u64::try_from(self.active_by_sequence().len())
-            .map_err(|_| UnpublishedWorkError::AccountingOverflow)?;
+        let active_count = self.index.active_count()?;
         if !has_terminal_event_capacity(self.next_sequence, active_count) {
             return Err(UnpublishedWorkError::LedgerFull);
         }
@@ -1627,6 +1868,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        self.index.record_reserve(event.sequence(), &stored)?;
         self.accounting.insert(stored.domain, projected_accounting);
         let reservation = WorkReservation {
             id: input.id,
@@ -1699,11 +1941,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         stored.direct.validate_nonzero()?;
         stored.headroom.validate()?;
         if stored.kind == ObligationKind::ClosedLatch {
-            if self.records.values().any(|record| {
-                record.stored.domain == stored.domain
-                    && record.stored.kind == ObligationKind::ClosedLatch
-                    && record.status != ObligationStatus::Aborted
-            }) {
+            if self.domain_latch_present(stored.domain) {
                 return Err(UnpublishedWorkError::MalformedInput(
                     "duplicate domain latch",
                 ));
@@ -1840,19 +2078,10 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 additional: direct_unpublished,
             });
         }
-        let mut domain_count = 0u64;
-        let mut account_count = 0u64;
-        for record in self.records.values() {
-            if record.stored.kind == ObligationKind::MonitorTicket
-                && matches!(record.status, ObligationStatus::Active)
-                && record.stored.domain == stored.domain
-            {
-                domain_count = checked_add_u64(domain_count, 1)?;
-                if record.stored.account == stored.account {
-                    account_count = checked_add_u64(account_count, 1)?;
-                }
-            }
-        }
+        let domain_count = self.index.active_monitor_domain_count(stored.domain);
+        let account_count = self
+            .index
+            .active_monitor_account_count(stored.domain, stored.account);
         if account_count >= limits.max_monitor_tickets_per_account {
             return Err(UnpublishedWorkError::MonitorLimitExceeded {
                 resource: "ticketsPerAccount",
@@ -1877,20 +2106,10 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         stored: &StoredObligation,
         limits: UnpublishedWorkLimits,
     ) -> Result<(), UnpublishedWorkError> {
-        let mut active_slots = 0u64;
-        for record in self.records.values() {
-            if record.stored.kind == ObligationKind::IdlePublicationPair
-                && matches!(record.status, ObligationStatus::Active)
-            {
-                active_slots = checked_add_u64(active_slots, 1)?;
-                if record.stored.domain == stored.domain {
-                    return Err(UnpublishedWorkError::PublicationSlotsExhausted {
-                        limit: limits.max_publication_slots,
-                    });
-                }
-            }
-        }
-        if active_slots >= limits.max_publication_slots {
+        let active_slots = self.index.active_idle_slots()?;
+        if self.index.has_active_idle_domain(stored.domain)
+            || active_slots >= limits.max_publication_slots
+        {
             return Err(UnpublishedWorkError::PublicationSlotsExhausted {
                 limit: limits.max_publication_slots,
             });
@@ -1933,11 +2152,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         }
         if outcome == ResolutionOutcome::Aborted
             && record.stored.kind == ObligationKind::ClosedLatch
-            && self.records.values().any(|dependent| {
-                dependent.stored.domain == record.stored.domain
-                    && dependent.stored.kind != ObligationKind::ClosedLatch
-                    && dependent.status == ObligationStatus::Active
-            })
+            && self.index.has_active_non_latch_work(record.stored.domain)
         {
             return Err(UnpublishedWorkError::MalformedInput(
                 "active work depends on the closed latch",
@@ -1947,6 +2162,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
             return Err(UnpublishedWorkError::LedgerFull);
         }
         let stored = record.stored.clone();
+        let reserve_sequence = record.reservation.sequence;
         let mut projected = self
             .accounting
             .get(&stored.domain)
@@ -1966,6 +2182,8 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
         };
         let bytes = encode_event(&event)?;
         self.append_encoded_event(&bytes)?;
+        self.index
+            .record_resolve(reserve_sequence, &stored, outcome)?;
         self.accounting.insert(stored.domain, projected);
         let record = self
             .records
@@ -2014,8 +2232,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 }
                 self.check_prerequisites(&stored)
                     .map_err(|_| UnpublishedWorkError::LedgerCorrupted("reserve prerequisites"))?;
-                let active_count = u64::try_from(self.active_by_sequence().len())
-                    .map_err(|_| UnpublishedWorkError::AccountingOverflow)?;
+                let active_count = self.index.active_count()?;
                 if !has_terminal_event_capacity(sequence, active_count) {
                     return Err(UnpublishedWorkError::LedgerCorrupted(
                         "terminal event capacity",
@@ -2026,6 +2243,9 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 let accounting = self
                     .check_admission(&stored, UnpublishedWorkLimits::finite_domain(), false)
                     .map_err(|_| UnpublishedWorkError::LedgerCorrupted("reserve accounting"))?;
+                self.index
+                    .record_reserve(sequence, &stored)
+                    .map_err(|_| UnpublishedWorkError::LedgerCorrupted("reserve index"))?;
                 self.accounting.insert(stored.domain, accounting);
                 let reservation = WorkReservation {
                     id: stored.id,
@@ -2055,7 +2275,7 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                 consumed,
                 ..
             } => {
-                let Some(record) = self.records.get_mut(&id) else {
+                let Some(record) = self.records.get(&id) else {
                     return Err(UnpublishedWorkError::LedgerCorrupted("unknown terminal"));
                 };
                 if !matches!(record.status, ObligationStatus::Active) {
@@ -2065,18 +2285,31 @@ impl<S: StorageFs> UnpublishedWorkLedger<S> {
                     return Err(UnpublishedWorkError::LedgerCorrupted("consumed headroom"));
                 }
                 let stored = record.stored.clone();
-                let accounting = self.accounting.entry(stored.domain).or_default();
-                accounting
+                let reserve_sequence = record.reservation.sequence;
+                let mut projected = self
+                    .accounting
+                    .get(&stored.domain)
+                    .copied()
+                    .unwrap_or_default();
+                projected
                     .remove_active(stored.kind, &stored.direct, &stored.headroom)
                     .map_err(|_| UnpublishedWorkError::LedgerCorrupted("terminal accounting"))?;
                 match outcome {
-                    ResolutionOutcome::Committed => accounting
+                    ResolutionOutcome::Committed => projected
                         .add_committed(&stored.direct, &consumed)
                         .map_err(|_| UnpublishedWorkError::LedgerCorrupted("commit accounting"))?,
-                    ResolutionOutcome::Aborted => accounting
+                    ResolutionOutcome::Aborted => projected
                         .add_consumed_only(&consumed)
                         .map_err(|_| UnpublishedWorkError::LedgerCorrupted("abort accounting"))?,
                 }
+                self.index
+                    .record_resolve(reserve_sequence, &stored, outcome)
+                    .map_err(|_| UnpublishedWorkError::LedgerCorrupted("terminal index"))?;
+                self.accounting.insert(stored.domain, projected);
+                let record = self
+                    .records
+                    .get_mut(&id)
+                    .ok_or(UnpublishedWorkError::Internal)?;
                 record.status = match outcome {
                     ResolutionOutcome::Committed => ObligationStatus::Committed,
                     ResolutionOutcome::Aborted => ObligationStatus::Aborted,
