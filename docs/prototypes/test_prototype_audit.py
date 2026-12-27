@@ -24,7 +24,6 @@ from docs.prototypes.prototype_audit import (
     audit_home_workbench,
     audit_html_icon_and_wordmark_a11y,
     audit_html_text,
-    audit_live_prototype_execution,
     audit_page_structural_a11y,
     audit_prototype_html_a11y,
     audit_readme_anchors,

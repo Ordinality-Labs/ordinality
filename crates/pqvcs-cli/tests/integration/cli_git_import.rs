@@ -104,12 +104,13 @@ mod tests {
             .unwrap_or_else(|| panic!("no parked report: {err}"));
         assert!(
             line.starts_with(
-                "parked parked:main:1 (git ref refs/ord/parked/main/1): git side \\x1b[31mfirst; get it back with 'ord restore --from "
+                "parked parked:main:1 (git ref refs/ord/parked/main/1): git side \\x1b[31mfirst; get it back with 'ord cherry-pick "
             ),
             "{line}"
         );
+        assert!(line.contains("', 'ord restore --from "), "{line}");
         assert!(
-            line.contains("' or 'git cherry-pick refs/ord/parked/main/1'"),
+            line.contains("', or 'git cherry-pick refs/ord/parked/main/1'"),
             "{line}"
         );
         assert!(!line.contains(['\u{1b}', '\n']), "{line}");
@@ -353,6 +354,7 @@ mod tests {
             tag_warn.contains("(git ref refs/ord/parked/tags%2Fv1/1): git tag v1 commit;"),
             "{tag_warn}"
         );
+        assert!(tag_warn.contains("ord cherry-pick "), "{tag_warn}");
         assert!(tag_warn.contains("ord restore --from "), "{tag_warn}");
         assert!(
             tag_warn.contains("git cherry-pick ")
