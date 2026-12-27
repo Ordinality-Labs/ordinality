@@ -29,11 +29,11 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
 - One integrator owns shared files: `crates/pqvcs-cli/src/main.rs`,
   `crates/pqvcs-cli/src/commands/mod.rs`, `Cargo.toml`, `Cargo.lock`,
   `deny.toml` and the factored import conversion in
-  `crates/pqvcs-cli/src/git/import.rs`. Workers own new modules, test files
+  `crates/pqvcs-cli-git/src/git/import.rs`. Workers own new modules, test files
   and `docs/m9/` fragments. New test files are registered by `mod` lines in
   `cli_integration.rs`, `backend_integration.rs` or `fault_integration.rs`,
   which the integrator also owns. The M9b and M9c streams both touch
-  `crates/pqvcs-cli/src/git/colocate.rs` and `crates/pqvcs-cli/src/wc/state.rs`:
+  `crates/pqvcs-cli-git/src/git/colocate.rs` and `crates/pqvcs-cli-core/src/wc/state.rs`:
   serialize those PRs.
 - Every task keeps the frozen wire (`FROZEN` below) green. No new domain
   tag, signed record, op code, Tree kind, View or Conflict version. A task
@@ -140,7 +140,7 @@ not block M9a.
 - **Depends on:** none; closing depends on D3. **Parallel with:**
   SCRUM-324, SCRUM-329.
 - **Deliverables:** `docs/m9/hooks-gap.md`: each jj hook gap, the main
-  feature that closes it (`crates/pqvcs-cli/src/hooks.rs`) and the test
+  feature that closes it (`crates/pqvcs-cli-git/src/git/binary/hooks.rs`) and the test
   that proves it; tests for any unproven row.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_hooks.rs`.
 
@@ -164,7 +164,7 @@ not block M9a.
   factored to take `&dyn ObjectStore` (integrator); pair stage of
   `pqvcs/rehearsal/v1`; corpus oracle comparison with `git merge-tree`.
 - **Tests:** `cli_rehearse.rs` (`m9_rehearse_pairs_*`),
-  `crates/pqvcs-cli/tests/integration/prop_rehearse.rs` (determinism and
+  `prop_rehearse.rs` (determinism and
   symmetry properties), corpus replay test.
 
 - [ ] Every synthetic pair matches its pinned class.
@@ -210,9 +210,9 @@ not block M9a.
 - **Requirements:** R17. **AC:** AC-16.
 - **Depends on:** P1. **Parallel with:** SCRUM-325, SCRUM-332, SCRUM-352.
 - **Deliverables:** the interleaving corpus of design section 4 and fixes
-  in `crates/pqvcs-cli/src/git/sync.rs`, `drift.rs` and `colocate.rs` for
+  in `crates/pqvcs-cli-git/src/git/sync.rs`, `drift.rs` and `colocate.rs` for
   any case that loses or silently diverges state.
-- **Tests:** `crates/pqvcs-cli/tests/integration/cli_git_interleave.rs`,
+- **Tests:** `cli_git_interleave.rs`,
   `prop_git_drift.rs` and `backend_prop_git_crash.rs` extensions.
 
 - [ ] Each interleaving (commit, amend, checkout, rebase, reset, stash,
@@ -229,11 +229,11 @@ not block M9a.
 - **Requirements:** R18. **AC:** AC-17.
 - **Depends on:** P2. **Parallel with:** SCRUM-325, SCRUM-332, SCRUM-351.
 - **Deliverables:** single-revision undo and path-scoped run undo on top
-  of `crates/pqvcs-cli/src/commands/undo.rs` and `undo_run.rs`, with dry
+  of `crates/pqvcs-cli-agent/src/commands/undo.rs` and `undo_run.rs`, with dry
   run, recorded as `UNDO` (4) or `UNDO_RUN` (8).
 - **Tests:** `cli_undo.rs`, `undo_run.rs`, `prop_undo.rs`,
   `prop_undo_run.rs` and the reference models in
-  `crates/pqvcs-cli/tests/reference/`.
+  `crates/pqvcs-cli-test-support/src/reference/`.
 
 - [ ] Undo of one revision keeps every later independent edit in the
       supported corpus.
@@ -295,7 +295,7 @@ not block M9a.
   state report; LFS missing-object detection in status and doctor
   (design section 4). No Tree change.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_submodule.rs`,
-  `crates/pqvcs-cli/src/wc/checkout/git_tests.rs` additions, LFS fixtures
+  `crates/pqvcs-cli-inspect/tests/unit/log_git.rs` additions, LFS fixtures
   with and without git-lfs installed.
 
 - [x] Gitlink pointers round-trip through import, export and checkout,
@@ -353,7 +353,7 @@ not block M9a.
 - **Depends on:** SCRUM-333. **Parallel with:** SCRUM-327.
 - **Deliverables:** a failure corpus killing the process at B1, B2, B3
   and B4 of every workspace and recovery write; the message review.
-- **Tests:** `crates/pqvcs-cli/tests/integration/fault_workspace_crash.rs`,
+- **Tests:** `fault_workspace_crash.rs`,
   registered in `fault_integration.rs` (`--features fault-injection`).
 
 - [ ] Every named boundary is killed on native Linux and native Windows.
