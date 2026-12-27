@@ -7,6 +7,7 @@
 //! 6. Forge-compatible OpenSSH `SSHSIG` v1 `git-signer` (`ssh-keygen -Y verify` & `git verify-commit`) + dual `.pqsig` mode
 
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

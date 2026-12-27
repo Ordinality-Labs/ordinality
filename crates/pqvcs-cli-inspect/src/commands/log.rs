@@ -68,11 +68,11 @@ pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(crate) use format::{format_stat_bar, read_workload};
 use format::{
-    load_git_operations, normalize_op_type, render_local_operation, revision_patch_lines,
-    CachedReadStore, ObservedIdentity,
+    ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
+    revision_patch_lines, CachedReadStore, ObservedIdentity,
 };
+pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
 use super::rev_order::{
@@ -176,9 +176,9 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
-        return Err(
-            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
-        );
+        return Err(CliError::InvalidUsage(
+            "--json cannot be combined with non-text --format".to_owned(),
+        ));
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -190,7 +190,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 repo.root(),
                 ctx.work_dir(),
                 path,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -419,8 +419,10 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     git_sync_records: HashMap<ObjectId, GitSyncRecord>,
     /// Lazily resolved Git author and committer claims per revision.
     observed_identities: HashMap<ObjectId, Option<ObservedIdentity>>,
-    /// Lazily loaded Git import/export summaries by Operation position.
-    git_operations: Option<HashMap<usize, GitOperationInfo>>,
+    /// Lazily collected Operation positions for `GIT_IMPORT` / `GIT_EXPORT`.
+    git_sync_positions: Option<Vec<usize>>,
+    /// Per-position Git import/export summaries computed on demand.
+    git_operations: HashMap<usize, GitOperationInfo>,
     /// Read-through cache of Git objects read by this listing so cold-cache
     /// fallbacks and lazy lookups never read the same object twice.
     git_object_cache: HashMap<ObjectId, Vec<u8>>,
@@ -485,7 +487,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             git_mapping: None,
             git_sync_records: HashMap::new(),
             observed_identities: HashMap::new(),
-            git_operations: None,
+            git_sync_positions: None,
+            git_operations: HashMap::new(),
             git_object_cache: HashMap::new(),
             presentation,
             now_ms: SystemClock.now(),
@@ -597,11 +600,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             .ok_or(CliError::GitData(
                 "git sync operation has no Git_Sync_Record output",
             ))?;
-        if !self.git_sync_records.contains_key(&sync_id) {
-            let bytes = self.get_git_object(&sync_id)?;
-            let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
-            self.git_sync_records.insert(sync_id.clone(), sync);
-        }
+        self.ensure_git_sync_record(&sync_id)?;
         let (sync_format, commit_id) = {
             let sync = self
                 .git_sync_records
@@ -641,21 +640,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         Ok(self.observed_identities.get(id).and_then(Option::as_ref))
     }
 
-    /// Loads operation-level Git import/export summaries lazily on demand.
-    fn ensure_git_operations(&mut self) -> Result<&HashMap<usize, GitOperationInfo>, CliError> {
-        if self.git_operations.is_none() {
-            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-            let (mapping, ops) = load_git_operations(self.repo, &cached_store, self.idx)?;
-            if self.git_mapping.is_none() {
-                self.git_mapping = Some(mapping);
-            }
-            self.git_operations = Some(ops);
-        }
-        self.git_operations
-            .as_ref()
-            .ok_or(CliError::GitData("git operations not loaded"))
+    fn ensure_git_sync_record(&mut self, sync_id: &ObjectId) -> Result<(), CliError> {
+        let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
+        ensure_git_sync_record(&cached_store, sync_id, &mut self.git_sync_records)
     }
 
+    /// Loads operation-level Git import/export summary on demand from adjacent sync records.
     pub(super) fn git_operation_info(
         &mut self,
         op: &IndexedOp,
@@ -663,7 +653,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
             return Ok(None);
         }
-        Ok(self.ensure_git_operations()?.get(&op.position))
+        if !self.git_operations.contains_key(&op.position) {
+            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
+            let info = resolve_git_operation_info(
+                &cached_store,
+                self.idx,
+                op.position,
+                &mut self.git_sync_positions,
+                &mut self.git_sync_records,
+            )?;
+            self.git_operations.insert(op.position, info);
+        }
+        Ok(self.git_operations.get(&op.position))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -782,8 +783,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if let Some(df) = query.diff_filter
             && !selected.is_empty()
         {
-            let ci = self.repo.config().case_insensitive;
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, ci)?;
+            let f = self.repo.config().name_folding();
+            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
         }
 
         if selected.is_empty() {
@@ -912,7 +913,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut tree_cache,
                     query.paths,
-                    self.repo.config().case_insensitive,
+                    self.repo.config().name_folding(),
                 )?;
             }
             if keep {
@@ -1253,8 +1254,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 }
             }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                self.ensure_git_operations()?
-                    .get(&op.position)
+                self.git_operation_info(op)?
                     .map_or_else(String::new, |info| {
                         format!("  {}", render_git_operation(op.op_type, info))
                     })
