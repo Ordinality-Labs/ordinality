@@ -972,19 +972,23 @@ Subcommands:
 
 Single-workspace repositories continue encoding views as `pqvcs/view/v1` (or `v2` when tags are present) until a second workspace is added (`pqvcs/view/v3`).
 
-### `ord key <export | list | label | trust | untrust>`
+### `ord key <export | export-manifest | import | list | label | trust | untrust | rotate | revoke>`
 
-Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+Manages signer public key export, team signer manifests, local device key rotation, revocation, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `ORD_KEY_DIR` / `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
 
 Subcommands:
 
 - `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
-- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust status, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
-- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, and `ord verify`.
+- `ord key export-manifest [<KEY_ID>] [--all] [--label <NAME>] [--output <PATH>] [--no-public-key]`: exports or deterministically updates a plain-text `format = 1` team signer manifest for the active device key, a specific repository signer `Key_ID`, or all repository signers (`--all`) without exposing secret key bytes.
+- `ord key import <MANIFEST> [--local] [--dry-run] [--yes]`: validates a plain-text team signer manifest and any inline or relative `pqvcs/publickey/v1` files, previews a deterministic diff, requires explicit confirmation (`--yes` or interactive prompt; never auto-trusts repository-tracked manifests), installs public keys into `.ord/signers/`, and atomically updates the user-global or repo-local (`--local`) trust store.
+- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust/revocation status, revocation reason, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, `ord verify`, and `ord provenance`.
 - `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
 - `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+- `ord key rotate [--local] [--label <NAME>]`: atomically archives the existing active device key under a unique non-overwriting backup entry in the private key directory, generates a fresh device keypair for the active profile, installs the new public key into `.ord/signers/` without removing historical signer files, and carries over or assigns the label.
+- `ord key revoke <KEY_ID> [--local] [--reason <REASON>]`: marks a signer `Key_ID` as revoked in user-global or repo-local (`--local`) scope without deleting signer files in `signers/`, preserving offline history verification.
 
-Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is not locally trusted.
+Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is untrusted or revoked.
 
 ### `ord rehearse inventory`
 

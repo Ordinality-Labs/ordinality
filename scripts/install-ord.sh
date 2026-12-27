@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 #
-# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
+# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--skip-attestation]
 #
 # By default, downloads the matching prebuilt GitHub Release archive, verifies
-# its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
+# its SHA-256 digest against SHA256SUMS and its GitHub build provenance
+# attestation via `gh attestation verify`, checks `ord version --json`, and
 # installs it as both <prefix>/ord and <prefix>/ordinality. Pass --from-source
 # to compile target/release-dist/ord locally, or --bin PATH to install an
 # existing local binary. `ordinality` is the explicit, collision-free way to
@@ -19,22 +20,24 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
+Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH] [--skip-attestation]
 
 Options:
-  --bin PATH       Install this already-built ord binary instead of downloading.
-  --from-source    Compile pqvcs-cli (and pqvcs-sign with --with-sign) from the
-                   local repository instead of downloading a prebuilt GitHub
-                   Release archive.
-  --version TAG    Release tag to download (default: latest).
-  --prefix DIR     Installation directory (default: ~/.local/bin).
-  --alias-only     Install only the explicit `ordinality` command, not `ord`.
-  --upgrade        Replace existing files only when they positively identify as
-                   Ordinality's ord or pqvcs-sign. Never replaces an unrelated
-                   or unidentified file.
-  --with-sign      Also install `pqvcs-sign` alongside `ord`/`ordinality`.
-  --sign-bin PATH  Install this already-built pqvcs-sign binary (implies --with-sign).
-  -h, --help       Show this help.
+  --bin PATH          Install this already-built ord binary instead of downloading.
+  --from-source       Compile pqvcs-cli (and pqvcs-sign with --with-sign) from the
+                      local repository instead of downloading a prebuilt GitHub
+                      Release archive.
+  --version TAG       Release tag to download (default: latest).
+  --prefix DIR        Installation directory (default: ~/.local/bin).
+  --alias-only        Install only the explicit `ordinality` command, not `ord`.
+  --upgrade           Replace existing files only when they positively identify as
+                      Ordinality's ord or pqvcs-sign. Never replaces an unrelated
+                      or unidentified file.
+  --with-sign         Also install `pqvcs-sign` alongside `ord`/`ordinality`.
+  --sign-bin PATH     Install this already-built pqvcs-sign binary (implies --with-sign).
+  --skip-attestation  Bypass `gh attestation verify` build provenance checks for
+                      prebuilt downloads (SHA-256 verification still applies).
+  -h, --help          Show this help.
 USAGE
 }
 
@@ -57,6 +60,7 @@ from_source=0
 release_version="latest"
 alias_only=0
 upgrade=0
+skip_attestation=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bin)
@@ -91,6 +95,9 @@ while [ "$#" -gt 0 ]; do
             ;;
         --upgrade)
             upgrade=1
+            ;;
+        --skip-attestation)
+            skip_attestation=1
             ;;
         -h|--help)
             usage
@@ -139,12 +146,13 @@ release_target=""
 release_archive_ext=""
 release_exe_ext=""
 release_tag=""
+release_repo=""
 release_base_url=""
 release_sums_path=""
 downloaded_tool_bin=""
 
 init_release_download_context() {
-    local os arch repo effective_url
+    local os arch effective_url
 
     if [ -n "$release_sums_path" ]; then
         return 0
@@ -211,7 +219,7 @@ init_release_download_context() {
 
     command -v curl >/dev/null 2>&1 || fail "curl is required to download prebuilt releases; rerun with --from-source or --bin PATH"
 
-    repo="${ORD_RELEASE_REPO:-Ordinality-Labs/ordinality}"
+    release_repo="${ORD_RELEASE_REPO:-Ordinality-Labs/ordinality}"
     if [ -n "${ORD_RELEASE_BASE_URL-}" ]; then
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
             fail "ORD_RELEASE_BASE_URL requires an explicit --version TAG"
@@ -220,22 +228,35 @@ init_release_download_context() {
         release_base_url="${ORD_RELEASE_BASE_URL%/}"
     else
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
-            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
-                || fail "could not resolve latest GitHub Release for ${repo}; rerun with --from-source or --bin PATH"
+            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${release_repo}/releases/latest")" \
+                || fail "could not resolve latest GitHub Release for ${release_repo}; rerun with --from-source or --bin PATH"
             release_tag="${effective_url##*/}"
             if [ -z "$release_tag" ] || [ "$release_tag" = "releases" ] || [ "$release_tag" = "latest" ]; then
-                fail "no published GitHub Release found for ${repo}; rerun with --from-source or --bin PATH"
+                fail "no published GitHub Release found for ${release_repo}; rerun with --from-source or --bin PATH"
             fi
         else
             release_tag="$release_version"
         fi
-        release_base_url="https://github.com/${repo}/releases/download/${release_tag}"
+        release_base_url="https://github.com/${release_repo}/releases/download/${release_tag}"
     fi
 
     download_stage="$(mktemp -d "${TMPDIR:-/tmp}/install-ord.XXXXXX")"
     release_sums_path="$download_stage/SHA256SUMS"
     curl -fsSL "${release_base_url}/SHA256SUMS" -o "$release_sums_path" \
         || fail "failed to download SHA256SUMS from ${release_base_url}/SHA256SUMS"
+}
+
+verify_archive_attestation() {
+    local archive_path="$1" archive_name="$2"
+    if [ "$skip_attestation" -eq 1 ]; then
+        return 0
+    fi
+    if ! command -v gh >/dev/null 2>&1; then
+        fail "gh CLI is required for build provenance attestation verification; install gh (https://cli.github.com/), rerun with --from-source, or pass --skip-attestation to bypass provenance checks"
+    fi
+    if ! env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN gh attestation verify "$archive_path" --repo "$release_repo" >&2; then
+        fail "GitHub build provenance attestation verification failed for ${archive_name}"
+    fi
 }
 
 download_prebuilt_tool() {
@@ -266,6 +287,8 @@ download_prebuilt_tool() {
     if [ "$actual_sha" != "$expected_sha" ]; then
         fail "SHA-256 checksum mismatch for ${archive_name}: expected ${expected_sha}, got ${actual_sha}"
     fi
+
+    verify_archive_attestation "$archive_path" "$archive_name"
 
     extract_dir="$download_stage/extract-${tool}"
     mkdir -p "$extract_dir"
