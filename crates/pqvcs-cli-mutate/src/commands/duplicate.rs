@@ -172,6 +172,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_view.working_copy,
+            ctx.presentation().style(),
         ));
     }
 
@@ -225,12 +226,13 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
             out.push_str(line);
             out.push('\n');
         }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })

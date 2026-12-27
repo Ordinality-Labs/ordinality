@@ -104,6 +104,7 @@ fn sample_cache() -> Cache {
             size: 1,
             mtime_ns: 2,
         },
+        git_dir: PathBuf::from("/tmp/example/.git"),
         files: Vec::new(),
         candidates: Vec::new(),
         home: None,
@@ -847,7 +848,7 @@ fn branch_upstream_presence_is_parsed_and_cached() {
     let mut cache = sample_cache();
     cache.config.has_branch_upstream = true;
     let rendered = render_cache(&cache);
-    let parsed = parse_cache(rendered.as_bytes()).expect("valid format-7 cache");
+    let parsed = parse_cache(rendered.as_bytes()).expect("valid format-8 cache");
     assert!(parsed.config.has_branch_upstream);
 }
 

@@ -4,11 +4,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::record::op_type;
 
 use super::*;
+use crate::helpers::load_view;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::wc::tree::build_tree;
 
@@ -483,4 +486,47 @@ fn colocated_status_reports_lfs_for_root_nested_info_and_external_with_zero_tree
         0,
         "LazyStatusAttributes must perform zero Tree object reads when reusing current_entries"
     );
+}
+
+#[test]
+fn lazy_status_attributes_gate_skips_loading_without_attribute_files() {
+    let f = fixture();
+    let git_dir = f.repo.root().join(".git");
+    std::fs::create_dir_all(git_dir.join("info")).unwrap();
+    let current = crate::wc::state::FlatEntries::new();
+    let mut config = super::tests::test_config(crate::git::config::AutoCrlf::False);
+
+    let lazy = LazyStatusAttributes::with_common_dir(&f.repo, &current, &config, git_dir.clone());
+    assert!(
+        !lazy.may_have_lfs_attributes(),
+        "clean repo with no attribute files must skip LazyStatusAttributes::get()"
+    );
+
+    // Non-empty .git/info/attributes activates the gate.
+    let info_attrs = git_dir.join("info/attributes");
+    std::fs::write(&info_attrs, b"*.bin filter=lfs\n").unwrap();
+    let lazy_info =
+        LazyStatusAttributes::with_common_dir(&f.repo, &current, &config, git_dir.clone());
+    assert!(lazy_info.may_have_lfs_attributes());
+    std::fs::remove_file(&info_attrs).unwrap();
+
+    // Non-empty core.attributesFile activates the gate.
+    let ext_attrs = git_dir.join("ext-attrs");
+    std::fs::write(&ext_attrs, b"*.dat filter=lfs\n").unwrap();
+    config.attributes_file = Some(ext_attrs);
+    let lazy_ext =
+        LazyStatusAttributes::with_common_dir(&f.repo, &current, &config, git_dir.clone());
+    assert!(lazy_ext.may_have_lfs_attributes());
+    config.attributes_file = None;
+
+    // A .gitattributes entry in current_entries activates the gate.
+    let mut with_gitattrs = BTreeMap::new();
+    with_gitattrs.insert(
+        b".gitattributes".to_vec(),
+        file_entry(&f.repo, b"*.bin filter=lfs\n"),
+    );
+    let with_gitattrs_flat = crate::wc::state::FlatEntries::from(with_gitattrs);
+    let lazy_tree =
+        LazyStatusAttributes::with_common_dir(&f.repo, &with_gitattrs_flat, &config, git_dir);
+    assert!(lazy_tree.may_have_lfs_attributes());
 }

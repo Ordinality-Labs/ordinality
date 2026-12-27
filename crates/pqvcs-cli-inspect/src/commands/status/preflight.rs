@@ -10,8 +10,10 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
 
 use super::{
-    collect_status, collect_status_with_store, emit_scan_warnings, revision_prefix, StatusReport,
+    collect_status, collect_status_with_store, emit_scan_warnings, revision_prefix,
+    status_read_only_with_repo, StatusReport,
 };
+use crate::commands::bisect::BisectState;
 use crate::commands::{finish_with_context, prepare_for_status, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -41,6 +43,10 @@ pub(super) fn try_status_read_first(
 ) -> Result<PreflightOutcome, CliError> {
     let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
+    if BisectState::exists(&repo) {
+        status_read_only_with_repo(&repo, ctx, emit)?;
+        return Ok(PreflightOutcome::Completed);
+    }
     let (idx, read_report) = OpIndex::open_read_only(&repo)?;
     if read_report.unrecovered_tail_bytes != 0 || idx.current_view().is_none() {
         return Ok(PreflightOutcome::UpgradeRequired);
@@ -134,7 +140,7 @@ fn has_dead_agent_run(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
 
 /// Reports whether `.ord/checkout-pending` exists without mutating the repository.
 fn has_pending_marker(repo: &Repo) -> Result<bool, CliError> {
-    let path = repo.dir().join(checkout::MARKER);
+    let path = repo.workspace_dir().join(checkout::MARKER);
     match fs::metadata(&path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),

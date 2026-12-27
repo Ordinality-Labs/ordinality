@@ -130,79 +130,7 @@ fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
 
-fn sync_head_commit(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: &Mapping,
-    sync: &GitSyncRecord,
-    sync_override: Option<&GitSyncRecord>,
-) -> Result<Option<GitId>, CliError> {
-    let refs = sync_refs(sync);
-    if let Some(id) = head_commit(&sync.head, &refs) {
-        return Ok(Some(id));
-    }
-    if sync_override.is_none()
-        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
-        && let Some(op) = idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-    {
-        let view: View = load(repo.store(), &op.output_view)?;
-        let wc_id = repo
-            .workspace_working_copy(&view)
-            .unwrap_or(&view.working_copy);
-        let working: Change = load(repo.store(), wc_id)?;
-        return Ok(working
-            .parents
-            .first()
-            .and_then(|rev| mapping.git_for_revision(rev))
-            .cloned());
-    }
-    Ok(None)
-}
-
-fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
-    state.head == sync.head
-        && state.refs.len() == sync.refs().len()
-        && state
-            .refs
-            .iter()
-            .zip(sync.refs())
-            .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
-}
-
-fn same_state_for_sync(
-    repo: &Repo,
-    idx: &OpIndex,
-    mapping: Option<&Mapping>,
-    state: &GitState,
-    sync: &GitSyncRecord,
-    sync_override: Option<&GitSyncRecord>,
-    allow_write: bool,
-) -> Result<bool, CliError> {
-    if !same_state(state, sync) {
-        return Ok(false);
-    }
-    if state.head_commit.is_some() {
-        let loaded;
-        let mapping = match mapping {
-            Some(mapping) => mapping,
-            None => {
-                loaded = if allow_write {
-                    super::mapping::load(repo, idx)?
-                } else {
-                    super::mapping::load_read_only(repo, idx)?
-                };
-                &loaded
-            }
-        };
-        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
-        return Ok(old_head == state.head_commit);
-    }
-    Ok(true)
-}
+use stale::{same_state, same_state_for_sync, sync_head_commit};
 
 fn import_limit() -> usize {
     pqvcs_cli_core::env::var(IMPORT_LIMIT_ENV)
@@ -377,7 +305,10 @@ fn reachable_from_sync(
         return Ok(reachable);
     };
     let refs = sync_refs(sync);
-    let mut work: Vec<GitId> = head_commit(&sync.head, &refs).into_iter().collect();
+    let mut work: Vec<GitId> = sync
+        .all_heads()
+        .filter_map(|(_, head)| head_commit(head, &refs))
+        .collect();
     work.extend(sync.refs().iter().map(|(_, id)| id.clone()));
     while let Some(id) = work.pop() {
         if mapping.revision_for_git(&id).is_some() || !reachable.insert(id.clone()) {
@@ -685,7 +616,7 @@ fn state_values(state: &GitState) -> Vec<GitId> {
     values
 }
 
-fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> {
+fn changed_values(ws_name: &[u8], state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> {
     let Some(sync) = sync else {
         return state_values(state);
     };
@@ -700,9 +631,10 @@ fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> 
             values.push(id.clone());
         }
     }
-    let old_head = head_commit(&sync.head, &old_refs);
+    let ws_sync_head = sync.head_for_workspace(ws_name);
+    let old_head = ws_sync_head.and_then(|head| head_commit(head, &old_refs));
     let new_head = state.head_commit().cloned();
-    if state.head != sync.head || new_head != old_head {
+    if ws_sync_head != Some(&state.head) || new_head != old_head {
         values.extend(new_head);
     }
     values.sort();
@@ -975,7 +907,8 @@ pub fn prepare_import(
     let old_wc_id = repo.workspace_working_copy(&old_view)?;
     let old_working: Change = load(object_store, old_wc_id)?;
     let tips_only = sync.is_none();
-    let values = changed_values(state, sync);
+    let ws_name = repo.workspace_name().as_bytes();
+    let values = changed_values(ws_name, state, sync);
     let roots: Vec<GitId> = values
         .into_iter()
         .filter(|id| mapping.revision_for_git(id).is_none())
@@ -1244,8 +1177,12 @@ pub fn prepare_import(
         &mut numbering,
     )?;
     let mut working_copy = repo.workspace_working_copy(&old_view)?.clone();
+    let ws_sync_head = sync.and_then(|sync| sync.head_for_workspace(ws_name));
     let old_head = match sync {
-        Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
+        Some(sync) if ws_sync_head.is_some() => {
+            sync_head_commit(repo, idx, mapping, sync, sync_override)?
+        }
+        Some(_) => wc_first_git.cloned(),
         None => None,
     };
     let new_head = state.head_commit().cloned();
@@ -1258,7 +1195,7 @@ pub fn prepare_import(
             _ => true,
         }
     };
-    let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
+    let git_head_changed = ws_sync_head != Some(&state.head) || new_head != old_head;
     let adopted_git_head = git_head_changed && !repo_head_changed;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
     let mut wc_state = None;
@@ -1447,7 +1384,7 @@ fn import_impl(
             effective_sync,
         ) {
             FastFilesRead::State(state) => {
-                if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
                     if let Some(ctx) = ctx.as_deref_mut() {
                         set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
                         ctx.set_git_state(state.clone());
@@ -1554,25 +1491,31 @@ fn import_impl(
             .collect(),
         unavailable: false,
     };
-    let (sync_head, sync_refs) = if let Some(publish) = publish {
-        (publish.head.clone(), publish.refs().to_vec())
+    let sync = if let Some(publish) = publish {
+        GitSyncRecord::new_with_workspaces(
+            cfg.object_format,
+            publish.head.clone(),
+            publish.refs().to_vec(),
+            prepared.commits,
+            prepared.revisions,
+            publish.workspace_heads().to_vec(),
+        )?
     } else {
-        (
+        super::sync::state::build_sync_record(
+            repo,
+            &prepared.view,
+            mapping.sync_point(),
+            cfg.object_format,
             state.head.clone(),
             state
                 .refs
                 .iter()
                 .map(|(name, id)| (name.clone(), id.clone()))
                 .collect(),
-        )
+            prepared.commits,
+            prepared.revisions,
+        )?
     };
-    let sync = GitSyncRecord::new(
-        cfg.object_format,
-        sync_head,
-        sync_refs,
-        prepared.commits,
-        prepared.revisions,
-    )?;
     let sync_id = store(&batch, &sync)?;
     store(&batch, &prepared.view)?;
     batch.finish()?;

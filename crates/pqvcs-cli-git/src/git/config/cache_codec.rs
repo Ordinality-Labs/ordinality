@@ -10,9 +10,25 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::{
-    is_filter_command_key, path_from_bytes, AutoCrlf, Cache, CandidateFile, Eol, FileKey,
-    GitConfig, RefStorage, MAX_GIT_CONFIG_BYTES,
+    is_filter_command_key, AutoCrlf, Cache, CandidateFile, Eol, FileKey, GitConfig, RefStorage,
+    MAX_GIT_CONFIG_BYTES,
 };
+
+/// Converts Git's bytes to a path. Unix paths are byte-exact; Windows paths
+/// must be valid UTF-8 because Windows OS strings are Unicode.
+pub(super) fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(PathBuf::from)
+            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
+    }
+}
 
 #[doc(hidden)]
 pub fn read_cache(path: &Path) -> Option<Cache> {
@@ -37,7 +53,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "7");
+    line(&mut out, "format", "8");
     line(
         &mut out,
         "version",
@@ -47,6 +63,11 @@ pub fn render_cache(cache: &Cache) -> String {
         ),
     );
     line(&mut out, "binary", &render_file_key(&cache.binary));
+    line(
+        &mut out,
+        "git_dir",
+        &escape_ascii(cache.git_dir.as_os_str().as_encoded_bytes()),
+    );
     line(
         &mut out,
         "autocrlf",
@@ -232,6 +253,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut format = None;
     let mut version = None;
     let mut binary = None;
+    let mut git_dir = None;
     let mut autocrlf = None;
     let mut eol = None;
     let mut symlinks = None;
@@ -270,9 +292,13 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "7")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "8")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
+            "git_dir" => {
+                let bytes = unescape(value.as_bytes())?;
+                set_once(&mut git_dir, path_from_bytes(&bytes).ok()?)?
+            }
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
             "eol" => set_once(&mut eol, parse_cache_eol(value)?)?,
             "symlinks" => set_once(&mut symlinks, parse_cache_bool(value)?)?,
@@ -335,6 +361,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     Some(Cache {
         version: version?,
         binary: binary?,
+        git_dir: git_dir?,
         files,
         candidates,
         home: home?,

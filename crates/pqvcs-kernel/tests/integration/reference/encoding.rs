@@ -17,7 +17,7 @@
 /// then the M5 Agent_Change_Warrant tag (`docs/m5/design.md`, "Agent Change Warrant"),
 /// then the two M5 hosted-policy adapter tags, then the four on-ramp sidecar
 /// tags (`docs/onramp/format.md`).
-pub const TAGS: [&str; 36] = [
+pub const TAGS: [&str; 37] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
@@ -46,6 +46,7 @@ pub const TAGS: [&str; 36] = [
     "pqvcs/wcstate/v1",
     "pqvcs/gitcommit/v1",
     "pqvcs/gitsync/v1",
+    "pqvcs/gitsync/v2",
     "pqvcs/gitlink/v1",
     "pqvcs/agent-change-warrant/v1",
     "pqvcs/hosted-policy-release/v2",
