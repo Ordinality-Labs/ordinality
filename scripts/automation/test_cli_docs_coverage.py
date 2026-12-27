@@ -213,6 +213,34 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.assertIn("guide.md", errors[0])
             self.assertIn("README.md", errors[0])
 
+    def test_validates_separate_cli_commands_reference_and_readme_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init(InitArgs),\n    Status,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n\n### `ord status`\n", encoding="utf-8")
+            cmd_ref = tmp_root / "docs" / "reference" / "cli-commands.md"
+            cmd_ref.parent.mkdir(parents=True)
+            cmd_ref.write_text(make_readme(commands=("init", "status"), guide_links=()), encoding="utf-8")
+            readme = tmp_root / "README.md"
+            readme.write_text("# Readme\n\n- [Guide](guide.md)\n- [CLI](docs/reference/cli-commands.md)\n", encoding="utf-8")
+
+            _, _, errors = self.mod.check_coverage(main_rs=main_rs, guides=(guide,), readme=readme, root=tmp_root, command_reference=cmd_ref)
+            self.assertEqual(errors, [])
+
+            readme.write_text("# Readme\n\n- [Guide](guide.md)\n", encoding="utf-8")
+            _, _, missing_link_errors = self.mod.check_coverage(main_rs=main_rs, guides=(guide,), readme=readme, root=tmp_root, command_reference=cmd_ref)
+            self.assertEqual(len(missing_link_errors), 1)
+            self.assertIn("docs/reference/cli-commands.md", missing_link_errors[0])
+
+            readme.write_text("# Readme\n\n- [Guide](guide.md)\n- [CLI](docs/reference/cli-commands.md)\n", encoding="utf-8")
+            cmd_ref.write_text(make_readme(commands=("init",), count=1, guide_links=()), encoding="utf-8")
+            _, _, drift_errors = self.mod.check_coverage(main_rs=main_rs, guides=(guide,), readme=readme, root=tmp_root, command_reference=cmd_ref)
+            self.assertEqual(len(drift_errors), 2)
+            self.assertTrue(any("docs/reference/cli-commands.md" in e and "states 1 local commands" in e for e in drift_errors))
+            self.assertTrue(any("docs/reference/cli-commands.md" in e and "ord status" in e for e in drift_errors))
+
     def test_fails_when_readme_omits_visible_command_or_has_stale_count(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
