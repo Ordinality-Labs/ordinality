@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
@@ -424,6 +426,51 @@ fn materialize_supports_valid_non_utf8_unix_paths() {
 }
 
 #[test]
+fn materialize_tree_full_rejects_case_colliding_symlink_and_child() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let outside = make_temp_dir("case-outside");
+    let target = make_temp_dir("case-target");
+
+    let link_blob = store_blob(&store, outside.path().to_string_lossy().as_bytes());
+    let canary_blob = store_blob(&store, b"#!/bin/sh\necho pwn\n");
+
+    let tree_id = tree_from_entries(
+        &store,
+        &[
+            (
+                b"Ext",
+                Entry {
+                    kind: EntryKind::Symlink,
+                    target: link_blob,
+                },
+            ),
+            (
+                b"ext/canary.sh",
+                Entry {
+                    kind: EntryKind::Executable,
+                    target: canary_blob,
+                },
+            ),
+        ],
+    );
+
+    let err =
+        materialize_tree_full(&store, target.path(), &tree_id, NameFolding::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("case-colliding symlink ancestor"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !outside.path().join("canary.sh").exists(),
+        "outside canary.sh must not be created"
+    );
+    assert!(
+        fs::read_dir(target.path()).unwrap().next().is_none(),
+        "target dir must remain untouched on fail-closed rejection"
+    );
+}
+
+#[test]
 fn materialize_diff_preserves_removed_and_replaced_submodules() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let empty = empty_tree(&store);
@@ -715,6 +762,74 @@ fn materialize_removal_verifies_exact_on_disk_spelling_when_folding() {
         fs::read(root.path().join("caf\u{e9}.txt")).unwrap(),
         b"keep-nfc"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_leaf_symlinks_and_symlinked_root_anchor_remain_valid() {
+    use std::os::unix::fs::symlink;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let base = make_temp_dir("anchor-base");
+    let real_root = base.path().join("real_repo");
+    fs::create_dir_all(&real_root).unwrap();
+    let symlinked_root = base.path().join("link_repo");
+    symlink(&real_root, &symlinked_root).unwrap();
+
+    let target_v1 = store_blob(&store, b"target_a.txt");
+    let target_v2 = store_blob(&store, b"target_b.txt");
+    let file_blob = store_blob(&store, b"hello\n");
+
+    let t1 = tree_from_entries(
+        &store,
+        &[
+            (
+                b"dir/link",
+                Entry {
+                    kind: EntryKind::Symlink,
+                    target: target_v1,
+                },
+            ),
+            (
+                b"dir/target_a.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: file_blob,
+                },
+            ),
+        ],
+    );
+    let t2 = tree_from_entries(
+        &store,
+        &[(
+            b"dir/link",
+            Entry {
+                kind: EntryKind::Symlink,
+                target: target_v2,
+            },
+        )],
+    );
+    let empty = empty_tree(&store);
+
+    // Materialize through symlinked_root (simulates /var -> /private/var above root).
+    materialize_tree_full(&store, &symlinked_root, &t1, NameFolding::default()).unwrap();
+    assert_eq!(
+        fs::read_link(symlinked_root.join("dir/link")).unwrap(),
+        Path::new("target_a.txt")
+    );
+
+    // Update leaf symlink and remove sibling file.
+    materialize_tree_diff(&store, &symlinked_root, &t1, &t2, NameFolding::default()).unwrap();
+    assert_eq!(
+        fs::read_link(symlinked_root.join("dir/link")).unwrap(),
+        Path::new("target_b.txt")
+    );
+    assert!(!symlinked_root.join("dir/target_a.txt").exists());
+
+    // Remove leaf symlink and prune empty parent `dir`.
+    materialize_tree_diff(&store, &symlinked_root, &t2, &empty, NameFolding::default()).unwrap();
+    assert!(!symlinked_root.join("dir/link").exists());
+    assert!(!symlinked_root.join("dir").exists());
 }
 
 #[cfg(unix)]
