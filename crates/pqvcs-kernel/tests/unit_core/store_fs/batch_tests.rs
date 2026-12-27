@@ -694,3 +694,134 @@ fn batch_put_batch_hashes_small_bytes_inline_and_reuses_pool_for_large_batches()
     drop(dropped_batch);
     assert_no_temp_files(dir.path());
 }
+
+#[test]
+fn batch_parallel_staging_preserves_order_deduplicates_and_cleans_up() {
+    let dir = TestDir::new("fs-batch-parallel-staging");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    // Pre-populate one loose object and one packed-only object.
+    let existing_loose = encoded_blob(b"parallel-existing-loose");
+    let existing_loose_id = store.put(&existing_loose).unwrap();
+
+    let existing_packed = encoded_blob(b"parallel-existing-packed");
+    let existing_packed_id = store.put(&existing_packed).unwrap();
+    store
+        .pack_objects(std::slice::from_ref(&existing_packed_id))
+        .unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&existing_packed_id))
+        .unwrap();
+
+    // Parallel put_batch (> PARALLEL_INLINE_THRESHOLD) with intra-batch duplicates,
+    // existing loose, and existing packed objects.
+    let batch = store.batch();
+    let fresh: Vec<Vec<u8>> = (0..16usize)
+        .map(|i| encoded_blob(format!("parallel-put-batch-fresh-{i}").as_bytes()))
+        .collect();
+    let mut put_inputs: Vec<&[u8]> = Vec::new();
+    for (i, bytes) in fresh.iter().enumerate() {
+        put_inputs.push(bytes.as_slice());
+        if i % 4 == 0 {
+            // Interleave duplicates so concurrent workers race on identical IDs.
+            put_inputs.push(bytes.as_slice());
+        }
+    }
+    put_inputs.push(&existing_loose);
+    put_inputs.push(&existing_packed);
+    put_inputs.push(&fresh[0]);
+
+    let expected_put_ids: Vec<ObjectId> = put_inputs
+        .iter()
+        .map(|b| ObjectId::of_encoded(HashAlgorithm::Sha384, b))
+        .collect();
+    let actual_put_ids = batch.put_batch(&put_inputs).unwrap();
+    assert_eq!(actual_put_ids, expected_put_ids);
+    assert_eq!(batch.staged_counts(), (fresh.len(), fresh.len()));
+    assert_eq!(
+        store.list_temp_files().unwrap().len(),
+        fresh.len(),
+        "duplicate temp files from concurrent staging must be removed"
+    );
+    batch.finish().unwrap();
+    assert_no_temp_files(dir.path());
+    for bytes in &fresh {
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, bytes);
+        assert_eq!(store.get(&id).unwrap(), *bytes);
+    }
+    assert!(!store.object_path(&existing_packed_id).exists());
+
+    // Parallel put_prepared_batch (> PARALLEL_INLINE_THRESHOLD) with intra-batch duplicates,
+    // existing loose, and existing packed objects.
+    let batch = store.batch();
+    let fresh_prep: Vec<PreparedObject> = (0..16usize)
+        .map(|i| {
+            prepared_blob(
+                HashAlgorithm::Sha384,
+                format!("parallel-put-prepared-fresh-{i}").as_bytes(),
+            )
+        })
+        .collect();
+    let mut prep_inputs: Vec<PreparedObject> = Vec::new();
+    for (i, obj) in fresh_prep.iter().enumerate() {
+        prep_inputs.push(obj.clone());
+        if i % 3 == 0 {
+            prep_inputs.push(obj.clone());
+        }
+    }
+    prep_inputs.push(PreparedObject::new_validated(
+        existing_loose_id.clone(),
+        existing_loose.clone(),
+    ));
+    prep_inputs.push(PreparedObject::new_validated(
+        existing_packed_id.clone(),
+        existing_packed.clone(),
+    ));
+    prep_inputs.push(fresh_prep[0].clone());
+
+    let expected_prep_ids: Vec<ObjectId> = prep_inputs.iter().map(|o| o.id().clone()).collect();
+    let actual_prep_ids = batch.put_prepared_batch(prep_inputs).unwrap();
+    assert_eq!(actual_prep_ids, expected_prep_ids);
+    assert_eq!(batch.staged_counts(), (fresh_prep.len(), fresh_prep.len()));
+    assert_eq!(
+        store.list_temp_files().unwrap().len(),
+        fresh_prep.len(),
+        "duplicate temp files from concurrent prepared staging must be removed"
+    );
+    batch.finish().unwrap();
+    assert_no_temp_files(dir.path());
+    for obj in &fresh_prep {
+        assert_eq!(store.get(obj.id()).unwrap(), obj.as_bytes());
+    }
+    assert!(!store.object_path(&existing_packed_id).exists());
+
+    // Single-item put_prepared_batch stays on the direct path (no pack_snapshot preload
+    // needed when the single object already exists loosely).
+    let cache = store.pack_cache();
+    let single_batch = store.batch();
+    let dir_before = cache.dir_stat_count();
+    let single_ids = single_batch
+        .put_prepared_batch(vec![PreparedObject::new_validated(
+            existing_loose_id.clone(),
+            existing_loose,
+        )])
+        .unwrap();
+    assert_eq!(single_ids, vec![existing_loose_id]);
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    single_batch.finish().unwrap();
+
+    // Dropping a batch after parallel put_prepared_batch cleans up all staged temp files.
+    let dropped = store.batch();
+    let drop_prep: Vec<PreparedObject> = (0..16usize)
+        .map(|i| {
+            prepared_blob(
+                HashAlgorithm::Sha384,
+                format!("parallel-drop-prepared-{i}").as_bytes(),
+            )
+        })
+        .collect();
+    let _ = dropped.put_prepared_batch(drop_prep).unwrap();
+    assert_eq!(dropped.staged_counts(), (16, 16));
+    drop(dropped);
+    assert_no_temp_files(dir.path());
+}

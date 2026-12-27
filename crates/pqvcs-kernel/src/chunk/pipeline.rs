@@ -126,8 +126,7 @@ impl<'a> PreparedWindowBatcher<'a> {
 
     fn push_prepared(&mut self, prepared: PreparedObject, len: u64) -> Result<(), KernelError> {
         let id = prepared.id().clone();
-        let duplicate = self.window_seen.contains(&id) || self.store.contains(&id)?;
-        if !duplicate {
+        if !self.window_seen.contains(&id) {
             if !self.window_objects.is_empty()
                 && (self.window_objects.len() >= MAX_BATCH_CHUNKS
                     || self.window_bytes.saturating_add(len) > MAX_BATCH_BYTES)

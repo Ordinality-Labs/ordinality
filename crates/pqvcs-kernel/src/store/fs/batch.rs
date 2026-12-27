@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
 use super::super::{
-    verified, BatchWorkerPool, ObjectStore, PreparedObject, MAX_PARALLEL_WORKERS,
+    try_map_parallel, verified, BatchWorkerPool, ObjectStore, PreparedObject, MAX_PARALLEL_WORKERS,
     PARALLEL_INLINE_THRESHOLD,
 };
 #[cfg(debug_assertions)]
@@ -566,6 +566,21 @@ impl<'a> FsStoreBatch<'a> {
         Ok(())
     }
 
+    fn preload_pack_snapshot(&self) -> Result<(), KernelError> {
+        {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pack_snapshot.is_some() {
+                return Ok(());
+            }
+        }
+        let snapshot = self.store.pack_index_snapshot()?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.pack_snapshot.is_none() {
+            state.pack_snapshot = Some(snapshot);
+        }
+        Ok(())
+    }
+
     fn read_staged_or_store(
         &self,
         id: &ObjectId,
@@ -653,16 +668,28 @@ impl ObjectStore for FsStoreBatch<'_> {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .staged_paths
-            .contains_key(id)
-        {
+        let cached_snapshot = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged_paths.contains_key(id) {
+                return Ok(true);
+            }
+            state.pack_snapshot.clone()
+        };
+        if self.store.object_path(id).try_exists()? {
             return Ok(true);
         }
-        self.store.contains(id)
+        let (pack_snapshot, loaded_snapshot) = match cached_snapshot {
+            Some(snapshot) => (snapshot, false),
+            None => (self.store.pack_index_snapshot()?, true),
+        };
+        let found = pack_snapshot.contains(id)?;
+        if loaded_snapshot {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.pack_snapshot.is_none() {
+                state.pack_snapshot = Some(pack_snapshot);
+            }
+        }
+        Ok(found)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
@@ -707,11 +734,15 @@ impl ObjectStore for FsStoreBatch<'_> {
             })?
         };
 
-        let mut ids = Vec::with_capacity(prepared.len());
-        for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            ids.push(self.stage_prepared(id, target, bytes)?);
-        }
-        Ok(ids)
+        self.preload_pack_snapshot()?;
+        let items: Vec<(ObjectId, PathBuf, &[u8])> = prepared
+            .into_iter()
+            .zip(encoded.iter().copied())
+            .map(|((id, target), bytes)| (id, target, bytes))
+            .collect();
+        try_map_parallel(&items, |(id, target, bytes)| {
+            self.stage_prepared(id.clone(), target.clone(), bytes)
+        })
     }
 
     fn put_prepared_batch(
@@ -729,13 +760,17 @@ impl ObjectStore for FsStoreBatch<'_> {
             }
             check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
         }
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
+        if let [single] = objects.as_slice() {
+            let id = single.id().clone();
             let target = self.store.object_path(&id);
-            ids.push(self.stage_prepared(id, target, &bytes)?);
+            return Ok(vec![self.stage_prepared(id, target, single.as_bytes())?]);
         }
-        Ok(ids)
+        self.preload_pack_snapshot()?;
+        try_map_parallel(&objects, |obj| {
+            let id = obj.id().clone();
+            let target = self.store.object_path(&id);
+            self.stage_prepared(id, target, obj.as_bytes())
+        })
     }
 
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {

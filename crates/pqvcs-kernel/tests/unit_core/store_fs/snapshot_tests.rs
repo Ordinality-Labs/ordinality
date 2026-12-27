@@ -94,3 +94,121 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
     assert_eq!(store.get_batch(&with_ext_ids).unwrap(), with_ext_expected);
     assert_eq!(batch.get_batch(&with_ext_ids).unwrap(), with_ext_expected);
 }
+
+#[test]
+fn batch_contains_and_staging_reuse_single_pack_snapshot() {
+    use pqvcs_kernel::store::PreparedObject;
+
+    let dir = TestDir::new("fs-batch-contains-pack-snapshot");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let mut packed_ids = Vec::new();
+    let mut packed_bytes = Vec::new();
+    for p in 0..2usize {
+        let mut ids = Vec::new();
+        for i in 0..6usize {
+            let bytes = encoded_blob(format!("batch-snap-pack-{p}-{i}").as_bytes());
+            let id = store.put(&bytes).unwrap();
+            ids.push(id.clone());
+            packed_ids.push(id);
+            packed_bytes.push(bytes);
+        }
+        store.pack_objects(&ids).unwrap();
+        store.remove_loose_objects(&ids).unwrap();
+    }
+
+    let loose_bytes = encoded_blob(b"batch-snap-existing-loose");
+    let loose_id = store.put(&loose_bytes).unwrap();
+
+    // Warm the pack cache once.
+    assert!(store.contains(&packed_ids[0]).unwrap());
+
+    let cache = store.pack_cache();
+    let batch = store.batch();
+    let staged_bytes = encoded_blob(b"batch-snap-staged");
+    let staged_id = batch.put(&staged_bytes).unwrap();
+
+    // Checking loose or staged objects does not need any extra packs_dir stat once cached;
+    // the first packed/missing check populates BatchState.pack_snapshot and subsequent
+    // contains, put_batch, and put_prepared_batch calls reuse it with zero extra dir stats.
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    let total_before = cache.metadata_stat_count();
+
+    assert!(batch.contains(&staged_id).unwrap());
+    assert!(batch.contains(&loose_id).unwrap());
+    for id in &packed_ids {
+        assert!(batch.contains(id).unwrap());
+    }
+    for i in 0..10usize {
+        let missing = encoded_blob(format!("batch-snap-missing-{i}").as_bytes());
+        let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &missing);
+        assert!(!batch.contains(&missing_id).unwrap());
+    }
+
+    // Batch staging already has pack_snapshot populated (0 additional dir stats).
+    let fresh_batch: Vec<Vec<u8>> = (0..12usize)
+        .map(|i| encoded_blob(format!("batch-snap-fresh-put-{i}").as_bytes()))
+        .collect();
+    let mut put_refs: Vec<&[u8]> = fresh_batch.iter().map(Vec::as_slice).collect();
+    put_refs.push(&packed_bytes[0]);
+    put_refs.push(&loose_bytes);
+    let _ = batch.put_batch(&put_refs).unwrap();
+
+    let mut prepared: Vec<PreparedObject> = (0..12usize)
+        .map(|i| {
+            let bytes = encoded_blob(format!("batch-snap-fresh-prep-{i}").as_bytes());
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            PreparedObject::new_validated(id, bytes)
+        })
+        .collect();
+    prepared.push(PreparedObject::new_validated(
+        packed_ids[1].clone(),
+        packed_bytes[1].clone(),
+    ));
+    let _ = batch.put_prepared_batch(prepared).unwrap();
+
+    // `batch.put(&staged_bytes)` already populated `pack_snapshot` before `dir_before`,
+    // so all subsequent `contains`, `put_batch`, and `put_prepared_batch` calls do 0 dir stats.
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+    batch.finish().unwrap();
+
+    // Fresh batch where `contains` runs first populates `pack_snapshot` in exactly 1 dir stat.
+    let batch2 = store.batch();
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    for id in &packed_ids {
+        assert!(batch2.contains(id).unwrap());
+    }
+    let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded_blob(b"still-missing"));
+    assert!(!batch2.contains(&missing_id).unwrap());
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    batch2.finish().unwrap();
+
+    // Fresh batch where parallel `put_prepared_batch` runs first preloads `pack_snapshot`
+    // once before spawning workers (exactly 1 dir stat across all workers + later contains).
+    let batch3 = store.batch();
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    let parallel_prep: Vec<PreparedObject> = (0..16usize)
+        .map(|i| {
+            let bytes = encoded_blob(format!("batch-snap-parallel-preload-{i}").as_bytes());
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            PreparedObject::new_validated(id, bytes)
+        })
+        .collect();
+    let _ = batch3.put_prepared_batch(parallel_prep).unwrap();
+    for id in &packed_ids {
+        assert!(batch3.contains(id).unwrap());
+    }
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    batch3.finish().unwrap();
+
+    for id in &packed_ids {
+        assert!(!store.object_path(id).exists());
+    }
+}

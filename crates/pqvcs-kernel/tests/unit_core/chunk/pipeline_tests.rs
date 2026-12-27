@@ -601,3 +601,131 @@ fn run_pipelined_owned_chunks_propagates_worker_panic_without_deadlock() {
         "expected Io error for worker panic, got {err:?}"
     );
 }
+
+#[test]
+fn store_file_reader_skips_pre_flush_contains_calls_on_prepared_chunks() {
+    use std::cell::Cell;
+
+    struct CountingStore {
+        inner: MemoryStore,
+        contains_calls: Cell<usize>,
+        put_calls: Cell<usize>,
+        put_prepared_batches: Cell<usize>,
+        put_prepared_objects: Cell<usize>,
+    }
+
+    impl CountingStore {
+        fn new(alg: HashAlgorithm) -> Self {
+            Self {
+                inner: MemoryStore::new(alg),
+                contains_calls: Cell::new(0),
+                put_calls: Cell::new(0),
+                put_prepared_batches: Cell::new(0),
+                put_prepared_objects: Cell::new(0),
+            }
+        }
+
+        fn reset(&self) {
+            self.contains_calls.set(0);
+            self.put_calls.set(0);
+            self.put_prepared_batches.set(0);
+            self.put_prepared_objects.set(0);
+        }
+    }
+
+    impl ObjectStore for CountingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.put_calls.set(self.put_calls.get() + 1);
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.contains_calls.set(self.contains_calls.get() + 1);
+            self.inner.contains(id)
+        }
+
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            self.put_prepared_batches
+                .set(self.put_prepared_batches.get() + 1);
+            self.put_prepared_objects
+                .set(self.put_prepared_objects.get() + objects.len());
+            self.inner.put_prepared_batch(objects)
+        }
+    }
+
+    let store = CountingStore::new(HashAlgorithm::Sha384);
+    let data = filler(2 * MIB);
+    let params = ChunkerParams {
+        min: 16 << 10,
+        avg: 64 << 10,
+        max: 256 << 10,
+        normalization: 1,
+    };
+
+    // Initial streaming store must not invoke store.contains() on already-encoded chunks.
+    let (first_id, first_len) = store_file_reader(
+        &store,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(first_len, data.len() as u64);
+    assert_eq!(store.contains_calls.get(), 0);
+    assert!(store.put_prepared_batches.get() >= 1);
+    assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
+    assert_eq!(read_file(&store, &first_id).unwrap(), data);
+
+    // Re-storing via store_file_reader also skips pre-flush contains calls and lets
+    // put_prepared_batch handle store-level existence checks.
+    store.reset();
+    let (second_id, second_len) = store_file_reader(
+        &store,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(second_id, first_id);
+    assert_eq!(second_len, first_len);
+    assert_eq!(store.contains_calls.get(), 0);
+    assert!(store.put_prepared_batches.get() >= 1);
+    assert_eq!(store.put_calls.get(), 1, "only manifest uses put");
+    assert_eq!(read_file(&store, &second_id).unwrap(), data);
+
+    // Intra-window duplicate chunks are still deduplicated via window_seen with 0 contains calls.
+    let intra_store = CountingStore::new(HashAlgorithm::Sha384);
+    let repeated_chunk = filler(32 << 10);
+    let unique_chunk = vec![0x5Au8; 32 << 10];
+    let items: Vec<(Vec<u8>, u64)> = vec![
+        (repeated_chunk.clone(), repeated_chunk.len() as u64),
+        (unique_chunk.clone(), unique_chunk.len() as u64),
+        (repeated_chunk.clone(), repeated_chunk.len() as u64),
+        (repeated_chunk, 32 << 10),
+    ];
+    let chunks = run_pipelined_owned_chunks(
+        &intra_store,
+        HashAlgorithm::Sha384,
+        items.into_iter().map(Ok),
+        2,
+        |_, content| prepare_chunk(HashAlgorithm::Sha384, content),
+    )
+    .unwrap();
+    assert_eq!(chunks.len(), 4);
+    assert_eq!(chunks[0].0, chunks[2].0);
+    assert_eq!(chunks[0].0, chunks[3].0);
+    assert_ne!(chunks[0].0, chunks[1].0);
+    assert_eq!(intra_store.contains_calls.get(), 0);
+    assert_eq!(
+        intra_store.put_prepared_objects.get(),
+        2,
+        "only the 2 distinct chunks in the window should be sent to put_prepared_batch"
+    );
+}
