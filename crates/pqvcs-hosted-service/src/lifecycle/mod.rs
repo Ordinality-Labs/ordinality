@@ -11,14 +11,14 @@ use std::fmt;
 
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditAction;
+use pqvcs_server_hosted_runtime::hosted_archive::{
     preview_proof_set, ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport,
     ExportArtifact, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::HostOutcome;
-use pqvcs_server_ops::hosted_operations::AuditAction;
-use pqvcs_server_proofs::change_proof::{self, sha384, ProofRecord, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
+use pqvcs_server_proofs_change::change_proof::{self, sha384, ProofRecord, RecordKind};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 pub(crate) const MAX_COMMIT_ROUNDS: usize = 8;
@@ -48,7 +48,7 @@ pub enum LifecycleError {
     /// Canonical input, state or result bytes were malformed.
     MalformedInput(&'static str),
     /// Reducer input or persisted state was malformed.
-    Archive(pqvcs_server_hosted::hosted_archive::HostedArchiveError),
+    Archive(pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError),
     /// The adapter could not supply a finite trusted service-time interval.
     TimeUnavailable,
     /// The supplied trusted interval ends before a previously observed interval.
@@ -75,8 +75,8 @@ impl From<StorageFailure> for LifecycleError {
     }
 }
 
-impl From<pqvcs_server_hosted::hosted_archive::HostedArchiveError> for LifecycleError {
-    fn from(error: pqvcs_server_hosted::hosted_archive::HostedArchiveError) -> Self {
+impl From<pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError> for LifecycleError {
+    fn from(error: pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveError) -> Self {
         Self::Archive(error)
     }
 }
@@ -185,7 +185,7 @@ pub(crate) fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, Lif
         .finish()
         .map_err(|_| malformed("export trailing bytes"))?;
     Ok(ExportArtifact {
-        receipt: pqvcs_server_hosted::hosted_archive::ExportReceipt {
+        receipt: pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt {
             export_revision,
             proof_ids,
             aggregate_bytes,
@@ -197,7 +197,7 @@ pub(crate) fn decode_export_artifact(bytes: &[u8]) -> Result<ExportArtifact, Lif
 }
 
 pub(crate) fn encode_export_receipt(
-    receipt: &pqvcs_server_hosted::hosted_archive::ExportReceipt,
+    receipt: &pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt,
 ) -> Result<Vec<u8>, LifecycleError> {
     let mut out = Vec::new();
     out.extend_from_slice(b"pqvcs/export-receipt-result/v1\0");
@@ -217,7 +217,7 @@ pub(crate) fn encode_export_receipt(
 
 pub(crate) fn decode_export_receipt(
     bytes: &[u8],
-) -> Result<pqvcs_server_hosted::hosted_archive::ExportReceipt, LifecycleError> {
+) -> Result<pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt, LifecycleError> {
     if bytes.starts_with(b"pqvcs/export-artifact-result/v1\0") {
         return Ok(decode_export_artifact(bytes)?.receipt);
     }
@@ -241,7 +241,7 @@ pub(crate) fn decode_export_receipt(
     reader
         .finish()
         .map_err(|_| malformed("export receipt trailing bytes"))?;
-    Ok(pqvcs_server_hosted::hosted_archive::ExportReceipt {
+    Ok(pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt {
         export_revision,
         proof_ids,
         aggregate_bytes,

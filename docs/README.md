@@ -1,10 +1,14 @@
 # Ordinality documentation
 
-> **Early developer preview.** Ordinality is local-first preview software under
-> active development with no server, no daemon, and no multi-user landing
-> service. File formats are drafts and are not frozen, Git author and committer
-> identities are unverified claims, and no FIPS validation, CNSA 2.0
-> compliance, hardware-backed keys, or cryptographic certification is offered.
+> **Early developer preview.** The default `ord` preview is local-first
+> software under active development with zero hosted network calls, no
+> background daemon, and no multi-user landing service or hosted SaaS. An
+> opt-in self-hosted single-tenant governance appliance is packaged separately
+> in [`deploy/appliance/README.md`](../deploy/appliance/README.md) for use with
+> `--features hosted-client` builds. File formats are drafts and are not frozen,
+> Git author and committer identities are unverified claims, and no FIPS
+> validation, CNSA 2.0 compliance, hardware-backed keys, or cryptographic
+> certification is offered.
 
 This hub organizes Ordinality's public user guides, draft format specifications,
 interactive workflow prototypes, and archived engineering directories by topic.
@@ -31,9 +35,14 @@ commands, and preview limitations.
   submodules, sparse checkouts, and documented Git differences.
 - [Revision integration and conflict resolution guide](guides/integration-and-conflicts.md) —
   `ord rebase`, `ord merge`, `ord duplicate`, and `ord resolve` workflows.
-- [Proof bundles and local hosted-policy guide](guides/proofs-and-hosted.md) —
-  `ord proof` creation, warrants, offline verification, and strictly local
-  `ord hosted` configuration.
+- [Proof bundles and hosted controls guide](guides/proofs-and-hosted.md) —
+  `ord proof` creation, warrants, offline verification, default offline
+  `ord hosted` controls, and opt-in `--features hosted-client` TLS appliance
+  sync.
+- [Self-hosted single-tenant governance appliance](../deploy/appliance/README.md) —
+  opt-in Docker Compose governance appliance (`pqvcs-m8-production-service`,
+  `pqvcs-hosted-service` daemons, and `pqvcs-appliance`) paired with
+  `--features hosted-client` `ord` builds.
 - [Signing CLI user guide](onramp/README.md) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
 - [GitHub Action: `pqvcs-sign`](../actions/sign/README.md) — source-available

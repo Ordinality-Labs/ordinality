@@ -11,16 +11,16 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{ExportArtifact, HostedArchiveService};
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     commit_scoped_mutation, AuditAtomicCommitter, AuditChain, AuditEvent, AuditEventFact,
     AuditOutcome, HostedOperationsError, ScopedMutationFact,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_archive::{ExportArtifact, HostedArchiveService};
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::control_plane::FencedOperationExecutor;
@@ -132,7 +132,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         &mut self,
         mutation: &ScopedMutationFact,
         audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
+    ) -> Result<pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
     {
         if self.success.is_some() || self.inert_retry_success.is_some() {
             return Err(HostedOperationsError::InvalidInput(
@@ -178,7 +178,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
         }
-        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
+        let receipt = pqvcs_server_hosted_ops::hosted_operations::AuditCommitReceipt {
             commit_sequence: success.receipt.revision,
         };
         self.success = Some(success);
@@ -202,7 +202,7 @@ pub struct LifecycleReadHandle<S> {
 
 impl<S> LifecycleReadHandle<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Clone,
+    S: HostedStateStore + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore + Clone,
 {
     /// Returns a snapshot of the latest published lifecycle audit chains.
     pub fn audit_chains(&self) -> BTreeMap<[u8; 48], AuditChain> {
@@ -273,7 +273,7 @@ fn hydrate_service_from_store<S>(
     subject: &[u8],
 ) -> Result<CachedArchiveState, LifecycleError>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
+    S: HostedStateStore + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore,
 {
     let min_sequence = match store.load(subject)? {
         Some(head) if head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
@@ -518,7 +518,7 @@ fn advance_trusted_time_shared<S: HostedStateStore>(
 
 impl<S> LifecycleWorker<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
+    S: HostedStateStore + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore,
 {
     pub(super) fn publish_cached_service(&self) {
         if let Ok(mut guard) = self.published_service.write() {

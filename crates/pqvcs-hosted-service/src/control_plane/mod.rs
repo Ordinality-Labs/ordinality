@@ -22,8 +22,8 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::HostedAuditReplay;
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
-use pqvcs_server_hosted::hosted_scope::HostOutcome;
-use pqvcs_server_proofs::change_proof::{sha384, ProofSignatureVerifier};
+use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
+use pqvcs_server_proofs_change::change_proof::{sha384, ProofSignatureVerifier};
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 pub(crate) const SUBJECT: &[u8] = b"hosted-control-plane";

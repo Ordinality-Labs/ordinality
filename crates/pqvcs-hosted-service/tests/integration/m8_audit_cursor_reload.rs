@@ -21,11 +21,11 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::HostOutcome;
-use pqvcs_server_ops::hosted_operations::AuditChain;
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore;
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_server_sim::SimArchiveStore;
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
