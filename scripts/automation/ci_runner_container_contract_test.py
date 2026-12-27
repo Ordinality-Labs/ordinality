@@ -1,5 +1,9 @@
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -8,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTAINERFILE = ROOT / "scripts" / "ci-runner" / "Containerfile"
 DOCKERFILE = ROOT / "Dockerfile"
 APPLIANCE_DOCKERFILE = ROOT / "deploy" / "appliance" / "Dockerfile"
+APPLIANCE_DOCKERIGNORE = ROOT / "deploy" / "appliance" / "Dockerfile.dockerignore"
 APPLIANCE_COMPOSE = ROOT / "deploy" / "appliance" / "docker-compose.yml"
 RUST_TOOLCHAIN = ROOT / "rust-toolchain.toml"
 
@@ -181,3 +186,75 @@ class ContainerImagePinContractMixin:
             )
             with self.assertRaises(AssertionError):
                 self._assert_rust_builder_matches_toolchain(drifted_df, toolchain)
+
+    def test_appliance_dockerfile_prune_scripts_package_contract(self) -> None:
+        dockerfile_text = APPLIANCE_DOCKERFILE.read_text(encoding="utf-8")
+        dockerignore_lines = {
+            line.strip()
+            for line in APPLIANCE_DOCKERIGNORE.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        required_scripts = (
+            "scripts/__init__.py",
+            "scripts/prune_target_cache.py",
+            "scripts/prune_target_cache_units.py",
+        )
+        for rel in required_scripts:
+            self.assertIn(
+                f"!{rel}",
+                dockerignore_lines,
+                f"deploy/appliance/Dockerfile.dockerignore must include !{rel}",
+            )
+            self.assertIn(
+                f"--mount=type=bind,source={rel},target=/tmp/prune-scripts/{rel},readonly",
+                dockerfile_text,
+                f"deploy/appliance/Dockerfile must bind-mount {rel} under /tmp/prune-scripts/{rel}",
+            )
+        self.assertIn(
+            "PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/tmp/prune-scripts python3 -m scripts.prune_target_cache",
+            dockerfile_text,
+        )
+
+        # Mirror the isolated Dockerfile bind-mount layout and verify execution succeeds.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            prune_root = tmp_root / "prune-scripts"
+            scripts_dir = prune_root / "scripts"
+            scripts_dir.mkdir(parents=True)
+            for rel in required_scripts:
+                shutil.copy2(ROOT / rel, prune_root / rel)
+
+            target_dir = tmp_root / "target"
+            (target_dir / "release").mkdir(parents=True)
+            active_units = tmp_root / "active-units.jsonl"
+            active_units.write_text("0123456789abcdef\n", encoding="utf-8")
+
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key not in ("PYTHONPATH", "PYTHONHOME")
+            }
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PYTHONPATH"] = str(prune_root)
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "scripts.prune_target_cache",
+                    "--target",
+                    str(target_dir),
+                    "--active-units",
+                    str(active_units),
+                    "--dry-run",
+                ],
+                cwd=tmp_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"isolated appliance prune_target_cache invocation failed:\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}",
+            )

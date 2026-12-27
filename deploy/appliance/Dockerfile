@@ -99,8 +99,9 @@ COPY crates ./crates
 RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
-    --mount=type=bind,source=scripts/prune_target_cache.py,target=/tmp/prune-scripts/prune_target_cache.py,readonly \
-    --mount=type=bind,source=scripts/prune_target_cache_units.py,target=/tmp/prune-scripts/prune_target_cache_units.py,readonly \
+    --mount=type=bind,source=scripts/__init__.py,target=/tmp/prune-scripts/scripts/__init__.py,readonly \
+    --mount=type=bind,source=scripts/prune_target_cache.py,target=/tmp/prune-scripts/scripts/prune_target_cache.py,readonly \
+    --mount=type=bind,source=scripts/prune_target_cache_units.py,target=/tmp/prune-scripts/scripts/prune_target_cache_units.py,readonly \
     set -eu; \
     active_units="$(mktemp /tmp/appliance-active-units.XXXXXX)"; \
     trap 'rm -f "$active_units"' EXIT; \
@@ -114,7 +115,7 @@ RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/regis
     install -Dm0755 /src/target/release/pqvcs-m8-production-service /out/pqvcs-m8-production-service; \
     install -Dm0755 /src/target/release/pqvcs-hosted-service /out/pqvcs-hosted-service; \
     install -Dm0755 /src/target/release/pqvcs-appliance /out/pqvcs-appliance; \
-    PYTHONDONTWRITEBYTECODE=1 python3 /tmp/prune-scripts/prune_target_cache.py \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/tmp/prune-scripts python3 -m scripts.prune_target_cache \
         --target /src/target \
         --active-units "$active_units"; \
     rm -rf \
