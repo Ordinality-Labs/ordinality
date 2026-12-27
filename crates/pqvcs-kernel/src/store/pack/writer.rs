@@ -15,10 +15,10 @@ use super::window::{
     MAX_WINDOW_TOTAL_BYTES,
 };
 use super::{
-    alg_to_byte, invalid_data, IndexEntry, PackSummary, COMP_LZ4, COMP_OFS_DELTA_LZ4,
-    COMP_OFS_DELTA_RAW, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC, IDX_RECORD_META_LEN,
-    OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_MAGIC, PACK_MAGIC_V1,
-    PACK_WRITE_BUF_CAPACITY, TRAILER_LEN,
+    alg_to_byte, invalid_data, IndexEntry, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
+    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
+    IDX_RECORD_META_LEN, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_WRITE_BUF_CAPACITY,
+    TRAILER_LEN,
 };
 use crate::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use crate::error::KernelError;
@@ -123,7 +123,7 @@ struct PreparedEntry {
     id: ObjectId,
     raw: Vec<u8>,
     uncompressed_len: u32,
-    compressed: Vec<u8>,
+    compressed: Option<Vec<u8>>,
     window_key: Option<WindowKey>,
     prebuilt_index: Option<DeltaIndex>,
     _permit: Option<BudgetPermit>,
@@ -149,13 +149,13 @@ fn encode_delta_payload(selected: &SelectedDelta) -> Result<(u8, Vec<u8>), Kerne
     let raw_delta_len = u32::try_from(selected.raw_delta_len)
         .map_err(|_| invalid_data("delta length exceeds u32"))?;
     match selected.comp {
-        COMP_OFS_DELTA_LZ4 => {
-            let lz4_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(selected.body.len());
-            let mut buf = Vec::with_capacity(lz4_total);
+        COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
+            let comp_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(selected.body.len());
+            let mut buf = Vec::with_capacity(comp_total);
             buf.extend_from_slice(&selected.rel_offset.to_be_bytes());
             buf.extend_from_slice(&raw_delta_len.to_be_bytes());
             buf.extend_from_slice(&selected.body);
-            Ok((COMP_OFS_DELTA_LZ4, buf))
+            Ok((selected.comp, buf))
         }
         COMP_OFS_DELTA_RAW => {
             let raw_total = OFS_DELTA_HEADER_LEN.saturating_add(selected.body.len());
@@ -177,8 +177,8 @@ fn validate_raw_object(raw: &[u8]) -> Result<u32, KernelError> {
         .map_err(KernelError::from)
 }
 
-fn build_window_key(raw: &[u8], use_v2_delta: bool) -> Option<WindowKey> {
-    if use_v2_delta && raw.len() <= MAX_DELTA_OBJECT_LEN {
+fn build_window_key(raw: &[u8], format: PackVersion) -> Option<WindowKey> {
+    if format.delta_codec().is_some() && raw.len() <= MAX_DELTA_OBJECT_LEN {
         Some(WindowKey {
             tag: extract_domain_tag(raw).to_vec(),
             size_bucket: size_bucket(raw.len()),
@@ -196,6 +196,7 @@ struct PackEmitter {
     index_entries: Vec<IndexEntry>,
     total_uncompressed: u64,
     delta_window: DeltaWindow,
+    format: PackVersion,
 }
 
 impl PackEmitter {
@@ -204,6 +205,7 @@ impl PackEmitter {
         alg: HashAlgorithm,
         pack_header: &[u8; HEADER_LEN],
         capacity: usize,
+        format: PackVersion,
     ) -> Result<Self, KernelError> {
         let mut hash_ctx = aws_lc_rs::digest::Context::new(match alg {
             HashAlgorithm::Sha384 => &aws_lc_rs::digest::SHA384,
@@ -221,6 +223,7 @@ impl PackEmitter {
             index_entries: Vec::with_capacity(capacity),
             total_uncompressed: 0,
             delta_window: DeltaWindow::new(),
+            format,
         })
     }
 
@@ -236,16 +239,21 @@ impl PackEmitter {
         } = entry;
 
         let entry_offset = self.offset;
-        let (base_comp, base_payload) = if compressed.len() < raw.len() {
-            (COMP_LZ4, compressed.as_slice())
-        } else {
-            (COMP_RAW, raw.as_slice())
+        let (base_comp, base_payload) = match compressed.as_deref() {
+            Some(c) if c.len() < raw.len() => (self.format.base_codec(), c),
+            _ => (COMP_RAW, raw.as_slice()),
         };
 
-        let delta_choice = window_key.as_ref().and_then(|key| {
-            self.delta_window
-                .find_best_delta(key, &raw, entry_offset, base_payload.len())
-        });
+        let delta_choice = match (window_key.as_ref(), self.format.delta_codec()) {
+            (Some(key), Some(delta_codec)) => self.delta_window.find_best_delta(
+                key,
+                &raw,
+                entry_offset,
+                base_payload.len(),
+                delta_codec,
+            ),
+            _ => None,
+        };
 
         let (comp, owned_delta, entry_depth) = if let Some(selected) = delta_choice {
             let depth = selected.depth;
@@ -364,17 +372,17 @@ fn build_pack_inline<F>(
     pack_header: &[u8; HEADER_LEN],
     ids: &[ObjectId],
     load_object: &mut F,
-    use_v2_delta: bool,
+    format: PackVersion,
 ) -> Result<PackBuildOutput, KernelError>
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
-    let mut emitter = PackEmitter::new(pack_file, alg, pack_header, ids.len())?;
+    let mut emitter = PackEmitter::new(pack_file, alg, pack_header, ids.len(), format)?;
     for (seq, id) in ids.iter().enumerate() {
         let raw = load_object(id)?;
         let uncompressed_len = validate_raw_object(&raw)?;
-        let compressed = lz4_flex::block::compress(&raw);
-        let window_key = build_window_key(&raw, use_v2_delta);
+        let compressed = format.compress_base(&raw);
+        let window_key = build_window_key(&raw, format);
         emitter.emit(PreparedEntry {
             seq,
             id: id.clone(),
@@ -395,7 +403,7 @@ fn build_pack_parallel<F>(
     pack_header: &[u8; HEADER_LEN],
     ids: &[ObjectId],
     load_object: &mut F,
-    use_v2_delta: bool,
+    format: PackVersion,
     worker_count: usize,
 ) -> Result<PackBuildOutput, KernelError>
 where
@@ -411,7 +419,7 @@ where
     let total_objects = ids.len();
 
     std::thread::scope(|scope| {
-        // Stage 2: Parallel worker threads performing LZ4 compression and DeltaIndex::new.
+        // Stage 2: Parallel worker threads performing base compression and DeltaIndex::new.
         for _ in 0..workers {
             let rx = Arc::clone(&shared_work_rx);
             let tx = result_tx.clone();
@@ -430,8 +438,8 @@ where
                 if cancel_w.load(Ordering::Acquire) {
                     break;
                 }
-                let compressed = lz4_flex::block::compress(&item.raw);
-                let window_key = build_window_key(&item.raw, use_v2_delta);
+                let compressed = format.compress_base(&item.raw);
+                let window_key = build_window_key(&item.raw, format);
                 let prebuilt_index =
                     if window_key.is_some() && item.raw.len() <= MAX_WINDOW_TOTAL_BYTES {
                         Some(DeltaIndex::new(&item.raw))
@@ -460,14 +468,15 @@ where
         let cancel_e = Arc::clone(&cancel);
         let budget_e = Arc::clone(&budget);
         let emitter_handle = scope.spawn(move || -> Result<PackBuildOutput, KernelError> {
-            let mut emitter = match PackEmitter::new(pack_file, alg, pack_header, total_objects) {
-                Ok(em) => em,
-                Err(e) => {
-                    cancel_e.store(true, Ordering::Release);
-                    budget_e.cancel();
-                    return Err(e);
-                }
-            };
+            let mut emitter =
+                match PackEmitter::new(pack_file, alg, pack_header, total_objects, format) {
+                    Ok(em) => em,
+                    Err(e) => {
+                        cancel_e.store(true, Ordering::Release);
+                        budget_e.cancel();
+                        return Err(e);
+                    }
+                };
             let mut pending: BTreeMap<usize, PreparedEntry> = BTreeMap::new();
             let mut expected_seq: usize = 0;
 
@@ -560,7 +569,7 @@ fn write_pack_stream_with_options<F>(
     alg: HashAlgorithm,
     mut ids: Vec<ObjectId>,
     mut load_object: F,
-    use_v2_delta: bool,
+    format: PackVersion,
     worker_count: Option<usize>,
 ) -> Result<PackSummary, KernelError>
 where
@@ -586,11 +595,7 @@ where
     create_dirs_durably(packs_dir)?;
     let (pack_temp, pack_file) = create_temp(packs_dir)?;
 
-    let magic = if use_v2_delta {
-        PACK_MAGIC
-    } else {
-        PACK_MAGIC_V1
-    };
+    let magic = format.magic();
     let mut pack_header = [0u8; HEADER_LEN];
     if let Some(slot) = pack_header.get_mut(..8) {
         slot.copy_from_slice(magic);
@@ -604,14 +609,7 @@ where
 
     let effective_workers = worker_count.unwrap_or_else(|| default_worker_count(ids.len()));
     let build_result = if effective_workers <= 1 {
-        build_pack_inline(
-            pack_file,
-            alg,
-            &pack_header,
-            &ids,
-            &mut load_object,
-            use_v2_delta,
-        )
+        build_pack_inline(pack_file, alg, &pack_header, &ids, &mut load_object, format)
     } else {
         build_pack_parallel(
             pack_file,
@@ -619,7 +617,7 @@ where
             &pack_header,
             &ids,
             &mut load_object,
-            use_v2_delta,
+            format,
             effective_workers,
         )
     };
@@ -731,7 +729,7 @@ pub fn write_pack_stream<F>(
 where
     F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
 {
-    write_pack_stream_with_options(packs_dir, alg, ids, load_object, true, None)
+    write_pack_stream_with_options(packs_dir, alg, ids, load_object, PackVersion::V3, None)
 }
 
 /// Test-only helper exposing explicit worker-count selection for byte-for-byte
@@ -753,45 +751,17 @@ where
         alg,
         ids,
         load_object,
-        true,
+        PackVersion::V3,
         Some(worker_count.max(1)),
     )
 }
 
-/// Writes `objects` into a new v2 delta-compressed `.pack` and sorted `.idx`
-/// under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
-///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are
-/// deduplicated and entries are sorted by digest for order-invariant output.
 #[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn write_pack(
+fn write_objects_in_format(
     packs_dir: &Path,
     alg: HashAlgorithm,
     objects: Vec<(ObjectId, Vec<u8>)>,
-) -> Result<PackSummary, KernelError> {
-    let mut ids = Vec::with_capacity(objects.len());
-    let mut payloads = std::collections::HashMap::with_capacity(objects.len());
-    for (id, bytes) in objects {
-        ids.push(id.clone());
-        payloads.entry(id).or_insert(bytes);
-    }
-    ids.sort_by(|a, b| a.digest().cmp(b.digest()));
-    write_pack_stream(packs_dir, alg, ids, |id| {
-        payloads
-            .remove(id)
-            .ok_or_else(|| KernelError::NotFound(id.clone()))
-    })
-}
-
-/// Writes `objects` into a legacy v1 (`ORDPACK\x01`) `.pack` and `.idx` pair
-/// for backward-compatibility and GC upgrade tests.
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn write_v1_pack(
-    packs_dir: &Path,
-    alg: HashAlgorithm,
-    objects: Vec<(ObjectId, Vec<u8>)>,
+    format: PackVersion,
 ) -> Result<PackSummary, KernelError> {
     let mut ids = Vec::with_capacity(objects.len());
     let mut payloads = std::collections::HashMap::with_capacity(objects.len());
@@ -809,13 +779,66 @@ pub fn write_v1_pack(
                 .remove(id)
                 .ok_or_else(|| KernelError::NotFound(id.clone()))
         },
-        false,
+        format,
         None,
     )
 }
 
+/// Writes `objects` into a new v3 Zstd delta-compressed `.pack` and sorted `.idx`
+/// under `packs_dir`, publishing `.pack` then `.idx` atomically with fsync.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_pack(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    write_objects_in_format(packs_dir, alg, objects, PackVersion::V3)
+}
+
+/// Streams objects into a legacy v2 (`ORDPACK\x02`) `.pack` and `.idx` pair
+/// for golden-vector parity and GC upgrade tests.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_v2_pack_stream<F>(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    ids: Vec<ObjectId>,
+    load_object: F,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    write_pack_stream_with_options(packs_dir, alg, ids, load_object, PackVersion::V2, None)
+}
+
+/// Writes `objects` into a legacy v2 (`ORDPACK\x02`) `.pack` and `.idx` pair
+/// for backward-compatibility and GC upgrade tests.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_v2_pack(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    write_objects_in_format(packs_dir, alg, objects, PackVersion::V2)
+}
+
+/// Writes `objects` into a legacy v1 (`ORDPACK\x01`) `.pack` and `.idx` pair
+/// for backward-compatibility and GC upgrade tests.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn write_v1_pack(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    write_objects_in_format(packs_dir, alg, objects, PackVersion::V1)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::window::DeltaCodec;
     use super::{
         encode_delta_payload, size_bucket, DeltaWindow, WindowKey, COMP_OFS_DELTA_LZ4,
         COMP_OFS_DELTA_RAW, MAX_WINDOW_TOTAL_BYTES, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
@@ -845,19 +868,18 @@ mod tests {
             tag: b"blob".to_vec(),
             size_bucket: size_bucket(base.len()),
         };
-
         let mut window = DeltaWindow::new();
         window.insert(key.clone(), 100, 0, base.clone());
-
+        let lz4 = DeltaCodec::Lz4;
         // 1. Target with a repetitive literal tail so LZ4 delta beats raw delta.
         let mut target_lz4 = base.clone();
         target_lz4[8_000..8_512].fill(b'Q');
-        let entry_offset_lz4 = 2_000u64;
+        let off1 = 2_000u64;
         let selected_lz4 = window
-            .find_best_delta(&key, &target_lz4, entry_offset_lz4, target_lz4.len())
-            .expect("expected LZ4 delta selection");
+            .find_best_delta(&key, &target_lz4, off1, target_lz4.len(), lz4)
+            .unwrap();
         assert_eq!(selected_lz4.comp, COMP_OFS_DELTA_LZ4);
-        assert_eq!(selected_lz4.rel_offset, entry_offset_lz4 - 100);
+        assert_eq!(selected_lz4.rel_offset, off1 - 100);
         assert_eq!(selected_lz4.depth, 1);
 
         let (comp_lz4, framed_lz4) = encode_delta_payload(&selected_lz4).unwrap();
@@ -881,10 +903,10 @@ mod tests {
         // 2. Target with a tiny single-byte edit so raw delta (< 32 bytes) wins.
         let mut target_raw = base.clone();
         target_raw[4_096] ^= 0xFF;
-        let entry_offset_raw = 3_000u64;
+        let off2 = 3_000u64;
         let selected_raw = window
-            .find_best_delta(&key, &target_raw, entry_offset_raw, target_raw.len())
-            .expect("expected raw delta selection");
+            .find_best_delta(&key, &target_raw, off2, target_raw.len(), lz4)
+            .unwrap();
         assert_eq!(selected_raw.comp, COMP_OFS_DELTA_RAW);
 
         let (comp_raw, framed_raw) = encode_delta_payload(&selected_raw).unwrap();
@@ -895,7 +917,7 @@ mod tests {
         );
         assert_eq!(
             u64::from_be_bytes(framed_raw[..8].try_into().unwrap()),
-            entry_offset_raw - 100
+            off2 - 100
         );
         assert_eq!(
             apply_delta(&base, &framed_raw[8..], target_raw.len()).unwrap(),

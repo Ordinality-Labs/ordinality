@@ -9,8 +9,9 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::pack::{
     contains_in_packs, get_from_packs, list_orphaned_packs, publish_hook, write_pack,
-    write_pack_stream, write_v1_pack, COMP_LZ4, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_RAW,
-    ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, MAX_DELTA_CHAIN_DEPTH, TRAILER_LEN,
+    write_pack_stream, write_v1_pack, write_v2_pack, COMP_LZ4, COMP_OFS_DELTA_LZ4,
+    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, COMP_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN,
+    HEADER_LEN, MAX_DELTA_CHAIN_DEPTH, TRAILER_LEN,
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
@@ -247,16 +248,16 @@ fn pack_trailer_crc_matches_full_scan_across_raw_and_lz4_entries() {
     let actual_crc = u32::from_be_bytes(pack_bytes[body_len..].try_into().unwrap());
     assert_eq!(actual_crc, expected_crc);
 
-    // Verify both raw and LZ4 entries are present in the written pack.
+    // Verify both raw and compressed entries are present in the written pack.
     let mut saw_raw = false;
-    let mut saw_lz4 = false;
+    let mut saw_compressed = false;
     let mut pos = HEADER_LEN;
     while pos < body_len {
         let comp = pack_bytes[pos];
         match comp {
             COMP_RAW => saw_raw = true,
-            COMP_LZ4 => saw_lz4 = true,
-            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {}
+            COMP_LZ4 | COMP_ZSTD => saw_compressed = true,
+            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {}
             other => panic!("unexpected compression flag {other}"),
         }
         let stored_len =
@@ -265,7 +266,7 @@ fn pack_trailer_crc_matches_full_scan_across_raw_and_lz4_entries() {
     }
     assert_eq!(pos, body_len);
     assert!(saw_raw, "expected at least one raw entry");
-    assert!(saw_lz4, "expected at least one LZ4 entry");
+    assert!(saw_compressed, "expected at least one compressed entry");
 
     assert_eq!(get_from_packs(&packs, &id_lz4).unwrap(), Some(compressible));
     assert_eq!(get_from_packs(&packs, &id_tiny).unwrap(), Some(tiny));
@@ -375,23 +376,23 @@ fn v2_delta_round_trip_compresses_similar_trees_and_blobs() {
     let v1_sum = write_v1_pack(&packs_v1, HashAlgorithm::Sha384, objects.clone()).unwrap();
     let v2_sum = write_pack(&packs_v2, HashAlgorithm::Sha384, objects.clone()).unwrap();
 
-    // Verify v2 magic and substantial compression improvement over v1.
+    // Verify v3 magic and substantial compression improvement over v1.
     let v2_bytes = fs::read(&v2_sum.pack_path).unwrap();
-    assert_eq!(&v2_bytes[..8], b"ORDPACK\x02");
+    assert_eq!(&v2_bytes[..8], b"ORDPACK\x03");
     assert!(
         v2_sum.pack_bytes * 4 < v1_sum.pack_bytes,
-        "expected >75% reduction over v1: v1={} v2={}",
+        "expected >75% reduction over v1: v1={} v3={}",
         v1_sum.pack_bytes,
         v2_sum.pack_bytes
     );
 
-    // Confirm delta entries are actually present in the v2 packfile.
+    // Confirm delta entries are actually present in the v3 packfile.
     let body_len = v2_bytes.len() - TRAILER_LEN;
     let mut pos = HEADER_LEN;
     let mut delta_count = 0usize;
     while pos < body_len {
         let comp = v2_bytes[pos];
-        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_LZ4 {
+        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_LZ4 || comp == COMP_OFS_DELTA_ZSTD {
             delta_count += 1;
         }
         let stored_len =
@@ -404,7 +405,7 @@ fn v2_delta_round_trip_compresses_similar_trees_and_blobs() {
         "expected delta entries, got {delta_count}"
     );
 
-    // Every object round-trips identically from the v2 pack.
+    // Every object round-trips identically from the v3 pack.
     for (id, expected) in &objects {
         assert_eq!(
             get_from_packs(&packs_v2, id).unwrap(),
@@ -415,19 +416,22 @@ fn v2_delta_round_trip_compresses_similar_trees_and_blobs() {
 
 #[test]
 fn mixed_v1_and_v2_packs_read_seamlessly() {
-    let dir = TestDir::new("pack-mixed-v1-v2");
+    let dir = TestDir::new("pack-mixed-v1-v2-v3");
     let packs = dir.path().join("packs");
 
     let v1_objs: Vec<(ObjectId, Vec<u8>)> = (0..5).map(|i| make_tree_object(40, i, i)).collect();
     let v2_objs: Vec<(ObjectId, Vec<u8>)> = (5..10).map(|i| make_tree_object(40, i, i)).collect();
+    let v3_objs: Vec<(ObjectId, Vec<u8>)> = (10..15).map(|i| make_tree_object(40, i, i)).collect();
 
     let sum_v1 = write_v1_pack(&packs, HashAlgorithm::Sha384, v1_objs.clone()).unwrap();
-    let sum_v2 = write_pack(&packs, HashAlgorithm::Sha384, v2_objs.clone()).unwrap();
+    let sum_v2 = write_v2_pack(&packs, HashAlgorithm::Sha384, v2_objs.clone()).unwrap();
+    let sum_v3 = write_pack(&packs, HashAlgorithm::Sha384, v3_objs.clone()).unwrap();
 
     assert_eq!(&fs::read(&sum_v1.pack_path).unwrap()[..8], b"ORDPACK\x01");
     assert_eq!(&fs::read(&sum_v2.pack_path).unwrap()[..8], b"ORDPACK\x02");
+    assert_eq!(&fs::read(&sum_v3.pack_path).unwrap()[..8], b"ORDPACK\x03");
 
-    for (id, expected) in v1_objs.iter().chain(v2_objs.iter()) {
+    for (id, expected) in v1_objs.iter().chain(v2_objs.iter()).chain(v3_objs.iter()) {
         assert!(contains_in_packs(&packs, id).unwrap());
         assert_eq!(get_from_packs(&packs, id).unwrap(), Some(expected.clone()));
     }
@@ -858,6 +862,7 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
 
 mod locality;
 mod parallel;
+mod v3_zstd_tests;
 
 #[test]
 fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {

@@ -37,7 +37,9 @@ use frame::{read_and_decode_frame, read_exact_at, DecodedFrame};
 pub use window::DeltaWindowProbe;
 pub use writer::write_pack_stream;
 #[cfg(debug_assertions)]
-pub use writer::{write_pack, write_pack_stream_with_workers, write_v1_pack};
+pub use writer::{
+    write_pack, write_pack_stream_with_workers, write_v1_pack, write_v2_pack, write_v2_pack_stream,
+};
 
 use super::fs::MAX_OBJECT_LEN;
 use super::verified;
@@ -46,7 +48,8 @@ use crate::hash::{HashAlgorithm, ObjectId};
 use crate::regular_file;
 
 const PACK_MAGIC_V1: &[u8; 8] = b"ORDPACK\x01";
-const PACK_MAGIC: &[u8; 8] = b"ORDPACK\x02";
+const PACK_MAGIC_V2: &[u8; 8] = b"ORDPACK\x02";
+const PACK_MAGIC_V3: &[u8; 8] = b"ORDPACK\x03";
 const IDX_MAGIC: &[u8; 8] = b"ORDPIDX\x01";
 
 #[doc(hidden)]
@@ -69,6 +72,10 @@ pub const COMP_LZ4: u8 = 1;
 pub const COMP_OFS_DELTA_RAW: u8 = 2;
 #[doc(hidden)]
 pub const COMP_OFS_DELTA_LZ4: u8 = 3;
+#[doc(hidden)]
+pub const COMP_ZSTD: u8 = 4;
+#[doc(hidden)]
+pub const COMP_OFS_DELTA_ZSTD: u8 = 5;
 
 /// Maximum number of delta hops allowed when encoding or reconstructing an entry.
 #[doc(hidden)]
@@ -309,6 +316,39 @@ impl LoadedPackIndex {
 enum PackVersion {
     V1,
     V2,
+    V3,
+}
+
+impl PackVersion {
+    fn magic(self) -> &'static [u8; 8] {
+        match self {
+            Self::V1 => PACK_MAGIC_V1,
+            Self::V2 => PACK_MAGIC_V2,
+            Self::V3 => PACK_MAGIC_V3,
+        }
+    }
+
+    fn base_codec(self) -> u8 {
+        match self {
+            Self::V1 | Self::V2 => COMP_LZ4,
+            Self::V3 => COMP_ZSTD,
+        }
+    }
+
+    fn delta_codec(self) -> Option<window::DeltaCodec> {
+        match self {
+            Self::V1 => None,
+            Self::V2 => Some(window::DeltaCodec::Lz4),
+            Self::V3 => Some(window::DeltaCodec::Zstd),
+        }
+    }
+
+    fn compress_base(self, raw: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::V1 | Self::V2 => Some(lz4_flex::block::compress(raw)),
+            Self::V3 => super::zstd_codec::compress_pack(raw).ok(),
+        }
+    }
 }
 
 /// A `.pack` file handle whose header magic and algorithm were verified on open.
@@ -406,7 +446,8 @@ pub(super) fn list_pack_infos(packs_dir: &Path) -> io::Result<Vec<PackFileInfo>>
             .map_err(|_| invalid_data("pack header truncated"))?;
         let format_version = match pack_hdr.get(..8) {
             Some(m) if m == PACK_MAGIC_V1.as_slice() => 1,
-            Some(m) if m == PACK_MAGIC.as_slice() => 2,
+            Some(m) if m == PACK_MAGIC_V2.as_slice() => 2,
+            Some(m) if m == PACK_MAGIC_V3.as_slice() => 3,
             _ => return Err(invalid_data("invalid pack magic")),
         };
         let pack_alg = pack_hdr
@@ -551,7 +592,8 @@ pub(super) fn open_verified_pack(
     read_exact_at(&file, &mut header, 0).map_err(|_| KernelError::Integrity(id.clone()))?;
     let version = match header.get(..8) {
         Some(m) if m == PACK_MAGIC_V1.as_slice() => PackVersion::V1,
-        Some(m) if m == PACK_MAGIC.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V2.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V3.as_slice() => PackVersion::V3,
         _ => return Err(KernelError::Integrity(id.clone())),
     };
     let pack_alg = header

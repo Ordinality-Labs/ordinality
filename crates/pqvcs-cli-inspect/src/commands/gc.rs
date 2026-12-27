@@ -265,7 +265,7 @@ fn gc_repo_with_key_store(
     let existing_pack_bytes: u64 = existing_packs
         .iter()
         .fold(0u64, |acc, info| acc.saturating_add(info.total_bytes()));
-    let has_v1_pack = existing_packs.iter().any(|info| info.format_version < 2);
+    let has_legacy_pack = existing_packs.iter().any(|info| info.format_version < 3);
     let unreachable_packed = pack_snapshot.count_unreachable(&reachable)?;
     let mut reachable_matching: Vec<ObjectId> = reachable
         .iter()
@@ -278,7 +278,7 @@ fn gc_repo_with_key_store(
     let should_consolidate = !reachable_matching.is_empty()
         && (existing_pack_count > 1
             || unreachable_packed > 0
-            || has_v1_pack
+            || has_legacy_pack
             || (existing_pack_count == 1 && !to_pack.is_empty()));
 
     let mut temp_files = store.list_temp_files()?;
@@ -484,7 +484,7 @@ struct WalkEntry {
     meta: PackOrderMeta,
     ctx: WalkContext,
     children: Vec<(ObjectId, WalkContext)>,
-    chunks: Vec<ObjectId>,
+    chunks: Vec<(ObjectId, u64)>,
     retained: Option<PreparedObject>,
 }
 
@@ -608,18 +608,22 @@ fn collect_reachable(
                 enqueue(&mut queue, &mut seen, child_id, child_ctx);
             }
             if verify {
-                for chunk_id in entry.chunks {
+                for (chunk_id, _) in entry.chunks {
                     enqueue(&mut queue, &mut seen, chunk_id, entry.ctx.clone());
                 }
             } else {
-                for chunk_id in entry.chunks {
+                for (chunk_id, chunk_len) in entry.chunks {
                     if seen.insert(chunk_id.clone()) {
                         if !pack_snapshot.contains(&chunk_id)? && !loose_ids.contains(&chunk_id) {
                             return Err(KernelError::NotFound(chunk_id).into());
                         }
                         order_meta.insert(
                             chunk_id,
-                            PackOrderMeta::chunk(entry.ctx.path.clone(), entry.ctx.recency),
+                            PackOrderMeta::chunk(
+                                entry.ctx.path.clone(),
+                                chunk_len,
+                                entry.ctx.recency,
+                            ),
                         );
                     }
                 }
@@ -651,7 +655,11 @@ fn inspect_gc_object(
         Err(DecodeError::UnknownRecord { .. }) => None,
         Err(e) => return Err(KernelError::from(e).into()),
     };
-    let meta = PackOrderMeta::from_inspected(inspected.as_ref(), &item.ctx);
+    let meta = PackOrderMeta::from_inspected(
+        inspected.as_ref(),
+        to_u64(prepared.as_bytes().len()),
+        &item.ctx,
+    );
     let (children, chunks) = match inspected.as_ref() {
         Some(obj) => extract_children_with_context(obj, &item.ctx),
         None => (Vec::new(), Vec::new()),
@@ -855,6 +863,6 @@ mod tests {
         let (children, chunks) =
             extract_children_with_context(&InspectedObject::FileManifest(manifest), &conflict_ctx);
         assert!(children.is_empty());
-        assert_eq!(chunks, vec![chunk1, chunk2]);
+        assert_eq!(chunks, vec![(chunk1, 10), (chunk2, 20)]);
     }
 }

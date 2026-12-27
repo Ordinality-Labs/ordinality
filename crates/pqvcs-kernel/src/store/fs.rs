@@ -24,6 +24,7 @@ use std::sync::Arc;
 mod batch;
 #[cfg(debug_assertions)]
 mod batch_hooks;
+mod loose;
 mod sync_pool;
 
 pub use batch::FsStoreBatch;
@@ -234,7 +235,10 @@ impl FsStore {
 
     fn read_loose_or_pack_fallback(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         match self.read_loose_object(id) {
-            Ok(bytes) => verified(id, bytes),
+            Ok(bytes) => {
+                let canonical = loose::decode_loose_bytes(id, bytes)?;
+                verified(id, canonical)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
                 Some(bytes) => Ok(bytes),
                 None => Err(KernelError::NotFound(id.clone())),
@@ -854,7 +858,8 @@ impl ObjectStore for FsStore {
         if !path.try_exists()? && !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
-            write_atomically(&path, encoded)?;
+            let disk_bytes = loose::encode_loose_bytes(encoded);
+            write_atomically(&path, &disk_bytes)?;
         }
         Ok(id)
     }

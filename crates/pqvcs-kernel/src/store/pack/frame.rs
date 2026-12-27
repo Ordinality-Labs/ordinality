@@ -7,12 +7,13 @@ use std::io;
 
 use super::{
     invalid_data, read_u32_be, read_u64_be, LookupHit, PackVersion, VerifiedPackFile, COMP_LZ4,
-    COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
-    OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
+    COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, COMP_ZSTD,
+    ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN,
 };
 use crate::error::KernelError;
 use crate::hash::ObjectId;
 use crate::store::fs::MAX_OBJECT_LEN;
+use crate::store::zstd_codec;
 
 /// Stack buffer size for speculative single-`pread` uncached ancestor frame reads (4 KiB).
 const SPECULATIVE_FRAME_READ_BYTES: usize = 4096;
@@ -210,8 +211,19 @@ fn decode_frame_slice(
             }
             Ok(DecodedFrame::Full(decompressed))
         }
-        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {
-            if pack.version != PackVersion::V2 {
+        COMP_ZSTD => {
+            if pack.version != PackVersion::V3 {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            let decompressed = zstd_codec::decompress_exact(id, payload, uncompressed_usize)?;
+            Ok(DecodedFrame::Full(decompressed))
+        }
+        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
+            if comp == COMP_OFS_DELTA_ZSTD {
+                if pack.version != PackVersion::V3 {
+                    return Err(KernelError::Integrity(id.clone()));
+                }
+            } else if !matches!(pack.version, PackVersion::V2 | PackVersion::V3) {
                 return Err(KernelError::Integrity(id.clone()));
             }
             let rel_offset = payload
@@ -247,12 +259,16 @@ fn decode_frame_slice(
                 let compressed_delta = payload
                     .get(OFS_DELTA_LZ4_HEADER_LEN..)
                     .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-                let decompressed = lz4_flex::block::decompress(compressed_delta, raw_delta_len)
-                    .map_err(|_| KernelError::Integrity(id.clone()))?;
-                if decompressed.len() != raw_delta_len {
-                    return Err(KernelError::Integrity(id.clone()));
+                if comp == COMP_OFS_DELTA_LZ4 {
+                    let decompressed = lz4_flex::block::decompress(compressed_delta, raw_delta_len)
+                        .map_err(|_| KernelError::Integrity(id.clone()))?;
+                    if decompressed.len() != raw_delta_len {
+                        return Err(KernelError::Integrity(id.clone()));
+                    }
+                    decompressed
+                } else {
+                    zstd_codec::decompress_exact(id, compressed_delta, raw_delta_len)?
                 }
-                decompressed
             };
 
             Ok(DecodedFrame::Delta {

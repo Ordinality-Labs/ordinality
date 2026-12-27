@@ -1920,3 +1920,27 @@ kind = "registry"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 license = "MIT OR Apache-2.0"
 features = ["default", "std", "time"]
+
+[[package]]
+name = "zstd"
+version = "0.14.6"
+kind = "registry"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
+license = "BSD-3-Clause"
+features = []
+
+[[package]]
+name = "zstd-safe"
+version = "8.5.0"
+kind = "registry"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
+license = "BSD-3-Clause"
+features = ["alloc", "std"]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.1+zstd.1.6.0"
+kind = "registry"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
+license = "BSD-3-Clause AND BSD-2-Clause"
+features = ["std"]

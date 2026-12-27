@@ -14,6 +14,7 @@ pub mod pack;
 #[doc(hidden)]
 pub mod pack_cache;
 mod pool;
+mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
