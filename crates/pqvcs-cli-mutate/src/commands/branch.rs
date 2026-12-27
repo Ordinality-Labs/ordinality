@@ -1,9 +1,13 @@
 //! `ord branch {list, set, delete}`: local named branches stored in `View`
 //! and synced with colocated Git `refs/heads/*`.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
+use pqvcs_cli_git::git::remotes::{
+    has_configured_branch_upstream, observe_all_upstreams, BranchUpstream,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
@@ -49,8 +53,12 @@ pub enum BranchCommand {
 }
 
 /// Arguments of `ord branch list`.
-#[derive(Debug, Args)]
-pub struct BranchListArgs {}
+#[derive(Debug, Default, Args)]
+pub struct BranchListArgs {
+    /// Show upstream tracking branch, ahead/behind counts, and `[gone]` status.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+}
 
 /// Arguments of `ord branch create`.
 #[derive(Debug, Args)]
@@ -88,7 +96,7 @@ pub struct BranchDeleteArgs {
 /// Dispatches an `ord branch` invocation.
 pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
-        None => list(&BranchListArgs {}, ctx),
+        None => list(&BranchListArgs::default(), ctx),
         Some(BranchCommand::List(list_args)) => list(list_args, ctx),
         Some(BranchCommand::Create(create_args)) => set_branch(
             &create_args.name,
@@ -183,7 +191,36 @@ pub(crate) fn effective_active_branch(
     Ok(None)
 }
 
-fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
+    if !crate::git::colocate::is_colocated(repo) {
+        return HashMap::new();
+    }
+    // Zero-child-process fast path: check `.git/config` before invoking Git.
+    if let Ok(dirs) = crate::git::colocate::resolve_git_dirs(repo.root())
+        && !has_configured_branch_upstream(&dirs.common_dir)
+    {
+        return HashMap::new();
+    }
+    match crate::git::config::find_and_read_read_only(repo) {
+        Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => observe_all_upstreams(&git),
+        _ => HashMap::new(),
+    }
+}
+
+fn format_branch_upstream(up: &BranchUpstream) -> String {
+    let name = escape(&up.name);
+    if up.gone {
+        return format!("[{name}] [gone]");
+    }
+    match (up.ahead, up.behind) {
+        (0, 0) => format!("[{name}]"),
+        (ahead, 0) => format!("[{name}: ahead {ahead}]"),
+        (0, behind) => format!("[{name}: behind {behind}]"),
+        (ahead, behind) => format!("[{name}: ahead {ahead}, behind {behind}]"),
+    }
+}
+
+fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
@@ -194,6 +231,11 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(view) => effective_active_branch(&repo, repo.store(), &idx, view)?,
         None => None,
     };
+    let upstreams = if args.verbose || ctx.is_json() {
+        load_branch_upstreams(&repo)
+    } else {
+        HashMap::new()
+    };
 
     if ctx.is_json() {
         let mut items = Vec::new();
@@ -201,12 +243,24 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
             for (name, rev) in view.branches() {
                 let change = load_change(repo.store(), rev)?;
                 let is_active = active.as_deref() == Some(name.as_slice());
-                items.push(Json::Object(vec![
+                let mut fields = vec![
                     ("name", Json::text(escape(name))),
                     ("revision", Json::text(format_object_id(rev))),
                     ("change_id", Json::text(change.id.render())),
                     ("active", Json::Bool(is_active)),
-                ]));
+                ];
+                if let Some(up) = upstreams.get(name.as_slice()) {
+                    fields.push((
+                        "upstream",
+                        Json::Object(vec![
+                            ("name", Json::text(escape(&up.name))),
+                            ("ahead", Json::Number(up.ahead)),
+                            ("behind", Json::Number(up.behind)),
+                            ("gone", Json::Bool(up.gone)),
+                        ]),
+                    ));
+                }
+                items.push(Json::Object(fields));
             }
         }
         let head_json = match &active {
@@ -243,6 +297,12 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 prefix(&change.id.render(), CHANGE_PREFIX),
                 hex_prefix(rev.digest(), HEX_PREFIX),
             );
+            if args.verbose
+                && let Some(up) = upstreams.get(name.as_slice())
+            {
+                out.push_str("  ");
+                out.push_str(&format_branch_upstream(up));
+            }
             if !change.description.is_empty() {
                 out.push_str("  ");
                 out.push_str(&escape(&change.description));
