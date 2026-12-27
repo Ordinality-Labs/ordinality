@@ -3,6 +3,7 @@ use std::fs;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 #[cfg(all(unix, not(target_os = "macos")))]
 use pqvcs_kernel::history::TreeEntry;
@@ -10,8 +11,9 @@ use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use pqvcs_cli_wc::wc::materialize::{
-    materialize_tree_diff, materialize_tree_full, validate_path_for_platform,
+    materialize_tree_diff, materialize_tree_full, validate_path_for_platform, Materializer,
 };
+use pqvcs_cli_wc::wc::portable::{NameFolding, Normalization};
 use pqvcs_cli_wc::wc::state::Entry;
 use pqvcs_cli_wc::wc::tree::build_tree;
 
@@ -60,6 +62,31 @@ fn file_entry(store: &dyn ObjectStore, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
         target: store_blob(store, bytes),
+    }
+}
+
+fn submodule_entry(store: &dyn ObjectStore, fill: u8) -> Entry {
+    let git_id = GitId::new(ObjectFormat::Sha1, &[fill; 20]).unwrap();
+    let target = store
+        .put(&GitLink { id: git_id }.encode().unwrap())
+        .unwrap();
+    Entry {
+        kind: EntryKind::Submodule,
+        target,
+    }
+}
+
+fn case_folding() -> NameFolding {
+    NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    }
+}
+
+fn canonical_folding() -> NameFolding {
+    NameFolding {
+        case: false,
+        normalization: Normalization::Canonical,
     }
 }
 
@@ -177,7 +204,8 @@ fn materialize_rejects_hfs_aliases_in_full_and_diff() {
         );
 
         let full_dir = make_temp_dir("hfs-full");
-        let err = materialize_tree_full(&store, full_dir.path(), &bad_tree).unwrap_err();
+        let err = materialize_tree_full(&store, full_dir.path(), &bad_tree, NameFolding::default())
+            .unwrap_err();
         assert!(
             err.to_string().contains("HFS+"),
             "unexpected error for full materialize: {err}"
@@ -186,7 +214,14 @@ fn materialize_rejects_hfs_aliases_in_full_and_diff() {
         assert!(!full_dir.path().join("safe.txt").exists());
 
         let diff_dir = make_temp_dir("hfs-diff");
-        let err = materialize_tree_diff(&store, diff_dir.path(), &empty, &bad_tree).unwrap_err();
+        let err = materialize_tree_diff(
+            &store,
+            diff_dir.path(),
+            &empty,
+            &bad_tree,
+            NameFolding::default(),
+        )
+        .unwrap_err();
         assert!(
             err.to_string().contains("HFS+"),
             "unexpected error for diff materialize: {err}"
@@ -224,10 +259,20 @@ fn materialize_rejects_windows_device_and_ads_names() {
         let bad_tree = tree_from_entries(&store, &[(bad_path, file_entry(&store, b"x"))]);
 
         let full_dir = make_temp_dir("win-full");
-        assert!(materialize_tree_full(&store, full_dir.path(), &bad_tree).is_err());
+        assert!(
+            materialize_tree_full(&store, full_dir.path(), &bad_tree, NameFolding::default())
+                .is_err()
+        );
 
         let diff_dir = make_temp_dir("win-diff");
-        assert!(materialize_tree_diff(&store, diff_dir.path(), &empty, &bad_tree).is_err());
+        assert!(materialize_tree_diff(
+            &store,
+            diff_dir.path(),
+            &empty,
+            &bad_tree,
+            NameFolding::default(),
+        )
+        .is_err());
     }
 }
 
@@ -244,7 +289,8 @@ fn materialize_refuses_ancestor_symlink_for_writes_and_removals() {
     let outside = make_temp_dir("outside-full");
     let root = make_temp_dir("root-full");
     symlink(outside.path(), root.path().join("sub")).unwrap();
-    let err = materialize_tree_full(&store, root.path(), &tree).unwrap_err();
+    let err =
+        materialize_tree_full(&store, root.path(), &tree, NameFolding::default()).unwrap_err();
     assert!(
         err.to_string().contains("symlink") || err.to_string().contains("non-directory"),
         "unexpected error: {err}"
@@ -257,7 +303,10 @@ fn materialize_refuses_ancestor_symlink_for_writes_and_removals() {
     fs::write(outside_w.path().join("target.txt"), b"original").unwrap();
     let root_w = make_temp_dir("root-diff-w");
     symlink(outside_w.path(), root_w.path().join("sub")).unwrap();
-    assert!(materialize_tree_diff(&store, root_w.path(), &empty, &tree).is_err());
+    assert!(
+        materialize_tree_diff(&store, root_w.path(), &empty, &tree, NameFolding::default(),)
+            .is_err()
+    );
     assert_eq!(
         fs::read(outside_w.path().join("target.txt")).unwrap(),
         b"original"
@@ -269,7 +318,10 @@ fn materialize_refuses_ancestor_symlink_for_writes_and_removals() {
     fs::write(outside_r.path().join("target.txt"), b"keep me").unwrap();
     let root_r = make_temp_dir("root-diff-r");
     symlink(outside_r.path(), root_r.path().join("sub")).unwrap();
-    assert!(materialize_tree_diff(&store, root_r.path(), &tree, &empty).is_err());
+    assert!(
+        materialize_tree_diff(&store, root_r.path(), &tree, &empty, NameFolding::default(),)
+            .is_err()
+    );
     assert_eq!(
         fs::read(outside_r.path().join("target.txt")).unwrap(),
         b"keep me"
@@ -304,14 +356,21 @@ fn materialize_refuses_same_tree_symlink_ancestor_escape() {
 
     let root = make_temp_dir("root-same-tree");
     // Step 1: materialize symlink `link -> outside`.
-    materialize_tree_full(&store, root.path(), &link_only_tree).unwrap();
+    materialize_tree_full(&store, root.path(), &link_only_tree, NameFolding::default()).unwrap();
     assert!(fs::symlink_metadata(root.path().join("link"))
         .unwrap()
         .file_type()
         .is_symlink());
 
     // Step 2: diff from empty (so `link` is not removed) to `link/nested/escape.txt`.
-    assert!(materialize_tree_diff(&store, root.path(), &empty, &nested_tree).is_err());
+    assert!(materialize_tree_diff(
+        &store,
+        root.path(),
+        &empty,
+        &nested_tree,
+        NameFolding::default(),
+    )
+    .is_err());
     assert!(!outside.path().join("nested").exists());
 }
 
@@ -359,7 +418,7 @@ fn materialize_supports_valid_non_utf8_unix_paths() {
 
     // Full materialization into an isolated directory.
     let iso = make_temp_dir("non-utf8-full");
-    materialize_tree_full(&store, iso.path(), &tree_v1).unwrap();
+    materialize_tree_full(&store, iso.path(), &tree_v1, NameFolding::default()).unwrap();
     let expected_path = iso
         .path()
         .join(OsStr::from_bytes(dir_bytes))
@@ -367,11 +426,345 @@ fn materialize_supports_valid_non_utf8_unix_paths() {
     assert_eq!(fs::read(&expected_path).unwrap(), b"v1");
 
     // Diff update v1 -> v2.
-    materialize_tree_diff(&store, iso.path(), &tree_v1, &tree_v2).unwrap();
+    materialize_tree_diff(
+        &store,
+        iso.path(),
+        &tree_v1,
+        &tree_v2,
+        NameFolding::default(),
+    )
+    .unwrap();
     assert_eq!(fs::read(&expected_path).unwrap(), b"v2");
 
     // Diff removal v2 -> empty prunes the non-UTF-8 parent directory too.
-    materialize_tree_diff(&store, iso.path(), &tree_v2, &empty).unwrap();
+    materialize_tree_diff(&store, iso.path(), &tree_v2, &empty, NameFolding::default()).unwrap();
     assert!(!expected_path.exists());
     assert!(!iso.path().join(OsStr::from_bytes(dir_bytes)).exists());
+}
+
+#[test]
+fn materialize_diff_preserves_removed_and_replaced_submodules() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty = empty_tree(&store);
+    let sub = submodule_entry(&store, 0x11);
+
+    let with_sub = tree_from_entries(
+        &store,
+        &[
+            (b"sub", sub.clone()),
+            (b"keep.txt", file_entry(&store, b"v1")),
+        ],
+    );
+    let replaced_by_file = tree_from_entries(
+        &store,
+        &[
+            (b"sub", file_entry(&store, b"not-a-submodule")),
+            (b"keep.txt", file_entry(&store, b"v2")),
+        ],
+    );
+    let replaced_by_dir = tree_from_entries(
+        &store,
+        &[
+            (b"sub/child.txt", file_entry(&store, b"should-not-write")),
+            (b"keep.txt", file_entry(&store, b"v3")),
+        ],
+    );
+
+    // 1. Submodule removed (`with_sub` -> `empty`): existing checkout stays untouched.
+    let root = make_temp_dir("sub-remove");
+    fs::create_dir_all(root.path().join("sub")).unwrap();
+    fs::write(root.path().join("sub/HEAD"), b"ref: refs/heads/main\n").unwrap();
+    fs::write(root.path().join("keep.txt"), b"v1").unwrap();
+
+    materialize_tree_diff(
+        &store,
+        root.path(),
+        &with_sub,
+        &empty,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(root.path().join("sub/HEAD")).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    assert!(!root.path().join("keep.txt").exists());
+
+    // 2. Submodule replaced by a regular file: checkout stays untouched, other files update.
+    fs::write(root.path().join("keep.txt"), b"v1").unwrap();
+    materialize_tree_diff(
+        &store,
+        root.path(),
+        &with_sub,
+        &replaced_by_file,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert!(root.path().join("sub").is_dir());
+    assert_eq!(
+        fs::read(root.path().join("sub/HEAD")).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    assert_eq!(fs::read(root.path().join("keep.txt")).unwrap(), b"v2");
+
+    // 3. Submodule replaced by a directory: checkout stays untouched and child is not written.
+    materialize_tree_diff(
+        &store,
+        root.path(),
+        &with_sub,
+        &replaced_by_dir,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(root.path().join("sub/HEAD")).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    assert!(!root.path().join("sub/child.txt").exists());
+    assert_eq!(fs::read(root.path().join("keep.txt")).unwrap(), b"v3");
+
+    // 4. Directory replaced by a submodule: existing directory contents stay untouched.
+    let root_rev = make_temp_dir("dir-to-sub");
+    fs::create_dir_all(root_rev.path().join("sub")).unwrap();
+    fs::write(root_rev.path().join("sub/child.txt"), b"preserve-me").unwrap();
+    materialize_tree_diff(
+        &store,
+        root_rev.path(),
+        &replaced_by_dir,
+        &with_sub,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(root_rev.path().join("sub/child.txt")).unwrap(),
+        b"preserve-me"
+    );
+
+    // 5. Directory containing a nested submodule replaced by a regular file:
+    //    nested submodule checkout must not be recursively deleted.
+    let nested_sub_tree = tree_from_entries(
+        &store,
+        &[
+            (b"parent/sub", sub),
+            (b"parent/other.txt", file_entry(&store, b"remove-me")),
+        ],
+    );
+    let parent_as_file = tree_from_entries(&store, &[(b"parent", file_entry(&store, b"file"))]);
+    let root_nested = make_temp_dir("nested-sub");
+    fs::create_dir_all(root_nested.path().join("parent/sub")).unwrap();
+    fs::write(root_nested.path().join("parent/sub/file.txt"), b"precious").unwrap();
+    fs::write(root_nested.path().join("parent/other.txt"), b"remove-me").unwrap();
+
+    materialize_tree_diff(
+        &store,
+        root_nested.path(),
+        &nested_sub_tree,
+        &parent_as_file,
+        NameFolding::default(),
+    )
+    .unwrap();
+    assert!(!root_nested.path().join("parent/other.txt").exists());
+    assert_eq!(
+        fs::read(root_nested.path().join("parent/sub/file.txt")).unwrap(),
+        b"precious"
+    );
+}
+
+#[test]
+fn materialize_full_and_diff_handle_case_and_normalization_clashes() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+
+    // Case clash: `A.txt` (0x41) beats `a.txt` (0x61) in byte order.
+    let both_case = tree_from_entries(
+        &store,
+        &[
+            (b"A.txt", file_entry(&store, b"upper")),
+            (b"a.txt", file_entry(&store, b"lower")),
+        ],
+    );
+    let only_lower = tree_from_entries(&store, &[(b"a.txt", file_entry(&store, b"lower"))]);
+    let only_upper = tree_from_entries(&store, &[(b"A.txt", file_entry(&store, b"upper"))]);
+
+    // Full materialization with case folding writes only the winner `A.txt`.
+    let root = make_temp_dir("case-clash");
+    materialize_tree_full(&store, root.path(), &both_case, case_folding()).unwrap();
+    let names: Vec<String> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["A.txt"]);
+    assert_eq!(fs::read(root.path().join("A.txt")).unwrap(), b"upper");
+
+    // Deleting the loser (`both_case` -> `only_upper`) keeps the winner intact.
+    materialize_tree_diff(&store, root.path(), &both_case, &only_upper, case_folding()).unwrap();
+    assert_eq!(fs::read(root.path().join("A.txt")).unwrap(), b"upper");
+
+    // Deleting the winner (`both_case` -> `only_lower`) removes `A.txt` and
+    // promotes the surviving loser `a.txt` to winner!
+    materialize_tree_diff(&store, root.path(), &both_case, &only_lower, case_folding()).unwrap();
+    let names_after_promo: Vec<String> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names_after_promo, vec!["a.txt"]);
+    assert_eq!(fs::read(root.path().join("a.txt")).unwrap(), b"lower");
+
+    // Re-adding `A.txt` (`only_lower` -> `both_case`) demotes `a.txt` to loser,
+    // removes it, and materializes `A.txt`.
+    materialize_tree_diff(&store, root.path(), &only_lower, &both_case, case_folding()).unwrap();
+    let names_after_demo: Vec<String> = fs::read_dir(root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names_after_demo, vec!["A.txt"]);
+    assert_eq!(fs::read(root.path().join("A.txt")).unwrap(), b"upper");
+
+    // Directory-level loser-to-winner promotion: `Dir/x.txt` beats `dir/y.txt`.
+    let both_dirs = tree_from_entries(
+        &store,
+        &[
+            (b"Dir/x.txt", file_entry(&store, b"from-Dir")),
+            (b"dir/y.txt", file_entry(&store, b"from-dir")),
+        ],
+    );
+    let only_lower_dir =
+        tree_from_entries(&store, &[(b"dir/y.txt", file_entry(&store, b"from-dir"))]);
+    let dir_root = make_temp_dir("dir-clash-promo");
+    materialize_tree_full(&store, dir_root.path(), &both_dirs, case_folding()).unwrap();
+    assert_eq!(
+        fs::read(dir_root.path().join("Dir/x.txt")).unwrap(),
+        b"from-Dir"
+    );
+    assert!(!dir_root.path().join("dir/y.txt").exists());
+
+    materialize_tree_diff(
+        &store,
+        dir_root.path(),
+        &both_dirs,
+        &only_lower_dir,
+        case_folding(),
+    )
+    .unwrap();
+    assert!(!dir_root.path().join("Dir/x.txt").exists());
+    assert_eq!(
+        fs::read(dir_root.path().join("dir/y.txt")).unwrap(),
+        b"from-dir"
+    );
+
+    // Unicode canonical normalization clash: NFD `cafe\u{301}.txt` (0x65) beats
+    // NFC `caf\u{e9}.txt` (0xc3) in byte order.
+    let nfd = "cafe\u{301}.txt".as_bytes();
+    let nfc = "caf\u{e9}.txt".as_bytes();
+    let both_norm = tree_from_entries(
+        &store,
+        &[
+            (nfd, file_entry(&store, b"nfd")),
+            (nfc, file_entry(&store, b"nfc")),
+        ],
+    );
+    let only_nfc = tree_from_entries(&store, &[(nfc, file_entry(&store, b"nfc"))]);
+    let norm_root = make_temp_dir("norm-clash");
+    materialize_tree_full(&store, norm_root.path(), &both_norm, canonical_folding()).unwrap();
+    let norm_names: Vec<String> = fs::read_dir(norm_root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(norm_names, vec!["cafe\u{301}.txt"]);
+
+    materialize_tree_diff(
+        &store,
+        norm_root.path(),
+        &both_norm,
+        &only_nfc,
+        canonical_folding(),
+    )
+    .unwrap();
+    let norm_names_after: Vec<String> = fs::read_dir(norm_root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(norm_names_after, vec!["caf\u{e9}.txt"]);
+    assert_eq!(
+        fs::read(norm_root.path().join("caf\u{e9}.txt")).unwrap(),
+        b"nfc"
+    );
+}
+
+#[test]
+fn materialize_removal_verifies_exact_on_disk_spelling_when_folding() {
+    let root = make_temp_dir("exact-spelling");
+    fs::create_dir_all(root.path().join("Sub")).unwrap();
+    fs::write(root.path().join("README.txt"), b"keep-upper").unwrap();
+    fs::write(root.path().join("Sub/File.txt"), b"keep-nested").unwrap();
+    fs::write(root.path().join("caf\u{e9}.txt"), b"keep-nfc").unwrap();
+
+    let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    // Different-case spelling must report absent and must not unlink README.txt.
+    assert!(!mat.exact_spelling_exists(b"readme.txt").unwrap());
+    assert!(mat.exact_spelling_exists(b"README.txt").unwrap());
+    mat.remove_removed_path(b"readme.txt").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("README.txt")).unwrap(),
+        b"keep-upper"
+    );
+
+    // Different-case ancestor or leaf must not unlink Sub/File.txt.
+    assert!(!mat.exact_spelling_exists(b"sub/File.txt").unwrap());
+    assert!(!mat.exact_spelling_exists(b"Sub/file.txt").unwrap());
+    mat.remove_removed_path(b"sub/File.txt").unwrap();
+    mat.remove_removed_path(b"Sub/file.txt").unwrap();
+    assert_eq!(
+        fs::read(root.path().join("Sub/File.txt")).unwrap(),
+        b"keep-nested"
+    );
+
+    // Exact spelling does unlink and prune.
+    mat.remove_removed_path(b"Sub/File.txt").unwrap();
+    assert!(!root.path().join("Sub").exists());
+
+    // Normalization folding: NFD removal must not unlink NFC file on disk.
+    let mut norm_mat = Materializer::new(root.path(), canonical_folding()).unwrap();
+    assert!(!norm_mat
+        .exact_spelling_exists("cafe\u{301}.txt".as_bytes())
+        .unwrap());
+    norm_mat
+        .remove_removed_path("cafe\u{301}.txt".as_bytes())
+        .unwrap();
+    assert_eq!(
+        fs::read(root.path().join("caf\u{e9}.txt")).unwrap(),
+        b"keep-nfc"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn materialize_unix_dir_cache_evicts_folded_aliases_on_removal_and_prune() {
+    let root = make_temp_dir("unix-folded-cache");
+    fs::create_dir_all(root.path().join("Dir/nested")).unwrap();
+    fs::create_dir_all(root.path().join("dir/nested")).unwrap();
+
+    // 1. remove_path_if_exists on a directory evicts folded aliases in DirFdCache.
+    let mut mat = Materializer::new(root.path(), case_folding()).unwrap();
+    let _ = mat.dir_cache.resolve(root.path(), b"Dir/nested").unwrap();
+    let _ = mat.dir_cache.resolve(root.path(), b"dir/nested").unwrap();
+    assert!(mat.dir_cache.contains(b"Dir"));
+    assert!(mat.dir_cache.contains(b"dir"));
+    assert!(mat.dir_cache.contains(b"dir/nested"));
+
+    mat.remove_path_if_exists(b"Dir").unwrap();
+    assert!(!mat.dir_cache.contains(b"Dir"));
+    assert!(!mat.dir_cache.contains(b"dir"));
+    assert!(!mat.dir_cache.contains(b"dir/nested"));
+
+    // 2. prune_empty_parents evicts folded aliases in DirFdCache as well.
+    fs::create_dir_all(root.path().join("Prune")).unwrap();
+    fs::create_dir_all(root.path().join("prune")).unwrap();
+    let _ = mat.dir_cache.resolve(root.path(), b"Prune").unwrap();
+    let _ = mat.dir_cache.resolve(root.path(), b"prune").unwrap();
+    assert!(mat.dir_cache.contains(b"Prune"));
+    assert!(mat.dir_cache.contains(b"prune"));
+
+    mat.prune_empty_parents(b"Prune/leaf.txt").unwrap();
+    assert!(!mat.dir_cache.contains(b"Prune"));
+    assert!(!mat.dir_cache.contains(b"prune"));
 }

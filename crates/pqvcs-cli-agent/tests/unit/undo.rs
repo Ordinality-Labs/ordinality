@@ -3,7 +3,7 @@ use pqvcs_cli_engine::commands::dry_run::render_dry_run_preview;
 use pqvcs_cli_engine::commands::integrate::after_snapshot;
 use pqvcs_cli_engine::commands::save_helpers::id_prefix;
 use pqvcs_cli_engine::wc::checkout;
-use pqvcs_cli_runtime::term::Style;
+use pqvcs_cli_runtime::term::{strip_ansi, Style};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::hash::ObjectId;
@@ -162,24 +162,6 @@ fn undo_dry_run_skips_untouched_sibling_directories() {
         "expected ANSI escapes: {colored}"
     );
     assert_eq!(strip_ansi(&colored), rendered);
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ch == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[test]

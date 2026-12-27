@@ -47,7 +47,7 @@ use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
     write_metadata_lines, write_run_metadata, RunMetadata,
 };
-use policy::{agent_policy, check_args, resolve_agent_policy};
+use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
 pub use pqvcs_cli_engine::commands::agent_scope as scope;
 use scope::{
     build_delegation_patterns, delegation_scope_patterns, write_scope_json, write_scope_lines,
@@ -201,15 +201,7 @@ fn run_agent(
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
-    let policy = resolve_agent_policy(
-        &layered,
-        args.profile.as_deref(),
-        args.name.as_deref(),
-        args.hours,
-        &args.scope,
-        &args.deny_path,
-        args.no_default_deny,
-    )?;
+    let policy = resolve_agent_policy(&layered, &CliPolicyOverrides::from_args(args))?;
     let (program, operands) = args
         .command
         .split_first()
@@ -238,11 +230,8 @@ fn run_agent(
 
     // Step 3: the Delegation, its durable file, and the run's active lock.
     let now = SystemClock.now();
-    let milliseconds_per_hour = 3_600_000u64;
-    let length = policy
-        .hours
-        .checked_mul(milliseconds_per_hour)
-        .ok_or(CliError::BadAgentArgs("the delegation length overflows"))?;
+    let length = u64::try_from(policy.ttl.as_millis())
+        .map_err(|_| CliError::BadAgentArgs("the delegation length overflows"))?;
     let expiry = now
         .checked_add(length)
         .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
@@ -274,7 +263,7 @@ fn run_agent(
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
         ),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
 
@@ -333,20 +322,21 @@ fn run_agent(
     } else {
         None
     };
-    let status = child
-        .wait()
-        .map_err(|e| CliError::io(Path::new(program), e))?;
+    let wait_outcome =
+        crate::signal::wait_for_agent_child(&mut child, policy.ttl, policy.timeout, program)?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
+    if wait_outcome.timed_out {
+        run_metadata.timed_out = true;
+        run_metadata.timeout_ms = wait_outcome.limit_ms;
+    }
 
     // Step 6: reopen the repository, record child exit metadata, then take the
-    // end Snapshot and record the end Operation as the Agent_Key. When the
-    // Delegation expired before or during end_run, nothing more is recorded and
-    // the next writing command closes the run as dead.
+    // end Snapshot and record the end Operation as the Agent_Key.
     let repo = ctx.open_repo(LockMode::Write)?;
-    let child_exit_code = exit_code_for_metadata(status);
-    let exit_status = status.code().unwrap_or(1);
+    let child_exit_code = exit_code_for_metadata(wait_outcome.status);
+    let exit_status = wait_outcome.status.code().unwrap_or(1);
     let end_result = finalize_after_child_exit(
         &repo,
         &run,
@@ -355,10 +345,9 @@ fn run_agent(
         expiry,
         SystemClock.now(),
         child_exit_code,
+        policy.on_scope_violation,
     );
 
-    // The key is dropped before the lock is released and before a nonzero
-    // status or error exits the process.
     drop(agent);
     drop(active);
     drop(repo);
@@ -369,6 +358,7 @@ fn run_agent(
         child_exit_code,
         exit_status,
         args.allow_expired_exit,
+        wait_outcome.timeout_error(),
     )
 }
 
@@ -476,12 +466,16 @@ pub fn spawn_child(
 ) -> Result<Child, CliError> {
     let program = program.as_ref();
     let secret_text = secret.to_text()?;
-    crate::executable::command_for(program, child_dir)
-        .args(operands)
+    let mut cmd = crate::executable::command_for(program, child_dir);
+    cmd.args(operands)
         .env(AGENT_RUN_VAR, hex::encode(run))
-        .env(AGENT_KEY_VAR, secret_text.as_str())
-        .spawn()
-        .map_err(|e| CliError::io(Path::new(program), e))
+        .env(AGENT_KEY_VAR, secret_text.as_str());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.

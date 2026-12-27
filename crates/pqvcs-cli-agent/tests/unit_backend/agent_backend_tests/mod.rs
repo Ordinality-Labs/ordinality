@@ -13,6 +13,7 @@ use pqvcs_cli_core::keys::publish_delegation;
 use pqvcs_cli_core::keys::Signer;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::ops::{record, resolve_run, run_end};
+use pqvcs_cli_core::prefs::ScopeViolationAction;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::WcState;
 use pqvcs_cli_core::wc::tree::TreeCache;
@@ -33,6 +34,8 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 mod part2;
+
+const REVERT: ScopeViolationAction = ScopeViolationAction::Revert;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 
@@ -248,7 +251,7 @@ fn a_run_ending_after_expiry_records_nothing_and_keeps_wc_state() {
     let state = WcState::load(&f.repo).unwrap();
     let before = f.idx.ops().len();
 
-    let err = end_run(&f.repo, &mut f.idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
@@ -267,9 +270,10 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     let mut metadata = RunMetadata {
         description: Some("expired task".to_owned()),
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
-    let end_result = finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0);
+    let end_result =
+        finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0, REVERT);
     assert!(matches!(end_result, Err(CliError::AgentWindow)));
     assert_eq!(
         read_run_metadata(&f.repo, &run).exit_code,
@@ -278,27 +282,27 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     );
 
     // Default behavior returns Err(CliError::AgentWindow) even when child exited 0.
-    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false);
+    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false, None);
     assert!(matches!(default_exit, Err(CliError::AgentWindow)));
 
     // Explicit `--allow-expired-exit` preserves the child exit status.
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true, None).unwrap(),
         0
     );
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true, None).unwrap(),
         42
     );
 
     // Case 2: Delegation expires during `end_run` (`now < expiry` check passed, but signer window expired).
-    let mut metadata_during = RunMetadata {
+    let mut meta = RunMetadata {
         description: None,
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     let during_result =
-        finalize_after_child_exit(&f.repo, &run, &mut metadata_during, &agent, u64::MAX, 0, 0);
+        finalize_after_child_exit(&f.repo, &run, &mut meta, &agent, u64::MAX, 0, 0, REVERT);
     assert!(matches!(during_result, Err(CliError::AgentWindow)));
     assert_eq!(read_run_metadata(&f.repo, &run).exit_code, Some(0));
 }
@@ -374,7 +378,7 @@ fn changed_by_run_skips_untouched_sibling_directories() {
         fs::write(f.repo.root().join("touched/target.txt"), format!("v{i}\n")).unwrap();
         wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
     }
-    end_run(&f.repo, &mut f.idx, &agent, false).unwrap();
+    end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap();
 
     let start = f
         .idx

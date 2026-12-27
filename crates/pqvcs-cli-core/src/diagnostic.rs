@@ -344,13 +344,29 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "the agent run's delegation is not valid now",
             "start a new 'ord agent' session with a fresh delegation window",
         ),
+        CliError::AgentTimeout {
+            limit,
+            reason,
+            forced_kill,
+        } => {
+            let suffix = if *forced_kill {
+                "; terminated with SIGKILL after grace period"
+            } else {
+                ""
+            };
+            CliDiagnostic::with_hint(
+                format!("agent run timed out after {limit} ({reason}{suffix})"),
+                "increase '--timeout' or '--ttl' (or update 'agent.default_timeout' / 'agent.default_ttl') if the command needs more time",
+            )
+        }
         CliError::AgentScopeViolation {
             paths,
             allow_patterns,
             deny_patterns,
+            reverted,
         } => CliDiagnostic::with_hint(
             format_agent_scope_summary(paths, allow_patterns, deny_patterns),
-            format_agent_scope_hint(paths),
+            format_agent_scope_hint(paths, *reverted),
         ),
         CliError::BadAgentArgs(msg) => CliDiagnostic::with_hint(
             format!("invalid agent arguments: {msg}"),
@@ -910,11 +926,18 @@ fn format_agent_scope_summary(
     format!("path(s) out of delegation scope: {rejected} ({details})")
 }
 
-fn format_agent_scope_hint(paths: &[String]) -> String {
+fn format_agent_scope_hint(paths: &[String], reverted: bool) -> String {
+    if reverted {
+        return "rejected path(s) were automatically reverted on disk to their pre-run state; pass '--on-scope-violation keep' to preserve them for inspection".to_owned();
+    }
     match paths.first() {
-        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
-        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
-        None => "run 'ord restore <path>'".to_owned(),
+        Some(first) if paths.len() == 1 => {
+            format!("rejected path(s) were kept on disk; run 'ord restore {first}'")
+        }
+        Some(first) => format!(
+            "rejected path(s) were kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
+        ),
+        None => "rejected path(s) were kept on disk; run 'ord restore <path>'".to_owned(),
     }
 }
 

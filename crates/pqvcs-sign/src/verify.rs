@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch, SignatureFile,
-    VerifiedArtifact, VerifyOptions,
+    verify_artifact, verify_artifact_concurrent, ArtifactDigest, ArtifactVerifier,
+    ArtifactVerifyScratch, SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -31,7 +31,8 @@ use crate::oidc::{
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
-    open_regular_file, read_regular_file_bounded, read_signature_regular_file,
+    open_regular_file, open_regular_file_with_metadata, read_regular_file_bounded,
+    read_signature_regular_file,
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
@@ -45,6 +46,9 @@ use crate::verify_output::{
 pub const MAX_KEY_FILE_LEN: usize = 64 * 1024;
 /// Minimum number of files in a batch before spawning scoped worker threads.
 const PARALLEL_BATCH_THRESHOLD: usize = 2;
+/// Minimum regular-file length in bytes before overlapping Step 6 signature
+/// verification with Step 7 streaming hashing in single-file verification.
+const PARALLEL_HASH_SIG_THRESHOLD: u64 = 256 * 1024;
 
 /// Flags for `pqvcs-sign verify`.
 #[derive(Debug, Args)]
@@ -290,7 +294,8 @@ fn resolve_sig_path(input: &Path, args: &VerifyArgs) -> Result<PathBuf, ToolErro
     Ok(PathBuf::from(p))
 }
 
-type FileVerifyOutcome = Result<
+#[doc(hidden)]
+pub type FileVerifyOutcome = Result<
     (
         PathBuf,
         VerifiedArtifact,
@@ -407,20 +412,20 @@ fn verify_oidc_witnessed_times(
     Ok(())
 }
 
-/// Verifies a single file against `ctx` and `args`.
-fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
-    let sig_path = resolve_sig_path(input, args)?;
-    let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
-    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+fn available_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+}
 
-    let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
-    let effective_pins: &[KeyId] = match &oidc_pin {
-        Some(p) => p,
-        None => &ctx.pins,
-    };
-
-    let file = open_regular_file(input)?;
+fn verify_artifact_file(
+    input: &Path,
+    sig: &[u8],
+    effective_pins: &[KeyId],
+    args: &VerifyArgs,
+    allow_concurrent: bool,
+) -> Result<VerifiedArtifact, ToolError> {
+    let (file, meta) = open_regular_file_with_metadata(input)?;
     let expected_name = match &args.name {
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
@@ -435,15 +440,87 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
         expected_tag: args.tag.as_deref().map(str::as_bytes),
         expected_run: args.run.as_deref().map(str::as_bytes),
     };
-    let v = verify_artifact(&sig, &mut BufReader::new(file), &opts).map_err(|e| match e {
+    let mut reader = BufReader::new(file);
+    let result = if allow_concurrent && meta.len() >= PARALLEL_HASH_SIG_THRESHOLD {
+        verify_artifact_concurrent(sig, &mut reader, &opts)
+    } else {
+        verify_artifact(sig, &mut reader, &opts)
+    };
+    result.map_err(|e| match e {
         ArtifactError::Io(source) => io_error(input, source),
         other => other.into(),
-    })?;
+    })
+}
+
+/// Verifies a single file against `ctx` and `args`, overlapping independent
+/// verification stages when `parallelism >= 2` while preserving strict serial
+/// error precedence.
+#[doc(hidden)]
+pub fn verify_one_with_parallelism(
+    input: &Path,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+    parallelism: usize,
+) -> FileVerifyOutcome {
+    let sig_path = resolve_sig_path(input, args)?;
+    let sig = read_sig(&sig_path)?;
+    let has_tlog_anchor = ctx.tlog_key.is_some() || ctx.tlog_root.is_some();
+    let can_overlap = parallelism >= 2;
+
+    let (attested, tlog, v) = if !ctx.oidc_mode && has_tlog_anchor && can_overlap {
+        let (tlog_res, artifact_res) = std::thread::scope(|scope| {
+            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+            let artifact_res = verify_artifact_file(input, &sig, &ctx.pins, args, true);
+            let tlog_res = match tlog_handle.join() {
+                Ok(res) => res,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (tlog_res, artifact_res)
+        });
+        let tlog = tlog_res?;
+        let v = artifact_res?;
+        (None, tlog, v)
+    } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
+        let (oidc_res, tlog_res) = std::thread::scope(|scope| {
+            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args);
+            let tlog_res = match tlog_handle.join() {
+                Ok(res) => res,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (oidc_res, tlog_res)
+        });
+        let attested = oidc_res?;
+        let tlog = tlog_res?;
+        let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+        let effective_pins: &[KeyId] = match &oidc_pin {
+            Some(p) => p,
+            None => &ctx.pins,
+        };
+        let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
+        (attested, tlog, v)
+    } else {
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args)?;
+        let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+        let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+        let effective_pins: &[KeyId] = match &oidc_pin {
+            Some(p) => p,
+            None => &ctx.pins,
+        };
+        let v = verify_artifact_file(input, &sig, effective_pins, args, can_overlap)?;
+        (attested, tlog, v)
+    };
+
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
     verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
     Ok((sig_path, v, attested, tlog))
+}
+
+/// Verifies a single file against `ctx` and `args`.
+fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
+    verify_one_with_parallelism(input, ctx, args, available_parallelism())
 }
 
 /// Verifies a single file using a shared [`ArtifactVerifier`] and per-worker
@@ -501,10 +578,7 @@ pub fn batch_worker_count(file_count: usize) -> usize {
     if file_count < PARALLEL_BATCH_THRESHOLD {
         return 1;
     }
-    std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(file_count)
+    available_parallelism().min(file_count)
 }
 
 fn verify_batch_chunk(

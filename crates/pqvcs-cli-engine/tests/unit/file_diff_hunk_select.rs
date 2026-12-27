@@ -5,28 +5,10 @@ use pqvcs_cli_engine::commands::file_diff::hunk_select::{
 };
 use pqvcs_cli_engine::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
 use pqvcs_cli_engine::wc::state::Entry;
-use pqvcs_cli_runtime::term::Style;
+use pqvcs_cli_runtime::term::{strip_ansi, Style};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
 use std::io::Cursor;
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
 
 fn dummy_entry() -> Entry {
     Entry {

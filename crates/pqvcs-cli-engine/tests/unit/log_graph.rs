@@ -5,6 +5,7 @@ use pqvcs_cli_engine::commands::log_graph::{
     render, render_with_options, GraphNode, GraphStyle, NodeKind, RenderOptions, ANSI_AGENT,
     ANSI_CONFLICTED,
 };
+use pqvcs_cli_runtime::term::strip_ansi;
 
 fn id(name: &[u8]) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, name)
@@ -40,24 +41,6 @@ fn typed_node(
         row: label.to_owned(),
         details: Vec::new(),
     }
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for next in chars.by_ref() {
-                if next == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]

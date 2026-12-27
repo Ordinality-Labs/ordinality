@@ -1,7 +1,6 @@
-use pqvcs_kernel::crypto::KeyPair;
-use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
 use pqvcs_sign::revocation::{
-    parse_and_verify_manifest, sign_entry, EntryKind, RevocationManifest,
+    parse_and_verify_manifest, sign_entry, EntryKind, RevocationEntry, RevocationManifest,
 };
 
 #[test]
@@ -120,4 +119,136 @@ fn mixed_manifest_rejects_entire_manifest_if_any_entry_is_unauthorized() {
     let parsed = parse_and_verify_manifest(&rendered, &[admin.key_id()]).unwrap();
     assert!(parsed.check_not_revoked(&self_key.key_id()).is_err());
     assert!(parsed.check_not_revoked(&victim.key_id()).is_err());
+}
+
+fn make_revoke(signer: &KeyPair, revoked: KeyId, reason: &str, ts: u64) -> RevocationEntry {
+    sign_entry(
+        signer,
+        EntryKind::Revoke,
+        revoked,
+        None,
+        reason.to_owned(),
+        ts,
+    )
+    .unwrap()
+}
+
+#[test]
+fn empty_manifest_is_accepted() {
+    let rendered = RevocationManifest::default().to_json().render();
+    let parsed = parse_and_verify_manifest(&rendered, &[]).unwrap();
+    assert!(parsed.entries.is_empty());
+}
+
+#[test]
+fn multi_entry_manifest_with_repeated_signer_verifies_in_batch() {
+    let authority = KeyPair::generate(Profile::Default).unwrap();
+    let mut manifest = RevocationManifest::default();
+    let mut revoked_ids = Vec::new();
+    for i in 0..6u64 {
+        let victim = KeyPair::generate(Profile::Default).unwrap();
+        let reason = format!("batch_revoke_{i}");
+        manifest.push_verified(make_revoke(
+            &authority,
+            victim.key_id(),
+            &reason,
+            1_750_000_000_000 + i,
+        ));
+        revoked_ids.push(victim.key_id());
+    }
+    let rendered = manifest.to_json().render();
+
+    let parsed = parse_and_verify_manifest(&rendered, &[authority.key_id()]).unwrap();
+    assert_eq!(parsed.entries.len(), 6);
+    for (idx, id) in revoked_ids.iter().enumerate() {
+        assert_eq!(parsed.entries[idx].revoked_key_id, *id);
+        assert!(parsed.check_not_revoked(id).is_err());
+    }
+}
+
+#[test]
+fn multi_entry_manifest_with_mixed_signers_verifies_in_batch() {
+    let default_key = KeyPair::generate(Profile::Default).unwrap();
+    let strict_key = KeyPair::generate(Profile::Strict).unwrap();
+    let authority = KeyPair::generate(Profile::Default).unwrap();
+    let delegated = KeyPair::generate(Profile::Strict).unwrap();
+
+    let mut manifest = RevocationManifest::default();
+    manifest.push_verified(make_revoke(
+        &default_key,
+        default_key.key_id(),
+        "default_self",
+        1_750_000_000_010,
+    ));
+    manifest.push_verified(
+        sign_entry(
+            &strict_key,
+            EntryKind::Rotate,
+            strict_key.key_id(),
+            Some(delegated.key_id()),
+            "strict_self".to_owned(),
+            1_750_000_000_011,
+        )
+        .unwrap(),
+    );
+    manifest.push_verified(make_revoke(
+        &authority,
+        delegated.key_id(),
+        "authority_revoke",
+        1_750_000_000_012,
+    ));
+    let rendered = manifest.to_json().render();
+
+    let parsed = parse_and_verify_manifest(&rendered, &[authority.key_id()]).unwrap();
+    assert_eq!(parsed.entries.len(), 3);
+    assert!(parsed.check_not_revoked(&default_key.key_id()).is_err());
+    assert!(parsed.check_not_revoked(&strict_key.key_id()).is_err());
+    assert!(parsed.check_not_revoked(&delegated.key_id()).is_err());
+}
+
+#[test]
+fn cached_signer_key_id_mismatch_is_rejected() {
+    let authority = KeyPair::generate(Profile::Default).unwrap();
+    let other = KeyPair::generate(Profile::Default).unwrap();
+    let victim1 = KeyPair::generate(Profile::Default).unwrap();
+    let victim2 = KeyPair::generate(Profile::Default).unwrap();
+
+    let entry0 = make_revoke(&authority, victim1.key_id(), "first", 1_750_000_000_020);
+    let mut entry1 = make_revoke(&authority, victim2.key_id(), "second", 1_750_000_000_021);
+    // Reuse authority's cached public key bytes with a forged signer_key_id.
+    entry1.signer_key_id = other.key_id();
+
+    let mut manifest = RevocationManifest::default();
+    manifest.push_verified(entry0);
+    manifest.push_verified(entry1);
+    let rendered = manifest.to_json().render();
+
+    let err =
+        parse_and_verify_manifest(&rendered, &[authority.key_id(), other.key_id()]).unwrap_err();
+    assert_eq!(
+        err,
+        "entry 1: signer_key_id does not match signer_public_key"
+    );
+}
+
+#[test]
+fn multiple_invalid_signatures_report_lowest_manifest_index() {
+    let authority = KeyPair::generate(Profile::Default).unwrap();
+    let mut manifest = RevocationManifest::default();
+    for i in 0..4u64 {
+        let victim = KeyPair::generate(Profile::Default).unwrap();
+        let reason = format!("entry_{i}");
+        let mut entry = make_revoke(&authority, victim.key_id(), &reason, 1_750_000_000_030 + i);
+        if i == 1 || i == 3 {
+            entry.signature[0] ^= 0xff;
+        }
+        manifest.push_verified(entry);
+    }
+    let rendered = manifest.to_json().render();
+
+    let err = parse_and_verify_manifest(&rendered, &[authority.key_id()]).unwrap_err();
+    assert!(
+        err.starts_with("entry 1: revocation entry signature invalid:"),
+        "err={err}"
+    );
 }

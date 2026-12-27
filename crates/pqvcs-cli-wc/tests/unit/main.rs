@@ -1,6 +1,7 @@
 mod test_support;
 mod wc_checkout;
 mod wc_checkout_dir_cache;
+mod wc_checkout_journal;
 mod wc_checkout_plan;
 #[cfg(target_os = "linux")]
 mod wc_checkout_syncfs;

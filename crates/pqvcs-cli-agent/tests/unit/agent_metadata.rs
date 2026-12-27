@@ -1,6 +1,6 @@
 use pqvcs_cli_agent::commands::agent::metadata::{
     decode_run_metadata, encode_run_metadata, format_list_summary, format_run_status_label,
-    RunMetadata, MAX_METADATA_FILE_BYTES,
+    RunMetadata, MAX_METADATA_FILE_BYTES, METADATA_MAGIC_V2,
 };
 use pqvcs_cli_agent::commands::agent::RunStatus;
 
@@ -15,8 +15,24 @@ fn round_trip_all_fields_and_negative_exit_code() {
             "hello world".to_owned(),
         ]),
         exit_code: Some(-1_073_741_819),
+        timed_out: false,
+        timeout_ms: None,
     };
     let encoded = encode_run_metadata(&meta);
+    assert_eq!(decode_run_metadata(&encoded), Some(meta));
+}
+
+#[test]
+fn round_trip_timeout_v2_metadata() {
+    let meta = RunMetadata {
+        description: Some("hung run".to_owned()),
+        command: Some(vec!["sleep".to_owned(), "30".to_owned()]),
+        exit_code: Some(143),
+        timed_out: true,
+        timeout_ms: Some(2_000),
+    };
+    let encoded = encode_run_metadata(&meta);
+    assert!(encoded.starts_with(METADATA_MAGIC_V2));
     assert_eq!(decode_run_metadata(&encoded), Some(meta));
 }
 
@@ -26,6 +42,8 @@ fn round_trip_minimal_and_zero_exit() {
         description: None,
         command: Some(vec!["true".to_owned()]),
         exit_code: Some(0),
+        timed_out: false,
+        timeout_ms: None,
     };
     let encoded = encode_run_metadata(&meta);
     assert_eq!(decode_run_metadata(&encoded), Some(meta));
@@ -40,6 +58,8 @@ fn decode_rejects_malformed_truncated_oversized_and_trailing_bytes() {
         description: Some("ok".to_owned()),
         command: Some(vec!["echo".to_owned(), "hi".to_owned()]),
         exit_code: Some(1),
+        timed_out: false,
+        timeout_ms: None,
     });
     // Every strict prefix must fail decoding.
     for len in 0..valid.len() {
@@ -66,6 +86,8 @@ fn encode_bounds_oversized_command_arguments() {
         description: Some("big cmd".to_owned()),
         command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
         exit_code: Some(2),
+        timed_out: false,
+        timeout_ms: None,
     };
     let encoded = encode_run_metadata(&meta);
     assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);

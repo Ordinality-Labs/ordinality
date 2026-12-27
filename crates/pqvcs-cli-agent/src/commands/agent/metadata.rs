@@ -21,8 +21,12 @@ use super::RunStatus;
 /// Filename inside `.ord/runs/<run_id>/` holding local run metadata.
 pub(super) const RUN_METADATA_FILE: &str = "metadata";
 
-/// Magic header and version tag for the local run metadata binary format.
+/// Magic header and version tag for the local run metadata binary format (v1).
 const METADATA_MAGIC: &[u8] = b"ord/run-meta/v1\0";
+
+/// Magic header and version tag for v2 local run metadata (includes timeout status).
+#[doc(hidden)]
+pub const METADATA_MAGIC_V2: &[u8] = b"ord/run-meta/v2\0";
 
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub(super) const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
@@ -47,6 +51,10 @@ pub struct RunMetadata {
     pub command: Option<Vec<String>>,
     /// Child process exit status (`128 + signal` on Unix signal termination).
     pub exit_code: Option<i32>,
+    /// Whether the child was terminated due to a wall-clock timeout or delegation deadline.
+    pub timed_out: bool,
+    /// Effective deadline duration in milliseconds when the run timed out.
+    pub timeout_ms: Option<u64>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -126,11 +134,16 @@ pub(super) fn exit_code_for_metadata(status: ExitStatus) -> i32 {
 /// launching a valid command never fails due to metadata size limits.
 #[doc(hidden)]
 pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
+    let is_v2 = meta.timed_out || meta.timeout_ms.is_some();
     let mut out = Vec::with_capacity(128);
-    out.extend_from_slice(METADATA_MAGIC);
+    out.extend_from_slice(if is_v2 {
+        METADATA_MAGIC_V2
+    } else {
+        METADATA_MAGIC
+    });
 
-    // Reserve space for the trailing exit_code field (1 tag + 4 bytes max).
-    const EXIT_CODE_RESERVE: usize = 5;
+    // Reserve space for the trailing exit_code (5 bytes) and optional v2 timeout fields (1 + 1 + 8 bytes).
+    let trailing_reserve: usize = if is_v2 { 15 } else { 5 };
 
     match meta.description.as_deref() {
         Some(desc) => {
@@ -152,7 +165,7 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
             for arg in args.iter().take(MAX_COMMAND_ARGS) {
                 let remaining = MAX_METADATA_FILE_BYTES
                     .saturating_sub(out.len())
-                    .saturating_sub(EXIT_CODE_RESERVE);
+                    .saturating_sub(trailing_reserve);
                 if remaining < 4 {
                     break;
                 }
@@ -185,6 +198,17 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         None => out.push(0),
     }
 
+    if is_v2 {
+        out.push(u8::from(meta.timed_out));
+        match meta.timeout_ms {
+            Some(ms) => {
+                out.push(1);
+                out.extend_from_slice(&ms.to_be_bytes());
+            }
+            None => out.push(0),
+        }
+    }
+
     out
 }
 
@@ -195,7 +219,12 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let mut rest = bytes.strip_prefix(METADATA_MAGIC)?;
+    let (mut rest, is_v2) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V2) {
+        (tail, true)
+    } else {
+        let tail = bytes.strip_prefix(METADATA_MAGIC)?;
+        (tail, false)
+    };
 
     let desc_tag = take_u8(&mut rest)?;
     let description = match desc_tag {
@@ -237,6 +266,22 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         _ => return None,
     };
 
+    let (timed_out, timeout_ms) = if is_v2 {
+        let timed_out = match take_u8(&mut rest)? {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let timeout_ms = match take_u8(&mut rest)? {
+            0 => None,
+            1 => Some(take_u64(&mut rest)?),
+            _ => return None,
+        };
+        (timed_out, timeout_ms)
+    } else {
+        (false, None)
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -245,6 +290,8 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         description,
         command,
         exit_code,
+        timed_out,
+        timeout_ms,
     })
 }
 
@@ -264,6 +311,12 @@ fn take_i32(rest: &mut &[u8]) -> Option<i32> {
     let raw = take_bytes(rest, 4)?;
     let arr: [u8; 4] = raw.try_into().ok()?;
     Some(i32::from_be_bytes(arr))
+}
+
+fn take_u64(rest: &mut &[u8]) -> Option<u64> {
+    let raw = take_bytes(rest, 8)?;
+    let arr: [u8; 8] = raw.try_into().ok()?;
+    Some(u64::from_be_bytes(arr))
 }
 
 fn take_bytes<'a>(rest: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {

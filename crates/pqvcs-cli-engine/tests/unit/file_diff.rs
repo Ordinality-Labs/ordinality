@@ -275,21 +275,10 @@ fn render_patches_styled_sanitizes_terminal_output_without_double_escaping() {
         !colored.contains("\\\\\\\\") && !colored.contains("\\\\x1b"),
         "{colored}"
     );
-    let mut stripped = String::with_capacity(colored.len());
-    let mut chars = colored.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            stripped.push(ch);
-        }
-    }
-    assert_eq!(stripped, plain_sanitized);
+    assert_eq!(
+        pqvcs_cli_runtime::term::strip_ansi(&colored),
+        plain_sanitized
+    );
 }
 
 #[test]

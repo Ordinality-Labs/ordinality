@@ -284,10 +284,23 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent run exceeded its configured wall-clock timeout or delegation deadline.
+    #[error(
+        "agent run timed out after {limit} ({reason}{kill})",
+        kill = if *.forced_kill { "; terminated with SIGKILL" } else { "" }
+    )]
+    AgentTimeout {
+        /// Human-readable duration limit that was exceeded (e.g. `2s`, `15m`).
+        limit: String,
+        /// Whether the wall-clock `--timeout` or the delegation `ttl` expired.
+        reason: &'static str,
+        /// Whether the child process had to be force-killed after the grace period.
+        forced_kill: bool,
+    },
     /// An agent operation attempted to modify paths outside its signed delegation scope.
     #[error(
         "{}",
-        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns)
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.reverted)
     )]
     AgentScopeViolation {
         /// Escaped repository-relative paths rejected by the delegation scope.
@@ -296,6 +309,8 @@ pub enum CliError {
         allow_patterns: Vec<String>,
         /// Escaped active deny patterns from the delegation scope.
         deny_patterns: Vec<String>,
+        /// Whether `ord agent` automatically reverted the rejected paths on disk.
+        reverted: bool,
     },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
@@ -517,6 +532,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::UnknownAgentProfile(_) => "unknown_agent_profile",
@@ -597,6 +613,7 @@ fn format_agent_scope_violation(
     paths: &[String],
     allow_patterns: &[String],
     deny_patterns: &[String],
+    reverted: bool,
 ) -> String {
     let rejected = if paths.is_empty() {
         "(unknown path)".to_owned()
@@ -613,10 +630,18 @@ fn format_agent_scope_violation(
         details.push_str("; denied: ");
         details.push_str(&deny_patterns.join(", "));
     }
-    let hint = match paths.first() {
-        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
-        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
-        None => "run 'ord restore <path>'".to_owned(),
+    let hint = if reverted {
+        "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
+    } else {
+        match paths.first() {
+            Some(first) if paths.len() == 1 => {
+                format!("rejected path(s) kept on disk; run 'ord restore {first}'")
+            }
+            Some(first) => format!(
+                "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
+            ),
+            None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
+        }
     };
     format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }

@@ -626,7 +626,7 @@ fn run_metadata_atomic_write_read_missing_and_malformed_handling() {
     let initial = RunMetadata {
         description: Some("Fix tests".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &initial).unwrap();
     assert_eq!(read_run_metadata(&f.repo, &run), initial);
@@ -679,11 +679,12 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
         description: Some("Long-running task".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(9),
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
     // Delegation already expired, so end_run records nothing and returns AgentWindow.
-    let err = end_run(&f.repo, &mut idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert!(idx.run_is_open(&start_id));
 
@@ -705,27 +706,19 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
 
 #[test]
 fn check_args_validates_message_length_bounds() {
-    let base_args = |message: Option<String>| AgentArgs {
-        subcommand: None,
-        profile: None,
-        name: None,
-        hours: None,
-        scope: vec![],
-        deny_path: vec![],
+    let base = |message: Option<String>| AgentArgs {
         message,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: vec![OsString::from("true")],
+        ..AgentArgs::for_command(vec![OsString::from("true")])
     };
-    assert!(check_args(&base_args(None)).is_ok());
-    assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
-    assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+    assert!(check_args(&base(None)).is_ok());
+    assert!(check_args(&base(Some("Fix tests".to_owned()))).is_ok());
+    assert!(check_args(&base(Some("x".repeat(4096)))).is_ok());
     assert!(matches!(
-        check_args(&base_args(Some(String::new()))),
+        check_args(&base(Some(String::new()))),
         Err(CliError::BadAgentArgs(_))
     ));
     assert!(matches!(
-        check_args(&base_args(Some("x".repeat(4097)))),
+        check_args(&base(Some("x".repeat(4097)))),
         Err(CliError::BadAgentArgs(_))
     ));
 }
