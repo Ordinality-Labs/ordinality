@@ -488,6 +488,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
             amend: false,
             verbose: false,
             patch: false,
+            dry_run: false,
             paths: Vec::new(),
         },
         &ctx,
@@ -729,12 +730,9 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
         time: SystemClock.now(),
     };
     let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
-    let next_view = View::new_with_tags(
-        next_wc_id.clone(),
-        v1_view.branches().to_vec(),
-        v1_view.tags().to_vec(),
-    )
-    .unwrap();
+    let next_view = v1_view
+        .with_workspace_revision(View::DEFAULT_WORKSPACE, next_wc_id.clone())
+        .unwrap();
     crate::ops::record(
         &f.repo,
         &mut f.idx,
@@ -775,12 +773,9 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
         .store()
         .put(&restored_change.encode().unwrap())
         .unwrap();
-    let restored_view = View::new_with_tags(
-        restored_id.clone(),
-        cur_view.branches().to_vec(),
-        cur_view.tags().to_vec(),
-    )
-    .unwrap();
+    let restored_view = cur_view
+        .with_workspace_revision(View::DEFAULT_WORKSPACE, restored_id.clone())
+        .unwrap();
     crate::wc::checkout::begin(&f.repo, &cur_change.tree, &v1_change.tree).unwrap();
     crate::ops::record(
         &f.repo,
@@ -867,9 +862,10 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
         time: SystemClock.now(),
     };
     let next_wc_id = f.repo.store().put(&next_wc.encode().unwrap()).unwrap();
-    let saved_view = View::new_with_tags(
+    let saved_view = View::new_with_workspaces(
         next_wc_id.clone(),
         vec![(b"main".to_vec(), cur_view.working_copy.clone())],
+        Vec::new(),
         Vec::new(),
     )
     .unwrap();
@@ -932,10 +928,11 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     let local_rev_id = f.repo.store().put(&local_rev.encode().unwrap()).unwrap();
     let mut branches = cur_view.branches().to_vec();
     branches.push((b"local-only".to_vec(), local_rev_id.clone()));
-    let branch_view = View::new_with_tags(
+    let branch_view = View::new_with_workspaces(
         cur_view.working_copy.clone(),
         branches,
         cur_view.tags().to_vec(),
+        Vec::new(),
     )
     .unwrap();
     crate::ops::record(

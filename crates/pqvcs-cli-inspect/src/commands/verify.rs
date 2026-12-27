@@ -90,6 +90,10 @@ pub struct VerifiedSigner {
     pub label: Option<String>,
     /// Whether this device signer (or, for an agent, its delegator) is locally trusted.
     pub trusted: bool,
+    /// Whether this device signer (or, for an agent, its delegator) is explicitly revoked.
+    pub revoked: bool,
+    /// Optional revocation reason when `revoked` is `true`.
+    pub revocation_reason: Option<String>,
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -133,51 +137,33 @@ pub struct VerifyArgs {
     pub full: bool,
 }
 
-/// Checks the repository around the resolved context directory under the read
-/// lock, without a Snapshot, and prints the summary (Requirement 16).
+/// Checks the repository under the read lock, without a Snapshot, and prints the summary (Req 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
     }
     let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Read)?;
-    let show_progress = !is_json && ctx.stderr_is_terminal();
-    let summary = verify_repo_with_options(&repo, args.local_trust_only, args.full, &mut |step| {
-        if show_progress {
-            ctx.write_stderr_line(&format!("ord: {step}"));
-        }
-    })?;
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    let summary = verify_repo_with_options(
+        &repo,
+        args.local_trust_only,
+        args.full,
+        &mut |step, count| {
+            progress.set_phase(step, count.map(|n| (n, None)));
+        },
+    )?;
+    progress.finish();
     if let Some(warning) = tail_warning(&summary.report).filter(|_| !is_json) {
         ctx.write_warning(&warning);
     }
     if args.trusted_only {
-        enforce_trusted_only(&summary)?;
+        signatures::enforce_trusted_only(&summary)?;
     }
     if is_json {
         json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
-    }
-    Ok(())
-}
-
-fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
-    let mut seen = HashSet::new();
-    let mut untrusted = Vec::new();
-    for signer in &summary.signers {
-        if signer.trusted {
-            continue;
-        }
-        let id = match signer.kind {
-            SignerKind::Device => signer.key_id,
-            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
-        };
-        if seen.insert(id) {
-            untrusted.push(hex::encode(id.as_bytes()));
-        }
-    }
-    if !untrusted.is_empty() {
-        return Err(CliError::UntrustedSigner { key_ids: untrusted });
     }
     Ok(())
 }
@@ -249,7 +235,9 @@ fn build_summary(
             SignerKind::Device => signer.key_id,
             SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
         };
-        signer.trusted = trust.is_trusted(&trust_key);
+        signer.revoked = trust.is_revoked(&trust_key);
+        signer.revocation_reason = trust.revocation_reason(&trust_key).map(str::to_owned);
+        signer.trusted = !signer.revoked && trust.is_trusted(&trust_key);
         signer.label = trust
             .label(&signer.key_id)
             .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
@@ -276,13 +264,13 @@ type CheckedSignatures = (
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
-    verify_repo_with_options(repo, false, false, &mut |_| {})
+    verify_repo_with_progress(repo, false, &mut |_, _| {})
 }
 
 pub(crate) fn verify_repo_with_progress(
     repo: &Repo,
     local_trust_only: bool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(&str, Option<u64>),
 ) -> Result<Summary, CliError> {
     verify_repo_with_options(repo, local_trust_only, false, progress)
 }
@@ -291,28 +279,29 @@ fn verify_repo_with_options(
     repo: &Repo,
     local_trust_only: bool,
     full: bool,
-    progress: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(&str, Option<u64>),
 ) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
     // Step 1.
-    progress("verifying operation log...");
+    progress("verifying operation log...", None);
     let (ops, report, corrupted) = v.open_log()?;
     // Step 2.
-    progress("loading signers...");
+    progress("loading signers...", None);
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
-    progress("verifying signatures...");
+    progress("verifying signatures...", Some(to_u64(ops.len())));
     let (signers, agent_delegations, checkpoint) = v.check_signatures(&ops, &keys)?;
     // Step 5.
-    progress("verifying view chain...");
+    progress("verifying view chain...", Some(to_u64(ops.len())));
     v.check_chain(&ops);
     // Step 6.
-    progress("verifying objects...");
+    progress("verifying objects...", None);
     let walk = v.check_objects(&ops)?;
     // Agent delegation path-scope checks after objects are verified.
     v.check_agent_scopes(&ops, &agent_delegations)?;
     // The M3 bridge checks, after M2's object checks.
-    progress("verifying git bridge...");
+    let seen = to_u64(walk.seen.len());
+    progress("verifying git bridge...", Some(seen));
     v.check_bridge(&ops, &walk)?;
     // Optional full-history verification across archived pre-checkpoint prefixes.
     let mut verified_archived_ops: u64 = 0;
@@ -320,7 +309,7 @@ fn verify_repo_with_options(
         && v.first.is_none()
         && let Some(cp) = checkpoint.as_ref()
     {
-        progress("verifying archived oplog prefixes...");
+        progress("verifying archived oplog prefixes...", None);
         verified_archived_ops = archive::verify_archived_prefixes(&mut v, cp, &keys)?;
     }
     // Step 7.
@@ -400,6 +389,7 @@ impl<'a> Verify<'a> {
     /// Step 1 variant that also returns `(corrupt_index, valid_prefix_bytes)`
     /// when a mid-file oplog corruption boundary was encountered.
     fn open_log_with_prefix(&mut self) -> Result<OpenedLog, CliError> {
+        self.repo.verify_oplog_owner()?;
         let path = self.repo.dir().join("oplog");
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
@@ -712,6 +702,8 @@ impl<'a> Verify<'a> {
                             delegator: None,
                             label: None,
                             trusted: false,
+                            revoked: false,
+                            revocation_reason: None,
                         });
                     }
                 }
@@ -750,6 +742,8 @@ impl<'a> Verify<'a> {
                             delegator: None,
                             label: None,
                             trusted: false,
+                            revoked: false,
+                            revocation_reason: None,
                         });
                     }
                 }
@@ -805,6 +799,8 @@ impl<'a> Verify<'a> {
                         delegator: Some(delegator),
                         label: None,
                         trusted: false,
+                        revoked: false,
+                        revocation_reason: None,
                     });
                 }
             }

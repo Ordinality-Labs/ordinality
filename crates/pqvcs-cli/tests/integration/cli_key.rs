@@ -54,12 +54,18 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
     assert!(installed.is_file(), "expected signer file at {installed:?}");
     assert_eq!(fs::read(&installed).unwrap(), file_bytes);
 
-    // `ord key list` shows both keys in human text and stable JSON envelope.
+    // `ord key list` shows compact 12-char prefixes by default, full 96-char IDs with `--full`,
+    // and stable JSON envelope.
+    let laptop_prefix = &laptop_id[..12];
     let list_text = stdout(&ok(desktop.run_in_process(["key", "list"])));
-    assert!(list_text.contains(&laptop_id), "{list_text}");
+    assert!(list_text.contains(laptop_prefix), "{list_text}");
+    assert!(!list_text.contains(&laptop_id), "{list_text}");
     assert!(list_text.contains("trusted"), "{list_text}");
     assert!(list_text.contains("global"), "{list_text}");
     assert!(list_text.contains("laptop"), "{list_text}");
+
+    let list_full = stdout(&ok(desktop.run_in_process(["key", "list", "--full"])));
+    assert!(list_full.contains(&laptop_id), "{list_full}");
 
     let list_json = stdout(&ok(desktop.run_in_process(["key", "list", "--json"])));
     assert!(
@@ -362,7 +368,10 @@ fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
     );
 
     let list_ok = stdout(&ok(ord.run(["key", "list"])));
-    assert!(list_ok.contains(&full_id), "{list_ok}");
+    assert!(list_ok.contains(you12), "{list_ok}");
+    assert!(!list_ok.contains(&full_id), "{list_ok}");
+    let list_full = stdout(&ok(ord.run(["key", "list", "--full"])));
+    assert!(list_full.contains(&full_id), "{list_full}");
 
     let outside = ord.dir().join("outside-repo");
     fs::create_dir_all(&outside).unwrap();
@@ -506,5 +515,397 @@ fn verify_propagates_keystore_error_and_supports_local_trust_only_and_log_warns(
     assert!(
         log_err.contains("PQVCS_KEY_DIR") || log_err.contains("key"),
         "expected keystore error details in warning: {log_err}"
+    );
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn key_presentation_compact_ids_full_flag_color_quiet_and_json_parity() {
+    let ord = OrdHarness::new("key-presentation");
+    ok(ord.run_in_process(["init", "--no-git"]));
+
+    let pub_bytes = ok(ord.run_in_process(["key", "export"])).stdout;
+    let decoded = PublicKeyFile::decode(&pub_bytes).unwrap();
+    let full_id = hex::encode(decoded.key.key_id().as_bytes());
+    let prefix12 = &full_id[..12];
+
+    // Trust with a standard label and check styled confirmation + quiet suppression.
+    let trust_colored = ok(ord.run_in_process([
+        "--color=always",
+        "key",
+        "trust",
+        &full_id,
+        "--label",
+        "work-laptop",
+    ]));
+    let trust_text = stdout(&trust_colored);
+    assert!(
+        trust_text.contains("\x1b[1;32mtrusted\x1b[0m"),
+        "{trust_text:?}"
+    );
+    assert!(
+        trust_text.contains("\x1b[1;36mwork-laptop\x1b[0m"),
+        "{trust_text:?}"
+    );
+    assert!(strip_ansi(&trust_text).contains(&full_id), "{trust_text:?}");
+
+    // Default `key list` uses 12-char prefixes and fits within 80 columns.
+    let colored = ok(ord.run_in_process(["--color=always", "--no-pager", "key", "list"]));
+    let plain = ok(ord.run_in_process(["--color=never", "--no-pager", "key", "list"]));
+    let colored_text = stdout(&colored);
+    let plain_text = stdout(&plain);
+    assert!(colored_text.contains("\x1b[1;34m"), "{colored_text:?}");
+    assert!(colored_text.contains("\x1b[0m\x1b[2m"), "{colored_text:?}");
+    assert!(
+        colored_text.contains("\x1b[1;32mtrusted\x1b[0m"),
+        "{colored_text:?}"
+    );
+    assert!(!plain_text.contains('\x1b'), "{plain_text:?}");
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+    for line in plain_text.lines() {
+        assert!(
+            line.len() <= 80,
+            "expected row <= 80 cols ({}): {line}",
+            line.len()
+        );
+    }
+    assert!(plain_text.contains(prefix12), "{plain_text}");
+    assert!(!plain_text.contains(&full_id), "{plain_text}");
+
+    // `--full` prints full 96-char hex IDs with color parity.
+    let full_colored = ok(ord.run_in_process(["--color=always", "key", "list", "--full"]));
+    let full_plain = ok(ord.run_in_process(["--color=never", "key", "list", "--full"]));
+    assert!(
+        stdout(&full_plain).contains(&full_id),
+        "{}",
+        stdout(&full_plain)
+    );
+    assert_eq!(strip_ansi(&stdout(&full_colored)), stdout(&full_plain));
+
+    // `--quiet` suppresses list and mutation stdout.
+    assert!(stdout(&ok(ord.run_in_process(["--quiet", "key", "list"]))).is_empty());
+    assert!(stdout(&ok(
+        ord.run_in_process(["--quiet", "key", "label", &full_id, "renamed"])
+    ))
+    .is_empty());
+    assert!(stdout(&ok(
+        ord.run_in_process(["--quiet", "key", "untrust", &full_id])
+    ))
+    .is_empty());
+
+    // Untrusted key renders bold yellow `untrusted` badge.
+    let untrusted_colored = stdout(&ok(ord.run_in_process(["--color=always", "key", "list"])));
+    assert!(
+        untrusted_colored.contains("\x1b[1;33muntrusted\x1b[0m"),
+        "{untrusted_colored:?}"
+    );
+
+    // `--json` parity under `--color=always`.
+    let json_colored = stdout(&ok(ord.run_in_process([
+        "--color=always",
+        "key",
+        "list",
+        "--json",
+    ])));
+    let json_plain = stdout(&ok(ord.run_in_process([
+        "--color=never",
+        "key",
+        "list",
+        "--json",
+    ])));
+    assert!(!json_colored.contains('\x1b'), "{json_colored:?}");
+    assert_eq!(json_colored, json_plain);
+}
+
+#[test]
+fn team_manifest_export_dry_run_and_bulk_import_enable_local_trusted_verify() {
+    let ord = OrdHarness::new("key-manifest-bulk-import");
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Create two teammate keys and record operations from both.
+    let alice_pair = KeyPair::generate(Profile::Default).unwrap();
+    let bob_pair = KeyPair::generate(Profile::Default).unwrap();
+    ensure_signer_file(h.repo(), alice_pair.public()).unwrap();
+    ensure_signer_file(h.repo(), bob_pair.public()).unwrap();
+    let alice_id = hex::encode(alice_pair.key_id().as_bytes());
+    let bob_id = hex::encode(bob_pair.key_id().as_bytes());
+    let init_id = hex::encode(h.device.key().key_id().as_bytes());
+
+    let alice_pub_bytes = PublicKeyFile {
+        key: alice_pair.public().clone(),
+    }
+    .encode()
+    .unwrap();
+    let bob_pub_bytes = PublicKeyFile {
+        key: bob_pair.public().clone(),
+    }
+    .encode()
+    .unwrap();
+
+    let alice = Signer::Device(alice_pair);
+    let bob = Signer::Device(bob_pair);
+    h.snapshot_as(
+        Some(&alice),
+        op_type::SNAPSHOT,
+        &[(b"alice.txt".to_vec(), Item::File(b"from alice\n".to_vec()))],
+    );
+    h.snapshot_as(
+        Some(&bob),
+        op_type::SNAPSHOT,
+        &[(b"bob.txt".to_vec(), Item::File(b"from bob\n".to_vec()))],
+    );
+    h.close();
+
+    // Perform a local write so `ord`'s own device key exists in its keystore.
+    fs::write(ord.work().join("ci.txt"), b"from ci\n").unwrap();
+    ok(ord.run_in_process(["save", "-m", "ci commit"]));
+    let you_pub_bytes = ok(ord.run_in_process(["key", "export"])).stdout;
+    let you_id = hex::encode(
+        PublicKeyFile::decode(&you_pub_bytes)
+            .unwrap()
+            .key
+            .key_id()
+            .as_bytes(),
+    );
+
+    // Remove alice's and bob's signer files from `.ord/signers/` temporarily to
+    // prove `ord key import` installs them (and `--dry-run` does not).
+    let alice_signer = ord.work().join(".ord").join("signers").join(&alice_id);
+    let bob_signer = ord.work().join(".ord").join("signers").join(&bob_id);
+    fs::remove_file(&alice_signer).unwrap();
+    fs::remove_file(&bob_signer).unwrap();
+
+    // Build a team manifest using `export-manifest` for our own key plus inline & relative-path teammates.
+    let manifest_dir = ord.dir().join("team");
+    fs::create_dir_all(manifest_dir.join("keys")).unwrap();
+    fs::write(manifest_dir.join("keys").join("bob.pub"), &bob_pub_bytes).unwrap();
+    let manifest_path = manifest_dir.join("signers.manifest");
+
+    ok(ord.run_in_process([
+        "key",
+        "export-manifest",
+        "--label",
+        "ci-runner",
+        "-o",
+        manifest_path.to_str().unwrap(),
+    ]));
+    let mut manifest_text = fs::read_to_string(&manifest_path).unwrap();
+    assert!(!manifest_text.contains("pqvcs-secret-key"));
+    manifest_text.push_str(&format!(
+        "\n[signer]\nkey_id = {init_id}\nlabel = repo-init\nstatus = active\n"
+    ));
+    manifest_text.push_str(&format!(
+        "\n[signer]\nkey_id = {alice_id}\nlabel = alice\nstatus = active\npublic_key = {}\n",
+        hex::encode(&alice_pub_bytes)
+    ));
+    manifest_text.push_str(&format!(
+        "\n[signer]\nkey_id = {bob_id}\nlabel = bob\nstatus = active\npublic_key_path = keys/bob.pub\n"
+    ));
+    fs::write(&manifest_path, &manifest_text).unwrap();
+
+    // `--dry-run` prints deterministic diff without modifying TrustStore or `.ord/signers/`.
+    let dry = ok(ord.run_in_process([
+        "key",
+        "import",
+        "--local",
+        "--dry-run",
+        manifest_path.to_str().unwrap(),
+    ]));
+    let dry_out = stdout(&dry);
+    assert!(dry_out.contains(&you_id), "{dry_out}");
+    assert!(dry_out.contains(&init_id), "{dry_out}");
+    assert!(dry_out.contains(&alice_id), "{dry_out}");
+    assert!(dry_out.contains(&bob_id), "{dry_out}");
+    assert!(dry_out.contains("dry-run: no changes made"), "{dry_out}");
+    assert!(!alice_signer.exists(), "dry-run must not install signers");
+    assert!(!bob_signer.exists(), "dry-run must not install signers");
+    assert!(
+        !ord.work().join(".ord").join("key-trust").exists(),
+        "dry-run must not create local trust store"
+    );
+
+    // Without `--yes` in non-interactive mode, import refuses cleanly.
+    let needs_yes =
+        ord.run_in_process(["key", "import", "--local", manifest_path.to_str().unwrap()]);
+    assert_eq!(needs_yes.status.code(), Some(1));
+
+    // `--local --yes` imports all teammates, installs public keys, and lets CI verify pass.
+    let imported = ok(ord.run_in_process([
+        "key",
+        "import",
+        "--local",
+        "--yes",
+        manifest_path.to_str().unwrap(),
+    ]));
+    assert!(stdout(&imported).contains("imported 4 signer(s)"));
+    assert!(alice_signer.is_file());
+    assert!(bob_signer.is_file());
+    assert_eq!(fs::read(&alice_signer).unwrap(), alice_pub_bytes);
+    assert_eq!(fs::read(&bob_signer).unwrap(), bob_pub_bytes);
+
+    let verified = ok(ord.run_in_process(["verify", "--trusted-only", "--local-trust-only"]));
+    let verify_out = stdout(&verified);
+    assert!(verify_out.contains("alice, trusted"), "{verify_out}");
+    assert!(verify_out.contains("bob, trusted"), "{verify_out}");
+    assert!(verify_out.contains("ci-runner, trusted"), "{verify_out}");
+}
+
+#[test]
+fn key_rotate_archives_old_key_carries_label_and_keeps_history_verifiable() {
+    let ord = OrdHarness::new("key-rotate-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]));
+
+    let who_before = stdout(&ok(ord.run_in_process(["who"])));
+    let old_id = who_before
+        .lines()
+        .find_map(|line| line.strip_prefix("Key_ID:    "))
+        .unwrap()
+        .to_owned();
+    ok(ord.run_in_process(["key", "label", &old_id, "workstation"]));
+
+    fs::write(ord.work().join("before.txt"), b"before rotation\n").unwrap();
+    ok(ord.run_in_process(["save", "-m", "before rotation"]));
+
+    let rot = ok(ord.run_in_process(["key", "rotate"]));
+    let rot_out = stdout(&rot);
+    assert!(
+        rot_out.contains("archived previous device key"),
+        "{rot_out}"
+    );
+    assert!(rot_out.contains(&old_id), "{rot_out}");
+    assert!(!rot_out.contains("pqvcs-secret-key"), "{rot_out}");
+
+    let who_after = stdout(&ok(ord.run_in_process(["who"])));
+    let new_id = who_after
+        .lines()
+        .find_map(|line| line.strip_prefix("Key_ID:    "))
+        .unwrap()
+        .to_owned();
+    assert_ne!(new_id, old_id);
+    assert!(
+        who_after.contains("Label:     workstation\n"),
+        "expected label to carry over: {who_after}"
+    );
+
+    // Both historical and new signer files exist in `.ord/signers/`.
+    assert!(ord
+        .work()
+        .join(".ord")
+        .join("signers")
+        .join(&old_id)
+        .is_file());
+    assert!(ord
+        .work()
+        .join(".ord")
+        .join("signers")
+        .join(&new_id)
+        .is_file());
+
+    // Archived secret key exists in KeyStore directory.
+    let archived_prefix = format!(
+        "{}.archived-{}",
+        pqvcs_keystore::device_entry_name(default_composite_algorithm()),
+        &old_id[..12]
+    );
+    assert!(
+        ord.key_dir().join(&archived_prefix).is_file(),
+        "expected archived key at {:?}",
+        ord.key_dir().join(&archived_prefix)
+    );
+
+    // Subsequent saves use the new key and full repository history verifies cleanly.
+    fs::write(ord.work().join("after.txt"), b"after rotation\n").unwrap();
+    ok(ord.run_in_process(["save", "-m", "after rotation"]));
+    let verified = stdout(&ok(ord.run_in_process(["verify"])));
+    assert!(verified.contains(&old_id), "{verified}");
+    assert!(verified.contains(&new_id), "{verified}");
+}
+
+#[test]
+fn key_revoke_marks_key_revoked_in_list_verify_and_fails_trusted_only() {
+    let ord = OrdHarness::new("key-revoke-e2e");
+    ok(ord.run_in_process(["init", "--no-git"]));
+
+    let who_out = stdout(&ok(ord.run_in_process(["who"])));
+    let key_id = who_out
+        .lines()
+        .find_map(|line| line.strip_prefix("Key_ID:    "))
+        .unwrap()
+        .to_owned();
+
+    ok(ord.run_in_process(["key", "trust", &key_id, "--label", "lost-laptop"]));
+    ok(ord.run_in_process(["verify", "--trusted-only"]));
+
+    let revoke_out = stdout(&ok(ord.run_in_process([
+        "key",
+        "revoke",
+        &key_id,
+        "--reason",
+        "stolen device",
+    ])));
+    assert!(revoke_out.contains("revoked"), "{revoke_out}");
+    assert!(revoke_out.contains("stolen device"), "{revoke_out}");
+
+    // Signer file is preserved for offline history verification.
+    assert!(ord
+        .work()
+        .join(".ord")
+        .join("signers")
+        .join(&key_id)
+        .is_file());
+
+    // `ord key list` text and JSON show revoked + reason.
+    let list_text = stdout(&ok(ord.run_in_process(["key", "list"])));
+    assert!(list_text.contains("revoked"), "{list_text}");
+    assert!(list_text.contains("stolen device"), "{list_text}");
+
+    let list_json = stdout(&ok(ord.run_in_process(["key", "list", "--json"])));
+    assert!(list_json.contains("\"trusted\":false"), "{list_json}");
+    assert!(list_json.contains("\"revoked\":true"), "{list_json}");
+    assert!(
+        list_json.contains("\"revocation_reason\":\"stolen device\""),
+        "{list_json}"
+    );
+
+    // Plain `ord verify` still passes and displays revoked status.
+    let plain_verify = stdout(&ok(ord.run_in_process(["verify"])));
+    assert!(
+        plain_verify.contains(&format!(
+            "  {key_id} device (lost-laptop, revoked: stolen device)\n"
+        )),
+        "{plain_verify}"
+    );
+
+    // `ord verify --trusted-only` fails with revocation error + reason.
+    let fail_trusted = ord.run_in_process(["verify", "--trusted-only"]);
+    assert_eq!(fail_trusted.status.code(), Some(1));
+    let fail_err = stderr(&fail_trusted);
+    assert!(fail_err.contains("revoked"), "{fail_err}");
+    assert!(fail_err.contains("stolen device"), "{fail_err}");
+
+    let fail_json = ord.run_in_process(["verify", "--trusted-only", "--json"]);
+    assert_eq!(fail_json.status.code(), Some(1));
+    assert!(
+        stderr(&fail_json).contains("\"kind\":\"revoked_signer\""),
+        "{}",
+        stderr(&fail_json)
     );
 }

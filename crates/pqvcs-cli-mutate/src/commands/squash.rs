@@ -22,10 +22,13 @@ use super::file_diff::hunk_select::{
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
+    load_change_cached, load_current_view, parents_tree, reachable_children_cached, resolve_single,
+    rev_prefix, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -119,7 +122,7 @@ fn squash_with_terminal_and_input(
     is_terminal: bool,
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord squash -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -128,6 +131,7 @@ fn squash_with_terminal_and_input(
     let interactive = if args.patch {
         let (candidates, expected_source_tree) = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -141,17 +145,16 @@ fn squash_with_terminal_and_input(
                 Some(view) => view,
                 None => load_current_view(&overlay, &idx)?,
             };
+            let active_wc = repo.workspace_working_copy(&view)?;
             let (source_id, _dest_id) =
                 resolve_source_and_dest(&repo, &overlay, &idx, &view, args)?;
             let source_change = load_change(&overlay, &source_id)?;
             let mut cache = TreeCache::new(&overlay);
-            let mut clean_trees = HashSet::new();
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 &source_id,
                 &source_change,
-                &view.working_copy,
+                active_wc,
                 "squash",
             )?;
             let source_parent_tree = parents_tree(
@@ -167,7 +170,7 @@ fn squash_with_terminal_and_input(
                 &source_parent_tree,
                 &source_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
@@ -178,7 +181,13 @@ fn squash_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Squash", input, &mut out_writer)?;
+        let selection = prompt_select_hunks(
+            &candidates,
+            "Squash",
+            input,
+            &mut out_writer,
+            ctx.presentation().style(),
+        )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
                 "no hunks selected to squash".to_owned(),
@@ -206,9 +215,14 @@ fn squash_with_terminal_and_input(
         });
     }
 
-    let message = if args.message.is_none() && args.paths.is_empty() && !args.patch && is_terminal {
+    let message = if args.message.is_none()
+        && args.paths.is_empty()
+        && !args.patch
+        && ctx.is_interactive(is_terminal)
+    {
         let prompt = {
             let repo = ctx.open_repo(LockMode::Read)?;
+            super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -338,31 +352,18 @@ fn compute_squash(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let old_wc_change = load_change_cached(store, active_wc, &mut changes)?.clone();
     let (source_id, dest_id) = resolve_source_and_dest(repo, store, idx, view, args)?;
-    let source_change = load_change(store, &source_id)?;
-    let dest_change = load_change(store, &dest_id)?;
+    let source_change = load_change_cached(store, &source_id, &mut changes)?.clone();
+    let dest_change = load_change_cached(store, &dest_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &source_id,
-        &source_change,
-        &view.working_copy,
-        "squash",
-    )?;
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &dest_id,
-        &dest_change,
-        &view.working_copy,
-        "squash into",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "squash")?;
+    ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "squash into")?;
 
-    let children = reachable_children(store, view)?;
+    let children = reachable_children_cached(store, view, &mut changes)?;
     let source_descendants = descendants_of([source_id.clone()], &children);
     let dest_descendants = descendants_of([dest_id.clone()], &children);
     let dest_is_descendant_of_source = source_descendants.contains(&dest_id);
@@ -375,15 +376,8 @@ fn compute_squash(
     all_affected.remove(&dest_id);
 
     for rev_id in &all_affected {
-        let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "squash",
-        )?;
+        let change = load_change_cached(store, rev_id, &mut changes)?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "squash")?;
     }
 
     let source_parent_tree = parents_tree(
@@ -457,7 +451,6 @@ fn compute_squash(
     let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut created: Vec<ObjectId> = Vec::new();
     let mut conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)> = Vec::new();
-    let mut new_wc_override: Option<ObjectId> = None;
 
     let new_dest_id = if !dest_is_descendant_of_source {
         // Normal topology: update `dest` first, then process `source` and all descendants.
@@ -486,7 +479,7 @@ fn compute_squash(
 
         let mut replay_set = all_affected;
         replay_set.insert(source_id.clone());
-        let order = topo_sort(store, &replay_set)?;
+        let order = topo_sort_cached(store, &replay_set, &mut changes)?;
 
         for rev_id in order {
             if rev_id == source_id {
@@ -497,35 +490,7 @@ fn compute_squash(
                         .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                         .collect(),
                 );
-                if drop_source {
-                    if source_id == view.working_copy {
-                        let wc_parents = if mapped_src_parents.is_empty() {
-                            vec![new_dest_id.clone()]
-                        } else {
-                            mapped_src_parents
-                        };
-                        let parent_res = parents_tree(
-                            &mut cache,
-                            hash_alg,
-                            &wc_parents,
-                            ConflictOrigin::Rebase,
-                        )?;
-                        let new_wc = Change {
-                            id: ChangeId::random()?,
-                            parents: wc_parents,
-                            predecessors: Vec::new(),
-                            tree: parent_res.tree,
-                            description: Vec::new(),
-                            time: now,
-                        };
-                        let new_wc_id = store.put(&new_wc.encode()?)?;
-                        created.push(new_wc_id.clone());
-                        if !parent_res.conflicts.is_empty() {
-                            conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
-                        }
-                        new_wc_override = Some(new_wc_id);
-                    }
-                } else {
+                if !drop_source {
                     let new_parent_res = parents_tree(
                         &mut cache,
                         hash_alg,
@@ -561,7 +526,7 @@ fn compute_squash(
                     }
                 }
             } else {
-                let change = load_change(store, &rev_id)?;
+                let change = load_change_cached(store, &rev_id, &mut changes)?;
                 let mut new_parents = Vec::new();
                 for p in &change.parents {
                     if drop_source && *p == source_id {
@@ -575,7 +540,7 @@ fn compute_squash(
                 }
                 let new_parents = dedup_preserving_order(new_parents);
                 let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {
@@ -603,11 +568,11 @@ fn compute_squash(
 
         let mut replay_set = all_affected;
         replay_set.insert(dest_id.clone());
-        let order = topo_sort(store, &replay_set)?;
+        let order = topo_sort_cached(store, &replay_set, &mut changes)?;
         let mut produced_dest_id: Option<ObjectId> = None;
 
         for rev_id in order {
-            let change = load_change(store, &rev_id)?;
+            let change = load_change_cached(store, &rev_id, &mut changes)?;
             let mut new_parents = Vec::new();
             for p in &change.parents {
                 if drop_source && *p == source_id {
@@ -677,7 +642,7 @@ fn compute_squash(
                 produced_dest_id = Some(new_id);
             } else {
                 let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {
@@ -690,13 +655,53 @@ fn compute_squash(
         })?
     };
 
-    let next_wc = match new_wc_override {
-        Some(wc) => wc,
-        None => rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone()),
+    let mut workspace_targets: HashMap<Vec<u8>, ObjectId> = HashMap::new();
+    let dropped_source_wc_parents = if drop_source {
+        let mapped = dedup_preserving_order(
+            source_change
+                .parents
+                .iter()
+                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                .collect(),
+        );
+        if mapped.is_empty() {
+            vec![new_dest_id.clone()]
+        } else {
+            mapped
+        }
+    } else {
+        Vec::new()
     };
+    for (ws_name, ws_rev) in view.all_working_copies() {
+        let next_rev = if drop_source && *ws_rev == source_id {
+            let parent_res = parents_tree(
+                &mut cache,
+                hash_alg,
+                &dropped_source_wc_parents,
+                ConflictOrigin::Rebase,
+            )?;
+            let new_wc = Change {
+                id: ChangeId::random()?,
+                parents: dropped_source_wc_parents.clone(),
+                predecessors: Vec::new(),
+                tree: parent_res.tree,
+                description: Vec::new(),
+                time: now,
+            };
+            let new_wc_id = store.put(&new_wc.encode()?)?;
+            created.push(new_wc_id.clone());
+            if !parent_res.conflicts.is_empty() {
+                conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
+            }
+            new_wc_id
+        } else {
+            rewritten
+                .get(ws_rev)
+                .cloned()
+                .unwrap_or_else(|| ws_rev.clone())
+        };
+        workspace_targets.insert(ws_name.to_vec(), next_rev);
+    }
 
     let mapped_source_fallback = source_change
         .parents
@@ -714,16 +719,22 @@ fn compute_squash(
         }
     }
 
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view = view
+        .with_branches(next_branches)?
+        .remap_workspaces(|name, rev| {
+            workspace_targets
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| rev.clone())
+        });
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run { "would squash" } else { "squashed" };
-    let summary = format!(
-        "{verb} {} into {} ({})",
-        change_prefix(&source_change.id),
-        change_prefix(&dest_change.id),
-        rev_prefix(&new_dest_id),
-    );
+    let summary = ReshapeSummary::Squash {
+        dry_run,
+        source_change_prefix: change_prefix(&source_change.id),
+        dest_change_prefix: change_prefix(&dest_change.id),
+        new_dest_rev_prefix: rev_prefix(&new_dest_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

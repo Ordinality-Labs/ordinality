@@ -7,7 +7,7 @@ pub mod render;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{read_file, read_file_prefix};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
@@ -15,7 +15,7 @@ use pqvcs_kernel::store::ObjectStore;
 use crate::commands::file_diff::{diff_text_lines, diff_text_words, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::wc::merge::is_utf8_text;
+use crate::wc::merge::{is_utf8_text, is_utf8_text_prefix, MERGE_BINARY_SNIFF_LEN};
 use crate::wc::state::Entry;
 
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
@@ -30,7 +30,7 @@ pub use self::render::{
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
 pub(crate) const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
 /// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
-pub const MAX_FUZZY_CANDIDATES: usize = 256;
+pub(crate) const MAX_FUZZY_CANDIDATES: usize = 256;
 
 /// High-level change classification for one path between two trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +144,7 @@ pub fn compute_tree_diffs(
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     options: DiffOptions,
 ) -> Result<Vec<FileDiff>, CliError> {
     let planned = plan_tree_diffs(
@@ -152,7 +152,7 @@ pub fn compute_tree_diffs(
         from_tree,
         to_tree,
         include,
-        case_insensitive,
+        folding,
         options.find_renames,
         options.find_copies,
     )?;
@@ -165,19 +165,19 @@ pub fn compute_tree_diffs(
 }
 
 /// Filters `changed` by optional `include` path prefixes, matching both files
-/// and directories and respecting `case_insensitive` repositories. Unmatched
+/// and directories and respecting repository [`NameFolding`]. Unmatched
 /// filters simply select no paths without returning an error.
 fn select_changed_paths(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
     if include.is_empty() {
         return Ok(changed.clone());
     }
     let mut matched = BTreeSet::new();
     for filter in include {
-        if let Some(prefix) = resolve_changed_filter(changed, filter, case_insensitive)? {
+        if let Some(prefix) = resolve_changed_filter(changed, filter, folding)? {
             collect_matching_paths(changed, &prefix, &mut matched);
         }
     }
@@ -185,7 +185,7 @@ fn select_changed_paths(
 }
 
 /// Machine-readable string label for an [`EntryKind`].
-pub fn entry_kind_str(kind: EntryKind) -> &'static str {
+pub(crate) fn entry_kind_str(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::File => "file",
         EntryKind::Executable => "executable",
@@ -285,70 +285,104 @@ fn diff_planned_entry(
         && after.is_none_or(|entry| is_regular_file(entry.kind));
 
     if both_regular {
-        let before_bytes = match before {
-            Some(entry) => Some(read_file(store, &entry.target)?),
-            None => None,
-        };
-        let after_bytes = match after {
-            Some(entry) => Some(read_file(store, &entry.target)?),
-            None => None,
-        };
-        let is_text = before_bytes.as_deref().is_none_or(is_utf8_text)
-            && after_bytes.as_deref().is_none_or(is_utf8_text);
-
-        if is_text {
-            let old_slice = before_bytes.as_deref().unwrap_or(&[]);
-            let new_slice = after_bytes.as_deref().unwrap_or(&[]);
-            let text_diff = if options.word_diff {
-                diff_text_words(old_slice, new_slice, options.context)
-            } else {
-                diff_text_lines(old_slice, new_slice, options.context)
-            };
-            let patch = if include_patch {
-                let mut text = String::new();
-                let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
-                write_rename_copy_headers(
-                    &mut text,
-                    change,
-                    item.similarity,
-                    &escaped_old,
-                    &escaped_new,
-                );
-                write_mode_headers(&mut text, before_kind, after_kind);
-                if old_slice != new_slice
-                    || (before.is_none() || after.is_none())
-                        && !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
-                {
-                    if before.is_none() {
-                        let _ = writeln!(text, "--- /dev/null");
-                    } else {
-                        let _ = writeln!(text, "--- a/{escaped_old}");
-                    }
-                    if after.is_none() {
-                        let _ = writeln!(text, "+++ /dev/null");
-                    } else {
-                        let _ = writeln!(text, "+++ b/{escaped_new}");
-                    }
-                    text.push_str(&text_diff.hunks);
+        let before_prefix = match before {
+            Some(entry) => {
+                let prefix = read_file_prefix(store, &entry.target, MERGE_BINARY_SNIFF_LEN)?;
+                let truncated = prefix.len() == MERGE_BINARY_SNIFF_LEN;
+                if !is_utf8_text_prefix(&prefix, truncated) {
+                    None
+                } else {
+                    Some((prefix, truncated))
                 }
-                Some(text)
-            } else {
-                None
+            }
+            None => Some((Vec::new(), false)),
+        };
+
+        let after_prefix = match (&before_prefix, after) {
+            (None, _) => None,
+            (Some(_), Some(entry)) => {
+                let prefix = read_file_prefix(store, &entry.target, MERGE_BINARY_SNIFF_LEN)?;
+                let truncated = prefix.len() == MERGE_BINARY_SNIFF_LEN;
+                if !is_utf8_text_prefix(&prefix, truncated) {
+                    None
+                } else {
+                    Some((prefix, truncated))
+                }
+            }
+            (Some(_), None) => Some((Vec::new(), false)),
+        };
+
+        if let (Some((before_pref, before_trunc)), Some((after_pref, after_trunc))) =
+            (before_prefix, after_prefix)
+        {
+            let before_bytes = match before {
+                Some(entry) if before_trunc => Some(read_file(store, &entry.target)?),
+                Some(_) => Some(before_pref),
+                None => None,
             };
-            return Ok(FileDiff {
-                path: path.to_vec(),
-                old_path: item.old_path.clone(),
-                similarity: item.similarity,
-                change,
-                before_kind,
-                after_kind,
-                binary: false,
-                insertions: Some(text_diff.insertions),
-                deletions: Some(text_diff.deletions),
-                patch,
-            });
+            let after_bytes = match after {
+                Some(entry) if after_trunc => Some(read_file(store, &entry.target)?),
+                Some(_) => Some(after_pref),
+                None => None,
+            };
+            let is_text = before_bytes.as_deref().is_none_or(is_utf8_text)
+                && after_bytes.as_deref().is_none_or(is_utf8_text);
+
+            if is_text {
+                let old_slice = before_bytes.as_deref().unwrap_or(&[]);
+                let new_slice = after_bytes.as_deref().unwrap_or(&[]);
+                let text_diff = if options.word_diff {
+                    diff_text_words(old_slice, new_slice, options.context)
+                } else {
+                    diff_text_lines(old_slice, new_slice, options.context)
+                };
+                let patch = if include_patch {
+                    let mut text = String::new();
+                    let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
+                    write_rename_copy_headers(
+                        &mut text,
+                        change,
+                        item.similarity,
+                        &escaped_old,
+                        &escaped_new,
+                    );
+                    write_mode_headers(&mut text, before_kind, after_kind);
+                    if old_slice != new_slice
+                        || (before.is_none() || after.is_none())
+                            && !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
+                    {
+                        if before.is_none() {
+                            let _ = writeln!(text, "--- /dev/null");
+                        } else {
+                            let _ = writeln!(text, "--- a/{escaped_old}");
+                        }
+                        if after.is_none() {
+                            let _ = writeln!(text, "+++ /dev/null");
+                        } else {
+                            let _ = writeln!(text, "+++ b/{escaped_new}");
+                        }
+                        text.push_str(&text_diff.hunks);
+                    }
+                    Some(text)
+                } else {
+                    None
+                };
+                return Ok(FileDiff {
+                    path: path.to_vec(),
+                    old_path: item.old_path.clone(),
+                    similarity: item.similarity,
+                    change,
+                    before_kind,
+                    after_kind,
+                    binary: false,
+                    insertions: Some(text_diff.insertions),
+                    deletions: Some(text_diff.deletions),
+                    patch,
+                });
+            }
         }
 
+        let content_differs = before.map(|entry| &entry.target) != after.map(|entry| &entry.target);
         let patch = if include_patch {
             let mut text = String::new();
             let _ = writeln!(text, "diff --ord a/{escaped_old} b/{escaped_new}");
@@ -360,7 +394,7 @@ fn diff_planned_entry(
                 &escaped_new,
             );
             write_mode_headers(&mut text, before_kind, after_kind);
-            if before_bytes != after_bytes
+            if content_differs
                 || !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
             {
                 let old_label = if before.is_none() {
@@ -602,7 +636,7 @@ mod tests {
             Some(&from_tree),
             &to_tree,
             &[],
-            false,
+            crate::wc::portable::NameFolding::default(),
             DiffOptions {
                 detail: DiffDetail::MetadataOnly,
                 ..DiffOptions::default()
@@ -626,7 +660,7 @@ mod tests {
             Some(&from_tree),
             &to_tree,
             &[],
-            false,
+            crate::wc::portable::NameFolding::default(),
             DiffOptions {
                 detail: DiffDetail::StatsOnly,
                 ..DiffOptions::default()
@@ -640,5 +674,159 @@ mod tests {
         assert_eq!(stat_diffs[1].insertions, Some(1));
         assert_eq!(stat_diffs[1].deletions, Some(1));
         assert_eq!(stat_diffs[1].patch, None);
+    }
+
+    #[test]
+    fn binary_diff_skips_trailing_chunks_in_full_and_stat_modes() {
+        use pqvcs_kernel::encoding::Canonical as _;
+        use pqvcs_kernel::object::FileManifest;
+
+        let mem = MemoryStore::new(HashAlgorithm::Sha384);
+        let params = ChunkerParams::default();
+
+        // 2 MiB binary payloads (> CHUNK_THRESHOLD = 1 MiB) so FastCDC creates
+        // a FileManifest with multiple chunks.
+        let mut before_data = vec![0x00u8; 2 * 1024 * 1024];
+        for (i, b) in before_data.iter_mut().enumerate().skip(16) {
+            *b = (i.wrapping_mul(31) & 0xff) as u8;
+        }
+        let mut after_data = before_data.clone();
+        after_data[0] = 0x00;
+        after_data[1] = 0xff;
+        after_data[2 * 1024 * 1024 - 1] ^= 0x55;
+
+        let before_id = store_file(&mem, HashAlgorithm::Sha384, &before_data, &params).unwrap();
+        let after_id = store_file(&mem, HashAlgorithm::Sha384, &after_data, &params).unwrap();
+
+        let before_manifest = FileManifest::decode(&mem.get(&before_id).unwrap()).unwrap();
+        let after_manifest = FileManifest::decode(&mem.get(&after_id).unwrap()).unwrap();
+        assert!(before_manifest.chunks.len() > 1);
+        assert!(after_manifest.chunks.len() > 1);
+
+        // Track reads to every trailing chunk (index >= 1) of both files.
+        let mut trailing_chunks = HashSet::new();
+        for (chunk_id, _) in before_manifest.chunks.iter().skip(1) {
+            trailing_chunks.insert(chunk_id.clone());
+        }
+        for (chunk_id, _) in after_manifest.chunks.iter().skip(1) {
+            trailing_chunks.insert(chunk_id.clone());
+        }
+        assert!(!trailing_chunks.is_empty());
+
+        let mut old_entries = BTreeMap::new();
+        old_entries.insert(
+            b"big.bin".to_vec(),
+            Entry {
+                kind: EntryKind::File,
+                target: before_id,
+            },
+        );
+        let from_tree = build_tree(&mem, &old_entries).unwrap();
+
+        let mut new_entries = BTreeMap::new();
+        new_entries.insert(
+            b"big.bin".to_vec(),
+            Entry {
+                kind: EntryKind::File,
+                target: after_id,
+            },
+        );
+        let to_tree = build_tree(&mem, &new_entries).unwrap();
+
+        let store = CountingBlobStore {
+            inner: mem,
+            blob_ids: trailing_chunks,
+            blob_reads: AtomicUsize::new(0),
+        };
+
+        for detail in [DiffDetail::FullPatch, DiffDetail::StatsOnly] {
+            let diffs = compute_tree_diffs(
+                &store,
+                Some(&from_tree),
+                &to_tree,
+                &[],
+                crate::wc::portable::NameFolding::default(),
+                DiffOptions {
+                    detail,
+                    ..DiffOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(store.blob_reads.load(Ordering::Relaxed), 0);
+            assert_eq!(diffs.len(), 1);
+            assert!(diffs[0].binary);
+            assert_eq!(diffs[0].insertions, None);
+            assert_eq!(diffs[0].deletions, None);
+            if detail == DiffDetail::FullPatch {
+                let patch = diffs[0].patch.as_deref().unwrap();
+                assert!(patch.contains("Binary files a/big.bin and b/big.bin differ"));
+            } else {
+                assert_eq!(diffs[0].patch, None);
+            }
+        }
+    }
+
+    #[test]
+    fn diff_classifies_invalid_utf8_after_sniff_prefix_as_binary() {
+        let mem = MemoryStore::new(HashAlgorithm::Sha384);
+        let params = ChunkerParams::default();
+
+        let before_id = store_file(&mem, HashAlgorithm::Sha384, b"plain text\n", &params).unwrap();
+        let mut late_binary = vec![b'a'; MERGE_BINARY_SNIFF_LEN + 256];
+        late_binary[MERGE_BINARY_SNIFF_LEN + 10] = 0xff;
+        late_binary[MERGE_BINARY_SNIFF_LEN + 11] = 0xfe;
+        let after_id = store_file(&mem, HashAlgorithm::Sha384, &late_binary, &params).unwrap();
+
+        let item = PlannedDiffEntry {
+            path: b"late.bin".to_vec(),
+            old_path: None,
+            similarity: None,
+            change: DiffChangeKind::Modified,
+            before: Some(Entry {
+                kind: EntryKind::File,
+                target: before_id,
+            }),
+            after: Some(Entry {
+                kind: EntryKind::File,
+                target: after_id,
+            }),
+        };
+
+        let diff = diff_planned_entry(&mem, &item, DiffOptions::default()).unwrap();
+        assert!(diff.binary);
+        assert_eq!(diff.insertions, None);
+        assert_eq!(diff.deletions, None);
+        let patch = diff.patch.as_deref().unwrap();
+        assert!(patch.contains("Binary files a/late.bin and b/late.bin differ"));
+    }
+
+    #[test]
+    fn renamed_identical_binary_file_omits_differ_line() {
+        let mem = MemoryStore::new(HashAlgorithm::Sha384);
+        let params = ChunkerParams::default();
+        let bin_id =
+            store_file(&mem, HashAlgorithm::Sha384, b"\x00\x01\x02binary", &params).unwrap();
+
+        let item = PlannedDiffEntry {
+            path: b"new.bin".to_vec(),
+            old_path: Some(b"old.bin".to_vec()),
+            similarity: Some(100),
+            change: DiffChangeKind::Renamed,
+            before: Some(Entry {
+                kind: EntryKind::File,
+                target: bin_id.clone(),
+            }),
+            after: Some(Entry {
+                kind: EntryKind::File,
+                target: bin_id,
+            }),
+        };
+
+        let diff = diff_planned_entry(&mem, &item, DiffOptions::default()).unwrap();
+        assert!(diff.binary);
+        let patch = diff.patch.as_deref().unwrap();
+        assert!(patch.contains("rename from old.bin"));
+        assert!(patch.contains("rename to new.bin"));
+        assert!(!patch.contains("Binary files"));
     }
 }

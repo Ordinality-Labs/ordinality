@@ -2,9 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pqvcs_cli_engine::commands::apply_core::hunk::{
+    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
+    expected_deleted_file, materialize_created_file, synthesize_absent_file_three_way,
+    synthesize_three_way, HunkFailure, LineEndingMismatch,
+};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{ConflictOrigin, EntryKind, View};
+use pqvcs_kernel::history::{ConflictOrigin, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::commands::integrate::load_change;
@@ -12,15 +17,11 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge::looks_binary;
 use crate::wc::state::Entry;
-use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree::{CachedTrees, TreeCache};
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 use super::binary::{apply_binary_block, BinaryBlockKind};
-use super::hunk::{
-    apply_hunks_exact, expected_deleted_file, materialize_created_file,
-    synthesize_absent_file_three_way, synthesize_three_way,
-};
-use super::parser::{FilePatch, PatchOp};
+use super::parser::{FilePatch, Hunk, PatchOp};
 use super::{ApplyPlan, FileOutcome, FileOutcomeStatus};
 
 #[derive(Debug, Clone)]
@@ -48,12 +49,16 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
 pub(super) fn plan_apply(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
-    view: &View,
+    active_wc: &ObjectId,
     patches: &[FilePatch],
     three_way: bool,
+    cached_trees: Option<CachedTrees>,
 ) -> Result<ApplyPlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
-    let mut cache = TreeCache::new(store);
+    let current = load_change(store, active_wc)?;
+    let mut cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(store, cached),
+        None => TreeCache::new(store),
+    };
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     let mut three_way_base: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
@@ -227,8 +232,16 @@ pub(super) fn plan_apply(
                             );
                         } else if !three_way {
                             let header = fp.hunks.first().map_or("delete", |h| h.header.as_str());
+                            let reason = (!is_binary)
+                                .then_some(expected_bytes.as_deref())
+                                .flatten()
+                                .and_then(|exp| diagnose_bytes_line_ending_mismatch(&bytes, exp))
+                                .map_or(
+                                    "working copy content does not match deleted lines",
+                                    LineEndingMismatch::diagnostic_message,
+                                );
                             return Err(CliError::Apply(format!(
-                                "patch failed for {} ({header}): working copy content does not match deleted lines",
+                                "patch failed for {} ({header}): {reason}",
                                 escape(&fp.path)
                             )));
                         } else if let Some(exp) = expected_bytes {
@@ -369,13 +382,9 @@ pub(super) fn plan_apply(
                                 }
                                 Err(failure) => {
                                     if !three_way {
-                                        return Err(CliError::Apply(format!(
-                                            "patch failed for {} (hunk {}, {}): {}",
-                                            escape(&fp.path),
-                                            failure.hunk_index,
-                                            failure.header,
-                                            failure.reason
-                                        )));
+                                        return Err(format_hunk_failure(
+                                            &fp.path, &bytes, &fp.hunks, &failure,
+                                        ));
                                     }
                                     let (base_bytes, theirs_bytes) =
                                         synthesize_three_way(&bytes, &fp.hunks);
@@ -464,13 +473,7 @@ pub(super) fn plan_apply(
                     apply_binary_block(&bp.forward, Some(&bytes))?
                 } else if !fp.hunks.is_empty() {
                     apply_hunks_exact(&bytes, &fp.hunks).map_err(|failure| {
-                        CliError::Apply(format!(
-                            "patch failed for {} (hunk {}, {}): {}",
-                            escape(&fp.path),
-                            failure.hunk_index,
-                            failure.header,
-                            failure.reason
-                        ))
+                        format_hunk_failure(&fp.path, &bytes, &fp.hunks, &failure)
                     })?
                 } else {
                     bytes
@@ -523,8 +526,8 @@ pub(super) fn plan_apply(
             combined_theirs.insert(path, entry);
         }
         let theirs_tree = cache.patch_tree(store, &current.tree, &combined_theirs)?;
-        let merged = merge_trees(
-            store,
+        let merged = merge_trees_with_cache(
+            &mut cache,
             hash_alg,
             &base_tree,
             &current.tree,
@@ -561,6 +564,24 @@ pub(super) fn plan_apply(
         hunks_applied,
         hunks_conflicted,
     })
+}
+
+fn format_hunk_failure(
+    path: &[u8],
+    working_copy: &[u8],
+    hunks: &[Hunk],
+    failure: &HunkFailure,
+) -> CliError {
+    let reason: &str = match diagnose_hunk_line_ending_mismatch(working_copy, hunks) {
+        Some(mismatch) => mismatch.diagnostic_message(),
+        None => failure.reason.as_str(),
+    };
+    CliError::Apply(format!(
+        "patch failed for {} (hunk {}, {}): {reason}",
+        escape(path),
+        failure.hunk_index,
+        failure.header,
+    ))
 }
 
 fn load_staged_entry(

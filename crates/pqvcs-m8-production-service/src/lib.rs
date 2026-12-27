@@ -12,6 +12,8 @@
 #![cfg(feature = "postgres")]
 
 mod m8_service_ext;
+mod siem_audit;
+use siem_audit::{ensure_configured_scopes_enrolled, SiemAuditHook};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -1172,6 +1174,7 @@ struct ProductionMutationGate<H, C, S, St, Cv> {
     coordinator_configured: bool,
     coordinates: Mutex<DurableCoordinates>,
     inline_lifecycle_transactions: bool,
+    audit_jsonl_exporter: SiemAuditHook,
 }
 
 impl<H, C, S, St, Cv> ProductionMutationGate<H, C, S, St, Cv>
@@ -1229,6 +1232,7 @@ where
             coordinator: Mutex::new(coordinator),
             coordinates: Mutex::new(coordinates),
             inline_lifecycle_transactions: false,
+            audit_jsonl_exporter: SiemAuditHook::none(),
         }
     }
 
@@ -1582,6 +1586,15 @@ where
                 self.sync_inline_lifecycle_audit_chains()?;
             }
         }
+        let scope_digest = request_scope_digest.unwrap_or(self.scope_digest);
+        self.audit_jsonl_exporter.record_mutation(
+            mutating,
+            self.commit_time_ms,
+            identity,
+            &scope_digest,
+            &request.operation,
+            &response.outcome,
+        );
         Ok(response)
     }
 }
@@ -1860,7 +1873,7 @@ fn run(config_path: &Path) -> Result<(), String> {
         })?;
     let domain = FixtureControlDomain::new(fixed_hex::<16>(admission_config, "fixtureDomainHex")?)
         .map_err(|error| format!("ERR_M8_SERVICE_CONFIG: fixture domain {}", error.code()))?;
-    let admission = ScopedServiceAdmission::isolated_fixture_control(inputs.clone(), domain);
+    let admission: ScopedServiceAdmission = m8_service_ext::admit(&inputs, domain, &base, &config)?;
     let time = object(admission_config, "trustedTime")?;
     let trusted_time_hi_ms = integer(time, "hiMs")?;
     let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, trusted_time_hi_ms)
@@ -2018,6 +2031,8 @@ fn run(config_path: &Path) -> Result<(), String> {
     );
     let (audit_committer, replayed_audit_events) = DurableAuditCommitter::open(audit_store)?;
     let spool_path = resolve_path(&base, &string(operations_config, "telemetrySpoolFile")?)?;
+    let audit_jsonl_exporter =
+        SiemAuditHook::from_operations_config(&base, operations_config, resolve_path)?;
     let telemetry_sink = FileOperationsSink::open(
         &spool_path,
         integer(operations_config, "telemetryMaxBytes")?,
@@ -2292,7 +2307,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     ));
     let audit_source_plane = Arc::clone(&control_plane);
     let audit_source_lifecycle = Arc::clone(&lifecycle_exit);
-    let mutation_gate = ProductionMutationGate::<
+    let mut mutation_gate = ProductionMutationGate::<
         SharedControlPlane,
         DurableAuditCommitter,
         FileOperationsSink,
@@ -2322,6 +2337,7 @@ fn run(config_path: &Path) -> Result<(), String> {
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations audit chain sync".to_owned())?
     .with_lifecycle_audit_source(Arc::new(move || audit_source_lifecycle.audit_chains()))
     .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: operations lifecycle audit chain sync".to_owned())?;
+    mutation_gate.audit_jsonl_exporter = audit_jsonl_exporter;
 
     let dispatcher = ProductionDispatcher::with_extractor(
         admission,
@@ -2337,15 +2353,13 @@ fn run(config_path: &Path) -> Result<(), String> {
         .map_err(|_| "ERR_M8_SERVICE_RUNTIME: TLS listener".to_owned())
 }
 
-fn usage() -> String {
-    "ERR_M8_SERVICE_ARGS: usage: pqvcs-m8-production-service --config <json>".to_owned()
-}
-
 pub fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let result = match args.as_slice() {
         [flag, path] if flag == "--config" => run(Path::new(path)),
-        _ => Err(usage()),
+        _ => Err(
+            "ERR_M8_SERVICE_ARGS: usage: pqvcs-m8-production-service --config <json>".to_owned(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -2354,19 +2368,4 @@ pub fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn ensure_configured_scopes_enrolled(
-    configured_scopes: &BTreeMap<WireScope, CoreScope>,
-    enrolled_scopes: &BTreeMap<WireScope, CoreScope>,
-) -> Result<(), String> {
-    for (wire, core) in configured_scopes {
-        if enrolled_scopes.get(wire) != Some(core) {
-            return fail(
-                "ERR_M8_SERVICE_CONFIG",
-                "every configured scope must be pre-enrolled or enrolled via bootstrapEnrollment",
-            );
-        }
-    }
-    Ok(())
 }

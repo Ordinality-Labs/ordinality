@@ -4,13 +4,25 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use clap::Command as ClapCommand;
+
+use super::dispatch::{skip_global_flags, TopCommand};
+
+pub(super) const CLI_SHORT_AFTER_HELP: &str =
+    "Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
     pub(super) commands: &'static [&'static str],
 }
+
+/// Core everyday commands shown in compact short help (`ord -h` and bare `ord`).
+pub(super) const CORE_COMMANDS: &[&str] = &[
+    "init", "clone", "pull", "status", "diff", "save", "branch", "switch", "log", "undo", "redo",
+    "agent", "git", "pr",
+];
 
 /// Top-level command categories matching `README.md`'s command reference.
 pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
@@ -33,6 +45,11 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "apply",
             "undo",
             "redo",
+        ],
+    },
+    HelpCategory {
+        heading: "Setup, maintenance, and diagnostics",
+        commands: &[
             "gc",
             "doctor",
             "config",
@@ -46,17 +63,27 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
         commands: &[
             "describe",
             "squash",
+            "absorb",
             "split",
             "abandon",
             "rebase",
             "merge",
             "duplicate",
+            "cherry-pick",
             "resolve",
         ],
     },
     HelpCategory {
         heading: "Agent control, proofs, and verification",
-        commands: &["agent", "proof", "verify", "provenance", "who", "key"],
+        commands: &[
+            "agent",
+            "proof",
+            "verify",
+            "provenance",
+            "who",
+            "key",
+            "hosted",
+        ],
     },
     HelpCategory {
         heading: "Inspection and Git colocation",
@@ -70,14 +97,118 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "blame",
             "bisect",
             "git",
+            "sparse",
             "pr",
+            "rehearse",
         ],
     },
 ];
 
-/// Applies the four-category top-level command listing to `ord`'s root
-/// `clap::Command` while keeping all subcommand definitions, aliases, hidden
-/// commands, global options, and `CLI_AFTER_HELP` topics intact.
+const CATEGORIZED_HELP_TEMPLATE: &str = "\
+{about-with-newline}\n\
+{usage-heading} {usage}\n\n\
+{before-help}\
+Options:\n\
+{options}{after-help}";
+
+fn format_static_command_list(out: &mut String, commands: &[&str], name_width: usize) {
+    for &name in commands {
+        let Some(top) = TopCommand::from_name(name) else {
+            continue;
+        };
+        if top.is_hidden() {
+            continue;
+        }
+        let about = top.about();
+        let aliases = top.visible_aliases();
+        if aliases.is_empty() {
+            let _ = writeln!(out, "  {name:<name_width$}  {about}");
+        } else {
+            let _ = writeln!(
+                out,
+                "  {name:<name_width$}  {about} [aliases: {}]",
+                aliases.join(", ")
+            );
+        }
+    }
+}
+
+pub(super) fn cached_categorized_help_sections() -> (&'static str, &'static str) {
+    static SECTIONS: OnceLock<(String, String)> = OnceLock::new();
+    let (compact, full) = SECTIONS.get_or_init(|| {
+        let core_name_width = CORE_COMMANDS
+            .iter()
+            .filter(|&&name| TopCommand::from_name(name).is_some_and(|t| !t.is_hidden()))
+            .map(|name| name.len())
+            .max()
+            .unwrap_or(0);
+        let mut compact_sections = String::with_capacity(1280);
+        compact_sections.push_str("Core commands:\n");
+        format_static_command_list(&mut compact_sections, CORE_COMMANDS, core_name_width);
+        let compact_sections = compact_sections.trim_end_matches('\n').to_owned();
+
+        let full_name_width = COMMAND_CATEGORIES
+            .iter()
+            .flat_map(|cat| cat.commands.iter())
+            .filter(|&&name| TopCommand::from_name(name).is_some_and(|t| !t.is_hidden()))
+            .map(|name| name.len())
+            .max()
+            .unwrap_or(0);
+        let mut full_sections = String::with_capacity(4096);
+        for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
+            if idx > 0 {
+                full_sections.push('\n');
+            }
+            let _ = writeln!(full_sections, "{}:", category.heading);
+            format_static_command_list(&mut full_sections, category.commands, full_name_width);
+        }
+        let full_sections = full_sections.trim_end_matches('\n').to_owned();
+
+        (compact_sections, full_sections)
+    });
+    (compact.as_str(), full.as_str())
+}
+
+/// Applies the cached compact core-command short help (`-h` / bare `ord`) and
+/// five-category full top-level command listing (`--help` / `help` /
+/// `help --all`) to a minimal root command without constructing 48 subcommands
+/// or a runtime `BTreeMap`.
+pub(super) fn with_cached_categorized_help(cmd: ClapCommand) -> ClapCommand {
+    let (compact_sections, full_sections) = cached_categorized_help_sections();
+    cmd.before_help(compact_sections)
+        .before_long_help(full_sections)
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(CLI_AFTER_HELP)
+        .help_template(CATEGORIZED_HELP_TEMPLATE)
+}
+
+fn format_command_list(
+    out: &mut String,
+    commands: &[&str],
+    subcommands: &BTreeMap<String, (String, Vec<String>)>,
+    name_width: usize,
+) {
+    for &name in commands {
+        let Some((about, aliases)) = subcommands.get(name) else {
+            continue;
+        };
+        if aliases.is_empty() {
+            let _ = writeln!(out, "  {name:<name_width$}  {about}");
+        } else {
+            let _ = writeln!(
+                out,
+                "  {name:<name_width$}  {about} [aliases: {}]",
+                aliases.join(", ")
+            );
+        }
+    }
+}
+
+/// Applies compact core-command short help (`-h` / bare `ord`) and the
+/// five-category full top-level command listing (`--help` / `help` /
+/// `help --all`) to `ord`'s root `clap::Command` while keeping all subcommand
+/// definitions, aliases, hidden commands, global options, and `CLI_AFTER_HELP`
+/// topics intact.
 pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
     let subcommands: BTreeMap<String, (String, Vec<String>)> = cmd
         .get_subcommands()
@@ -89,53 +220,92 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
         })
         .collect();
 
-    let name_width = COMMAND_CATEGORIES
+    let core_name_width = CORE_COMMANDS
+        .iter()
+        .filter(|&&name| subcommands.contains_key(name))
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+    let mut compact_sections = String::from("Core commands:\n");
+    format_command_list(
+        &mut compact_sections,
+        CORE_COMMANDS,
+        &subcommands,
+        core_name_width,
+    );
+    let compact_sections = compact_sections.trim_end_matches('\n').to_owned();
+
+    let full_name_width = COMMAND_CATEGORIES
         .iter()
         .flat_map(|cat| cat.commands.iter())
         .filter(|&&name| subcommands.contains_key(name))
         .map(|name| name.len())
         .max()
         .unwrap_or(0);
-
-    let mut sections = String::new();
+    let mut full_sections = String::new();
     for (idx, category) in COMMAND_CATEGORIES.iter().enumerate() {
         if idx > 0 {
-            sections.push('\n');
+            full_sections.push('\n');
         }
-        let _ = writeln!(sections, "{}:", category.heading);
-        for &name in category.commands {
-            let Some((about, aliases)) = subcommands.get(name) else {
-                continue;
-            };
-            if aliases.is_empty() {
-                let _ = writeln!(sections, "  {name:<name_width$}  {about}");
-            } else {
-                let _ = writeln!(
-                    sections,
-                    "  {name:<name_width$}  {about} [aliases: {}]",
-                    aliases.join(", ")
-                );
-            }
-        }
+        let _ = writeln!(full_sections, "{}:", category.heading);
+        format_command_list(
+            &mut full_sections,
+            category.commands,
+            &subcommands,
+            full_name_width,
+        );
     }
+    let full_sections = full_sections.trim_end_matches('\n').to_owned();
 
-    let template = format!(
-        "{{before-help}}{{about-with-newline}}\n\
-         {{usage-heading}} {{usage}}\n\n\
-         {sections}\n\
-         Options:\n\
-         {{options}}{{after-help}}"
-    );
-    cmd.help_template(template)
+    cmd.before_help(compact_sections)
+        .before_long_help(full_sections)
+        .after_help(CLI_SHORT_AFTER_HELP)
+        .after_long_help(CLI_AFTER_HELP)
+        .help_template(CATEGORIZED_HELP_TEMPLATE)
 }
+
+pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync";
+
+// Shared with the pre-rendered text in `help/top_level.rs`, so the
+// `hosted-client` wording cannot drift between the two.
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). `ord hosted` manages local-only pins and policies offline in default builds (build with `--features hosted-client` for opt-in TLS appliance sync). Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync (`--features hosted-client`): runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hosted_about {
+    () => {
+        "Manage local-only enrollment pins, signed policies, and sync gates (offline build by default; no remote server)"
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hosted_about {
+    () => {
+        "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync"
+    };
+}
+
+pub(super) const CLI_LONG_ABOUT: &str = cli_long_about!();
+pub(super) const HOSTED_ABOUT: &str = hosted_about!();
+
+#[cfg(not(feature = "hosted-client"))]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local-only enrollment pins, signed policies, and sync gates (offline build by default; no remote server).\n\nIn default builds, these subcommands manage local pins and policy state offline and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
+
+#[cfg(feature = "hosted-client")]
+pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
 
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
+  ord help templates   Complete log template placeholders, escapes, and styling rules";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -232,9 +402,10 @@ EXAMPLES
 ";
 
 /// Returns the built-in topic text when `args` (excluding argv[0]) invoke
-/// `ord help revsets` or `ord help templates`.
+/// `[global_flags...] help revsets` or `[global_flags...] help templates`.
 pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
-    let [cmd, topic] = args else {
+    let cmd_idx = skip_global_flags(args, 0)?;
+    let [cmd, topic] = args.get(cmd_idx..)? else {
         return None;
     };
     if cmd.as_os_str() != OsStr::new("help") {
@@ -247,5 +418,14 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     }
 }
 
+mod top_level;
+
 #[cfg(test)]
-mod tests;
+pub(super) use top_level::{
+    match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI,
+    TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+};
+pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
+
+#[cfg(test)]
+pub(super) mod tests;

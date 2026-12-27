@@ -2,13 +2,16 @@
 
 use std::process::{Command, Stdio};
 
+use pqvcs_kernel::json::JsonValue as Value;
+
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
-use crate::forge::json_parse::{self, Value};
 use crate::forge::{
-    validate_branch_name, validate_list_state, validate_pr_number, ChangeRequestSummary,
-    ChangeRequestView, CreateChangeRequest, ForgeAdapter, ForgeKind, ForgeTarget, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
+    parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
+    validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
+    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
+    ForgeAdapter, ForgeKind, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -75,6 +78,41 @@ impl ForgeAdapter for GitLabAdapter {
         parse_mr_list_json(&stdout)
     }
 
+    fn find_by_head(
+        &self,
+        target: &ForgeTarget,
+        head_ref: &str,
+        state: &str,
+    ) -> Result<Vec<ChangeRequestSummary>, CliError> {
+        target.validate()?;
+        validate_branch_name(head_ref)?;
+        validate_list_state(state)?;
+        let mut args = vec![
+            "mr".to_owned(),
+            "list".to_owned(),
+            "--repo".to_owned(),
+            target.repo_arg(),
+            "--source-branch".to_owned(),
+            head_ref.to_owned(),
+            "--per-page".to_owned(),
+            "100".to_owned(),
+            "--output".to_owned(),
+            "json".to_owned(),
+        ];
+        match state {
+            "closed" => args.push("--closed".to_owned()),
+            "merged" => args.push("--merged".to_owned()),
+            "all" => args.push("--all".to_owned()),
+            _ => {}
+        }
+        let stdout = self.run(&args)?;
+        let items = parse_mr_list_json(&stdout)?;
+        Ok(items
+            .into_iter()
+            .filter(|item| item.head_ref == head_ref)
+            .collect())
+    }
+
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
@@ -102,6 +140,30 @@ impl ForgeAdapter for GitLabAdapter {
             target.repo_arg(),
         ];
         self.run(&args)
+    }
+
+    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let args = build_checkout_args(target, number);
+        let _ = self.run(&args)?;
+        Ok(())
+    }
+
+    fn checks(&self, target: &ForgeTarget, number: u64) -> Result<Vec<CheckStatus>, CliError> {
+        target.validate()?;
+        validate_pr_number(number)?;
+        let args = vec![
+            "mr".to_owned(),
+            "view".to_owned(),
+            number.to_string(),
+            "--repo".to_owned(),
+            target.repo_arg(),
+            "--output".to_owned(),
+            "json".to_owned(),
+        ];
+        let stdout = self.run(&args)?;
+        parse_mr_checks_json(&stdout)
     }
 
     fn create(
@@ -148,16 +210,20 @@ impl ForgeAdapter for GitLabAdapter {
         })
     }
 
-    fn update_base(
+    fn edit(
         &self,
         target: &ForgeTarget,
-        number: u64,
-        base_ref: &str,
+        request: &EditChangeRequest,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
-        validate_pr_number(number)?;
-        validate_branch_name(base_ref)?;
-        let args = build_update_base_args(target, number, base_ref);
+        validate_pr_number(request.number)?;
+        if let Some(base) = request.base_ref.as_deref() {
+            validate_branch_name(base)?;
+        }
+        for label in request.add_labels.iter().chain(&request.remove_labels) {
+            validate_label_name(label)?;
+        }
+        let args = build_edit_args(target, request);
         let stdout = self.run(&args)?;
         let trimmed = stdout.trim();
         if trimmed.starts_with('{') {
@@ -174,22 +240,146 @@ impl ForgeAdapter for GitLabAdapter {
             .trim()
             .to_owned();
         Ok(ChangeRequestView {
-            number,
-            title: String::new(),
+            number: request.number,
+            title: request.title.clone().unwrap_or_default(),
             state: "OPEN".to_owned(),
             author: String::new(),
-            base_ref: base_ref.to_owned(),
+            base_ref: request.base_ref.clone().unwrap_or_default(),
             head_ref: String::new(),
             head_oid: String::new(),
             url,
-            body: String::new(),
+            body: request.body.clone().unwrap_or_default(),
             is_draft: false,
+        })
+    }
+
+    fn update_base(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        base_ref: &str,
+    ) -> Result<ChangeRequestView, CliError> {
+        self.edit(
+            target,
+            &EditChangeRequest {
+                number,
+                base_ref: Some(base_ref.to_owned()),
+                ..EditChangeRequest::default()
+            },
+        )
+    }
+
+    fn close(&self, target: &ForgeTarget, request: &CloseChangeRequest) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
+            let note_args = build_note_args(target, request.number, comment);
+            let _ = self.run(&note_args)?;
+        }
+        let args = build_close_args(target, request);
+        let _ = self.run(&args)?;
+        Ok(())
+    }
+
+    fn reopen(&self, target: &ForgeTarget, request: &ReopenChangeRequest) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        let args = build_reopen_args(target, request);
+        let _ = self.run(&args)?;
+        if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
+            let note_args = build_note_args(target, request.number, comment);
+            let _ = self.run(&note_args)?;
+        }
+        Ok(())
+    }
+
+    fn ready(&self, target: &ForgeTarget, request: &ReadyChangeRequest) -> Result<(), CliError> {
+        target.validate()?;
+        validate_pr_number(request.number)?;
+        let args = build_ready_args(target, request);
+        let _ = self.run(&args)?;
+        Ok(())
+    }
+
+    fn status(
+        &self,
+        target: &ForgeTarget,
+        current_branch: Option<&str>,
+    ) -> Result<ForgeStatus, CliError> {
+        target.validate()?;
+        if let Some(branch) = current_branch {
+            validate_branch_name(branch)?;
+        }
+        let author_args = vec![
+            "mr".to_owned(),
+            "list".to_owned(),
+            "--repo".to_owned(),
+            target.repo_arg(),
+            "--author".to_owned(),
+            "@me".to_owned(),
+            "--output".to_owned(),
+            "json".to_owned(),
+        ];
+        let created_by_you = parse_mr_list_json(&self.run(&author_args)?)?;
+
+        let reviewer_args = vec![
+            "mr".to_owned(),
+            "list".to_owned(),
+            "--repo".to_owned(),
+            target.repo_arg(),
+            "--reviewer".to_owned(),
+            "@me".to_owned(),
+            "--output".to_owned(),
+            "json".to_owned(),
+        ];
+        let review_requested = parse_mr_list_json(&self.run(&reviewer_args)?)?;
+
+        let current_branch = if let Some(branch) = current_branch {
+            if let Some(found) = created_by_you.iter().find(|mr| mr.head_ref == branch) {
+                Some(found.clone())
+            } else {
+                self.find_by_head(target, branch, "open")?
+                    .into_iter()
+                    .next()
+            }
+        } else {
+            None
+        };
+
+        Ok(ForgeStatus {
+            current_branch,
+            created_by_you,
+            review_requested,
         })
     }
 
     fn review(&self, target: &ForgeTarget, request: &ReviewRequest) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(path) = request.path.as_deref() {
+            validate_review_path(path)?;
+        }
+        if let Some(line) = request.line {
+            validate_line_number(line)?;
+        }
+        if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
+            let discussion_args = build_inline_discussion_args(
+                target,
+                request.number,
+                path,
+                line,
+                request.body.as_deref().unwrap_or_default(),
+            );
+            let _ = self.run(&discussion_args)?;
+            if matches!(
+                request.action,
+                ReviewAction::Approve | ReviewAction::RequestChanges
+            ) {
+                let action_args = build_review_action_args(target, request.number, request.action);
+                let _ = self.run(&action_args)?;
+            }
+            return Ok(());
+        }
         let primary = build_review_args(target, request);
         let _ = self.run(&primary)?;
         if matches!(
@@ -218,6 +408,11 @@ impl ForgeAdapter for GitLabAdapter {
             PlannedForgeOp::UpdateBase { number, base_ref } => {
                 argv.extend(build_update_base_args(target, number, base_ref));
             }
+            PlannedForgeOp::Edit(req) => argv.extend(build_edit_args(target, req)),
+            PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
+            PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
+            PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
+            PlannedForgeOp::Ready(req) => argv.extend(build_ready_args(target, req)),
             PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
@@ -248,33 +443,155 @@ fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec
 }
 
 fn build_update_base_args(target: &ForgeTarget, number: u64, base_ref: &str) -> Vec<String> {
-    vec![
+    build_edit_args(
+        target,
+        &EditChangeRequest {
+            number,
+            base_ref: Some(base_ref.to_owned()),
+            ..EditChangeRequest::default()
+        },
+    )
+}
+
+fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
+    let mut args = vec![
         "mr".to_owned(),
         "update".to_owned(),
+        request.number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+    ];
+    if let Some(base) = request.base_ref.as_deref() {
+        args.push("--target-branch".to_owned());
+        args.push(base.to_owned());
+    }
+    if let Some(title) = request.title.as_deref() {
+        args.push("--title".to_owned());
+        args.push(title.to_owned());
+    }
+    if let Some(body) = request.body.as_deref() {
+        args.push("--description".to_owned());
+        args.push(body.to_owned());
+    }
+    for label in &request.add_labels {
+        args.push("--label".to_owned());
+        args.push(label.clone());
+    }
+    for label in &request.remove_labels {
+        args.push("--unlabel".to_owned());
+        args.push(label.clone());
+    }
+    args
+}
+
+fn build_checkout_args(target: &ForgeTarget, number: u64) -> Vec<String> {
+    vec![
+        "mr".to_owned(),
+        "checkout".to_owned(),
         number.to_string(),
         "--repo".to_owned(),
         target.repo_arg(),
-        "--target-branch".to_owned(),
-        base_ref.to_owned(),
     ]
 }
 
+fn build_close_args(target: &ForgeTarget, request: &CloseChangeRequest) -> Vec<String> {
+    vec![
+        "mr".to_owned(),
+        "close".to_owned(),
+        request.number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+    ]
+}
+
+fn build_reopen_args(target: &ForgeTarget, request: &ReopenChangeRequest) -> Vec<String> {
+    vec![
+        "mr".to_owned(),
+        "reopen".to_owned(),
+        request.number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+    ]
+}
+
+fn build_ready_args(target: &ForgeTarget, request: &ReadyChangeRequest) -> Vec<String> {
+    vec![
+        "mr".to_owned(),
+        "update".to_owned(),
+        request.number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+        if request.undo {
+            "--draft".to_owned()
+        } else {
+            "--ready".to_owned()
+        },
+    ]
+}
+
+fn build_review_action_args(
+    target: &ForgeTarget,
+    number: u64,
+    action: ReviewAction,
+) -> Vec<String> {
+    let subcmd = match action {
+        ReviewAction::Approve => "approve",
+        ReviewAction::RequestChanges => "revoke",
+        ReviewAction::Comment => "note",
+    };
+    vec![
+        "mr".to_owned(),
+        subcmd.to_owned(),
+        number.to_string(),
+        "--repo".to_owned(),
+        target.repo_arg(),
+    ]
+}
+
+fn build_inline_discussion_args(
+    target: &ForgeTarget,
+    number: u64,
+    path: &str,
+    line: u64,
+    body: &str,
+) -> Vec<String> {
+    let mut args = vec!["api".to_owned()];
+    if let Some(host) = target.host.as_deref() {
+        args.push("--hostname".to_owned());
+        args.push(host.to_owned());
+    }
+    let encoded_repo = target.repo.replace('/', "%2F");
+    args.extend([
+        format!("projects/{encoded_repo}/merge_requests/{number}/discussions"),
+        "--method".to_owned(),
+        "POST".to_owned(),
+        "-f".to_owned(),
+        format!("body={body}"),
+        "-f".to_owned(),
+        "position[position_type]=text".to_owned(),
+        "-f".to_owned(),
+        format!("position[new_path]={path}"),
+        "-F".to_owned(),
+        format!("position[new_line]={line}"),
+    ]);
+    args
+}
+
 fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
+    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
+        return build_inline_discussion_args(
+            target,
+            request.number,
+            path,
+            line,
+            request.body.as_deref().unwrap_or_default(),
+        );
+    }
     match request.action {
-        ReviewAction::Approve => vec![
-            "mr".to_owned(),
-            "approve".to_owned(),
-            request.number.to_string(),
-            "--repo".to_owned(),
-            target.repo_arg(),
-        ],
-        ReviewAction::RequestChanges => vec![
-            "mr".to_owned(),
-            "revoke".to_owned(),
-            request.number.to_string(),
-            "--repo".to_owned(),
-            target.repo_arg(),
-        ],
+        ReviewAction::Approve => build_review_action_args(target, request.number, request.action),
+        ReviewAction::RequestChanges => {
+            build_review_action_args(target, request.number, request.action)
+        }
         ReviewAction::Comment => build_note_args(
             target,
             request.number,
@@ -332,7 +649,7 @@ fn parse_mr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliErro
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let value = json_parse::parse(trimmed)?;
+    let value = parse_forge_json(trimmed)?;
     let items = value
         .as_array()
         .ok_or_else(|| CliError::Forge("glab mr list JSON was not an array".to_owned()))?;
@@ -390,9 +707,90 @@ fn parse_mr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliErro
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            body: obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         });
     }
     Ok(mrs)
+}
+
+fn normalize_gitlab_check_bucket(status: &str) -> String {
+    match status.to_ascii_lowercase().as_str() {
+        "success" | "passed" | "manual" => "pass".to_owned(),
+        "failed" | "error" => "fail".to_owned(),
+        "skipped" => "skipping".to_owned(),
+        "canceled" | "cancelled" => "cancel".to_owned(),
+        _ => "pending".to_owned(),
+    }
+}
+
+fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let value = parse_forge_json(trimmed)?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
+    let pipeline = obj
+        .get("head_pipeline")
+        .or_else(|| obj.get("pipeline"))
+        .and_then(Value::as_object);
+    let Some(pipeline) = pipeline else {
+        return Ok(Vec::new());
+    };
+
+    if let Some(jobs) = pipeline.get("jobs").and_then(Value::as_array)
+        && !jobs.is_empty()
+    {
+        let mut checks = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let Some(job_obj) = job.as_object() else {
+                continue;
+            };
+            let raw_state = job_obj
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            checks.push(CheckStatus {
+                name: job_obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("job")
+                    .to_owned(),
+                state: raw_state.to_ascii_uppercase(),
+                bucket: normalize_gitlab_check_bucket(raw_state),
+                url: job_obj
+                    .get("web_url")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
+        }
+        return Ok(checks);
+    }
+
+    let raw_state = pipeline
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let name = match pipeline.get("id").and_then(Value::as_u64) {
+        Some(id) => format!("pipeline #{id}"),
+        None => "pipeline".to_owned(),
+    };
+    Ok(vec![CheckStatus {
+        name,
+        state: raw_state.to_ascii_uppercase(),
+        bucket: normalize_gitlab_check_bucket(raw_state),
+        url: pipeline
+            .get("web_url")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    }])
 }
 
 fn parse_mr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
@@ -402,7 +800,7 @@ fn parse_mr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
             "glab returned empty output for mr view".to_owned(),
         ));
     }
-    let value = json_parse::parse(trimmed)?;
+    let value = parse_forge_json(trimmed)?;
     let obj = value
         .as_object()
         .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
@@ -525,5 +923,41 @@ mod tests {
                 "--yes"
             ]
         );
+
+        let inline = ReviewRequest {
+            number: 9,
+            action: ReviewAction::Comment,
+            body: Some("Check bounds".to_owned()),
+            path: Some("src/main.rs".to_owned()),
+            line: Some(15),
+        };
+        assert_eq!(
+            GitLabAdapter.plan_command(&target, PlannedForgeOp::Review(&inline)),
+            vec![
+                "glab",
+                "api",
+                "--hostname",
+                "gitlab.corp.example",
+                "projects/team%2Fapp/merge_requests/9/discussions",
+                "--method",
+                "POST",
+                "-f",
+                "body=Check bounds",
+                "-f",
+                "position[position_type]=text",
+                "-f",
+                "position[new_path]=src/main.rs",
+                "-F",
+                "position[new_line]=15"
+            ]
+        );
+
+        let checks = parse_mr_checks_json(
+            r#"{"iid":9,"head_pipeline":{"id":501,"status":"success","web_url":"https://gitlab.corp.example/team/app/-/pipelines/501"}}"#,
+        )
+        .unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].name, "pipeline #501");
+        assert_eq!(checks[0].bucket, "pass");
     }
 }

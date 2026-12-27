@@ -18,6 +18,10 @@ use pqvcs_keystore::KeyStore;
 use crate::error::CliError;
 use crate::term::Presentation;
 
+/// Environment variable that disables interactive prompts and editor launches
+/// when set to any non-empty value (matching `NO_COLOR` convention).
+pub const NON_INTERACTIVE_VAR: &str = "ORD_NON_INTERACTIVE";
+
 /// Shared in-memory byte buffer used by [`RunContext`] to capture stdout or
 /// stderr during in-process execution.
 #[derive(Debug, Clone, Default)]
@@ -139,6 +143,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    pager_cmd: Option<String>,
     stdout: OutputSink,
     stderr: OutputSink,
     lock_timeout: Option<Duration>,
@@ -146,6 +151,7 @@ pub struct RunContext {
     key_store_dir: Option<PathBuf>,
     agent_credentials: Option<AgentCredentials>,
     git_executable: Option<PathBuf>,
+    non_interactive: bool,
 }
 
 impl RunContext {
@@ -167,6 +173,7 @@ impl RunContext {
             external_dir: PathBuf::new(),
             child_dir: None,
             presentation,
+            pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
             lock_timeout: None,
@@ -174,6 +181,7 @@ impl RunContext {
             key_store_dir: None,
             agent_credentials: None,
             git_executable: None,
+            non_interactive: false,
         }
     }
 
@@ -226,6 +234,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
                 lock_timeout: None,
@@ -233,6 +242,7 @@ impl RunContext {
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
+                non_interactive: false,
             });
         }
         if let Some(repo_path) = repository {
@@ -251,6 +261,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                pager_cmd: None,
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
                 lock_timeout: None,
@@ -258,6 +269,7 @@ impl RunContext {
                 key_store_dir: None,
                 agent_credentials: None,
                 git_executable: None,
+                non_interactive: false,
             });
         }
         Ok(Self {
@@ -265,6 +277,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            pager_cmd: None,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
             lock_timeout: None,
@@ -272,6 +285,7 @@ impl RunContext {
             key_store_dir: None,
             agent_credentials: None,
             git_executable: None,
+            non_interactive: false,
         })
     }
 
@@ -312,6 +326,17 @@ impl RunContext {
         self
     }
 
+    /// Attaches a configured `ui.pager` preference value to this run context.
+    pub fn with_pager_cmd(mut self, pager_cmd: Option<String>) -> Self {
+        self.pager_cmd = pager_cmd;
+        self
+    }
+
+    /// Configured `ui.pager` preference value, if any.
+    pub fn pager_cmd(&self) -> Option<&str> {
+        self.pager_cmd.as_deref()
+    }
+
     /// Enables or disables machine-readable JSON output on this run context.
     pub const fn with_json(mut self, json: bool) -> Self {
         self.presentation = if json {
@@ -333,6 +358,33 @@ impl RunContext {
     /// Whether machine-readable JSON output (`--json`) is active.
     pub const fn is_json(&self) -> bool {
         self.presentation.json
+    }
+
+    /// Enables or disables non-interactive mode (`--non-interactive`) on this
+    /// run context.
+    pub const fn with_non_interactive(mut self, non_interactive: bool) -> Self {
+        self.non_interactive = non_interactive;
+        self
+    }
+
+    /// Whether non-interactive mode (`--non-interactive`) was explicitly enabled
+    /// on this run context.
+    pub const fn non_interactive(&self) -> bool {
+        self.non_interactive
+    }
+
+    /// Returns whether interactive prompting and editor launches are permitted
+    /// for this run context.
+    ///
+    /// Returns `false` when `stdin_is_terminal` is `false`, `--non-interactive`
+    /// is set, `ORD_NON_INTERACTIVE` is set to a non-empty value, or an agent
+    /// run is active ([`Self::in_agent_run`]).
+    pub fn is_interactive(&self, stdin_is_terminal: bool) -> bool {
+        stdin_is_terminal
+            && !self.non_interactive
+            && !self.in_agent_run()
+            && !pqvcs_cli_core::env::var_os(NON_INTERACTIVE_VAR)
+                .is_some_and(|value| !value.is_empty())
     }
 
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
@@ -416,7 +468,7 @@ impl RunContext {
         if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
             return self.print_stdout(text);
         }
-        crate::term::print_paged(text, self.presentation)
+        crate::term::print_paged_with_cmd(text, self.presentation, self.pager_cmd.as_deref())
     }
 
     /// Writes `text` to stderr (best-effort, matching `eprint!`).
@@ -465,9 +517,16 @@ impl RunContext {
     }
 
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
-    /// timeout override and command label.
+    /// timeout override and command label, deferring `.ord/oplog` ownership
+    /// verification until `OpIndex` verifies the opened oplog handle or
+    /// [`Repo::verify_oplog_owner`] is called.
     pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
-        Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
+        Repo::open_without_oplog_check_with_options(
+            self.repo_dir(),
+            mode,
+            self.lock_timeout,
+            self.command_label,
+        )
     }
 
     /// Opens the repository at [`Self::repo_dir`] using this context's lock
@@ -621,4 +680,63 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::EnvGuard;
+
+    #[test]
+    fn is_interactive_gates_on_tty_flag_env_and_agent_run() {
+        let mut env = EnvGuard::new();
+        env.remove(NON_INTERACTIVE_VAR);
+        env.remove(AGENT_RUN_VAR);
+        env.remove(AGENT_KEY_VAR);
+
+        let ctx = RunContext::without_directory(Presentation::plain());
+        assert!(!ctx.non_interactive());
+        assert!(!ctx.is_interactive(false));
+        assert!(ctx.is_interactive(true));
+
+        // Explicit --non-interactive disables interactivity even on a TTY.
+        let non_interactive_ctx = ctx.clone().with_non_interactive(true);
+        assert!(non_interactive_ctx.non_interactive());
+        assert!(!non_interactive_ctx.is_interactive(true));
+        assert!(!non_interactive_ctx.is_interactive(false));
+
+        // Non-empty ORD_NON_INTERACTIVE disables interactivity on a TTY.
+        env.set(NON_INTERACTIVE_VAR, "1");
+        assert!(!ctx.is_interactive(true));
+
+        // Empty ORD_NON_INTERACTIVE="" is treated as unset (matching NO_COLOR).
+        env.set(NON_INTERACTIVE_VAR, "");
+        assert!(ctx.is_interactive(true));
+        env.remove(NON_INTERACTIVE_VAR);
+
+        // Explicit agent credentials disable interactivity on a TTY.
+        let agent_ctx = ctx
+            .clone()
+            .with_agent_credentials(AgentCredentials::from_str_pair("00112233", "secret-key"));
+        assert!(agent_ctx.in_agent_run());
+        assert!(!agent_ctx.is_interactive(true));
+
+        // ORD_AGENT_RUN / ORD_AGENT_KEY env vars disable interactivity on a TTY.
+        env.set(AGENT_RUN_VAR, "00112233");
+        assert!(ctx.in_agent_run());
+        assert!(!ctx.is_interactive(true));
+
+        // Explicit device-only credentials ignore process-global agent env vars.
+        let device_ctx = ctx.clone().without_agent_credentials();
+        assert!(!device_ctx.in_agent_run());
+        assert!(device_ctx.is_interactive(true));
+
+        env.remove(AGENT_RUN_VAR);
+        env.set(AGENT_KEY_VAR, "secret-key");
+        assert!(ctx.in_agent_run());
+        assert!(!ctx.is_interactive(true));
+        env.remove(AGENT_KEY_VAR);
+
+        assert!(ctx.is_interactive(true));
+    }
 }

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tomllib
@@ -105,13 +106,13 @@ PORT_SOURCE_REQUIREMENTS = {
         "implementationPins": {},
         "absentSymbols": {
             "crates/pqvcs-server-foundation/src/seams.rs": ["pub trait ServiceClock"],
-            "crates/pqvcs-server-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
+            "crates/pqvcs-server-hosted-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
         },
     },
     "recovery-store-operations-sink": {
         "definitionPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
-            "crates/pqvcs-server-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
+            "crates/pqvcs-server-hosted-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],
@@ -268,13 +269,42 @@ def expect_equal(actual, expected, context: str) -> None:
     require(actual == expected, f"{context}: expected {expected!r}, got {actual!r}")
 
 
+_TOML_CACHE: dict[tuple[str, int, int, int, int], dict] = {}
+_APPROVED_ROWS_CACHE: dict[tuple[str, int, int, int, int], dict[tuple[str, str], dict]] = {}
+_FILE_PIN_CACHE: dict[tuple[str, int, int, int, int], tuple[int, str]] = {}
+
+
+def _file_stat_key(path: Path) -> tuple[str, int, int, int, int]:
+    st = path.stat()
+    return (str(path.resolve()), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _optional_file_stat(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def load_toml(path: Path) -> dict:
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        key = _file_stat_key(path)
+    except FileNotFoundError:
+        fail(f"missing TOML input: {path}")
+    cached = _TOML_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         fail(f"missing TOML input: {path}")
     except tomllib.TOMLDecodeError as exc:
         fail(f"invalid TOML input {path}: {exc}")
+    _TOML_CACHE[key] = parsed
+    return parsed
 
 
 def validate_file_pin(root: Path, pin: dict, context: str) -> None:
@@ -288,12 +318,19 @@ def validate_file_pin(root: Path, pin: dict, context: str) -> None:
         f"{context}: invalid SHA-384 pin syntax",
     )
     target = root / path
-    if not target.is_file():
+    file_stat = _optional_file_stat(target)
+    if file_stat is None:
         fail(f"missing pin target: {path} ({context})")
-    data = target.read_bytes()
-    if len(data) != pin["bytes"]:
-        fail(f"changed pin byte length: {path} expected {pin['bytes']} got {len(data)}")
-    if pin["sha384"] != "sha384:" + sha384_bytes(data):
+    stat_key = (str(target.resolve()), *file_stat)
+    cached = _FILE_PIN_CACHE.get(stat_key)
+    if cached is None:
+        data = target.read_bytes()
+        cached = (len(data), sha384_bytes(data))
+        _FILE_PIN_CACHE[stat_key] = cached
+    actual_bytes, actual_digest = cached
+    if actual_bytes != pin["bytes"]:
+        fail(f"changed pin byte length: {path} expected {pin['bytes']} got {actual_bytes}")
+    if pin["sha384"] != "sha384:" + actual_digest:
         fail(f"changed pin digest: {path}")
 
 
@@ -354,11 +391,16 @@ def _validate_ownership(root: Path, manifest: dict) -> None:
     expect_equal(len(pins), 4 + len(members), "ownership.ownedFiles count")
 
 
-def _approved_rows(root: Path) -> dict[tuple[str, str], dict]:
-    approved = load_toml(root / "supply-chain/approved-graph.toml")
-    rows = {}
-    for row in approved.get("package", []):
-        rows[(row["name"], row["version"])] = row
+def _approved_rows(root: Path, approved_toml: dict | None = None) -> dict[tuple[str, str], dict]:
+    approved_path = root / "supply-chain/approved-graph.toml"
+    file_stat = _optional_file_stat(approved_path)
+    key = (str(approved_path.resolve()), *file_stat) if file_stat is not None else None
+    if key is not None and key in _APPROVED_ROWS_CACHE:
+        return _APPROVED_ROWS_CACHE[key]
+    approved = approved_toml if approved_toml is not None else load_toml(approved_path)
+    rows = {(row["name"], row["version"]): row for row in approved.get("package", [])}
+    if key is not None:
+        _APPROVED_ROWS_CACHE[key] = rows
     return rows
 
 
@@ -443,7 +485,7 @@ def _validate_dependency_inputs(root: Path, manifest: dict) -> None:
         validate_file_pin(root, row.get("pin"), f"{key}.pin")
         expect_equal(row.get("path"), path, f"{key}.path")
 
-    approved = _approved_rows(root)
+    approved = _approved_rows(root, approved_toml)
     providers = section.get("cryptoProviders")
     require(isinstance(providers, list), "cryptoProviders must be a list")
     expect_equal({row.get("name") for row in providers}, set(EXPECTED_CRYPTO_PROVIDERS), "cryptoProviders set")
@@ -499,54 +541,68 @@ def _validate_dependency_inputs(root: Path, manifest: dict) -> None:
 
 ENV_CARGO_METADATA_PATH = "ORD_CARGO_METADATA_PATH"
 _CARGO_METADATA_CACHE: dict[tuple[str, bool], dict] = {}
+_CARGO_METADATA_INDEX_CACHE: dict[int, dict] = {}
+_MANIFEST_FINGERPRINT_CACHE: dict[tuple[str, tuple], str] = {}
 
 
 def _manifest_fingerprint(root: Path) -> str:
+    cargo_toml_path, cargo_lock_path = root / "Cargo.toml", root / "Cargo.lock"
+    cargo_toml_stat = _optional_file_stat(cargo_toml_path)
+    cargo_lock_stat = _optional_file_stat(cargo_lock_path)
+    member_entries: list[tuple[str, Path, tuple[int, int, int, int]]] = []
+    if cargo_toml_stat is not None:
+        try:
+            parsed = load_toml(cargo_toml_path)
+        except (RegistrationError, UnicodeDecodeError):
+            parsed = {}
+        workspace = parsed.get("workspace")
+        members = workspace.get("members") if isinstance(workspace, dict) else None
+        if isinstance(members, list):
+            seen: set[Path] = set()
+            for pattern in members:
+                if not isinstance(pattern, str):
+                    continue
+                matched = sorted(root.glob(pattern)) if any(ch in pattern for ch in "*?[") else [root / pattern]
+                for member_dir in matched:
+                    manifest = member_dir / "Cargo.toml"
+                    if manifest in seen:
+                        continue
+                    member_stat = _optional_file_stat(manifest)
+                    if member_stat is not None:
+                        seen.add(manifest)
+                        member_entries.append((manifest.relative_to(root).as_posix(), manifest, member_stat))
+            member_entries.sort(key=lambda entry: entry[0])
+    stat_tuple = (cargo_toml_stat, cargo_lock_stat, tuple((rel, st) for rel, _, st in member_entries))
+    cache_key = (str(root.resolve()), stat_tuple)
+    if cache_key in _MANIFEST_FINGERPRINT_CACHE:
+        return _MANIFEST_FINGERPRINT_CACHE[cache_key]
+
     hasher = hashlib.sha384()
-    cargo_toml_path = root / "Cargo.toml"
-    cargo_lock_path = root / "Cargo.lock"
-    member_manifests: list[Path] = []
-    if cargo_toml_path.is_file():
+    if cargo_toml_stat is not None:
         cargo_toml_bytes = cargo_toml_path.read_bytes()
         hasher.update(b"Cargo.toml\0")
         hasher.update(len(cargo_toml_bytes).to_bytes(8, "big"))
         hasher.update(cargo_toml_bytes)
-        try:
-            parsed = tomllib.loads(cargo_toml_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-            parsed = {}
-        workspace = parsed.get("workspace")
-        if isinstance(workspace, dict):
-            members = workspace.get("members")
-            if isinstance(members, list):
-                seen: set[Path] = set()
-                for pattern in members:
-                    if not isinstance(pattern, str):
-                        continue
-                    matched = sorted(root.glob(pattern)) if any(ch in pattern for ch in "*?[") else [root / pattern]
-                    for member_dir in matched:
-                        manifest = member_dir / "Cargo.toml"
-                        if manifest.is_file() and manifest not in seen:
-                            seen.add(manifest)
-                            member_manifests.append(manifest)
     else:
         hasher.update(b"Cargo.toml:missing\0")
-    if cargo_lock_path.is_file():
+    if cargo_lock_stat is not None:
         cargo_lock_bytes = cargo_lock_path.read_bytes()
         hasher.update(b"Cargo.lock\0")
         hasher.update(len(cargo_lock_bytes).to_bytes(8, "big"))
         hasher.update(cargo_lock_bytes)
     else:
         hasher.update(b"Cargo.lock:missing\0")
-    for manifest in sorted(member_manifests, key=lambda p: p.relative_to(root).as_posix()):
-        rel = manifest.relative_to(root).as_posix().encode("utf-8")
+    for rel_posix, manifest, _member_stat in member_entries:
+        rel = rel_posix.encode("utf-8")
         data = manifest.read_bytes()
         hasher.update(b"member\0")
         hasher.update(rel)
         hasher.update(b"\0")
         hasher.update(len(data).to_bytes(8, "big"))
         hasher.update(data)
-    return hasher.hexdigest()
+    digest = hasher.hexdigest()
+    _MANIFEST_FINGERPRINT_CACHE[cache_key] = digest
+    return digest
 
 
 def _load_env_cargo_metadata(root: Path) -> dict | None:
@@ -611,17 +667,34 @@ def _cargo_metadata(root_text: str, all_features: bool) -> dict:
     return metadata
 
 
+def _metadata_index(metadata: dict) -> dict:
+    cached = _CARGO_METADATA_INDEX_CACHE.get(id(metadata))
+    if cached is not None and cached["metadata"] is metadata:
+        return cached
+    packages_by_name: dict[str, list[dict]] = {}
+    for package in metadata["packages"]:
+        packages_by_name.setdefault(package["name"], []).append(package)
+    entry = {
+        "metadata": metadata,
+        "packages": {package["id"]: package for package in metadata["packages"]},
+        "nodes": {node["id"]: node for node in metadata["resolve"]["nodes"]},
+        "packages_by_name": packages_by_name,
+        "closures": {},
+    }
+    _CARGO_METADATA_INDEX_CACHE[id(metadata)] = entry
+    return entry
+
+
 def _metadata_parts(metadata: dict) -> tuple[dict[str, dict], dict[str, dict]]:
-    packages = {package["id"]: package for package in metadata["packages"]}
-    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    return packages, nodes
+    index = _metadata_index(metadata)
+    return index["packages"], index["nodes"]
 
 
 def _package_node(metadata: dict, name: str) -> tuple[dict, dict]:
-    packages, nodes = _metadata_parts(metadata)
-    matches = [package for package in metadata["packages"] if package["name"] == name]
+    index = _metadata_index(metadata)
+    matches = index["packages_by_name"].get(name, [])
     require(len(matches) == 1, f"cargo metadata package count for {name}: expected 1 got {len(matches)}")
-    return matches[0], nodes[matches[0]["id"]]
+    return matches[0], index["nodes"][matches[0]["id"]]
 
 
 def _normal_build_dep_names(metadata: dict, node: dict) -> list[str]:
@@ -634,7 +707,13 @@ def _normal_build_dep_names(metadata: dict, node: dict) -> list[str]:
 
 
 def _normal_build_closure(metadata: dict, root_name: str) -> set[str]:
-    packages, nodes = _metadata_parts(metadata)
+    index = _metadata_index(metadata)
+    closures = index["closures"]
+    cached = closures.get(root_name)
+    if cached is not None:
+        return set(cached)
+    packages = index["packages"]
+    nodes = index["nodes"]
     root_package, root_node = _package_node(metadata, root_name)
     seen = {root_package["id"]}
     stack = [root_node]
@@ -650,6 +729,7 @@ def _normal_build_closure(metadata: dict, root_name: str) -> set[str]:
             names.add(packages[dep["pkg"]]["name"])
             stack.append(nodes[dep["pkg"]])
     names.discard(root_name)
+    closures[root_name] = frozenset(names)
     return names
 
 

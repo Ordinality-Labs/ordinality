@@ -5,13 +5,211 @@ pub mod apply_core;
 mod bridge_finish;
 /// Active-bisect guard and random-bytes helper shared by CLI command crates.
 pub mod bisect {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use pqvcs_kernel::hash::ObjectId;
+    use pqvcs_kernel::json::{
+        parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode,
+        ParseOptions, SurrogatePolicy,
+    };
+    use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+
     use crate::error::CliError;
     use crate::repo::Repo;
 
-    /// Refuses a mutating command while `.ord/bisect-state.json` exists.
+    const STATE_FILE: &str = "bisect-state.json";
+    const STATE_SCHEMA: &str = "pqvcs/bisect-state/v1";
+    const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
+
+    const BISECT_JSON_OPTIONS: ParseOptions = ParseOptions {
+        max_depth: 16,
+        duplicate_keys: DuplicateKeyPolicy::Overwrite,
+        surrogates: SurrogatePolicy::Reject,
+        leading_zeros: LeadingZeroPolicy::Allow,
+        numbers: NumberMode::I64Only,
+    };
+
+    /// Refuses a mutating command while `.ord/bisect-state.json` is active.
+    ///
+    /// If `.ord/bisect-state.json` exists on disk but is non-regular, oversized,
+    /// non-UTF-8, or malformed JSON, returns [`CliError::CorruptLocalMetadata`]
+    /// so users get actionable recovery guidance rather than a failing
+    /// `ord bisect reset` hint.
     pub fn refuse_bisect_in_progress(repo: &Repo) -> Result<(), CliError> {
-        if repo.dir().join("bisect-state.json").exists() {
+        if validate_state_file(repo)? {
             return Err(CliError::BisectInProgress);
+        }
+        Ok(())
+    }
+
+    fn validate_state_file(repo: &Repo) -> Result<bool, CliError> {
+        let path = repo.dir().join(STATE_FILE);
+        let bytes = match read_bounded(&path, MAX_STATE_BYTES) {
+            Ok(BoundedFile::Bytes(bytes)) => bytes,
+            Ok(BoundedFile::NotFound) => return Ok(false),
+            Ok(BoundedFile::NotRegular) => {
+                return Err(CliError::corrupt_local_metadata(
+                    &path,
+                    ".ord/bisect-state.json must be a regular file",
+                ));
+            }
+            Ok(BoundedFile::TooLarge) => {
+                return Err(CliError::corrupt_local_metadata(
+                    &path,
+                    "bisect state file exceeds maximum supported size (4 MiB)",
+                ));
+            }
+            Err(source) => return Err(CliError::Io { path, source }),
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| {
+            CliError::corrupt_local_metadata(&path, "bisect state file is not valid UTF-8")
+        })?;
+        validate_json_str(&path, text)?;
+        Ok(true)
+    }
+
+    fn validate_json_str(path: &Path, input: &str) -> Result<(), CliError> {
+        let value = parse_with_options(input, BISECT_JSON_OPTIONS).map_err(|msg| {
+            CliError::corrupt_local_metadata(path, format!("corrupt bisect state file: {msg}"))
+        })?;
+        let obj = value.as_object().ok_or_else(|| {
+            CliError::corrupt_local_metadata(
+                path,
+                "corrupt bisect state file: expected top-level JSON object",
+            )
+        })?;
+
+        let schema = require_str(path, obj, "schema")?;
+        if schema != STATE_SCHEMA {
+            return Err(CliError::corrupt_local_metadata(
+                path,
+                format!("unsupported bisect state schema '{schema}' (expected '{STATE_SCHEMA}')"),
+            ));
+        }
+
+        require_object_id(path, obj, "original_revision")?;
+        require_object_id(path, obj, "original_tree")?;
+        require_object_id(path, obj, "checked_out_tree")?;
+        require_object_id(path, obj, "bad")?;
+        require_object_id_list(path, obj, "good")?;
+        require_object_id_list(path, obj, "skipped")?;
+        optional_object_id(path, obj, "current")?;
+        optional_object_id(path, obj, "culprit")?;
+        validate_steps(path, obj, "steps")?;
+        Ok(())
+    }
+
+    fn require_str<'a>(
+        path: &Path,
+        obj: &'a BTreeMap<String, JsonValue>,
+        key: &str,
+    ) -> Result<&'a str, CliError> {
+        obj.get(key).and_then(JsonValue::as_str).ok_or_else(|| {
+            CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: missing string '{key}'"),
+            )
+        })
+    }
+
+    fn require_object_id(
+        path: &Path,
+        obj: &BTreeMap<String, JsonValue>,
+        key: &str,
+    ) -> Result<(), CliError> {
+        let raw = require_str(path, obj, key)?;
+        ObjectId::parse(raw).map(|_| ()).map_err(|_| {
+            CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: invalid Object_ID in '{key}'"),
+            )
+        })
+    }
+
+    fn optional_object_id(
+        path: &Path,
+        obj: &BTreeMap<String, JsonValue>,
+        key: &str,
+    ) -> Result<(), CliError> {
+        match obj.get(key) {
+            None | Some(JsonValue::Null) => Ok(()),
+            Some(JsonValue::String(raw)) => ObjectId::parse(raw).map(|_| ()).map_err(|_| {
+                CliError::corrupt_local_metadata(
+                    path,
+                    format!("corrupt bisect state: invalid Object_ID in '{key}'"),
+                )
+            }),
+            Some(_) => Err(CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: expected string or null for '{key}'"),
+            )),
+        }
+    }
+
+    fn require_object_id_list(
+        path: &Path,
+        obj: &BTreeMap<String, JsonValue>,
+        key: &str,
+    ) -> Result<(), CliError> {
+        let items = obj.get(key).and_then(JsonValue::as_array).ok_or_else(|| {
+            CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: missing array '{key}'"),
+            )
+        })?;
+        for item in items {
+            let raw = item.as_str().ok_or_else(|| {
+                CliError::corrupt_local_metadata(
+                    path,
+                    format!("corrupt bisect state: non-string entry in array '{key}'"),
+                )
+            })?;
+            ObjectId::parse(raw).map_err(|_| {
+                CliError::corrupt_local_metadata(
+                    path,
+                    format!("corrupt bisect state: invalid Object_ID in array '{key}'"),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn validate_steps(
+        path: &Path,
+        obj: &BTreeMap<String, JsonValue>,
+        key: &str,
+    ) -> Result<(), CliError> {
+        let items = obj.get(key).and_then(JsonValue::as_array).ok_or_else(|| {
+            CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: missing array '{key}'"),
+            )
+        })?;
+        for item in items {
+            let map = item.as_object().ok_or_else(|| {
+                CliError::corrupt_local_metadata(
+                    path,
+                    "corrupt bisect state: step entry must be a JSON object",
+                )
+            })?;
+            require_object_id(path, map, "revision")?;
+            let verdict_str = require_str(path, map, "verdict")?;
+            if !matches!(verdict_str, "good" | "bad" | "skip") {
+                return Err(CliError::corrupt_local_metadata(
+                    path,
+                    format!("corrupt bisect state: unknown step verdict '{verdict_str}'"),
+                ));
+            }
+            match map.get("exit_code") {
+                None | Some(JsonValue::Null) | Some(JsonValue::I64(_)) => {}
+                Some(_) => {
+                    return Err(CliError::corrupt_local_metadata(
+                        path,
+                        "corrupt bisect state: step exit_code must be integer or null",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -29,6 +227,7 @@ pub mod difftool;
 pub mod dry_run;
 pub mod editor;
 pub(crate) mod ext_tool;
+pub mod file_blame;
 pub mod file_diff;
 pub mod file_search;
 pub mod integrate;
@@ -147,6 +346,7 @@ where
     K: KeyStoreProvider + ?Sized,
     F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
 {
+    bisect::refuse_bisect_in_progress(repo)?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;

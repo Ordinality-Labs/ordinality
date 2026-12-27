@@ -5,11 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_proofs::change_proof::{
+use pqvcs_server_hosted_runtime::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
+use pqvcs_server_proofs_change::change_proof::{
     object_closure_roots, sha384, ProofTrustAnchors, RecordKind, TrustedProofKey,
 };
-use pqvcs_server_proofs::offline_bundle::{
+use pqvcs_server_proofs_change::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_wire::hosted_enrollment::EvidenceClass;
@@ -42,12 +42,7 @@ impl Drop for TestDir {
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap());
-        out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap());
-    }
-    out
+    hex::encode(bytes)
 }
 
 pub(crate) fn workspace_root() -> PathBuf {

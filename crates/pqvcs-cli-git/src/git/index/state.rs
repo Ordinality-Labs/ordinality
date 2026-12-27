@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::git::{GitId, ObjectFormat};
+use pqvcs_kernel::git::{git_index_checksum, GitId, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::super::binary::Git;
 use super::super::config::{GitConfig, RefStorage};
-use super::{IndexSnapshot, SKIP_WORKTREE_FILE};
+use super::{dirc, IndexSnapshot, SKIP_WORKTREE_FILE};
 use crate::git::atomic_write::{atomic_write_with_retry, WriteDurability};
 
 /// The rebuildable last-index cache file inside `.ord/git/`.
@@ -26,42 +26,58 @@ pub(super) fn last_index_state_path(git: &Git) -> PathBuf {
         .join(LAST_INDEX_STATE_FILE)
 }
 
+/// Current `last-index-state` cache format version.
+const LAST_INDEX_STATE_FORMAT: u32 = 2;
+
 /// Reads the optional last-index cache. The file is only an optimization: if
-/// it is absent, unreadable or malformed, the caller falls back to Git.
+/// it is absent, unreadable, malformed, or uses a legacy format (such as
+/// `format = 1`), the caller treats it as a cache miss and rebuilds cleanly.
 fn read_last_index_state(path: &Path) -> Option<(Vec<u8>, GitId)> {
     let text = fs::read_to_string(path).ok()?;
+    let mut format = None;
     let mut digest = None;
     let mut tree = None;
     for line in text.lines() {
-        if let Some(value) = line.strip_prefix("state-sha384 = ") {
+        if let Some(value) = line.strip_prefix("format = ") {
+            format = value.parse::<u32>().ok();
+        } else if let Some(value) = line.strip_prefix("state-sha384 = ") {
             digest = hex::decode(value).ok();
         } else if let Some(value) = line.strip_prefix("tree = ") {
             let bytes = hex::decode(value).ok()?;
-            let format = match bytes.len() {
+            let obj_format = match bytes.len() {
                 20 => ObjectFormat::Sha1,
                 32 => ObjectFormat::Sha256,
                 _ => return None,
             };
-            tree = GitId::new(format, &bytes).ok();
+            tree = GitId::new(obj_format, &bytes).ok();
         }
+    }
+    if format != Some(LAST_INDEX_STATE_FORMAT) {
+        return None;
     }
     Some((digest?, tree?))
 }
 
-/// A digest binding the tree ID to the exact index bytes. Binding both is
-/// essential: a cache file whose tree field alone was edited or corrupted must
-/// never make an unrelated index look clean.
-fn index_state_digest(index: &[u8], tree: &GitId) -> Vec<u8> {
-    let mut data = b"pqvcs/git-index-state/v1\0".to_vec();
-    data.extend_from_slice(&(tree.bytes().len() as u64).to_be_bytes());
-    data.extend_from_slice(tree.bytes());
-    data.extend_from_slice(&(index.len() as u64).to_be_bytes());
-    data.extend_from_slice(index);
-    HashAlgorithm::Sha384.digest(&data)
+/// A digest binding the tree ID, index byte length, and verified trailing DIRC
+/// checksum without copying or re-hashing the full index buffer. Binding all
+/// three ensures that a tampered cache file or corrupted/modified index never
+/// looks clean.
+fn index_state_digest_v2(tree: &GitId, index_len: usize, dirc_checksum: &[u8]) -> Vec<u8> {
+    let tree_len = (tree.bytes().len() as u64).to_be_bytes();
+    let index_len_bytes = (index_len as u64).to_be_bytes();
+    let checksum_len = (dirc_checksum.len() as u64).to_be_bytes();
+    HashAlgorithm::Sha384.digest_slices(&[
+        b"pqvcs/git-index-state/v2\0",
+        &tree_len,
+        tree.bytes(),
+        &index_len_bytes,
+        &checksum_len,
+        dirc_checksum,
+    ])
 }
 
-/// The cached target tree when `snapshot` is byte-for-byte the index the
-/// Bridge installed for `old_head_tree` after its last reset.
+/// The cached target tree when `snapshot` is a verified DIRC index matching
+/// the index the Bridge installed for `old_head_tree` after its last reset.
 #[doc(hidden)]
 pub fn cached_index_tree(
     git: &Git,
@@ -70,19 +86,31 @@ pub fn cached_index_tree(
 ) -> Option<GitId> {
     let bytes = snapshot.bytes.as_ref()?;
     let (digest, tree) = read_last_index_state(&last_index_state_path(git))?;
-    if Some(&tree) != old_head_tree || digest != index_state_digest(bytes, &tree) {
+    if Some(&tree) != old_head_tree {
+        return None;
+    }
+    let checksum = match snapshot.parsed.as_deref() {
+        Some(validated) if validated.format == tree.format() => validated.checksum.as_slice(),
+        _ => dirc::verify_dirc_checksum(tree.format(), bytes)?,
+    };
+    if digest != index_state_digest_v2(&tree, bytes.len(), checksum) {
         return None;
     }
     Some(tree)
 }
 
-/// Writes the last-index cache atomically. The digest is SHA-384 regardless
-/// of Git's object format; it identifies index bytes and their tree together.
-#[doc(hidden)]
-pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
+/// Writes the format-2 last-index cache atomically using an already-verified
+/// trailing DIRC checksum so the full index buffer does not need to be hashed
+/// again.
+pub(super) fn write_last_index_state_with_checksum(
+    path: &Path,
+    index_len: usize,
+    dirc_checksum: &[u8],
+    tree: &GitId,
+) -> Result<(), CliError> {
     let text = format!(
-        "format = 1\nstate-sha384 = {}\ntree = {}\n",
-        hex::encode(index_state_digest(index, tree)),
+        "format = {LAST_INDEX_STATE_FORMAT}\nstate-sha384 = {}\ntree = {}\n",
+        hex::encode(index_state_digest_v2(tree, index_len, dirc_checksum)),
         hex::encode(tree.bytes())
     );
     // The cache is rebuildable, so it does not pay for file and directory
@@ -91,9 +119,20 @@ pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result
     atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
+/// Writes the last-index cache atomically. The digest is SHA-384 regardless
+/// of Git's object format; it binds the tree, index length, and verified DIRC
+/// checksum together.
+#[doc(hidden)]
+pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
+    let checksum = dirc::verify_dirc_checksum(tree.format(), index)
+        .map(<[u8]>::to_vec)
+        .unwrap_or_else(|| git_index_checksum(tree.format(), index));
+    write_last_index_state_with_checksum(path, index.len(), &checksum, tree)
+}
+
 #[doc(hidden)]
 pub fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
+    repo.workspace_dir().join("git").join(SKIP_WORKTREE_FILE)
 }
 
 #[cfg(debug_assertions)]

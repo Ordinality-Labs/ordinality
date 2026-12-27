@@ -47,7 +47,6 @@ use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
 use crate::repo::Repo;
 use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree::TreeCache;
-use crate::wc::tree_merge;
 
 /// All 17 built-in revset function names, used for typo hints and help.
 pub const REVSET_FUNCTIONS: &[&str] = &[
@@ -502,7 +501,7 @@ fn load_change_cached<'a>(
 }
 
 /// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
-fn current_remote_branches(
+pub fn current_remote_branches(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -624,7 +623,7 @@ pub fn all_reachable_cached(
     all_reachable_with_remotes_cached(store, view.as_ref(), &remotes, cache)
 }
 
-fn all_reachable_with_remotes_cached(
+pub(crate) fn all_reachable_with_remotes_cached(
     store: &dyn ObjectStore,
     view: Option<&View>,
     remotes: &BTreeMap<Vec<u8>, ObjectId>,
@@ -715,20 +714,20 @@ pub fn resolve_set(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view_from(repo.store(), idx)?;
-    resolve_set_with(repo, repo.store(), idx, view.as_ref(), expr, ctx)
+    let mut c = HashMap::new();
+    resolve_set_with_cached(repo, repo.store(), idx, view.as_ref(), expr, ctx, &mut c)
 }
 
-/// Evaluates a composable revset expression using `store` and an explicit
-/// effective [`View`].
-pub fn resolve_set_with(
+/// Evaluates a revset using `store`, `view`, and a reusable `Change` cache.
+pub fn resolve_set_with_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: Option<&View>,
     expr: &str,
     ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let mut cache = HashMap::new();
     let remotes = current_remote_branches(repo, store, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
@@ -736,7 +735,7 @@ pub fn resolve_set_with(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
-        case_insensitive: repo.config().case_insensitive,
+        folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view,
@@ -744,7 +743,7 @@ pub fn resolve_set_with(
         ctx,
         aliases: &aliases,
         all_cache: None,
-        changes: &mut cache,
+        changes: cache,
         children_cache: None,
         now_ms: SystemClock.now(),
     };
@@ -789,7 +788,7 @@ pub fn resolve_log_set_cached(
     let mut eval = Evaluator {
         store,
         hash: repo.config().hash,
-        case_insensitive: repo.config().case_insensitive,
+        folding: repo.config().name_folding(),
         workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view: view.as_ref(),
@@ -1647,7 +1646,7 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
 struct Evaluator<'a, C: RevsetContext> {
     store: &'a dyn ObjectStore,
     hash: HashAlgorithm,
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     workspace_name: &'a [u8],
     idx: &'a OpIndex,
     view: Option<&'a View>,
@@ -1789,12 +1788,13 @@ impl<C: RevsetContext> Evaluator<'_, C> {
             }
             RevsetExpr::Conflicts => {
                 let universe = self.all()?;
+                let mut tree_cache = TreeCache::new(self.store);
                 let mut matched = HashSet::new();
                 for id in universe {
                     let tree = load_change_cached(self.store, &id, self.changes)?
                         .tree
                         .clone();
-                    if tree_merge::first_conflict_path(self.store, &tree)?.is_some() {
+                    if tree_cache.has_conflict(&tree)? {
                         matched.insert(id);
                     }
                 }
@@ -1848,7 +1848,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                         self.changes,
                         &mut tree_cache,
                         path_filters,
-                        self.case_insensitive,
+                        self.folding,
                     )? {
                         matched.insert(id);
                     }
@@ -2023,7 +2023,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         if let Some(entry) = cache.get(root) {
             return Ok(entry.clone());
         }
-        let entry = tree_path::lookup_in_store(self.store, root, names, self.case_insensitive)?;
+        let entry = tree_path::lookup_in_store(self.store, root, names, self.folding)?;
         cache.insert(root.clone(), entry.clone());
         Ok(entry)
     }

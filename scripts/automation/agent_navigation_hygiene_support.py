@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from pathlib import Path
 from typing import Any, Sequence
 
-HYGIENE_SCAN_DIRS: tuple[str, ...] = ("docs", "artifacts", "supply-chain")
+HYGIENE_SCAN_DIRS: tuple[str, ...] = (
+    "docs",
+    "artifacts",
+    "supply-chain",
+    ".config",
+    "editors",
+    "infra",
+    "sidecars",
+)
 DATA_PAYLOAD_EXTENSIONS = frozenset({".json", ".toml"})
+LOCKFILE_NAMES = frozenset(
+    {
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    }
+)
+HYGIENE_PRUNED_DIRS = frozenset(
+    {
+        ".git",
+        ".worktrees",
+        "node_modules",
+        "target",
+        "__pycache__",
+    }
+)
 SPANNERCG_IGNORE_FILE_RE = re.compile(r"^\s*SPANNERCG_IGNORE_FILE\s*:\s*(.*?)\s*$")
 
 TOOL_HOOK_EVENTS = frozenset({"pretooluse", "posttooluse", "preinvocation"})
@@ -36,9 +62,14 @@ REQUIRED_CLAUDE_LIFECYCLE_HOOKS = (
     "PostToolUse",
 )
 CLAUDE_EDIT_MATCHER_TOKENS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+ASYNC_TOOL_MATCHER_TOKENS = CLAUDE_EDIT_MATCHER_TOKENS | frozenset(
+    {"Agent", "Skill", "Task", "Bash"}
+)
+CLAUDE_POST_TOOL_EXTENDED_MATCHERS = frozenset({"Agent", "Skill"})
+CLAUDE_STOP_HOOK_EVENTS = frozenset({"Stop", "StopFailure", "SubagentStop"})
 MAX_CLAUDE_EDIT_HOOK_TIMEOUT = 10
 MAX_CLAUDE_SESSION_START_TIMEOUT = 10
-MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 120
+MAX_CLAUDE_COMMAND_HOOK_TIMEOUT = 30
 
 FORBIDDEN_STREAM_GUIDE_PHRASES: tuple[str, ...] = (
     "ask to run them outside it",
@@ -239,27 +270,61 @@ def find_large_unignored_data_files(
     scan_dirs: Sequence[str] = HYGIENE_SCAN_DIRS,
     max_bytes: int = MAX_UNIGNORED_DOCS_BYTES,
     max_data_bytes: int = MAX_UNIGNORED_DATA_PAYLOAD_BYTES,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
 ) -> list[tuple[str, int]]:
     """Return sorted (rel_path, size_bytes) for unignored files exceeding size thresholds.
 
     Files under scan_dirs with .json or .toml extensions are checked against
-    max_data_bytes; all other files are checked against max_bytes.
+    max_data_bytes; all other files are checked against max_bytes. Untracked
+    build/vendor directories in pruned_dirs are skipped during traversal.
     """
     offenders: list[tuple[str, int]] = []
     for scan_dir in scan_dirs:
         root_dir = repo_root / scan_dir
         if not root_dir.is_dir():
             continue
-        for path in sorted(root_dir.rglob("*")):
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
+            dir_path = Path(dirpath)
+            for filename in sorted(filenames):
+                path = dir_path / filename
+                if not path.is_file():
+                    continue
+                rel_path = path.relative_to(repo_root).as_posix()
+                if is_ignored_by_patterns(rel_path, patterns):
+                    continue
+                size = path.stat().st_size
+                limit = (
+                    max_data_bytes
+                    if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS
+                    else max_bytes
+                )
+                if size > limit:
+                    offenders.append((rel_path, size))
+    return sorted(offenders)
+
+
+def find_unignored_lockfiles(
+    repo_root: Path,
+    patterns: Sequence[str],
+    *,
+    lockfile_names: frozenset[str] = LOCKFILE_NAMES,
+    pruned_dirs: frozenset[str] = HYGIENE_PRUNED_DIRS,
+) -> list[str]:
+    """Return sorted relative POSIX paths for any unignored lockfiles in the repository."""
+    offenders: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in pruned_dirs)
+        dir_path = Path(dirpath)
+        for filename in sorted(filenames):
+            if filename not in lockfile_names:
+                continue
+            path = dir_path / filename
             if not path.is_file():
                 continue
             rel_path = path.relative_to(repo_root).as_posix()
-            if is_ignored_by_patterns(rel_path, patterns):
-                continue
-            size = path.stat().st_size
-            limit = max_data_bytes if path.suffix.lower() in DATA_PAYLOAD_EXTENSIONS else max_bytes
-            if size > limit:
-                offenders.append((rel_path, size))
+            if not is_ignored_by_patterns(rel_path, patterns):
+                offenders.append(rel_path)
     return sorted(offenders)
 
 
@@ -318,7 +383,7 @@ def _is_valid_bounded_timeout(value: Any, max_seconds: int) -> bool:
 
 
 def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate .claude/settings.json edit hooks are async and every command hook is bounded."""
+    """Validate .claude/settings.json tool/stop hooks are async and command hooks are bounded."""
     violations: list[str] = []
     hooks_map = payload.get("hooks")
     if not isinstance(hooks_map, dict):
@@ -333,6 +398,7 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
     for event_name, entries in hooks_map.items():
         if not isinstance(event_name, str) or not isinstance(entries, list):
             continue
+        is_stop_event = event_name in CLAUDE_STOP_HOOK_EVENTS
         for idx, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
@@ -344,6 +410,13 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
             )
             is_edit_pretool = event_name == "PreToolUse" and bool(
                 matcher_tokens & CLAUDE_EDIT_MATCHER_TOKENS
+            )
+            is_async_tool_hook = event_name in {"PreToolUse", "PostToolUse"} and bool(
+                matcher_tokens & ASYNC_TOOL_MATCHER_TOKENS
+            )
+            is_short_tool_hook = is_async_tool_hook and (
+                event_name == "PreToolUse"
+                or not (matcher_tokens & CLAUDE_POST_TOOL_EXTENDED_MATCHERS)
             )
             nested = entry.get("hooks")
             hook_items: list[tuple[str, dict[str, Any]]] = []
@@ -375,16 +448,23 @@ def find_claude_hook_hygiene_violations(payload: dict[str, Any], source: str) ->
                     )
                 if is_edit_pretool:
                     saw_edit_pretool_hook = True
-                    if hook.get("async") is not True:
-                        violations.append(
-                            f"{source}: {loc} edit PreToolUse hook must set 'async': true "
-                            f"(got {hook.get('async')!r})"
-                        )
-                    if not _is_valid_bounded_timeout(timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT):
-                        violations.append(
-                            f"{source}: {loc} edit PreToolUse timeout must be <= "
-                            f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
-                        )
+                if is_async_tool_hook and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} tool hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
+                if is_short_tool_hook and not _is_valid_bounded_timeout(
+                    timeout, MAX_CLAUDE_EDIT_HOOK_TIMEOUT
+                ):
+                    violations.append(
+                        f"{source}: {loc} {event_name} tool hook timeout must be <= "
+                        f"{MAX_CLAUDE_EDIT_HOOK_TIMEOUT}s (got {timeout!r})"
+                    )
+                if is_stop_event and hook.get("async") is not True:
+                    violations.append(
+                        f"{source}: {loc} {event_name} hook must set 'async': true "
+                        f"(got {hook.get('async')!r})"
+                    )
 
     if not saw_edit_pretool_hook:
         violations.append(

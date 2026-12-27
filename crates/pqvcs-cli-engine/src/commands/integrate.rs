@@ -17,6 +17,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
+use crate::term::Style;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
@@ -57,6 +58,22 @@ pub fn load_current_view(store: &dyn ObjectStore, idx: &OpIndex) -> Result<View,
 /// Loads one [`Change`] object from `store`.
 pub fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
     crate::helpers::load_change_from_store(store, id)
+}
+
+/// Loads one [`Change`] object from `cache`, falling back to `store` and
+/// inserting the decoded change into `cache` on a miss.
+pub fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    cache: &'a mut HashMap<ObjectId, Change>,
+) -> Result<&'a Change, CliError> {
+    if !cache.contains_key(id) {
+        let change = load_change(store, id)?;
+        cache.insert(id.clone(), change);
+    }
+    cache
+        .get(id)
+        .ok_or_else(|| KernelError::NotFound(id.clone()).into())
 }
 
 /// Returns the canonical empty [`Tree`] ID, storing it in `store` if needed.
@@ -114,7 +131,15 @@ pub fn resolve_revisions(
                     .map(|(id, _)| id)
             })?),
         };
-        let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, listing)?;
+        let set = revset::resolve_set_with_cached(
+            repo,
+            store,
+            idx,
+            Some(view),
+            expr,
+            listing,
+            &mut HashMap::new(),
+        )?;
         if set.is_empty() {
             return Err(CliError::UnknownRevision(expr.clone()));
         }
@@ -147,7 +172,15 @@ pub fn resolve_single(
             .flatten()
             .map(|(id, _)| id)
     })?;
-    let set = revset::resolve_set_with(repo, store, idx, Some(view), expr, &mut ctx)?;
+    let set = revset::resolve_set_with_cached(
+        repo,
+        store,
+        idx,
+        Some(view),
+        expr,
+        &mut ctx,
+        &mut HashMap::new(),
+    )?;
     let mut iter = set.into_iter();
     match (iter.next(), iter.next()) {
         (Some(only), None) => Ok(only),
@@ -163,15 +196,12 @@ pub fn resolve_single(
 /// [`EntryKind::Conflict`](pqvcs_kernel::history::EntryKind::Conflict).
 pub fn ensure_no_existing_conflicts(
     cache: &mut TreeCache<'_>,
-    clean_trees: &mut HashSet<ObjectId>,
     rev_id: &ObjectId,
     change: &Change,
     working_copy: &ObjectId,
     verb: &str,
 ) -> Result<(), CliError> {
-    if let Some(path) =
-        tree_merge::first_conflict_path_with_cache(cache, clean_trees, &change.tree)?
-    {
+    if let Some(path) = tree_merge::first_conflict_path_with_cache(cache, &change.tree)? {
         let prefix = rev_prefix(rev_id);
         let hint_cmd = if rev_id == working_copy {
             "ord resolve --list".to_owned()
@@ -187,10 +217,11 @@ pub fn ensure_no_existing_conflicts(
 }
 
 /// Formats the conflict list and revision-targeted `ord resolve` hint for
-/// `ord rebase`, `ord merge`, and `ord duplicate`.
+/// `ord rebase`, `ord merge`, `ord duplicate`, and commit-reshaping commands.
 pub fn format_conflict_summary(
     conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
     working_copy: &ObjectId,
+    style: Style,
 ) -> String {
     if conflicted_revs.is_empty() {
         return String::new();
@@ -200,38 +231,45 @@ pub fn format_conflict_summary(
         .find(|(rev, _)| rev != working_copy)
         .map(|(rev, _)| rev);
 
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     if first_non_wc.is_some() {
         for (rev, paths) in conflicted_revs {
-            let prefix = rev_prefix(rev);
+            let prefix = style.revision_id_unique(&rev_prefix(rev));
             for path in paths {
-                out.push_str(&format!("  {} (in {prefix})\n", escape(path)));
+                out.push_str(&format!("  {} (in {prefix})\n", style.path(&escape(path))));
             }
         }
     } else {
         for (_, paths) in conflicted_revs {
             for path in paths {
-                out.push_str(&format!("  {}\n", escape(path)));
+                out.push_str(&format!("  {}\n", style.path(&escape(path))));
             }
         }
     }
 
     if let Some(rev) = first_non_wc {
         let prefix = rev_prefix(rev);
-        out.push_str(&format!(
-            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve\n"
-        ));
-    } else {
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
+        let hint = format!(
+            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve"
         );
+        out.push_str(&format!("{}\n", style.dim(&hint)));
+    } else {
+        out.push_str(&format!(
+            "{}\n",
+            style.dim(
+                "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
+            )
+        ));
     }
     out
 }
 
 /// Formats deduplicated conflicted paths for `--dry-run` previews without
 /// referencing simulated revision IDs that were never persisted.
-pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> String {
+pub fn format_dry_run_conflicts(
+    conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
+    style: Style,
+) -> String {
     let mut paths: Vec<&[u8]> = conflicted_revs
         .iter()
         .flat_map(|(_, rev_paths)| rev_paths.iter().map(Vec::as_slice))
@@ -241,11 +279,24 @@ pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) ->
     if paths.is_empty() {
         return String::new();
     }
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     for path in paths {
-        out.push_str(&format!("  {}\n", escape(path)));
+        out.push_str(&format!("  {}\n", style.path(&escape(path))));
     }
     out
+}
+
+/// Returns `true` when every reachability root in `view` (`working_copy`,
+/// `workspaces`, `branches`, and `tags`) equals `target`.
+///
+/// In a content-addressed DAG, if every root equals `target`, `target` can have
+/// no reachable strict descendants, allowing single-target rewrites to skip
+/// full-history traversal in O(1).
+fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
+    &view.working_copy == target
+        && view.workspaces().iter().all(|(_, rev)| rev == target)
+        && view.branches().iter().all(|(_, rev)| rev == target)
+        && view.tags().iter().all(|(_, rev)| rev == target)
 }
 
 /// Builds a deterministic parent -> sorted-children map for all revisions
@@ -254,12 +305,38 @@ pub fn reachable_children(
     store: &dyn ObjectStore,
     view: &View,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
-    let reachable = revset::all_reachable_with(store, Some(view))?;
+    let mut cache = HashMap::new();
+    reachable_children_cached(store, view, &mut cache)
+}
+
+/// Builds a deterministic parent -> sorted-children map for all revisions
+/// reachable from `view`, populating and reusing `cache` so each reachable
+/// [`Change`] is read and decoded at most once.
+pub fn reachable_children_cached(
+    store: &dyn ObjectStore,
+    view: &View,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
+    let reachable = revset::all_reachable_with_remotes_cached(
+        store,
+        Some(view),
+        &std::collections::BTreeMap::new(),
+        cache,
+    )?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &reachable {
-        let change = load_change(store, rev)?;
-        for parent in change.parents {
-            children.entry(parent).or_default().push(rev.clone());
+        if let Some(change) = cache.get(rev) {
+            for parent in &change.parents {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(rev.clone());
+            }
+        } else {
+            let parents = load_change_cached(store, rev, cache)?.parents.clone();
+            for parent in parents {
+                children.entry(parent).or_default().push(rev.clone());
+            }
         }
     }
     for list in children.values_mut() {
@@ -267,6 +344,24 @@ pub fn reachable_children(
         list.dedup();
     }
     Ok(children)
+}
+
+/// Returns all strict descendants of a single `target` revision reachable from
+/// `view`, populating `cache` with any decoded [`Change`] objects.
+///
+/// Uses an O(1) fast path without scanning history when every root in `view`
+/// equals `target`.
+pub fn descendants_of_target_cached(
+    store: &dyn ObjectStore,
+    view: &View,
+    target: &ObjectId,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    if all_view_roots_equal(view, target) {
+        return Ok(HashSet::new());
+    }
+    let children = reachable_children_cached(store, view, cache)?;
+    Ok(descendants_of([target.clone()], &children))
 }
 
 /// Returns all strict descendants of `seeds` within `children`.
@@ -288,6 +383,80 @@ pub fn descendants_of(
     out
 }
 
+/// Discovers local branches in the working copy's stack in bottom-up
+/// topological order (closest to trunk first, tips last).
+///
+/// Collects both ancestors of `working_copy`'s parents above `trunk_revs` and
+/// descendants of `working_copy`'s parents using [`reachable_children`] and
+/// [`descendants_of`]. Branches for which `is_excluded_branch` returns `true`
+/// (such as parked branches, and trunk when `include_trunk` is `false`) are
+/// omitted.
+pub fn discover_stack_branches(
+    store: &dyn ObjectStore,
+    view: &View,
+    working_copy: &ObjectId,
+    trunk_revs: &[ObjectId],
+    include_trunk: bool,
+    mut is_excluded_branch: impl FnMut(&[u8]) -> bool,
+) -> Result<Vec<(String, ObjectId)>, CliError> {
+    let wc = load_change(store, working_copy)?;
+    let wc_ancestors = revset::ancestors_of_with(store, wc.parents.clone())?;
+    let trunk_ancestors = if trunk_revs.is_empty() {
+        HashSet::new()
+    } else {
+        revset::ancestors_of_with(store, trunk_revs.to_vec())?
+    };
+    let children = reachable_children(store, view)?;
+    let descendants = descendants_of(wc.parents.iter().cloned(), &children);
+
+    let excluded_revs: HashSet<ObjectId> = if include_trunk {
+        let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
+        trunk_ancestors
+            .into_iter()
+            .filter(|id| !trunk_tips.contains(id))
+            .collect()
+    } else {
+        trunk_ancestors
+    };
+
+    let mut stack_revs: HashSet<ObjectId> = wc_ancestors
+        .into_iter()
+        .chain(descendants)
+        .filter(|id| !excluded_revs.contains(id))
+        .collect();
+    stack_revs.remove(working_copy);
+
+    let mut branches: Vec<(String, ObjectId)> = Vec::new();
+    for (name_bytes, rev) in view.branches() {
+        if is_excluded_branch(name_bytes) {
+            continue;
+        }
+        if !stack_revs.contains(rev) {
+            continue;
+        }
+        let Ok(branch) = std::str::from_utf8(name_bytes) else {
+            continue;
+        };
+        branches.push((branch.to_owned(), rev.clone()));
+    }
+    if branches.is_empty() {
+        return Ok(branches);
+    }
+
+    let ordered_revs = topo_sort(store, &stack_revs)?;
+    let rank: HashMap<ObjectId, usize> = ordered_revs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| (id, idx))
+        .collect();
+    branches.sort_by(|(name_a, rev_a), (name_b, rev_b)| {
+        let rank_a = rank.get(rev_a).copied().unwrap_or(usize::MAX);
+        let rank_b = rank.get(rev_b).copied().unwrap_or(usize::MAX);
+        rank_a.cmp(&rank_b).then_with(|| name_a.cmp(name_b))
+    });
+    Ok(branches)
+}
+
 /// Topologically sorts `revs` (parents before children) with deterministic
 /// tie-breaking by revision digest in O(V log V + E) time.
 pub fn topo_sort(
@@ -295,6 +464,19 @@ pub fn topo_sort(
     revs: &HashSet<ObjectId>,
 ) -> Result<Vec<ObjectId>, CliError> {
     topo_sort_with(revs, |rev| Ok(load_change(store, rev)?.parents))
+}
+
+/// Topologically sorts `revs` (parents before children) with deterministic
+/// tie-breaking by revision digest, reusing decoded [`Change`] objects from
+/// `cache`.
+pub fn topo_sort_cached(
+    store: &dyn ObjectStore,
+    revs: &HashSet<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<Vec<ObjectId>, CliError> {
+    topo_sort_with(revs, |rev| {
+        Ok(load_change_cached(store, rev, cache)?.parents.clone())
+    })
 }
 
 fn topo_sort_with<F>(revs: &HashSet<ObjectId>, mut parents_of: F) -> Result<Vec<ObjectId>, CliError>
@@ -358,7 +540,7 @@ pub fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 /// Computes the lowest common ancestors (maximal common ancestors) of `a` and
 /// `b`, sorted deterministically.
-pub fn find_lcas(
+fn find_lcas(
     store: &dyn ObjectStore,
     a: &ObjectId,
     b: &ObjectId,
@@ -484,99 +666,4 @@ pub fn parents_tree(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn oid(n: u32) -> ObjectId {
-        ObjectId::of_encoded(HashAlgorithm::Sha384, &n.to_le_bytes())
-    }
-
-    #[test]
-    fn topo_sort_matches_deterministic_digest_order_on_large_dag() {
-        // Build a 1,200-node layered DAG with fan-out and diamond merges.
-        let layers = 40u32;
-        let width = 30u32;
-        let mut parents: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-        let mut ids: Vec<Vec<ObjectId>> = Vec::new();
-
-        for layer in 0..layers {
-            let mut row = Vec::new();
-            for col in 0..width {
-                let id = oid(layer * width + col);
-                let mut p = Vec::new();
-                if layer > 0 {
-                    let prev = &ids[(layer - 1) as usize];
-                    p.push(prev[col as usize].clone());
-                    p.push(prev[((col + 1) % width) as usize].clone());
-                }
-                parents.insert(id.clone(), p);
-                row.push(id);
-            }
-            ids.push(row);
-        }
-
-        let revs: HashSet<ObjectId> = parents.keys().cloned().collect();
-        let actual = topo_sort_with(&revs, |id| Ok(parents[id].clone())).unwrap();
-        assert_eq!(actual.len(), revs.len());
-
-        // Verify every parent precedes its children and tie-breaking picks the
-        // smallest available digest at every step.
-        let pos: HashMap<&ObjectId, usize> =
-            actual.iter().enumerate().map(|(i, id)| (id, i)).collect();
-        for (node, ps) in &parents {
-            for p in ps {
-                assert!(
-                    pos[p] < pos[node],
-                    "parent must appear before child in topo_sort"
-                );
-            }
-        }
-
-        // Compare against reference Vec-sorted Kahn's algorithm.
-        let mut indeg: HashMap<ObjectId, usize> = revs.iter().map(|id| (id.clone(), 0)).collect();
-        let mut fwd: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-        for (node, ps) in &parents {
-            for p in ps {
-                fwd.entry(p.clone()).or_default().push(node.clone());
-                *indeg.get_mut(node).unwrap() += 1;
-            }
-        }
-        let mut ready: Vec<ObjectId> = indeg
-            .iter()
-            .filter(|&(_, &d)| d == 0)
-            .map(|(id, _)| id.clone())
-            .collect();
-        ready.sort_by(|a, b| a.digest().cmp(b.digest()));
-        let mut expected = Vec::with_capacity(revs.len());
-        while !ready.is_empty() {
-            let next = ready.remove(0);
-            expected.push(next.clone());
-            if let Some(kids) = fwd.get(&next) {
-                for kid in kids {
-                    let d = indeg.get_mut(kid).unwrap();
-                    *d -= 1;
-                    if *d == 0 {
-                        ready.push(kid.clone());
-                    }
-                }
-                ready.sort_by(|a, b| a.digest().cmp(b.digest()));
-            }
-        }
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn topo_sort_detects_cycles() {
-        let a = oid(1);
-        let b = oid(2);
-        let c = oid(3);
-        let mut parents = HashMap::new();
-        parents.insert(a.clone(), vec![c.clone()]);
-        parents.insert(b.clone(), vec![a.clone()]);
-        parents.insert(c.clone(), vec![b.clone()]);
-        let revs: HashSet<ObjectId> = [a, b, c].into_iter().collect();
-
-        let err = topo_sort_with(&revs, |id| Ok(parents[id].clone())).unwrap_err();
-        assert!(err.to_string().contains("cycle"));
-    }
-}
+mod tests;

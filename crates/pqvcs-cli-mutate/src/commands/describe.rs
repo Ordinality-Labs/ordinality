@@ -15,14 +15,15 @@ use pqvcs_keystore::KeyStore;
 
 use super::editor;
 use super::integrate::{
-    dedup_preserving_order, descendants_of, load_change, load_current_view, reachable_children,
-    resolve_single, rev_prefix, topo_sort,
+    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    load_current_view, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
-use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -80,9 +81,10 @@ fn describe_with_terminal(
     }
     let message = match &args.message {
         Some(msg) => msg.clone(),
-        None if is_terminal => {
+        None if ctx.is_interactive(is_terminal) => {
             let (editor_spec, template) = {
                 let repo = ctx.open_repo(LockMode::Read)?;
+                super::bisect::refuse_bisect_in_progress(&repo)?;
                 refuse_git_in_progress(&repo, args.force)?;
                 let idx = super::open_index_read_only(&repo)?;
                 let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -153,14 +155,15 @@ fn compute_describe(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let old_wc_change = load_change_cached(store, active_wc, &mut changes)?.clone();
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
-    let target_change = load_change(store, &target_id)?;
+    let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
-    let children = reachable_children(store, view)?;
-    let descendants = descendants_of([target_id.clone()], &children);
-    let desc_order = topo_sort(store, &descendants)?;
+    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let now = SystemClock.now();
     let new_target = Change {
@@ -182,7 +185,7 @@ fn compute_describe(
 
     let mut cache = TreeCache::new(store);
     for desc_id in &desc_order {
-        let desc_change = load_change(store, desc_id)?;
+        let desc_change = load_change_cached(store, desc_id, &mut changes)?;
         let new_parents = dedup_preserving_order(
             desc_change
                 .parents
@@ -190,14 +193,8 @@ fn compute_describe(
                 .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
                 .collect(),
         );
-        let (new_id, conflicts) = replay_revision(
-            &mut cache,
-            hash_alg,
-            desc_id,
-            &desc_change,
-            new_parents,
-            now,
-        )?;
+        let (new_id, conflicts) =
+            replay_revision(&mut cache, hash_alg, desc_id, desc_change, new_parents, now)?;
         rewritten.insert(desc_id.clone(), new_id.clone());
         created.push(new_id.clone());
         if !conflicts.is_empty() {
@@ -205,47 +202,17 @@ fn compute_describe(
         }
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run {
-        "would describe"
-    } else {
-        "described"
+    let summary = ReshapeSummary::Describe {
+        dry_run,
+        change_prefix: change_prefix(&target_change.id),
+        rev_prefix: rev_prefix(&new_target_id),
+        message: message.to_owned(),
+        replayed_descendants: desc_order.len(),
     };
-    let mut summary = format!(
-        "{verb} {} ({})",
-        change_prefix(&target_change.id),
-        rev_prefix(&new_target_id),
-    );
-    if !message.is_empty() {
-        summary.push_str(": ");
-        summary.push_str(&escape(message.as_bytes()));
-    }
-    if !desc_order.is_empty() {
-        summary.push_str(&format!(
-            "\n{} {} {}",
-            if dry_run { "would replay" } else { "replayed" },
-            desc_order.len(),
-            if desc_order.len() == 1 {
-                "descendant"
-            } else {
-                "descendants"
-            }
-        ));
-    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

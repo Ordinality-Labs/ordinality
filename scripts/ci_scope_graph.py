@@ -79,9 +79,19 @@ E5_STATIC_ROOTS = frozenset(
         "pqvcs-server-foundation",
         "pqvcs-server-governance",
         "pqvcs-server-hosted",
+        "pqvcs-server-hosted-lifecycle",
+        "pqvcs-server-hosted-ops",
+        "pqvcs-server-hosted-runtime",
         "pqvcs-server-identity",
         "pqvcs-server-ops",
+        "pqvcs-server-ops-core",
+        "pqvcs-server-ops-workflows",
         "pqvcs-server-proofs",
+        "pqvcs-server-proofs-aux",
+        "pqvcs-server-proofs-change",
+        "pqvcs-server-proofs-core",
+        "pqvcs-server-proofs-custody",
+        "pqvcs-server-proofs-witness",
         "pqvcs-server-qualification",
     }
 )
@@ -237,8 +247,10 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
     "scripts/doc_honesty_scanner.py",
+    "scripts/doc_honesty_spec_paths.py",
     "scripts/doc_honesty_appliance.py",
     "examples/ci/*",
+    "examples/parallel-agents-demo/*",
     "actions/compare-repro-records/*",
     "actions/fetch-preview-binary.sh",
     "actions/sign/*",
@@ -247,12 +259,36 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
+    "scripts/release_workflow_test_support.py",
     "scripts/render-homebrew-formula.py",
     "scripts/render_homebrew_formula.py",
     "scripts/fetch-release-binary.sh",
     "scripts/test_preview_release.py",
     "scripts/test_release_distribution.py",
     "sidecars/sentry-telemetry/*",
+)
+
+# Audited CI config and helper paths that still trigger primary Rust checks in
+# scripts/ci-scope.sh (rust=true) but do not require secondary-lane expansion
+# (fault, no_default, e5, doctest). Kept separate from NON_RUST_ALLOWLIST_PATTERNS
+# so non-Rust allowlist parity checks remain disjoint from rust=true paths.
+NON_SECONDARY_CI_CONFIG_PATTERNS = (
+    ".config/windows-shard-weights.json",
+    ".config/linux-shard-weights.json",
+    ".config/nextest.toml",
+    ".config/nextest-archive-bins.txt",
+    "actions/configure-windows-lld-link/action.yml",
+    "scripts/check_fmt.py",
+    "scripts/test_check_fmt.py",
+    "scripts/prune-target-cache.py",
+    "scripts/prune_target_cache.py",
+    "scripts/prune_target_cache_units.py",
+    "scripts/cargo-env.sh",
+    "scripts/sccache-probe.sh",
+    "scripts/sccache-probe.ps1",
+    "scripts/aws-lc-prefix.py",
+    "scripts/aws_lc_prefix.py",
+    "scripts/onramp-action-test.sh",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
@@ -561,6 +597,9 @@ def _classify_lanes_for_graph(
             continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            continue
+
+        if _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
             continue
 
         parts = path.split("/")

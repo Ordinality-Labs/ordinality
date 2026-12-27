@@ -50,14 +50,13 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
-    let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
@@ -130,17 +129,19 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         Some(&prepared.target.op_id),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let checkout_report = checkout::checkout(
+    let (checkout_report, wc_state) = checkout::checkout_with_state(
         &repo,
         &mut idx,
         &signer,
         &prepared.current_change.tree,
         &target.tree,
+        bridge.take_wc_state(),
     )
     .map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
+    bridge.set_wc_state(wc_state);
 
     if ctx.is_json() {
         let out = render_plan_json(&PlanJson {
@@ -154,7 +155,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
             target: Some(&target),
             checkout_report: Some(&checkout_report),
         });
-        return super::finish(&repo, &mut idx, &signer)
+        return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -170,7 +171,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         style,
     );
     write_stdout(ctx, &text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

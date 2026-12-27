@@ -95,12 +95,14 @@ mod tests {
     }
 
     #[test]
-    fn git_probe_executable_uses_disk_temp_storage() {
+    fn git_probe_executable_uses_executable_root() {
         let ord = OrdHarness::shared("colocate-probe-storage");
         let probe = GitProbe::new(&ord);
+        let root = pqvcs_cli::test_tmp::executable_root();
+        assert!(!pqvcs_cli_test_support::disk_tmp_requested() || root == std::env::temp_dir());
         assert!(
-            probe.exe.starts_with(std::env::temp_dir()),
-            "probe executable left system temp storage: {:?}",
+            probe.exe.starts_with(&root),
+            "probe {:?} !in {root:?}",
             probe.exe
         );
     }
@@ -482,7 +484,7 @@ mod tests {
 
     #[test]
     fn bridge_does_not_run_hooks_or_rewrite_hooks_and_config() {
-        let ord = OrdHarness::new_executable("colocate-hooks");
+        let ord = OrdHarness::shared_executable("colocate-hooks");
         init_git(&ord, "false");
         let dot_git = ord.work().join(".git");
         let hooks = dot_git.join("hooks");
@@ -528,7 +530,7 @@ mod tests {
     fn first_status_export_ignores_hooks_in_legacy_directory() {
         use std::os::unix::fs::PermissionsExt;
 
-        let ord = OrdHarness::new_executable("colocate-legacy-hooks");
+        let ord = OrdHarness::shared_executable("colocate-legacy-hooks");
         let root = ord.work();
         init_git(&ord, "false");
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -568,9 +570,12 @@ mod tests {
             .unwrap();
             fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let mut command = ord_command(&ord, &["status"]);
-        command.env("TEST_HOOK_MARKERS", ord.dir());
-        ok(command);
+        let out = ord.run_in_process_with_env(
+            &ord.work(),
+            ["status"],
+            &[("TEST_HOOK_MARKERS", Some(ord.dir().as_os_str()))],
+        );
+        pqvcs_cli_test_support::run_ok(out, "ord status");
 
         assert_eq!(
             git_ok(&ord, &["log", "-1", "--format=%s", "refs/heads/main"]),
@@ -961,6 +966,7 @@ mod tests {
             amend: false,
             verbose: false,
             patch: false,
+            dry_run: false,
             paths: Vec::new(),
         };
         let run_save = || {

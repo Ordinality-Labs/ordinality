@@ -24,8 +24,10 @@ use pqvcs_hosted_net::{
 };
 use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostedCaller, HostedOperation, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 use crate::admission::{
@@ -767,6 +769,18 @@ where
     /// Actual bound socket address.
     pub fn local_addr(&self) -> Result<std::net::SocketAddr, TransportError> {
         self.listener.local_addr()
+    }
+
+    /// Attaches an explicit [`EndpointLog`] sink to this listener.
+    pub fn with_observations(mut self, observations: EndpointLog) -> Self {
+        self.listener = self.listener.with_observations(observations);
+        self
+    }
+
+    /// Enables bounded observation capture with a ring buffer of `capacity` records.
+    pub fn with_observation_capacity(mut self, capacity: usize) -> Self {
+        self.listener = self.listener.with_observation_capacity(capacity);
+        self
     }
 
     /// Redacted endpoint observations in connection order.

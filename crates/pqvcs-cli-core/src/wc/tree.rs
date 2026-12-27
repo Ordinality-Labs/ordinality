@@ -7,7 +7,9 @@ use std::rc::Rc;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
+#[cfg(any(doc, test))]
+use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -15,7 +17,7 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState};
+pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState, TreeAttrSummary};
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
@@ -23,20 +25,24 @@ const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
+/// Default maximum number of subtree [`TreeStats`] entries retained in a single
+/// [`TreeCache`] instance before least-recently-used eviction.
+const DEFAULT_STATS_CACHE_CAPACITY: usize = 65_536;
 /// Default maximum number of subtree conflict summaries retained in a single
 /// [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
-pub use budget::TreeBudget;
+pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+mod prefetch;
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeStats {
-    entries: usize,
-    path_bytes: usize,
-    max_depth: usize,
+    pub(crate) entries: usize,
+    pub(crate) path_bytes: usize,
+    pub(crate) max_depth: usize,
 }
 
 impl TreeStats {
@@ -96,92 +102,6 @@ impl TreeStats {
             .filter(|&n| n <= MAX_PATH_BYTES)
             .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
         Ok(())
-    }
-}
-
-/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
-/// [`TreeBudget`] in O(unique trees) using post-order DAG memoization, caching
-/// decoded [`Tree`] objects in `cache` for subsequent traversals.
-pub fn validate_ord_tree_budget_cached(
-    cache: &mut TreeCache<'_>,
-    root_id: &ObjectId,
-    prefix: &[u8],
-) -> Result<(), CliError> {
-    struct Frame {
-        id: ObjectId,
-        parent_name_len: Option<usize>,
-        depth: usize,
-        stats: TreeStats,
-        pending_dirs: Vec<(usize, ObjectId)>,
-    }
-
-    let initial_depth = if prefix.is_empty() {
-        0
-    } else {
-        prefix.split(|&b| b == b'/').count()
-    };
-    let budget = TreeBudget::default();
-    let enter = |cache: &mut TreeCache<'_>,
-                 id: ObjectId,
-                 parent_name_len: Option<usize>,
-                 depth: usize|
-     -> Result<Frame, CliError> {
-        budget.check_depth(depth)?;
-        let tree = cache.load(&id)?;
-        let mut stats = TreeStats::default();
-        let mut pending_dirs = Vec::new();
-        for entry in tree.entries() {
-            if entry.kind == EntryKind::Directory {
-                pending_dirs.push((entry.name.len(), entry.target.clone()));
-            } else {
-                stats.add_entry(entry.name.len(), None)?;
-            }
-        }
-        pending_dirs.reverse();
-        Ok(Frame {
-            id,
-            parent_name_len,
-            depth,
-            stats,
-            pending_dirs,
-        })
-    };
-
-    let mut memo: HashMap<ObjectId, TreeStats> = HashMap::new();
-    let mut stack = vec![enter(cache, root_id.clone(), None, initial_depth)?];
-    loop {
-        let mut next_child = None;
-        {
-            let Some(frame) = stack.last_mut() else {
-                return Ok(());
-            };
-            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
-                let child_depth = frame.depth.saturating_add(1);
-                budget.check_depth(child_depth)?;
-                if let Some(&child_stats) = memo.get(&child_id) {
-                    frame.stats.add_entry(name_len, Some(child_stats))?;
-                    continue;
-                }
-                next_child = Some((name_len, child_id, child_depth));
-                break;
-            }
-        }
-        if let Some((name_len, child_id, child_depth)) = next_child {
-            stack.push(enter(cache, child_id, Some(name_len), child_depth)?);
-            continue;
-        }
-        let Some(frame) = stack.pop() else {
-            return Ok(());
-        };
-        memo.insert(frame.id, frame.stats);
-        if let Some(parent) = stack.last_mut() {
-            if let Some(name_len) = frame.parent_name_len {
-                parent.stats.add_entry(name_len, Some(frame.stats))?;
-            }
-        } else {
-            frame.stats.check_at(initial_depth, prefix.len())?;
-            return Ok(());
-        }
     }
 }
 
@@ -426,7 +346,7 @@ pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Cached conflict summary for a decoded directory subtree.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SubtreeConflictSummary {
     /// Subtree contains at least one [`EntryKind::Conflict`] entry.
     Conflicted,
@@ -441,7 +361,7 @@ pub(super) enum SubtreeConflictSummary {
 /// inspected during checkout planning for Step 4 staging handoff.
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
-    trees: BoundedLruMap<Option<Rc<Tree>>>,
+    pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     stats: BoundedLruMap<Option<TreeStats>>,
     conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
@@ -501,7 +421,7 @@ impl<'a> TreeCache<'a> {
             store,
             trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
-            stats: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            stats: BoundedLruMap::new(DEFAULT_STATS_CACHE_CAPACITY),
             conflict_summaries: BoundedLruMap::new(DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
@@ -509,6 +429,10 @@ impl<'a> TreeCache<'a> {
             max_blob_bytes,
             peak_blob_bytes: 0,
         }
+    }
+
+    pub(super) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
+        self.stats.insert(id, stats);
     }
 
     pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
@@ -561,17 +485,20 @@ impl<'a> TreeCache<'a> {
         self.peak_blob_bytes
     }
 
-    pub(super) fn from_cached_trees(
-        store: &'a dyn ObjectStore,
-        trees: BoundedLruMap<Option<Rc<Tree>>>,
-    ) -> Self {
+    pub(super) fn from_cached_trees(store: &'a dyn ObjectStore, cached: CachedTrees) -> Self {
         let mut cache = Self::new(store);
-        cache.trees = trees;
+        cache.trees = cached.trees;
+        cache.stats = cached.stats;
+        cache.conflict_summaries = cached.conflict_summaries;
         cache
     }
 
-    pub(super) fn into_trees_map(self) -> BoundedLruMap<Option<Rc<Tree>>> {
-        self.trees
+    pub(super) fn into_cached_trees_inner(self) -> CachedTrees {
+        CachedTrees {
+            trees: self.trees,
+            stats: self.stats,
+            conflict_summaries: self.conflict_summaries,
+        }
     }
 
     /// Returns the underlying object store backing this cache.
@@ -639,51 +566,6 @@ impl<'a> TreeCache<'a> {
             }
             Err(e) => Err(KernelError::from(e).into()),
         }
-    }
-
-    /// Reads and validates an object once, returning either a cached [`Tree`]
-    /// or its [`ObjectKind`] (`None` for an unknown record tag).
-    pub fn inspect_object(&mut self, id: &ObjectId) -> Result<CachedObject, CliError> {
-        if let Some(Some(tree)) = self.trees.get(id) {
-            return Ok(CachedObject::Tree(Rc::clone(tree)));
-        }
-        if let Some(&kind) = self.kinds.get(id) {
-            return Ok(CachedObject::Other(kind));
-        }
-        let bytes = self.store.get(id)?;
-        let is_tree_tag = bytes
-            .strip_prefix(Tree::TAG.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0));
-        if is_tree_tag {
-            let tree = Rc::new(Tree::decode(&bytes).map_err(KernelError::from)?);
-            self.trees.insert(id.clone(), Some(Rc::clone(&tree)));
-            return Ok(CachedObject::Tree(tree));
-        }
-        let kind = match check_object(&bytes) {
-            Ok(k) => Some(k),
-            Err(DecodeError::UnknownRecord { .. }) => None,
-            Err(e) => return Err(KernelError::from(e).into()),
-        };
-        if kind == Some(ObjectKind::Blob) && !self.blobs.contains_key(id) {
-            let header_len = Blob::TAG.name().len().saturating_add(5);
-            let est_len = bytes.len().saturating_sub(header_len);
-            if est_len <= self.max_blob_bytes
-                && self.blob_bytes.saturating_add(est_len) <= self.blob_budget
-                && let Ok(blob) = Blob::decode(&bytes)
-            {
-                let len = blob.content.len();
-                if len <= self.max_blob_bytes
-                    && self.blob_bytes.saturating_add(len) <= self.blob_budget
-                {
-                    self.blob_bytes = self.blob_bytes.saturating_add(len);
-                    self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
-                    self.blobs.insert(id.clone(), Rc::from(blob.content));
-                }
-            }
-        }
-        self.trees.insert(id.clone(), None);
-        self.kinds.insert(id.clone(), kind);
-        Ok(CachedObject::Other(kind))
     }
 
     /// Classifies `entry` under [`EmptyDirs::Keep`] semantics.

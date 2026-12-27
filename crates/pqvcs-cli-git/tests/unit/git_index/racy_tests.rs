@@ -6,11 +6,11 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{
-    commit_file, find_git, git_ok, head_id, init_scratch, logging_git, output_text,
-    status_porcelain, test_config, Scratch,
+    commit_file, find_git, git_ok, head_id, init_scratch, logging_git, output_text, reset_with,
+    status_porcelain, test_config, ResetPlan, Scratch,
 };
 use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
-use pqvcs_cli_git::git::index::{reset_with, snapshot_index, ResetOutcome, ResetPlan, ResetTarget};
+use pqvcs_cli_git::git::index::{snapshot_index, ResetOutcome, ResetTarget};
 
 fn ls_files_debug_path(scratch: &Scratch, path: &str) -> String {
     output_text(&git_ok(scratch, &["ls-files", "--debug", "--", path]))
@@ -207,5 +207,149 @@ fn reset_restores_prior_index_mtime_for_read_tree_and_falls_back_when_missing() 
     assert!(
         spawns.contains("update-index -q --refresh"),
         "missing index mtime must fall back to git update-index -q --refresh: {spawns}"
+    );
+}
+
+#[test]
+fn lock_cas_skips_read_for_older_unchanged_index_and_detects_concurrent_and_racy_edits() {
+    #[cfg(debug_assertions)]
+    use pqvcs_cli_git::git::index::take_lock_index_read_count;
+    use std::io::Write;
+
+    let Some(scratch) = init_scratch("lock-cas-meta") else {
+        return;
+    };
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+
+    commit_file(&scratch, "a.txt", "one\n");
+    let first = head_id(&scratch);
+    commit_file(&scratch, "a.txt", "two\n");
+    let second = head_id(&scratch);
+    let index_path = scratch.git_dir().join("index");
+
+    // 1. On Unix, an unchanged index whose mtime and ctime are strictly older than
+    //    capture_time skips the full disk read under `.git/index.lock`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(&index_path).unwrap();
+        let wait_until = UNIX_EPOCH
+            + Duration::from_secs(u64::try_from(meta.ctime().max(meta.mtime())).unwrap() + 1);
+        while SystemTime::now() < wait_until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let expected = snapshot_index(&scratch.git_dir()).unwrap();
+        #[cfg(debug_assertions)]
+        let _ = take_lock_index_read_count();
+        assert_eq!(
+            reset_with(
+                &git,
+                &test_config(false),
+                &ResetTarget::Commit(second.clone()),
+                &expected,
+                ResetPlan::Fresh,
+                None,
+            )
+            .unwrap(),
+            ResetOutcome::Updated
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            take_lock_index_read_count(),
+            0,
+            "unchanged strictly-older index must skip full disk read under lock"
+        );
+    }
+
+    // 2. Concurrent size-changing edit short-circuits with Changed and 0 full disk reads.
+    let expected = snapshot_index(&scratch.git_dir()).unwrap();
+    fs::write(scratch.work.join("extra.txt"), "extra\n").unwrap();
+    git_ok(&scratch, &["add", "extra.txt"]);
+    #[cfg(debug_assertions)]
+    let _ = take_lock_index_read_count();
+    let outcome = reset_with(
+        &git,
+        &test_config(false),
+        &ResetTarget::Commit(first.clone()),
+        &expected,
+        ResetPlan::Fresh,
+        None,
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, ResetOutcome::Changed(_)),
+        "concurrent size-changing index edit must report Changed, got {outcome:?}"
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        take_lock_index_read_count(),
+        0,
+        "size mismatch must short-circuit without reading .git/index"
+    );
+
+    // 3. Racy same-second same-size in-place edit must fall back to full byte comparison
+    //    and report ResetOutcome::Changed.
+    let mut tested_racy = false;
+    for _ in 0..3 {
+        git_ok(
+            &scratch,
+            &["read-tree", "--reset", &hex::encode(first.bytes())],
+        );
+        let original = fs::read(&index_path).unwrap();
+        let before_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let expected = snapshot_index(&scratch.git_dir()).unwrap();
+        let after_sec = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        if before_sec != after_sec {
+            continue;
+        }
+        // Mutate a byte in-place (preserving inode and file length) in the same second.
+        let mut modified = original.clone();
+        modified[16] ^= 0xFF;
+        let orig_mtime = fs::metadata(&index_path).unwrap().modified().unwrap();
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(&index_path)
+            .unwrap();
+        file.write_all(&modified).unwrap();
+        let _ = file.set_modified(orig_mtime);
+        drop(file);
+
+        #[cfg(debug_assertions)]
+        let _ = take_lock_index_read_count();
+        let outcome = reset_with(
+            &git,
+            &test_config(false),
+            &ResetTarget::Commit(second.clone()),
+            &expected,
+            ResetPlan::Fresh,
+            None,
+        )
+        .unwrap();
+        assert!(
+            matches!(outcome, ResetOutcome::Changed(_)),
+            "racy same-second same-size in-place edit must be caught by CAS, got {outcome:?}"
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            take_lock_index_read_count(),
+            1,
+            "racy same-second index must fall back to full disk read under lock"
+        );
+        // Restore valid index.
+        fs::write(&index_path, &original).unwrap();
+        tested_racy = true;
+        break;
+    }
+    assert!(
+        tested_racy,
+        "could not align racy same-second edit within 3 tries"
     );
 }

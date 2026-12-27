@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-server-proofs"
-description = "Sans-I/O server proof composition, change proofs, offline bundles, merkle projection and witness quorum"
+description = "Sans-I/O server proofs facade re-exporting custody, core, change, witness and aux proof crates"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,24 +9,15 @@ autotests = false
 
 [lib]
 test = false
+bench = false
 doctest = false
 
 [dependencies]
-aws-lc-rs.workspace = true
-pqvcs-server-error.workspace = true
-pqvcs-server-foundation.workspace = true
-pqvcs-server-identity.workspace = true
-pqvcs-server-ops.workspace = true
-pqvcs-wire.workspace = true
-pqvcs-wire-proofs.workspace = true
-
-[dev-dependencies]
-pqvcs-wire-test-support.workspace = true
-serde_json.workspace = true
-
-[[test]]
-name = "unit"
-path = "tests/unit/main.rs"
+pqvcs-server-proofs-aux.workspace = true
+pqvcs-server-proofs-change.workspace = true
+pqvcs-server-proofs-core.workspace = true
+pqvcs-server-proofs-custody.workspace = true
+pqvcs-server-proofs-witness.workspace = true
 
 [lints]
 workspace = true

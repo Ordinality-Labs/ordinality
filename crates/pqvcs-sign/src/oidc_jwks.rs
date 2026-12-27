@@ -10,13 +10,14 @@ use pqvcs_keystore::KeyStore;
 
 use crate::error::ToolError;
 use crate::https::{https_get_utf8, HttpsUrl};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 use crate::keys::{create_temp, sync_dir, KEY_DIR_NAME, KEY_DIR_VAR};
 use crate::oidc::{
     JwtVerifyErr, OfflineJwks, ParsedJwt, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_FILE_READ_CAP,
     OIDC_JWKS_FILE_VAR, TSA_CERT_FILE_VAR,
 };
 use crate::regular_file::open_regular_file;
+use crate::rfc3161::{parse_tsa_certificates, TrustedTsaKeys};
 
 /// Computes the deterministic local cache path for a pinned OIDC issuer URL:
 /// `<key_store>/oidc-cache/<sha384(issuer)>.jwks.json`.
@@ -48,6 +49,22 @@ impl JwksResolver {
             issuer: issuer.to_owned(),
             offline: true,
             explicit_only: true,
+            ca_bundle: None,
+            cache_path: None,
+            loaded: RwLock::new(Some(Arc::new(jwks))),
+            refresh_lock: Mutex::new(()),
+        }
+    }
+
+    /// Wraps an already-loaded [`OfflineJwks`] in an online-capable resolver
+    /// for unit tests verifying that online refresh is never triggered
+    /// speculatively before TSA and binding checks succeed.
+    #[cfg(test)]
+    pub(crate) fn from_cached_online_for_test(issuer: &str, jwks: OfflineJwks) -> Self {
+        Self {
+            issuer: issuer.to_owned(),
+            offline: false,
+            explicit_only: false,
             ca_bundle: None,
             cache_path: None,
             loaded: RwLock::new(Some(Arc::new(jwks))),
@@ -216,31 +233,42 @@ impl JwksResolver {
         Ok(jwks)
     }
 
-    pub(crate) fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), ToolError> {
-        // Clone the cached JWKS Arc under a short read lock and verify without
-        // holding any lock across signature checks or network I/O.
-        let snapshot = self
+    /// Clones the currently cached [`OfflineJwks`] snapshot under a short read
+    /// lock without performing any network I/O.
+    pub(crate) fn cached_jwks(&self) -> Result<Option<Arc<OfflineJwks>>, ToolError> {
+        Ok(self
             .loaded
             .read()
             .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?
-            .clone();
+            .clone())
+    }
 
-        if let Some(ref jwks) = snapshot {
-            match jwks.verify_jwt_classified(jwt) {
-                Ok(()) => return Ok(()),
-                Err(JwtVerifyErr::BadSignature(msg)) => {
+    /// Completes JWT verification given a previously evaluated cached-JWKS
+    /// `cached_result` (if any), running online HTTPS refresh on
+    /// [`JwtVerifyErr::UnknownKid`] only on the calling thread.
+    pub(crate) fn finish_jwt_verification(
+        &self,
+        jwt: &ParsedJwt,
+        snapshot: Option<Arc<OfflineJwks>>,
+        cached_result: Option<Result<(), JwtVerifyErr>>,
+    ) -> Result<(), ToolError> {
+        match cached_result {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(JwtVerifyErr::BadSignature(msg))) => {
+                return Err(ToolError::OidcVerification(msg));
+            }
+            Some(Err(JwtVerifyErr::UnknownKid(msg))) => {
+                if self.offline || self.explicit_only {
                     return Err(ToolError::OidcVerification(msg));
                 }
-                Err(JwtVerifyErr::UnknownKid(msg)) => {
-                    if self.offline || self.explicit_only {
-                        return Err(ToolError::OidcVerification(msg));
-                    }
+            }
+            None => {
+                if self.offline || self.explicit_only {
+                    return Err(ToolError::OidcVerification(
+                        "missing offline OIDC JWKS snapshot".to_owned(),
+                    ));
                 }
             }
-        } else if self.offline || self.explicit_only {
-            return Err(ToolError::OidcVerification(
-                "missing offline OIDC JWKS snapshot".to_owned(),
-            ));
         }
 
         // Serialize online refreshes without blocking readers using cached keys.
@@ -250,11 +278,7 @@ impl JwksResolver {
             .map_err(|_| ToolError::OidcVerification("JWKS refresh lock poisoned".to_owned()))?;
 
         // Double-check whether another worker already refreshed the cached JWKS.
-        let latest = self
-            .loaded
-            .read()
-            .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?
-            .clone();
+        let latest = self.cached_jwks()?;
         let refreshed_by_peer = match (&snapshot, &latest) {
             (Some(prev), Some(curr)) => !Arc::ptr_eq(prev, curr),
             (None, Some(_)) => true,
@@ -278,6 +302,16 @@ impl JwksResolver {
             .map_err(|_| ToolError::OidcVerification("JWKS resolver lock poisoned".to_owned()))?;
         *write_guard = Some(fresh);
         Ok(())
+    }
+
+    pub(crate) fn verify_jwt(&self, jwt: &ParsedJwt) -> Result<(), ToolError> {
+        // Clone the cached JWKS Arc under a short read lock and verify without
+        // holding any lock across signature checks or network I/O.
+        let snapshot = self.cached_jwks()?;
+        let cached_result = snapshot
+            .as_ref()
+            .map(|jwks| jwks.verify_jwt_classified(jwt));
+        self.finish_jwt_verification(jwt, snapshot, cached_result)
     }
 }
 
@@ -338,6 +372,20 @@ pub(crate) fn load_tsa_cert(explicit_path: Option<&Path>) -> Result<Option<Vec<u
     };
     match path {
         Some(p) => Ok(Some(read_bounded_bytes(&p, "RFC 3161 TSA certificate")?)),
+        None => Ok(None),
+    }
+}
+
+/// Loads and pre-parses optional trusted RFC 3161 TSA certificate public keys
+/// from `--tsa-cert` or `PQVCS_TSA_CERT_FILE`.
+pub(crate) fn load_trusted_tsa_keys(
+    explicit_path: Option<&Path>,
+) -> Result<Option<Arc<TrustedTsaKeys>>, ToolError> {
+    match load_tsa_cert(explicit_path)? {
+        Some(bytes) => {
+            let keys = parse_tsa_certificates(&bytes).map_err(ToolError::OidcVerification)?;
+            Ok(Some(Arc::new(keys)))
+        }
         None => Ok(None),
     }
 }

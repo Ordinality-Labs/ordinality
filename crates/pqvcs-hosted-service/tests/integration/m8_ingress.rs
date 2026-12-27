@@ -36,14 +36,14 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{
-    HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
@@ -822,15 +822,13 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
         trust: trust.clone(),
         framed,
     };
-    let listener = EncryptedIntakeListener::bind(tls_cfg, dispatcher).unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server_obs = listener.observations();
-
-    let server = std::thread::spawn(move || {
-        listener.serve_once().unwrap();
-    });
-
+    let listener = EncryptedIntakeListener::bind(tls_cfg, dispatcher)
+        .unwrap()
+        .with_observation_capacity(16);
+    let (addr, server_obs) = (listener.local_addr().unwrap(), listener.observations());
+    let server = std::thread::spawn(move || listener.serve_once().unwrap());
     let client = TlsClient::new(addr, peer, &cli_mat, trust, "service").unwrap();
+    let client = client.with_observation_capacity(16);
     let client_obs = client.observations();
     let resp = client
         .exchange(

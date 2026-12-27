@@ -18,7 +18,10 @@ use pqvcs_wire_proofs::protected_proof::{WitnessTrustAnchors, MAX_TRUST_ANCHORS_
 
 use super::proof_output;
 use super::proof_trust;
-use super::proof_verify_decode::{detect_proof_version, map_bundle_decode_error};
+use super::proof_verify_decode::{
+    detect_proof_version, load_verify_repo_config, load_verify_witness_trust_anchors,
+    map_bundle_decode_error, map_trust_anchor_load_error, VerifyRefusalContext,
+};
 use super::RunContext;
 use crate::error::CliError;
 use crate::repo::Config;
@@ -48,7 +51,7 @@ pub struct ProofVerifyArgs {
 const MAX_OBJECT_ROOT_FILE_BYTES: u64 = 256 << 20;
 const MAX_OBJECT_ROOT_FILES: usize = 4_096;
 const MAX_OBJECT_ROOT_TOTAL_BYTES: u64 = 256 << 20;
-const MAX_REPO_CONFIG_BYTES: u64 = 4096;
+pub(crate) const MAX_REPO_CONFIG_BYTES: u64 = 4096;
 
 /// Reads and decodes a bounded canonical `pqvcs/witness-trust-anchors/v1` file.
 pub(crate) fn load_witness_trust_anchors(path: &Path) -> Result<WitnessTrustAnchors, CliError> {
@@ -103,7 +106,7 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
+pub(crate) fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
     let config_path = repo.join(".ord").join("config");
     let bytes = match regular_file::read_bounded(&config_path, MAX_REPO_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
@@ -273,16 +276,8 @@ fn increment_files_seen(
 }
 
 fn parse_object_id_hex(name: &str) -> Option<[u8; 48]> {
-    if name.len() != 96 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
     let mut object_id = [0u8; 48];
-    let (pairs, _) = name.as_bytes().as_chunks::<2>();
-    for (slot, &[high_byte, low_byte]) in object_id.iter_mut().zip(pairs) {
-        let high = (high_byte as char).to_digit(16)?;
-        let low = (low_byte as char).to_digit(16)?;
-        *slot = ((high << 4) | low) as u8;
-    }
+    hex::decode_to_slice(name, &mut object_id).ok()?;
     Some(object_id)
 }
 
@@ -509,6 +504,8 @@ fn object_ids(objects: &BTreeMap<Vec<u8>, Vec<u8>>) -> BTreeSet<Vec<u8>> {
 
 /// Verify a proof bundle without repository writes, locks, network, or clock access.
 pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("reading proof bundle...");
     let resolved_repo = args.repo.as_deref().map(|repo| ctx.resolve_external(repo));
     if let Some(repo) = &resolved_repo {
         validate_read_only(repo)?;
@@ -578,9 +575,15 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             )
         })?;
     let version = bundle.envelope.version;
+    let refusal_ctx = VerifyRefusalContext {
+        evaluation_time: args.evaluation_time,
+        version,
+        json: ctx.is_json(),
+        style,
+    };
     let mut effective_roots = object_roots;
     if let Some(repo) = &resolved_repo {
-        if let Some(config) = read_repo_config(repo)?
+        if let Some(config) = load_verify_repo_config(repo, refusal_ctx)?
             && let Some(bundle_repo_id) = bundle
                 .envelope
                 .record(RecordKind::Repository)
@@ -635,18 +638,25 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
         if required.is_empty() {
             BTreeMap::new()
         } else {
+            progress.phase_with_count(
+                "resolving proof objects...",
+                u64::try_from(required.len()).unwrap_or(u64::MAX),
+                None,
+            );
             resolve_objects_from_roots(&effective_roots, &required)?
         }
     };
+    progress.phase("verifying proof signatures and envelope...");
     let loaded_witness_anchors = match &args.witness_trust_anchors {
         Some(path) => {
             let resolved = ctx.resolve_external(path);
-            Some(load_witness_trust_anchors(&resolved)?)
+            Some(load_verify_witness_trust_anchors(&resolved, refusal_ctx)?)
         }
         None => None,
     };
     let mut trust_anchors =
-        proof_trust::load_verify_trust_anchors(&args.trust_anchors, resolved_repo.as_deref(), ctx)?;
+        proof_trust::load_verify_trust_anchors(&args.trust_anchors, resolved_repo.as_deref(), ctx)
+            .map_err(|err| map_trust_anchor_load_error(err, refusal_ctx))?;
     if let Some(witness_anchors) = loaded_witness_anchors {
         trust_anchors = trust_anchors.with_witness_anchors(witness_anchors);
     }
@@ -676,6 +686,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             verdict = ProofVerdict::Incomplete(IncompleteProof { missing });
         }
     }
+    progress.finish();
     match verdict {
         ProofVerdict::Accepted(proof) => {
             let witness_required = bundle
@@ -712,8 +723,20 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                         .and_then(|record| record.bytes_list(W_PATHS))
                 })
                 .flatten();
+            let missing_trust_hint = (trust_anchors.is_empty()
+                && matches!(
+                    refusal.code,
+                    RefusalCode::PccActionSignatureInvalid | RefusalCode::AcwSignatureInvalid
+                ))
+            .then_some(
+                if args.trust_anchors.is_empty() && resolved_repo.is_none() {
+                    "trust anchors are required: pass --trust-anchors <PATH> or --repo <PATH>"
+                } else {
+                    "trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>"
+                },
+            );
             Err(proof_output::verify_error(
-                proof_output::format_verify_refusal_styled(
+                proof_output::format_verify_refusal_with_next_action_styled(
                     &refusal,
                     expected_scope,
                     None,
@@ -721,6 +744,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                     version,
                     ctx.is_json(),
                     style,
+                    missing_trust_hint,
                 ),
                 1,
                 ctx.is_json(),
@@ -771,8 +795,15 @@ mod tests {
     #[test]
     fn proof_verify_output_shape_is_stable() {
         let refusal = PccRefusal::new(RefusalCode::PccSchemaUnsupported, "header.schema");
-        let output =
-            proof_output::format_verify_refusal(&refusal, None, None, None, ProofVersion::V1, true);
+        let output = proof_output::format_verify_refusal_styled(
+            &refusal,
+            None,
+            None,
+            None,
+            ProofVersion::V1,
+            true,
+            crate::term::Style::plain(),
+        );
         assert!(output.contains("\"schema\":\"ordinality.cli.v1\""));
         assert!(output.contains("\"ok\":false"));
         assert!(output.contains("\"kind\":\"proof_refused\""));

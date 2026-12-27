@@ -1,18 +1,19 @@
 //! `ord gc`: pack reachable loose objects into compressed packfiles and clean
 //! up unreachable objects and crash artifacts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use pqvcs_cli_core::helpers::{classify_metadata, dir_usage_no_follow, FsEntryKind};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::object::{inspect_object, ChildExpect, ChildRef};
+use pqvcs_kernel::object::inspect_object;
 use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::{
     BatchWorkerPool, FsStore, PackConsolidationSummary, PackFileInfo, PackIndexSnapshot,
@@ -22,11 +23,13 @@ use pqvcs_kernel::{DecodeError, KernelError};
 
 mod compact;
 mod guard;
+mod order;
 mod render;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use compact::{archive_filename, DEFAULT_KEEP_OPS, OPLOG_ARCHIVE_DIR};
+use order::{extract_children_with_context, sort_ids_for_pack, PackOrderMeta, WalkContext};
 pub(crate) use render::write_summary_json;
 pub use render::{render, summary_json};
 
@@ -36,6 +39,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::wc::state::WcState;
+use pqvcs_cli_runtime::term::ProgressReporter;
 
 mod temp_cleanup;
 use temp_cleanup::{
@@ -168,18 +172,26 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
         LockMode::Write
     };
     let repo = ctx.open_repo(lock_mode)?;
-    let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
+    let mut progress = ProgressReporter::new(ctx);
+    let summary = gc_repo_with_key_store(
+        &repo,
+        args,
+        SystemClock.now(),
+        ctx.key_store_dir(),
+        Some(&mut progress),
+    )?;
+    progress.finish();
     if ctx.is_json() {
         json::print_success_stream(ctx, "gc", |w| write_summary_json(w, &summary))?;
     } else {
-        ctx.print_human(&render(&summary))?;
+        ctx.print_human(&render(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
 
 /// Runs garbage collection and packfile compaction on an already-opened `repo`.
 pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, CliError> {
-    gc_repo_with_key_store(repo, args, now_ms, None)
+    gc_repo_with_key_store(repo, args, now_ms, None, None)
 }
 
 fn gc_repo_with_key_store(
@@ -187,17 +199,25 @@ fn gc_repo_with_key_store(
     args: &GcArgs,
     now_ms: u64,
     key_store_dir: Option<&Path>,
+    mut progress: Option<&mut ProgressReporter<'_>>,
 ) -> Result<GcSummary, CliError> {
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("checking garbage collection guard...");
+    }
     let guard::GuardOutcome {
         guard_blocked,
         blocking_orphans,
         rescued_revision,
     } = guard::evaluate_guard(repo, args, now_ms, key_store_dir)?;
 
-    let (metadata_bytes_before, metadata_files_before) = dir_usage(repo.dir())?;
+    let (metadata_bytes_before, metadata_files_before) = dir_usage_no_follow(repo.dir())?;
+    repo.verify_oplog_owner()?;
     let compaction =
         compact::compact_oplog(repo, args.keep_ops, args.dry_run, now_ms, key_store_dir)?;
 
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("reading operation log...");
+    }
     let oplog_path = repo.dir().join("oplog");
     let ops: Vec<LocalOperationRecord> = if args.dry_run {
         let (_log, _report, operations) = OpLogFile::open_read_only_with_operations(&oplog_path)
@@ -224,7 +244,14 @@ fn gc_repo_with_key_store(
             .collect::<HashSet<ObjectId>>(),
     );
 
-    let (reachable, retained_loose) = collect_reachable(
+    if let Some(p) = progress.as_deref_mut() {
+        p.phase("scanning reachable objects...");
+    }
+    let ReachableWalk {
+        reachable,
+        order_meta,
+        retained_loose,
+    } = collect_reachable(
         repo,
         &ops,
         &loose_ids,
@@ -232,6 +259,7 @@ fn gc_repo_with_key_store(
         args.verify,
         !args.dry_run,
         !args.prune_archive,
+        progress.as_deref_mut(),
     )?;
 
     let mut to_pack: Vec<ObjectId> = Vec::new();
@@ -267,11 +295,13 @@ fn gc_repo_with_key_store(
         .fold(0u64, |acc, info| acc.saturating_add(info.total_bytes()));
     let has_v1_pack = existing_packs.iter().any(|info| info.format_version < 2);
     let unreachable_packed = pack_snapshot.count_unreachable(&reachable)?;
-    let reachable_matching: Vec<ObjectId> = reachable
+    let mut reachable_matching: Vec<ObjectId> = reachable
         .iter()
         .filter(|id| id.alg() == store.alg())
         .cloned()
         .collect();
+    sort_ids_for_pack(&mut reachable_matching, &order_meta);
+    sort_ids_for_pack(&mut to_pack, &order_meta);
 
     let should_consolidate = !reachable_matching.is_empty()
         && (existing_pack_count > 1
@@ -376,6 +406,13 @@ fn gc_repo_with_key_store(
     let mut loose_bytes_removed: u64 = 0;
 
     if should_consolidate {
+        if let Some(p) = progress.as_deref_mut() {
+            p.phase_with_count(
+                "consolidating packfiles...",
+                to_u64(reachable_matching.len()),
+                None,
+            );
+        }
         let consolidation: PackConsolidationSummary =
             store.consolidate_packs(retained_loose, &reachable_matching)?;
         packed_objects = consolidation.pack.object_count;
@@ -393,6 +430,9 @@ fn gc_repo_with_key_store(
             loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
         }
     } else if !to_pack.is_empty() {
+        if let Some(p) = progress.as_deref_mut() {
+            p.phase_with_count("packing loose objects...", to_u64(to_pack.len()), None);
+        }
         let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
         packed_objects = pack_summary.object_count;
         packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
@@ -403,6 +443,10 @@ fn gc_repo_with_key_store(
         let stats = store.remove_loose_objects(&to_pack)?;
         loose_removed = loose_removed.saturating_add(stats.files_removed);
         loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+    }
+
+    if let Some(p) = progress {
+        p.phase("pruning unreachable objects and temporary files...");
     }
 
     if !redundant_loose.is_empty() {
@@ -443,7 +487,7 @@ fn gc_repo_with_key_store(
         store.remove_files(&archive_paths)?
     };
 
-    let (metadata_bytes_after, metadata_files_after) = dir_usage(repo.dir())?;
+    let (metadata_bytes_after, metadata_files_after) = dir_usage_no_follow(repo.dir())?;
 
     Ok(GcSummary {
         dry_run: false,
@@ -480,8 +524,22 @@ fn gc_repo_with_key_store(
     })
 }
 
+struct ReachableWalk {
+    reachable: HashSet<ObjectId>,
+    order_meta: HashMap<ObjectId, PackOrderMeta>,
+    retained_loose: Vec<PreparedObject>,
+}
+
+struct WalkItem {
+    id: ObjectId,
+    ctx: WalkContext,
+}
+
 struct WalkEntry {
-    children: Vec<ObjectId>,
+    id: ObjectId,
+    meta: PackOrderMeta,
+    ctx: WalkContext,
+    children: Vec<(ObjectId, WalkContext)>,
     chunks: Vec<ObjectId>,
     retained: Option<PreparedObject>,
 }
@@ -490,10 +548,13 @@ struct WalkEntry {
 /// objects referenced by `.ord/wc-state`.
 ///
 /// Inspects unseen objects in bounded parallel batches using single-pass
-/// [`inspect_object`]. When `verify` is `false`, `FileManifest` chunk IDs are
-/// checked for presence in `pack_snapshot` or `loose_ids` without reading or
-/// decompressing chunk payloads. Verified unpacked loose payloads are retained
-/// up to [`MAX_RETAINED_LOOSE_BYTES`] when `retain_loose` is `true`.
+/// [`inspect_object`] while capturing object kind, path, and revision recency
+/// metadata for locality-ordered packfile streaming. When `verify` is `false`,
+/// `FileManifest` chunk IDs are checked for presence in `pack_snapshot` or
+/// `loose_ids` without reading or decompressing chunk payloads. Verified
+/// unpacked loose payloads are retained up to [`MAX_RETAINED_LOOSE_BYTES`]
+/// when `retain_loose` is `true`.
+#[allow(clippy::too_many_arguments)]
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
@@ -502,32 +563,57 @@ fn collect_reachable(
     verify: bool,
     retain_loose: bool,
     retain_archived_checkpoints: bool,
-) -> Result<(HashSet<ObjectId>, Vec<PreparedObject>), CliError> {
+    mut progress: Option<&mut ProgressReporter<'_>>,
+) -> Result<ReachableWalk, CliError> {
     let store = repo.store();
     let pool = BatchWorkerPool::new(MAX_OBJECT_WALK_WORKERS);
     let mut seen: HashSet<ObjectId> = HashSet::new();
-    let mut stack: Vec<ObjectId> = Vec::new();
+    let mut order_meta: HashMap<ObjectId, PackOrderMeta> = HashMap::new();
+    let mut queue: VecDeque<WalkItem> = VecDeque::new();
     let mut retained_loose: Vec<PreparedObject> = Vec::new();
     let mut retained_bytes: usize = 0;
 
-    for op in ops {
-        for output in &op.outputs {
-            stack.push(output.clone());
+    let enqueue = |queue: &mut VecDeque<WalkItem>,
+                   seen: &mut HashSet<ObjectId>,
+                   id: ObjectId,
+                   ctx: WalkContext| {
+        if seen.insert(id.clone()) {
+            queue.push_back(WalkItem { id, ctx });
         }
-    }
+    };
 
+    let wc_recency = (to_u64(ops.len()).saturating_add(1), u64::MAX);
     let wc_state = WcState::load(repo)?;
-    for rec in wc_state.records.values() {
+    for (path, rec) in wc_state.records.iter() {
+        let path_arc: Arc<[u8]> = Arc::from(path);
         if let Some(entry) = rec.state.entry() {
-            stack.push(entry.target);
+            enqueue(
+                &mut queue,
+                &mut seen,
+                entry.target,
+                WalkContext::with_path(Arc::clone(&path_arc), wc_recency),
+            );
         }
         if let Some(disk) = rec.state.disk_content() {
-            stack.push(disk.clone());
+            enqueue(
+                &mut queue,
+                &mut seen,
+                disk.clone(),
+                WalkContext::with_path(path_arc, wc_recency),
+            );
         }
     }
 
-    for root in super::shelve_store::collect_gc_roots(repo)? {
-        stack.push(root);
+    for (op_idx, op) in ops.iter().enumerate().rev() {
+        let op_recency = (to_u64(op_idx).saturating_add(1), u64::MAX);
+        for output in &op.outputs {
+            enqueue(
+                &mut queue,
+                &mut seen,
+                output.clone(),
+                WalkContext::root(op_recency),
+            );
+        }
     }
 
     if retain_archived_checkpoints {
@@ -536,16 +622,25 @@ fn collect_reachable(
         }
     }
 
-    let mut batch: Vec<ObjectId> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
-    while !stack.is_empty() {
+    let mut shelve_roots = super::shelve_store::collect_gc_roots(repo)?;
+    shelve_roots.sort_by(|a, b| a.digest().cmp(b.digest()));
+    for root in shelve_roots {
+        enqueue(
+            &mut queue,
+            &mut seen,
+            root,
+            WalkContext::root((0, u64::MAX)),
+        );
+    }
+
+    let mut batch: Vec<WalkItem> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
+    while !queue.is_empty() {
         batch.clear();
         while batch.len() < OBJECT_WALK_BATCH_SIZE {
-            let Some(id) = stack.pop() else {
+            let Some(item) = queue.pop_front() else {
                 break;
             };
-            if seen.insert(id.clone()) {
-                batch.push(id);
-            }
+            batch.push(item);
         }
         if batch.is_empty() {
             continue;
@@ -563,6 +658,7 @@ fn collect_reachable(
 
         for outcome in fetched {
             let entry = outcome?;
+            order_meta.insert(entry.id, entry.meta);
             if let Some(prepared) = entry.retained {
                 let len = prepared.as_bytes().len();
                 if let Some(next_total) = retained_bytes.checked_add(len)
@@ -572,40 +668,56 @@ fn collect_reachable(
                     retained_loose.push(prepared);
                 }
             }
-            stack.extend(entry.children);
+            for (child_id, child_ctx) in entry.children {
+                enqueue(&mut queue, &mut seen, child_id, child_ctx);
+            }
             if verify {
-                stack.extend(entry.chunks);
+                for chunk_id in entry.chunks {
+                    enqueue(&mut queue, &mut seen, chunk_id, entry.ctx.clone());
+                }
             } else {
                 for chunk_id in entry.chunks {
-                    if seen.insert(chunk_id.clone())
-                        && !pack_snapshot.contains(&chunk_id)?
-                        && !loose_ids.contains(&chunk_id)
-                    {
-                        return Err(KernelError::NotFound(chunk_id).into());
+                    if seen.insert(chunk_id.clone()) {
+                        if !pack_snapshot.contains(&chunk_id)? && !loose_ids.contains(&chunk_id) {
+                            return Err(KernelError::NotFound(chunk_id).into());
+                        }
+                        order_meta.insert(
+                            chunk_id,
+                            PackOrderMeta::chunk(entry.ctx.path.clone(), entry.ctx.recency),
+                        );
                     }
                 }
             }
         }
+        if let Some(p) = progress.as_deref_mut() {
+            p.set_count(to_u64(seen.len()), None);
+        }
     }
 
-    Ok((seen, retained_loose))
+    Ok(ReachableWalk {
+        reachable: seen,
+        order_meta,
+        retained_loose,
+    })
 }
 
 fn inspect_gc_object(
     store: &FsStore,
-    id: &ObjectId,
+    item: &WalkItem,
     loose_ids: &HashSet<ObjectId>,
     pack_snapshot: &PackIndexSnapshot,
     retain_loose: bool,
 ) -> Result<WalkEntry, CliError> {
+    let id = &item.id;
     let prepared = store.get_prepared(id)?;
     let inspected = match inspect_object(prepared.as_bytes()) {
         Ok(obj) => Some(obj),
         Err(DecodeError::UnknownRecord { .. }) => None,
         Err(e) => return Err(KernelError::from(e).into()),
     };
-    let (children, chunks) = match inspected {
-        Some(obj) => split_child_refs(obj.child_refs()),
+    let meta = PackOrderMeta::from_inspected(inspected.as_ref(), &item.ctx);
+    let (children, chunks) = match inspected.as_ref() {
+        Some(obj) => extract_children_with_context(obj, &item.ctx),
         None => (Vec::new(), Vec::new()),
     };
     let retained = if retain_loose
@@ -618,6 +730,9 @@ fn inspect_gc_object(
         None
     };
     Ok(WalkEntry {
+        id: id.clone(),
+        meta,
+        ctx: item.ctx.clone(),
         children,
         chunks,
         retained,
@@ -627,20 +742,20 @@ fn inspect_gc_object(
 fn fetch_and_inspect_batch(
     pool: &BatchWorkerPool,
     store: &FsStore,
-    ids: Vec<ObjectId>,
+    items: Vec<WalkItem>,
     loose_ids: &Arc<HashSet<ObjectId>>,
     pack_snapshot: &PackIndexSnapshot,
     retain_loose: bool,
 ) -> Result<Vec<Result<WalkEntry, CliError>>, CliError> {
-    if ids.is_empty() {
+    if items.is_empty() {
         return Ok(Vec::new());
     }
-    if ids.len() < PARALLEL_OBJECT_THRESHOLD || pool.max_workers() <= 1 {
-        let mut results = Vec::with_capacity(ids.len());
-        for id in &ids {
+    if items.len() < PARALLEL_OBJECT_THRESHOLD || pool.max_workers() <= 1 {
+        let mut results = Vec::with_capacity(items.len());
+        for item in &items {
             results.push(inspect_gc_object(
                 store,
-                id,
+                item,
                 loose_ids,
                 pack_snapshot,
                 retain_loose,
@@ -651,23 +766,10 @@ fn fetch_and_inspect_batch(
     let store = store.clone();
     let loose_ids = Arc::clone(loose_ids);
     let pack_snapshot = pack_snapshot.clone();
-    pool.map_owned(ids, move |id| {
-        inspect_gc_object(&store, id, &loose_ids, &pack_snapshot, retain_loose)
+    pool.map_owned(items, move |item| {
+        inspect_gc_object(&store, item, &loose_ids, &pack_snapshot, retain_loose)
     })
     .map_err(CliError::from)
-}
-
-fn split_child_refs(refs: Vec<ChildRef>) -> (Vec<ObjectId>, Vec<ObjectId>) {
-    let mut children = Vec::new();
-    let mut chunks = Vec::new();
-    for child in refs {
-        if matches!(child.expect, ChildExpect::Chunk { .. }) {
-            chunks.push(child.id);
-        } else {
-            children.push(child.id);
-        }
-    }
-    (children, chunks)
 }
 
 /// Parses the `<unix-ms>` timestamp from `<log>.discarded-<unix-ms>-<offset>`.
@@ -709,66 +811,20 @@ fn list_aged_discarded_sidecars(
         };
         let eligible =
             keep_discarded_days == 0 || now_ms.saturating_sub(sidecar_ms) >= retention_ms;
-        if eligible
-            && entry
-                .file_type()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .is_file()
-        {
-            let len = entry
-                .metadata()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .len();
-            out.push((entry.path(), len));
+        if eligible {
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(CliError::Io { path, source }),
+            };
+            if classify_metadata(&meta) == FsEntryKind::RealFile {
+                out.push((path, meta.len()));
+            }
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
-}
-
-/// Recursively counts regular files and total bytes under `root`.
-fn dir_usage(root: &Path) -> Result<(u64, u64), CliError> {
-    let mut total_bytes: u64 = 0;
-    let mut total_files: u64 = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(CliError::Io { path: dir, source }),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|source| CliError::Io {
-                path: dir.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            let ft = entry.file_type().map_err(|source| CliError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let len = entry
-                    .metadata()
-                    .map_err(|source| CliError::Io {
-                        path: path.clone(),
-                        source,
-                    })?
-                    .len();
-                total_bytes = total_bytes.saturating_add(len);
-                total_files = total_files.saturating_add(1);
-            }
-        }
-    }
-    Ok((total_bytes, total_files))
 }
 
 fn to_u64(n: usize) -> u64 {

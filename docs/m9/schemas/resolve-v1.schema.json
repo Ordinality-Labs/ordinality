@@ -15,7 +15,8 @@
         { "$ref": "#/$defs/list_data" },
         { "$ref": "#/$defs/show_data" },
         { "$ref": "#/$defs/extract_data" },
-        { "$ref": "#/$defs/mutate_data" }
+        { "$ref": "#/$defs/mutate_data" },
+        { "$ref": "#/$defs/mutate_dry_run_data" }
       ]
     }
   },
@@ -48,7 +49,7 @@
       ],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
-        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "kind": { "type": "string", "enum": ["text", "binary", "symlink", "directory", "absent"] },
         "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
         "multi_sided": { "type": "boolean" },
         "modified_on_disk": { "type": "boolean" },
@@ -75,7 +76,7 @@
       ],
       "properties": {
         "path": { "type": "string", "minLength": 1 },
-        "kind": { "type": "string", "enum": ["text", "binary", "directory", "absent"] },
+        "kind": { "type": "string", "enum": ["text", "binary", "symlink", "directory", "absent"] },
         "origin": { "type": "string", "enum": ["undo_run", "merge", "rebase"] },
         "multi_sided": { "type": "boolean" },
         "modified_on_disk": { "type": "boolean" },
@@ -183,6 +184,7 @@
       "properties": {
         "schema": { "const": "pqvcs/resolve/v1" },
         "mode": { "type": "string", "enum": ["take", "mark_resolved"] },
+        "dry_run": { "const": false },
         "revision": { "type": "string", "minLength": 1 },
         "is_working_copy": { "type": "boolean" },
         "op_id": { "type": "string", "minLength": 1 },
@@ -203,6 +205,86 @@
             { "$ref": "#/$defs/checkout_counts" }
           ]
         }
+      }
+    },
+    "replay_conflict_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "paths"],
+      "properties": {
+        "revision": { "type": "string", "minLength": 1 },
+        "paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "wc_change_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "path"],
+      "properties": {
+        "action": { "type": "string", "enum": ["revert", "remove", "restore"] },
+        "path": { "type": "string", "minLength": 1 }
+      }
+    },
+    "wc_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "revert", "remove", "restore"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "revert": { "type": "integer", "minimum": 0 },
+        "remove": { "type": "integer", "minimum": 0 },
+        "restore": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "mutate_dry_run_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "mode",
+        "dry_run",
+        "revision",
+        "is_working_copy",
+        "op_id",
+        "resolved_revision",
+        "created_revisions",
+        "replayed_descendants",
+        "replay_conflicts",
+        "resolved",
+        "working_copy_changes",
+        "working_copy_summary"
+      ],
+      "properties": {
+        "schema": { "const": "pqvcs/resolve/v1" },
+        "mode": { "type": "string", "enum": ["take", "mark_resolved"] },
+        "dry_run": { "const": true },
+        "revision": { "type": "string", "minLength": 1 },
+        "is_working_copy": { "type": "boolean" },
+        "op_id": { "type": "null" },
+        "resolved_revision": { "type": "string", "minLength": 1 },
+        "created_revisions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "replayed_descendants": { "type": "integer", "minimum": 0 },
+        "replay_conflicts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/replay_conflict_item" }
+        },
+        "resolved": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/resolved_item" }
+        },
+        "working_copy_changes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/wc_change_item" }
+        },
+        "working_copy_summary": { "$ref": "#/$defs/wc_summary" }
       }
     }
   }

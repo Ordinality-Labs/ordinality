@@ -26,10 +26,8 @@ pub enum OpKind {
     /// Agent run start (6).
     RunStart,
     /// Agent run end (7).
-    #[allow(dead_code)]
     RunEnd,
     /// Undo by agent run (8).
-    #[allow(dead_code)]
     UndoRun,
     /// Rescue (9).
     Rescue,

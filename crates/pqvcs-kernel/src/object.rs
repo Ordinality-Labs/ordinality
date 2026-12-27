@@ -527,7 +527,7 @@ pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
         MultiConflict::decode(encoded).map(InspectedObject::MultiConflict)
     } else if has_tag(GitCommitRecord::TAG) {
         GitCommitRecord::decode(encoded).map(InspectedObject::GitCommit)
-    } else if has_tag(GitSyncRecord::TAG) {
+    } else if has_tag(GitSyncRecord::TAG) || has_tag(DomainTag::GIT_SYNC_V2) {
         GitSyncRecord::decode(encoded).map(InspectedObject::GitSync)
     } else if has_tag(GitLink::TAG) {
         GitLink::decode(encoded).map(InspectedObject::GitLink)

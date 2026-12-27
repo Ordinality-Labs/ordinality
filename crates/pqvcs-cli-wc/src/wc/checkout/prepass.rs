@@ -1,20 +1,19 @@
 //! Settled Step 3 prepass and Step 4 fingerprint reuse helpers for checkout.
 
+use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
+use std::io;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
-#[cfg(windows)]
-use std::path::Path;
 
+use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::store::ObjectStore;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::store::PackIndexSnapshot;
 #[cfg(unix)]
 use rustix::fs::{statat, AtFlags, FileType};
-
-#[cfg(any(unix, windows))]
-use std::collections::HashMap;
-
-#[cfg(any(unix, windows))]
-use pqvcs_kernel::store::ObjectStore;
 
 #[cfg(any(unix, windows))]
 use super::dir_cache::{note_recheck_hit, note_settled_prepass_hit, FileFingerprint, PrepassFile};
@@ -25,20 +24,78 @@ use super::os_name;
 #[cfg(windows)]
 use super::{abs_path, Stat};
 #[cfg(any(unix, windows))]
-use super::{
-    split_last, CliError, Ctx, Disk, Entry, EntryKind, PathState, Repo, WcFingerprint, WcState,
-};
-#[cfg(any(unix, windows))]
+use super::{split_last, EntryKind, PathState, Repo, WcFingerprint};
+use super::{Action, CliError, Ctx, Disk, EmptyDirs, Entry, Mode, WcState};
+#[cfg(unix)]
+use crate::wc::state::unix_fingerprint_settled_threshold_ns;
+#[cfg(windows)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
 
+/// Buffered reader wrapper that records file read I/O errors so checkout
+/// inspection can distinguish unreadable working-copy files (which fall back
+/// to recorded metadata) from object store failures (which must propagate).
+struct FallibleReader<R> {
+    inner: io::BufReader<R>,
+    read_err: Option<io::Error>,
+}
+
+impl<R: io::Read> FallibleReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner: io::BufReader::with_capacity(64 * 1024, inner),
+            read_err: None,
+        }
+    }
+}
+
+impl<R: io::Read> io::Read for FallibleReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.inner.read(buf) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                let kind = err.kind();
+                self.read_err = Some(err);
+                Err(io::Error::new(kind, "checkout file read failed"))
+            }
+        }
+    }
+}
+
 impl<'a> Ctx<'a> {
+    /// Streams a regular file from `file` into `store` via `store_file_reader`,
+    /// falling back to `recorded_content_in` only when reading `file` fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn store_regular_file_reader<R: io::Read>(
+        store: &dyn ObjectStore,
+        alg: HashAlgorithm,
+        params: &ChunkerParams,
+        old: &WcState,
+        path: &[u8],
+        len: u64,
+        mtime: u64,
+        file: R,
+    ) -> Result<Option<ObjectId>, CliError> {
+        let mut reader = FallibleReader::new(file);
+        match store_file_reader(store, alg, &mut reader, params) {
+            Ok((id, _)) => Ok(Some(id)),
+            Err(err) => {
+                if reader.read_err.is_some() {
+                    Ok(Self::recorded_content_in(old, path, len, mtime, false))
+                } else {
+                    Err(err.into())
+                }
+            }
+        }
+    }
     /// Attempts to satisfy Step 3 regular-file inspection via a single
     /// `statat(SYMLINK_NOFOLLOW)` when `.ord/wc-state` recorded a settled
     /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
     /// the recorded content object exists in the store.
     #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
@@ -74,7 +131,7 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let old_written_ns = old.written_ms.checked_mul(1_000_000);
-        let threshold = ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
+        let threshold = unix_fingerprint_settled_threshold_ns(rec.mtime_ns, ctime_ns);
         let settled = matches!(
             (threshold, old_written_ns),
             (Some(t), Some(w)) if t < w && t < observed_ns
@@ -100,7 +157,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = stat_of_unix(&st);
@@ -122,18 +183,19 @@ impl<'a> Ctx<'a> {
         Ok(Some(disk))
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection on Windows via a
-    /// single `GetFileInformationByHandle` metadata query (without reading
-    /// file bytes or following reparse points) when `.ord/wc-state` recorded a
-    /// settled strong Windows fingerprint and the recorded object exists in
-    /// the store.
+    /// Attempts to satisfy Step 3 regular-file inspection on Windows using an
+    /// already-captured [`pqvcs_cli_core::windows_file_info::WindowsFileInfo`]
+    /// (without reading file bytes) when `.ord/wc-state` recorded a settled
+    /// strong Windows fingerprint and the recorded object exists in the store.
     #[cfg(windows)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass_windows(
         repo: &Repo,
+        pack_snapshot: Option<&PackIndexSnapshot>,
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        abs: &Path,
+        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
         path: &[u8],
     ) -> Result<Option<Disk>, CliError> {
         let Some(rec) = old.records.get(path) else {
@@ -176,10 +238,6 @@ impl<'a> Ctx<'a> {
         if !settled {
             return Ok(None);
         }
-        let Ok(Some(info)) = pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
-        else {
-            return Ok(None);
-        };
         if info.volume_serial != volume_serial
             || info.file_index != file_index
             || info.size != rec.size
@@ -190,7 +248,11 @@ impl<'a> Ctx<'a> {
             return Ok(None);
         }
         let recorded_id = recorded_id.clone();
-        if !repo.store().contains(&recorded_id)? {
+        let in_pack_snapshot = match pack_snapshot {
+            Some(snapshot) => snapshot.contains(&recorded_id)?,
+            None => false,
+        };
+        if !in_pack_snapshot && !repo.store().contains(&recorded_id)? {
             return Ok(None);
         }
         let stat = Stat {
@@ -199,7 +261,7 @@ impl<'a> Ctx<'a> {
             mtime: info.mtime_ns,
             readonly: info.is_readonly(),
         };
-        let fp = FileFingerprint::from_windows_info(&info);
+        let fp = FileFingerprint::from_windows_info(info);
         let disk = Disk::File {
             stat,
             content: Some(recorded_id),
@@ -220,8 +282,8 @@ impl<'a> Ctx<'a> {
     /// Attempts to reuse the Step 3 regular-file inspection result via
     /// `statat(SYMLINK_NOFOLLOW)` against the cached parent FD. Succeeds only
     /// when every fingerprint field matches `(dev, ino, size, mtime_ns,
-    /// ctime_ns, mode)`, `ctime` is strictly older than the racy-clean
-    /// threshold, and the stored content is already known.
+    /// ctime_ns, mode)`, both `mtime_ns` and `ctime_ns` are strictly older than
+    /// the racy-clean threshold, and the stored content is already known.
     #[cfg(unix)]
     pub(super) fn try_reuse_prepass(&mut self, path: &[u8]) -> Result<Option<Disk>, CliError> {
         let Some(cached) = self.prepass_files.get(path).cloned() else {
@@ -237,9 +299,7 @@ impl<'a> Ctx<'a> {
         if fp.ctime_ns == 0 || fp.mtime_ns == 0 {
             return Ok(None);
         }
-        if !fp
-            .ctime_ns
-            .checked_add(FAST_PATH_MARGIN_NS)
+        if !unix_fingerprint_settled_threshold_ns(fp.mtime_ns, fp.ctime_ns)
             .is_some_and(|threshold| threshold < cached.observed_ns)
         {
             return Ok(None);
@@ -314,5 +374,243 @@ impl<'a> Ctx<'a> {
         }
         note_recheck_hit();
         Ok(Some(cached.disk))
+    }
+
+    /// Runs Step 3 (the rescue pre-pass) over planned removals and writes,
+    /// capturing a shared `PackIndexSnapshot` once so settled packed files
+    /// avoid per-file loose probes and packs-dir stats.
+    pub(super) fn run_rescue_prepass(
+        &mut self,
+        from: &ObjectId,
+        mode: Mode,
+        removals: &[Vec<u8>],
+        writes: &[(Vec<u8>, Entry)],
+    ) -> Result<HashMap<Vec<u8>, Action>, CliError> {
+        let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
+        let mut rescue = Vec::new();
+        let mut looked: HashSet<Vec<u8>> = HashSet::new();
+        let rescue_batch = self.repo.store().batch();
+        #[cfg(any(unix, windows))]
+        {
+            self.prepass_pack_snapshot = Some(self.repo.store().pack_index_snapshot()?);
+        }
+        let changes = removals
+            .iter()
+            .map(|p| (p, None))
+            .chain(writes.iter().map(|(p, e)| (p, Some(e))));
+        for (path, want) in changes {
+            let disk = self.inspect_with_store(&rescue_batch, path, true)?;
+            let other_case_path = if !disk.is_absent() {
+                self.actual_disk_path(path)?
+            } else {
+                None
+            };
+            let had = if mode == Mode::Resume && self.was_materialized(path) {
+                self.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
+            } else {
+                None
+            };
+            let mut action = match (&other_case_path, want) {
+                // A differently-cased entry on disk means `path` itself is absent:
+                // never delete another spelling on removal.
+                (Some(_), None) => Action::Done,
+                // A differently-cased entry on disk cannot satisfy a write target.
+                (Some(actual), Some(_)) => {
+                    if mode == Mode::Resume {
+                        match actions.get(actual) {
+                            Some(Action::Proceed) => Action::Proceed,
+                            _ => Action::Left,
+                        }
+                    } else if actions.contains_key(actual) {
+                        Action::Proceed
+                    } else if self.prepass_content(actual, &disk, &mut rescue).is_none() {
+                        Action::Left
+                    } else {
+                        Action::Proceed
+                    }
+                }
+                (None, _) => {
+                    if self.holds_with_store(&rescue_batch, &disk, want, true)? {
+                        Action::Done
+                    } else if (mode == Mode::Resume
+                        && !self.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
+                        || self.prepass_content(path, &disk, &mut rescue).is_none()
+                    {
+                        Action::Left
+                    } else {
+                        Action::Proceed
+                    }
+                }
+            };
+            // In resume mode, propagate a leave decision from a blocking ancestor
+            // to dependent writes so recovery never removes an edited or newly
+            // created parent file. The blocker is looked up by its on-disk
+            // spelling: on a case-insensitive disk `CONFIG` blocks `config/x`.
+            if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+                && mode == Mode::Resume
+            {
+                let a = self.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
+                let leave_blocker = match actions.get(&a) {
+                    Some(Action::Left) => true,
+                    Some(Action::Proceed) => false,
+                    _ => {
+                        let in_way = self.inspect_with_store(&rescue_batch, &a, true)?;
+                        let had_a = if self.was_materialized(&a) {
+                            self.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
+                        } else {
+                            None
+                        };
+                        !self.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
+                    }
+                };
+                if leave_blocker {
+                    action = Action::Left;
+                }
+            }
+            looked.insert(path.clone());
+            if action == Action::Done {
+                match want {
+                    Some(e) => {
+                        let st = self.done_state(e, &disk)?;
+                        self.set_record(path, st);
+                    }
+                    None => {
+                        self.next_remove(path);
+                    }
+                }
+            }
+            actions.insert(path.clone(), action);
+            // Something that isn't a directory where a directory must go.
+            if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
+                && looked.insert(a.clone())
+            {
+                let in_way = self.inspect_with_store(&rescue_batch, a, true)?;
+                // What can't be stored there stays, and the write is refused later.
+                let _ = self.prepass_content(a, &in_way, &mut rescue);
+            }
+        }
+        self.rescue_with_batch(rescue_batch, rescue)?;
+        Ok(actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::EntryKind;
+    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
+    use pqvcs_kernel::KernelError;
+
+    use super::Ctx;
+    use crate::wc::state::{Entry, PathState, WcRecord, WcState};
+
+    struct FailingReader;
+
+    impl io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "busy"))
+        }
+    }
+
+    struct FailingStore;
+
+    impl ObjectStore for FailingStore {
+        fn put(&self, _encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            Err(KernelError::Io(io::Error::other("disk full")))
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            Err(KernelError::NotFound(id.clone()))
+        }
+
+        fn contains(&self, _id: &ObjectId) -> Result<bool, KernelError> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn store_regular_file_reader_matches_store_file_for_small_and_chunked_files() {
+        let alg = HashAlgorithm::Sha384;
+        let params = ChunkerParams::default();
+        let old = WcState::default();
+
+        // Small blob (< 1 MiB) and multi-chunk file (> 1 MiB).
+        let small = b"hello streamed checkout inspection\n".to_vec();
+        let mut large = vec![0u8; 2 * 1024 * 1024 + 123];
+        for (i, b) in large.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(73) & 0xff) as u8;
+        }
+
+        for payload in [&small, &large] {
+            let expected_store = MemoryStore::new(alg);
+            let expected_id = store_file(&expected_store, alg, payload, &params).unwrap();
+
+            let streamed_store = MemoryStore::new(alg);
+            let got = Ctx::store_regular_file_reader(
+                &streamed_store,
+                alg,
+                &params,
+                &old,
+                b"asset.bin",
+                payload.len() as u64,
+                1234,
+                io::Cursor::new(payload.as_slice()),
+            )
+            .unwrap();
+            assert_eq!(got, Some(expected_id));
+        }
+    }
+
+    #[test]
+    fn store_regular_file_reader_distinguishes_read_fallback_from_store_error() {
+        let alg = HashAlgorithm::Sha384;
+        let params = ChunkerParams::default();
+        let store = MemoryStore::new(alg);
+        let recorded_id = store_file(&store, alg, b"recorded-bytes", &params).unwrap();
+
+        let mut old = WcState::default();
+        old.records.insert(
+            b"locked.bin".to_vec(),
+            WcRecord {
+                size: 14,
+                mtime_ns: 999,
+                fingerprint: None,
+                state: PathState::Normal(Entry {
+                    kind: EntryKind::File,
+                    target: recorded_id.clone(),
+                }),
+            },
+        );
+
+        // File read failure falls back to recorded content when size+mtime match.
+        let fallback = Ctx::store_regular_file_reader(
+            &store,
+            alg,
+            &params,
+            &old,
+            b"locked.bin",
+            14,
+            999,
+            FailingReader,
+        )
+        .unwrap();
+        assert_eq!(fallback, Some(recorded_id));
+
+        // Object store failure must propagate as Err instead of falling back.
+        let err = Ctx::store_regular_file_reader(
+            &FailingStore,
+            alg,
+            &params,
+            &old,
+            b"locked.bin",
+            14,
+            999,
+            io::Cursor::new(b"fresh-bytes".as_slice()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("disk full"), "got {err}");
     }
 }

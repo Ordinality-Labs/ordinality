@@ -15,16 +15,26 @@ doctest = false
 name = "pqvcs-bench"
 path = "src/main.rs"
 test = false
+bench = false
 
 [dependencies]
 pqvcs-kernel.workspace = true
 aws-lc-rs.workspace = true
 clap.workspace = true
 
+[dev-dependencies]
+pqvcs-server-identity.workspace = true
+
+[[example]]
+name = "aws_lc_primitive_boundary"
+path = "examples/aws_lc_primitive_boundary.rs"
+test = false
+
 [[bin]]
 name = "pqvcs-bench-compare"
 path = "src/compare_main.rs"
 test = false
+bench = false
 
 [lints]
 workspace = true

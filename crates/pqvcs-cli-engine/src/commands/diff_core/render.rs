@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use pqvcs_kernel::history::EntryKind;
 
 use super::{entry_kind_str, DiffChangeKind, FileDiff};
+use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::log_helpers::format_stat_bar;
 use crate::commands::RunContext;
 use crate::display::{escape, escape_cow, escape_preserving_tabs};
@@ -355,6 +356,57 @@ pub fn render_patches_styled_with_options(
     }
 }
 
+/// Renders a single structured [`Hunk`] with semantic [`Style`] and bounded
+/// intraline token emphasis on paired `-`/`+` runs.
+///
+/// Escapes all untrusted repository bytes with [`escape`] before applying ANSI
+/// SGR sequences, preserving `strip_ansi(colored) == plain`.
+pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
+    let _ = writeln!(
+        out,
+        "{}",
+        style.branch_badge(&escape(hunk.header.as_bytes()))
+    );
+    let mut deleted: Vec<BufferedDiffLine<'static>> = Vec::new();
+    let mut added: Vec<BufferedDiffLine<'static>> = Vec::new();
+
+    for line in &hunk.lines {
+        match line.kind {
+            HunkLineKind::Delete => {
+                if !added.is_empty() {
+                    flush_diff_run(out, &mut deleted, &mut added, style);
+                }
+                let mut trailing_markers = Vec::new();
+                if !line.has_newline {
+                    trailing_markers.push("\\ No newline at end of file");
+                }
+                deleted.push(BufferedDiffLine {
+                    body: escape(&line.content),
+                    trailing_markers,
+                });
+            }
+            HunkLineKind::Add => {
+                let mut trailing_markers = Vec::new();
+                if !line.has_newline {
+                    trailing_markers.push("\\ No newline at end of file");
+                }
+                added.push(BufferedDiffLine {
+                    body: escape(&line.content),
+                    trailing_markers,
+                });
+            }
+            HunkLineKind::Context => {
+                flush_diff_run(out, &mut deleted, &mut added, style);
+                let _ = writeln!(out, " {}", escape(&line.content));
+                if !line.has_newline {
+                    let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
+                }
+            }
+        }
+    }
+    flush_diff_run(out, &mut deleted, &mut added, style);
+}
+
 fn flush_diff_run(
     out: &mut String,
     deleted: &mut Vec<BufferedDiffLine<'_>>,
@@ -691,18 +743,18 @@ fn path_matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
     if prefix.is_empty() {
         return true;
     }
-    tree_path::path_matches_prefix(path, prefix, false)
+    tree_path::path_matches_prefix(path, prefix, crate::wc::portable::NameFolding::default())
 }
 
 /// Resolves a user-supplied filter path against `changed`, preferring exact
-/// matches and falling back to unambiguous case-folded matches when
-/// `case_insensitive` is enabled.
+/// matches and falling back to unambiguous folded matches when `folding.any()`
+/// is enabled.
 pub fn resolve_changed_filter(
     changed: &BTreeSet<Vec<u8>>,
     filter: &[u8],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Option<Vec<u8>>, CliError> {
-    tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, case_insensitive)
+    tree_path::resolve_path_filter(changed.iter().map(Vec::as_slice), filter, folding)
 }
 
 #[cfg(test)]

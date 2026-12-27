@@ -32,6 +32,7 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
 
+mod dry_run;
 mod format;
 mod patch;
 mod paths;
@@ -84,6 +85,9 @@ pub struct SaveArgs {
         visible_alias = "interactive"
     )]
     pub patch: bool,
+    /// Preview the save without writing to `.ord/`, running hooks, or opening an editor.
+    #[arg(long, conflicts_with = "patch")]
+    pub dry_run: bool,
     /// Save only changes under these paths (default: all working-copy changes).
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
@@ -91,6 +95,10 @@ pub struct SaveArgs {
 
 /// Describes the working-copy change and starts a new one.
 pub fn save(args: &SaveArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.dry_run {
+        let _git_guard = ctx.scope_git_executable();
+        return dry_run::save_dry_run(args, ctx);
+    }
     let key_store = ctx.key_store()?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
@@ -145,12 +153,20 @@ fn save_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
+    if args.dry_run {
+        if args.patch {
+            return Err(CliError::Editor(
+                "ord save -p/--patch cannot be combined with --dry-run".to_owned(),
+            ));
+        }
+        return dry_run::save_dry_run(args, ctx);
+    }
     if args.patch && ctx.is_json() {
         return Err(CliError::Editor(
             "ord save -p/--patch cannot be combined with --json".to_owned(),
         ));
     }
-    if args.patch && !is_terminal {
+    if args.patch && !ctx.is_interactive(is_terminal) {
         return Err(CliError::Editor(
             "ord save -p/--patch requires an interactive terminal".to_owned(),
         ));
@@ -172,7 +188,7 @@ fn save_with_terminal_and_input(
         .message
         .is_none()
         && !args.amend
-        && is_terminal
+        && ctx.is_interactive(is_terminal)
     {
         let (
             editor_spec,
@@ -473,7 +489,10 @@ fn save_with_terminal_and_input(
         Some((snap_view, snap_rev)) => (
             snap_view.clone(),
             snap_rev.clone(),
-            match scan.working_copy_change() {
+            match scan
+                .working_copy_change()
+                .or_else(|| bridge.snapshot_tree().map(|tree| &tree.working_copy))
+            {
                 Some(change) => change.clone(),
                 None => load_change(&batch, snap_rev)?,
             },
@@ -621,10 +640,24 @@ fn save_with_terminal_and_input(
             && save_paths.is_empty()
             && scan.changed.is_some()
         {
-            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+            proof::capture_scan_with_store(
+                &repo,
+                &idx,
+                &scan,
+                capture_input,
+                &batch,
+                Some(&mut bridge),
+            )
         } else {
             let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
-            let res = proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch);
+            let res = proof::capture_scan_with_store(
+                &repo,
+                &idx,
+                &scan,
+                capture_input,
+                &batch,
+                Some(&mut bridge),
+            );
             scan.changed = saved_changed;
             res
         }
@@ -644,22 +677,18 @@ fn save_with_terminal_and_input(
     } else {
         (None, None)
     };
-    let (mut staged_export, git_unavailable) = if !signer.is_agent() {
-        match crate::git::sync::try_stage_save_export(
-            &repo,
-            &idx,
-            &signer,
-            &batch,
-            &next_view,
-            &scan.state,
-            &mut bridge,
-        )? {
-            crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
-            crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
-            crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
-        }
-    } else {
-        (None, false)
+    let (mut staged_export, git_unavailable) = match crate::git::sync::try_stage_save_export(
+        &repo,
+        &idx,
+        &signer,
+        &batch,
+        &next_view,
+        &scan.state,
+        &mut bridge,
+    )? {
+        crate::git::sync::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
+        crate::git::sync::StagedSaveExportOutcome::Fallback => (None, false),
+        crate::git::sync::StagedSaveExportOutcome::Unavailable => (None, true),
     };
     if let Some(staged) = &mut staged_export {
         staged.flush_with_batch(&repo, batch)?;
@@ -738,6 +767,7 @@ fn save_with_terminal_and_input(
         let out = json::success_stream("save", 384, |w| {
             w.object(|obj| {
                 obj.field_str("schema", SAVE_JSON_SCHEMA);
+                obj.field_bool("dry_run", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_str("change_id", &saved_change_id.render());
                 obj.field_str("revision", &save_created[0].render());
@@ -865,6 +895,7 @@ fn resolve_signer_kind_with_cached<'a>(
 }
 
 mod commit;
+pub(crate) use commit::stage_saved_revision_in_batch;
 pub use commit::{
     record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
 };

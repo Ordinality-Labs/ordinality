@@ -51,21 +51,21 @@ fn assert_ok(out: &std::process::Output, label: &str) {
 
 #[test]
 fn doctor_clean_repo_reports_healthy_human_and_json_without_mutating_ord() {
-    let ord = OrdHarness::new("doctor-clean");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("doctor-clean");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("hello.txt"), b"hello world\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     let ord_dir = ord.work().join(".ord");
     let before = snapshot_tree(&ord_dir);
 
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_ok(&human, "doctor");
     let human_stdout = String::from_utf8(human.stdout).unwrap();
     assert!(human_stdout.contains("doctor: healthy"), "{human_stdout}");
     assert!(human_stdout.contains("kept:"), "{human_stdout}");
 
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&json_out, "doctor --json");
     let json_stdout = String::from_utf8(json_out.stdout).unwrap();
     assert!(
@@ -97,10 +97,10 @@ fn doctor_clean_repo_reports_healthy_human_and_json_without_mutating_ord() {
 
 #[test]
 fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
-    let ord = OrdHarness::new("doctor-all-seven");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("doctor-all-seven");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"v1\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Plant classes 1, 3, 6 via oplog/store under LockMode::Write, plus markers & stale locks.
     let dead_run = [0x42u8; 16];
@@ -178,8 +178,13 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
         let parked_rev = repo.store().put(&parked_change.encode().unwrap()).unwrap();
         let mut branches = view.branches().to_vec();
         branches.push((b"parked:main:1".to_vec(), parked_rev.clone()));
-        let parked_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let parked_view = View::new_with_workspaces(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
@@ -217,7 +222,7 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
     let ord_dir = ord.work().join(".ord");
     let before = snapshot_tree(&ord_dir);
 
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_ok(&human, "doctor with all 7 classes");
     let human_stdout = String::from_utf8(human.stdout).unwrap();
     assert!(human_stdout.contains("[dead agent run]"), "{human_stdout}");
@@ -255,7 +260,7 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
     assert!(human_stdout.contains("ord git sync"), "{human_stdout}");
     assert!(human_stdout.contains("ord rebase -s"), "{human_stdout}");
 
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&json_out, "doctor --json with all 7 classes");
     let json_stdout = String::from_utf8(json_out.stdout).unwrap();
     for class in [
@@ -291,10 +296,10 @@ fn doctor_detects_all_seven_orphan_classes_and_never_mutates_ord() {
 
 #[test]
 fn gc_refuses_when_orphans_or_markers_exist_and_deletes_zero_files() {
-    let ord = OrdHarness::new("gc-refuse-guard");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("gc-refuse-guard");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Plant unreachable loose object, temp file, and old discarded sidecar.
     let (orphan_path, temp_path, sidecar_path) = {
@@ -328,7 +333,7 @@ fn gc_refuses_when_orphans_or_markers_exist_and_deletes_zero_files() {
     let before_dry = snapshot_tree(&ord_dir);
     {
         let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        let dry_out = ord.run(["gc", "--dry-run", "--json"]);
+        let dry_out = ord.run_in_process(["gc", "--dry-run", "--json"]);
         assert_ok(&dry_out, "gc --dry-run --json");
         let stdout = String::from_utf8(dry_out.stdout).unwrap();
         assert!(stdout.contains("\"dry_run\":true"), "{stdout}");
@@ -346,7 +351,7 @@ fn gc_refuses_when_orphans_or_markers_exist_and_deletes_zero_files() {
     );
 
     // 2. Real `ord gc` refuses, prints R11 grammar, and deletes zero files.
-    let gc_human = ord.run(["gc"]);
+    let gc_human = ord.run_in_process(["gc"]);
     assert_ne!(
         gc_human.status.code(),
         Some(0),
@@ -361,7 +366,7 @@ fn gc_refuses_when_orphans_or_markers_exist_and_deletes_zero_files() {
     assert!(sidecar_path.exists(), "discarded sidecar must be kept");
 
     // 3. `ord gc --json` emits stable `gc_blocked_by_orphans` error in `ordinality.cli.v1`.
-    let gc_json = ord.run(["gc", "--json"]);
+    let gc_json = ord.run_in_process(["gc", "--json"]);
     assert_ne!(gc_json.status.code(), Some(0));
     let json_err = String::from_utf8(gc_json.stderr).unwrap();
     assert!(
@@ -381,10 +386,10 @@ fn gc_refuses_when_orphans_or_markers_exist_and_deletes_zero_files() {
 
 #[test]
 fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
-    let ord = OrdHarness::new("gc-force-rescue");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("gc-force-rescue");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Plant an unreachable loose object and old sidecar to prove pruning happens on human --force.
     let (orphan_path, sidecar_path) = {
@@ -405,6 +410,8 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
     fs::write(ord.work().join("unsaved.txt"), b"precious unsaved data\n").unwrap();
 
     // 1. Agent run env (`ORD_AGENT_RUN`) must be refused.
+    // `gc::guard::in_agent_env` reads `std::env::var_os` directly, so keep a
+    // child process here to pass process-level env vars without touching globals.
     let agent_run_out = ord
         .command(["gc", "--force", "--json"])
         .env("ORD_AGENT_RUN", "0123456789abcdef0123456789abcdef")
@@ -435,7 +442,7 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
     assert!(sidecar_path.exists());
 
     // 3. Human `ord gc --force --json` records a `RESCUE` (9) op and then prunes.
-    let human_force = ord.run(["gc", "--force", "--json"]);
+    let human_force = ord.run_in_process(["gc", "--force", "--json"]);
     assert_ok(&human_force, "human gc --force --json");
     let stdout = String::from_utf8(human_force.stdout).unwrap();
     assert!(stdout.contains("\"ok\":true"), "{stdout}");
@@ -470,12 +477,12 @@ fn gc_force_refused_in_agent_env_and_records_rescue_for_human() {
         assert_eq!(blob.content, b"precious unsaved data\n");
     }
 
-    assert_ok(&ord.run(["verify"]), "verify after gc --force");
+    assert_ok(&ord.run_in_process(["verify"]), "verify after gc --force");
 }
 
 #[test]
 fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
-    let ord = OrdHarness::new("doctor-colocated-reachability");
+    let ord = OrdHarness::shared("doctor-colocated-reachability");
     // Initialize a Git repository and colocate ord.
     pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
     pqvcs_cli_test_support::git::append_git_config(
@@ -483,9 +490,13 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
         "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
     );
 
-    assert_ok(&ord.run(["init"]), "ord init colocated");
+    let _git_env = common::git::isolate_git_env(&ord);
+    assert_ok(&ord.run_in_process(["init"]), "ord init colocated");
     fs::write(ord.work().join("hello.txt"), b"published\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "published commit"]), "save");
+    assert_ok(
+        &ord.run_in_process(["save", "-m", "published commit"]),
+        "save",
+    );
 
     // Plant:
     // - `parked:main:1` pointing to the ALREADY-EXPORTED `main` revision (reachable_elsewhere=true, blocks_gc=false)
@@ -534,8 +545,13 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
         branches.push((b"parked:main:1".to_vec(), main_rev));
         branches.push((b"parked:main:2".to_vec(), local_rev.clone()));
         branches.push((b"local-only-branch".to_vec(), local_rev.clone()));
-        let new_view =
-            View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec()).unwrap();
+        let new_view = View::new_with_workspaces(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+            Vec::new(),
+        )
+        .unwrap();
         record(
             &repo,
             &mut idx,
@@ -548,7 +564,7 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
         .unwrap();
     }
 
-    let out = ord.run(["doctor", "--json"]);
+    let out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&out, "doctor --json colocated");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
@@ -571,10 +587,10 @@ fn doctor_colocated_git_reports_reachability_for_exported_and_parked_commits() {
 
 #[test]
 fn doctor_handles_outside_nested_and_corrupt_config_repositories() {
-    let ord = OrdHarness::new("doctor-outside-nested-corrupt");
+    let ord = OrdHarness::shared("doctor-outside-nested-corrupt");
 
     // 1. Outside a repository: `in_repository: false`, `healthy: true`, info check.
-    let outside = ord.run(["doctor", "--json"]);
+    let outside = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&outside, "doctor --json outside repo");
     let outside_stdout = String::from_utf8(outside.stdout).unwrap();
     assert!(
@@ -585,19 +601,15 @@ fn doctor_handles_outside_nested_and_corrupt_config_repositories() {
     );
 
     // 2. Inside a 4-level nested subdirectory with repo-local preferences.
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     assert_ok(
-        &ord.run(["config", "set", "--local", "user.name", "Doctor Tester"]),
+        &ord.run_in_process(["config", "set", "--local", "user.name", "Doctor Tester"]),
         "config set --local user.name",
     );
     let nested = ord.work().join("a").join("b").join("c").join("d");
     fs::create_dir_all(&nested).unwrap();
 
-    let inside = ord
-        .command(["doctor", "--json"])
-        .current_dir(&nested)
-        .output()
-        .unwrap();
+    let inside = ord.run_in_process_in(&nested, ["doctor", "--json"]);
     assert_ok(&inside, "doctor --json from nested subdir");
     let inside_stdout = String::from_utf8(inside.stdout).unwrap();
     assert!(
@@ -611,11 +623,7 @@ fn doctor_handles_outside_nested_and_corrupt_config_repositories() {
     // 3. Corrupt `.ord/config`: reports `in_repository: true`, `healthy: false`, and error check.
     fs::write(ord.work().join(".ord/config"), b"corrupt config payload\n").unwrap();
 
-    let corrupt_json = ord
-        .command(["doctor", "--json"])
-        .current_dir(&nested)
-        .output()
-        .unwrap();
+    let corrupt_json = ord.run_in_process_in(&nested, ["doctor", "--json"]);
     assert_eq!(corrupt_json.status.code(), Some(1));
     let corrupt_stdout = String::from_utf8(corrupt_json.stdout).unwrap();
     assert!(
@@ -625,7 +633,7 @@ fn doctor_handles_outside_nested_and_corrupt_config_repositories() {
         "unexpected doctor --json output on corrupt config:\n{corrupt_stdout}"
     );
 
-    let corrupt_human = ord.run(["doctor"]);
+    let corrupt_human = ord.run_in_process(["doctor"]);
     assert_eq!(corrupt_human.status.code(), Some(1));
     let corrupt_human_stdout = String::from_utf8(corrupt_human.stdout).unwrap();
     assert!(
@@ -637,8 +645,8 @@ fn doctor_handles_outside_nested_and_corrupt_config_repositories() {
 #[test]
 fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
     // 1. Corrupt `.ord/config`: both human and JSON exit 1 with complete stdout and empty stderr.
-    let ord_cfg = OrdHarness::new("doctor-corrupt-config");
-    assert_ok(&ord_cfg.run(["init", "--no-git"]), "init");
+    let ord_cfg = OrdHarness::shared("doctor-corrupt-config");
+    assert_ok(&ord_cfg.run_in_process(["init", "--no-git"]), "init");
     fs::write(
         ord_cfg.work().join(".ord/config"),
         b"profile = invalid_value\n",
@@ -648,7 +656,7 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
     let ord_dir = ord_cfg.work().join(".ord");
     let before_cfg = snapshot_tree(&ord_dir);
 
-    let human = ord_cfg.run(["doctor"]);
+    let human = ord_cfg.run_in_process(["doctor"]);
     assert_eq!(
         human.status.code(),
         Some(1),
@@ -673,7 +681,7 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
         "expected repository error check:\n{human_stdout}"
     );
 
-    let json_out = ord_cfg.run(["doctor", "--json"]);
+    let json_out = ord_cfg.run_in_process(["doctor", "--json"]);
     assert_eq!(
         json_out.status.code(),
         Some(1),
@@ -706,10 +714,10 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
     );
 
     // 2. Valid repository with corrupt `.ord/preferences`: prints `doctor: unhealthy`, never `doctor: healthy`.
-    let ord_prefs = OrdHarness::new("doctor-corrupt-prefs");
-    assert_ok(&ord_prefs.run(["init", "--no-git"]), "init");
+    let ord_prefs = OrdHarness::shared("doctor-corrupt-prefs");
+    assert_ok(&ord_prefs.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord_prefs.work().join("a.txt"), b"hello\n").unwrap();
-    assert_ok(&ord_prefs.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord_prefs.run_in_process(["save", "-m", "initial"]), "save");
     fs::write(
         ord_prefs.work().join(".ord/preferences"),
         b"this is not valid preferences syntax without equals\n",
@@ -719,7 +727,7 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
     let prefs_ord_dir = ord_prefs.work().join(".ord");
     let before_prefs = snapshot_tree(&prefs_ord_dir);
 
-    let prefs_human = ord_prefs.run(["doctor"]);
+    let prefs_human = ord_prefs.run_in_process(["doctor"]);
     assert_eq!(
         prefs_human.status.code(),
         Some(1),
@@ -744,7 +752,7 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
         "expected preferences error check:\n{prefs_stdout}"
     );
 
-    let prefs_json = ord_prefs.run(["doctor", "--json"]);
+    let prefs_json = ord_prefs.run_in_process(["doctor", "--json"]);
     assert_eq!(
         prefs_json.status.code(),
         Some(1),
@@ -768,15 +776,18 @@ fn doctor_exits_one_on_corrupt_config_and_preferences_without_mutating_ord() {
 
 #[test]
 fn doctor_strict_fails_on_orphans_while_default_exits_zero() {
-    let ord = OrdHarness::new("doctor-strict-mode");
-    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    let ord = OrdHarness::shared("doctor-strict-mode");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"v1\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Clean repo: `--strict` exits 0 in both human and JSON modes.
-    assert_ok(&ord.run(["doctor", "--strict"]), "doctor --strict clean");
     assert_ok(
-        &ord.run(["doctor", "--strict", "--json"]),
+        &ord.run_in_process(["doctor", "--strict"]),
+        "doctor --strict clean",
+    );
+    assert_ok(
+        &ord.run_in_process(["doctor", "--strict", "--json"]),
         "doctor --strict --json clean",
     );
 
@@ -784,14 +795,17 @@ fn doctor_strict_fails_on_orphans_while_default_exits_zero() {
     fs::write(ord.work().join("tracked.txt"), b"v2 unsaved\n").unwrap();
 
     // Plain `ord doctor` still exits 0 when all checks pass.
-    assert_ok(&ord.run(["doctor"]), "plain doctor with unsaved files");
     assert_ok(
-        &ord.run(["doctor", "--json"]),
+        &ord.run_in_process(["doctor"]),
+        "plain doctor with unsaved files",
+    );
+    assert_ok(
+        &ord.run_in_process(["doctor", "--json"]),
         "plain doctor --json with unsaved files",
     );
 
     // `ord doctor --strict` exits 1 in both human and JSON modes with empty stderr.
-    let strict_human = ord.run(["doctor", "--strict"]);
+    let strict_human = ord.run_in_process(["doctor", "--strict"]);
     assert_eq!(
         strict_human.status.code(),
         Some(1),
@@ -801,7 +815,7 @@ fn doctor_strict_fails_on_orphans_while_default_exits_zero() {
     let strict_stdout = String::from_utf8(strict_human.stdout).unwrap();
     assert!(strict_stdout.contains("[unsaved files]"), "{strict_stdout}");
 
-    let strict_json = ord.run(["doctor", "--strict", "--json"]);
+    let strict_json = ord.run_in_process(["doctor", "--strict", "--json"]);
     assert_eq!(
         strict_json.status.code(),
         Some(1),
@@ -818,15 +832,16 @@ fn doctor_strict_fails_on_orphans_while_default_exits_zero() {
 
 #[test]
 fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
-    let ord = OrdHarness::new("doctor-typed-guidance");
+    let ord = OrdHarness::shared("doctor-typed-guidance");
     pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
     pqvcs_cli_test_support::git::append_git_config(
         &ord,
         "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
     );
-    assert_ok(&ord.run(["init"]), "init colocated");
+    let _git_env = common::git::isolate_git_env(&ord);
+    assert_ok(&ord.run_in_process(["init"]), "init colocated");
     fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
-    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
 
     // Register a tracked secondary workspace in the View so `ord workspace forget <name>` is valid.
     {
@@ -886,7 +901,7 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
     let ord_dir = ord.work().join(".ord");
     let before = snapshot_tree(&ord_dir);
 
-    let human = ord.run(["doctor"]);
+    let human = ord.run_in_process(["doctor"]);
     assert_ok(&human, "doctor with stale locks and roots");
     let human_stdout = String::from_utf8(human.stdout).unwrap();
     assert!(
@@ -911,7 +926,7 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
         "expected OS-neutral manual guidance for .git/index.lock:\n{human_stdout}"
     );
 
-    let json_out = ord.run(["doctor", "--json"]);
+    let json_out = ord.run_in_process(["doctor", "--json"]);
     assert_ok(&json_out, "doctor --json with stale locks and roots");
     let json_stdout = String::from_utf8(json_out.stdout).unwrap();
     assert!(
@@ -931,7 +946,7 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
     );
 
     // Verify `ord gc --dry-run --json` also emits additive `recovery_guidance` with nullable `recovery_command`.
-    let gc_dry = ord.run(["gc", "--dry-run", "--json"]);
+    let gc_dry = ord.run_in_process(["gc", "--dry-run", "--json"]);
     assert_ok(&gc_dry, "gc --dry-run --json");
     let gc_dry_stdout = String::from_utf8(gc_dry.stdout).unwrap();
     assert!(
@@ -941,7 +956,7 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
     );
 
     // Verify `ord gc` blocked message renders manual guidance without `next: run '...'` and never emits `rm .git/`.
-    let gc_blocked = ord.run(["gc"]);
+    let gc_blocked = ord.run_in_process(["gc"]);
     assert_ne!(gc_blocked.status.code(), Some(0));
     let gc_err = String::from_utf8(gc_blocked.stderr).unwrap();
     assert!(
@@ -960,7 +975,7 @@ fn doctor_stale_lock_and_root_guidance_avoids_circular_or_unix_only_commands() {
     // Also verify active writer lock produces manual guidance (no circular `ord doctor`).
     {
         let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
-        let locked_human = ord.run(["doctor"]);
+        let locked_human = ord.run_in_process(["doctor"]);
         assert_ok(&locked_human, "doctor while write lock held");
         let locked_stdout = String::from_utf8(locked_human.stdout).unwrap();
         assert!(

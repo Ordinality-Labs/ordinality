@@ -9,13 +9,12 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
-use super::super::config::{self, FoundGitConfig};
-use super::super::{git_unavailable_error, index, refs, GitUnavailablePolicy};
+use super::super::{index, refs, GitUnavailablePolicy};
 use super::{
-    copy_state, detect_interference, export_operation_sync, finish_interrupted_refs, head_commit,
-    import_interference_if_needed, load, marker_exists, marker_observed_state, parse_marker,
-    perform_index_update_with_barrier, planned_interference, print_git_ownership_refused,
-    print_git_unavailable, print_warning, record_export_operation, remove_marker, same_git_state,
+    copy_state, detect_interference_for_workspace, export_operation_sync, finish_interrupted_refs,
+    head_commit, import_interference_if_needed, load, marker_exists, marker_observed_state,
+    parse_marker, perform_index_update_with_barrier, planned_interference, print_warning,
+    record_export_operation, remove_marker, resolve_git_and_config, same_git_state,
     state_from_sync, sync_ref_map, write_marker, Marker,
 };
 use crate::bridge_context::BridgeContextGitExt;
@@ -155,23 +154,9 @@ fn resume_export_with_policy(
             super::super::colocate::validate_dot_git(repo.root())?;
         }
     }
-    let (git, cfg) = match config::find_and_read(repo) {
-        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-        Ok(FoundGitConfig::Unavailable(unavailable)) => {
-            if matches!(unavailable_policy, GitUnavailablePolicy::Fail) {
-                return Err(git_unavailable_error(unavailable.0));
-            }
-            print_git_unavailable(unavailable.0);
-            return Ok(());
-        }
-        Err(CliError::GitOwnershipRefused(message)) => {
-            if matches!(unavailable_policy, GitUnavailablePolicy::Fail) {
-                return Err(CliError::GitOwnershipRefused(message));
-            }
-            print_git_ownership_refused(&message);
-            return Ok(());
-        }
-        Err(error) => return Err(error),
+    let Some((git, cfg)) = resolve_git_and_config(repo, ctx.as_deref_mut(), unavailable_policy)?
+    else {
+        return Ok(());
     };
     let mut marker = parse_marker(repo, cfg.object_format)?;
     let planned: GitSyncRecord = load(repo, &marker.sync)?;
@@ -191,6 +176,7 @@ fn resume_export_with_policy(
         marker.exported = Some(sync);
         write_marker(repo, &marker)?;
     }
+    let ws_name = repo.workspace_name().as_bytes();
     let interference_previous =
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref(), &planned)?;
     let interference = if !recorded {
@@ -198,6 +184,10 @@ fn resume_export_with_policy(
             print_warning(&format!(
                 "left the interrupted Git export unfinished while a Git {operation} is in progress; finish or abort it in Git, then run 'ord git sync'"
             ));
+            if let Some(ctx) = ctx {
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+            }
             return Ok(());
         }
         for warning in
@@ -206,12 +196,24 @@ fn resume_export_with_policy(
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
-        match finish_interrupted_refs(&cfg, &git, &current, previous.as_ref(), &marker, &planned) {
+        match finish_interrupted_refs(
+            ws_name,
+            &cfg,
+            &git,
+            &current,
+            previous.as_ref(),
+            &marker,
+            &planned,
+        ) {
             Ok(interference) => interference,
             Err(error) if allow_supersede_ref_conflict && is_supersedeable_ref_conflict(&error) => {
                 print_warning(&format!(
                     "deferred blocked pending Git export ({error}); continuing recovery so the replacement export can supersede it"
                 ));
+                if let Some(ctx) = ctx {
+                    ctx.set_git(git);
+                    ctx.set_config(cfg);
+                }
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -220,12 +222,13 @@ fn resume_export_with_policy(
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
         if interference_previous.reconciled {
             if let Some(baseline) = interference_previous.sync.as_ref() {
-                planned_interference(baseline, &current)
+                planned_interference(ws_name, baseline, &current)
             } else {
-                detect_interference(&current, None, &marker, &planned)
+                detect_interference_for_workspace(ws_name, &current, None, &marker, &planned)
             }
         } else {
-            detect_interference(
+            detect_interference_for_workspace(
+                ws_name,
                 &current,
                 interference_previous.sync.as_ref(),
                 &marker,
@@ -237,9 +240,12 @@ fn resume_export_with_policy(
     let old_commit = if let Some(commit) = &marker.before_head_commit {
         commit.clone()
     } else {
-        previous
-            .as_ref()
-            .and_then(|sync| head_commit(&sync.head, &sync_ref_map(sync)))
+        previous.as_ref().and_then(|sync| {
+            head_commit(
+                sync.head_for_workspace(ws_name).unwrap_or(&sync.head),
+                &sync_ref_map(sync),
+            )
+        })
     };
     let pending = perform_index_update_with_barrier(
         repo,
@@ -272,15 +278,23 @@ fn resume_export_with_policy(
         idx.note_git_recovery_interference();
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
         let source = if interference_previous.reconciled {
-            interference_previous.sync.as_ref().map(state_from_sync)
+            interference_previous
+                .sync
+                .as_ref()
+                .and_then(|sync| state_from_sync(ws_name, sync))
         } else {
-            marker_observed_state(&marker)
-                .or_else(|| interference_previous.sync.as_ref().map(state_from_sync))
+            marker_observed_state(&marker).or_else(|| {
+                interference_previous
+                    .sync
+                    .as_ref()
+                    .and_then(|sync| state_from_sync(ws_name, sync))
+            })
         };
         import_interference_if_needed(
             repo,
             idx,
             signer,
+            &git,
             &cfg,
             source.as_ref(),
             &current,
@@ -291,9 +305,18 @@ fn resume_export_with_policy(
         write_marker(repo, &marker)?;
     } else {
         remove_marker(repo)?;
+        super::super::import::ref_state_cache::refresh_after_write(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
+        ctx.set_git(git);
+        ctx.set_config(cfg);
     }
     Ok(())
 }
@@ -355,7 +378,12 @@ fn recovery_interference_baseline(
             });
         }
         let exported_sync: GitSyncRecord = load(repo, exported)?;
-        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
+        let ws_name = repo.workspace_name().as_bytes();
+        if let (Some(exported_state), Some(planned_state)) = (
+            state_from_sync(ws_name, &exported_sync),
+            state_from_sync(ws_name, planned),
+        ) && same_git_state(&exported_state, &planned_state)
+        {
             return Ok(RecoveryBaseline {
                 sync: Some(exported_sync),
                 reconciled: true,

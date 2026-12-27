@@ -25,7 +25,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
-use pqvcs_cli_git::git::colocate;
 use pqvcs_cli_git::git::mapping::{self, Mapping};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -69,17 +68,17 @@ pub(super) use format::{
     classify_node, collect_conflicts, empty_format_output, render_export_format,
     render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(crate) use format::{format_stat_bar, read_workload};
 use format::{
-    load_git_operations, normalize_op_type, render_local_operation, revision_patch_lines,
-    CachedReadStore, ObservedIdentity,
+    ensure_git_sync_record, normalize_op_type, render_local_operation, resolve_git_operation_info,
+    revision_patch_lines, CachedReadStore, ObservedIdentity,
 };
+pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
-use topo::{
-    find_effective_parents, find_effective_parents_within_explored, make_topo_key,
-    topo_sort_revisions, TopoKey,
+use super::rev_order::{
+    ensure_change_cached, make_topo_key, resolve_effective_parents, topo_sort_revisions, TopoKey,
 };
+use topo::find_effective_parents_within_explored;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -177,9 +176,9 @@ pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && args.format != LogFormat::Text {
-        return Err(
-            KernelError::InvalidParams("--json cannot be combined with non-text --format").into(),
-        );
+        return Err(CliError::InvalidUsage(
+            "--json cannot be combined with non-text --format".to_owned(),
+        ));
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -191,7 +190,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
                 repo.root(),
                 ctx.work_dir(),
                 path,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -213,14 +212,9 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let warn = |r: &Repo| warn_unreadable_key(r, ctx);
     let mut listing = Listing::open_with_presentation(&repo, &idx, warn, ctx.presentation())?;
-    // Share `.ord/git/config` and (for revision listings) the read-only Git
-    // mapping across the staleness check and rendering; skip decoding for `--ops`.
-    if let Ok(Some(bridge)) = colocate::read_config(&repo) {
-        let mapping = (!args.ops && !idx.git_sync_entries().is_empty())
-            .then(|| listing.ensure_git_mapping_with_format(Some(bridge.object_format)))
-            .transpose()?;
-        crate::git::import::warn_if_git_stale_with_bridge(&repo, &idx, mapping, bridge);
-    }
+    super::warn_if_git_stale_for_log(ctx, &repo, &idx, args.ops, |format| {
+        listing.ensure_git_mapping_with_format(Some(format))
+    })?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -425,8 +419,10 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     git_sync_records: HashMap<ObjectId, GitSyncRecord>,
     /// Lazily resolved Git author and committer claims per revision.
     observed_identities: HashMap<ObjectId, Option<ObservedIdentity>>,
-    /// Lazily loaded Git import/export summaries by Operation position.
-    git_operations: Option<HashMap<usize, GitOperationInfo>>,
+    /// Lazily collected Operation positions for `GIT_IMPORT` / `GIT_EXPORT`.
+    git_sync_positions: Option<Vec<usize>>,
+    /// Per-position Git import/export summaries computed on demand.
+    git_operations: HashMap<usize, GitOperationInfo>,
     /// Read-through cache of Git objects read by this listing so cold-cache
     /// fallbacks and lazy lookups never read the same object twice.
     git_object_cache: HashMap<ObjectId, Vec<u8>>,
@@ -491,7 +487,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             git_mapping: None,
             git_sync_records: HashMap::new(),
             observed_identities: HashMap::new(),
-            git_operations: None,
+            git_sync_positions: None,
+            git_operations: HashMap::new(),
             git_object_cache: HashMap::new(),
             presentation,
             now_ms: SystemClock.now(),
@@ -603,11 +600,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             .ok_or(CliError::GitData(
                 "git sync operation has no Git_Sync_Record output",
             ))?;
-        if !self.git_sync_records.contains_key(&sync_id) {
-            let bytes = self.get_git_object(&sync_id)?;
-            let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
-            self.git_sync_records.insert(sync_id.clone(), sync);
-        }
+        self.ensure_git_sync_record(&sync_id)?;
         let (sync_format, commit_id) = {
             let sync = self
                 .git_sync_records
@@ -647,21 +640,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         Ok(self.observed_identities.get(id).and_then(Option::as_ref))
     }
 
-    /// Loads operation-level Git import/export summaries lazily on demand.
-    fn ensure_git_operations(&mut self) -> Result<&HashMap<usize, GitOperationInfo>, CliError> {
-        if self.git_operations.is_none() {
-            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
-            let (mapping, ops) = load_git_operations(self.repo, &cached_store, self.idx)?;
-            if self.git_mapping.is_none() {
-                self.git_mapping = Some(mapping);
-            }
-            self.git_operations = Some(ops);
-        }
-        self.git_operations
-            .as_ref()
-            .ok_or(CliError::GitData("git operations not loaded"))
+    fn ensure_git_sync_record(&mut self, sync_id: &ObjectId) -> Result<(), CliError> {
+        let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
+        ensure_git_sync_record(&cached_store, sync_id, &mut self.git_sync_records)
     }
 
+    /// Loads operation-level Git import/export summary on demand from adjacent sync records.
     pub(super) fn git_operation_info(
         &mut self,
         op: &IndexedOp,
@@ -669,7 +653,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
             return Ok(None);
         }
-        Ok(self.ensure_git_operations()?.get(&op.position))
+        if !self.git_operations.contains_key(&op.position) {
+            let cached_store = CachedReadStore::new(self.store, &mut self.git_object_cache);
+            let info = resolve_git_operation_info(
+                &cached_store,
+                self.idx,
+                op.position,
+                &mut self.git_sync_positions,
+                &mut self.git_sync_records,
+            )?;
+            self.git_operations.insert(op.position, info);
+        }
+        Ok(self.git_operations.get(&op.position))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -788,8 +783,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if let Some(df) = query.diff_filter
             && !selected.is_empty()
         {
-            let ci = self.repo.config().case_insensitive;
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, ci)?;
+            let f = self.repo.config().name_folding();
+            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
         }
 
         if selected.is_empty() {
@@ -798,11 +793,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         // Compute effective parent edges within `selected` (nearest selected
         // ancestors), preserving edges when intermediate revisions are filtered.
-        let mut effective_parents = HashMap::with_capacity(selected.len());
-        for id in &selected {
-            let parents = find_effective_parents(self.store, id, &selected, &mut changes)?;
-            effective_parents.insert(id.clone(), parents);
-        }
+        let effective_parents =
+            resolve_effective_parents(self.store, &selected, None, &mut changes)?;
 
         let working_copy = view.as_ref().map(|v| v.working_copy.clone());
         let mut ordered = topo_sort_revisions(
@@ -921,7 +913,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut tree_cache,
                     query.paths,
-                    self.repo.config().case_insensitive,
+                    self.repo.config().name_folding(),
                 )?;
             }
             if keep {
@@ -1073,7 +1065,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
-            return Ok(render_export_format(&ExportInput {
+            let input = ExportInput {
                 format: query.format,
                 ordered,
                 displayed_set: &displayed_set,
@@ -1084,8 +1076,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map: &tag_map,
                 remote_map: &remote_map,
                 working_copy,
-                idx: self.idx,
-            }));
+            };
+            return Ok(render_export_format(&input, self));
         }
 
         if query.no_graph {
@@ -1262,8 +1254,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 }
             }
             let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                self.ensure_git_operations()?
-                    .get(&op.position)
+                self.git_operation_info(op)?
                     .map_or_else(String::new, |info| {
                         format!("  {}", render_git_operation(op.op_type, info))
                     })
@@ -1317,23 +1308,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             );
         }
         Ok(out)
-    }
-
-    /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
-    /// for a Revision.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn revision_row(
-        &mut self,
-        id: &ObjectId,
-        change: &Change,
-    ) -> Result<String, CliError> {
-        self.revision_row_with_prefixes(
-            id,
-            change,
-            RowDecorations::default(),
-            MIN_UNIQUE_PREFIX,
-            MIN_UNIQUE_PREFIX,
-        )
     }
 
     /// Formats a revision row with optional escaped branch, remote-tracking,
@@ -1515,20 +1489,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
     }
-}
-
-/// Ensures `id` is decoded and stored in `changes` using at most one store read.
-fn ensure_change_cached(
-    store: &impl ObjectStore,
-    id: &ObjectId,
-    changes: &mut HashMap<ObjectId, Change>,
-) -> Result<(), CliError> {
-    if !changes.contains_key(id) {
-        let bytes = store.get(id)?;
-        let change = Change::decode(&bytes).map_err(KernelError::from)?;
-        changes.insert(id.clone(), change);
-    }
-    Ok(())
 }
 
 /// Whether `id` changed at least one path in `paths` relative to every parent.

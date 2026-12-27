@@ -283,7 +283,7 @@ fn finish_snapshot(
             text.push_str(&super::git::format_colocation_interop_notices(
                 &repo,
                 &idx,
-                bridge.git().map(|g| g.git_dir()),
+                bridge.git().map(|g| g.common_dir()),
                 bridge.config(),
             )?);
         }
@@ -388,8 +388,8 @@ fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
         return Ok(0);
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let change =
-        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let change = Change::decode(&repo.store().get(repo.workspace_working_copy(&view)?)?)
+        .map_err(KernelError::from)?;
     let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
     let mut entries = BTreeMap::new();
     flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;

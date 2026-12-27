@@ -21,14 +21,16 @@ pub mod lib_fixture;
 pub mod m9_support;
 pub mod reference;
 pub mod rng;
+mod test_dir;
 
 #[allow(unused_imports)]
 pub use rng::Rng;
+pub use test_dir::TestDir;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 
 use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
@@ -44,7 +46,6 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
 
 /// Returns a process-wide read-only [`OrdHarness`] key holder initialized once
@@ -54,59 +55,8 @@ pub fn shared_keys() -> &'static OrdHarness {
     &SHARED_KEYS
 }
 
-/// A directory under the test temp root, unique to this process and call,
-/// removed on drop.
-pub struct TestDir(PathBuf);
-
 #[allow(unused_imports)]
 pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
-
-impl TestDir {
-    fn alloc_path(root: PathBuf, name: &str) -> PathBuf {
-        pqvcs_cli::register_runtime_hooks();
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = root.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        p
-    }
-
-    /// Creates a unique directory removed on drop. On Linux, places it under
-    /// `/dev/shm` when `/dev/shm` exists and is writable unless
-    /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
-    pub fn new(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::temp_root(), name);
-        if std::fs::create_dir_all(&p).is_ok() {
-            return Self(p);
-        }
-        Self::new_on_disk(name)
-    }
-
-    /// Creates `<temp>/pqvcs-cli-<name>-<pid>-<n>` under
-    /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
-    pub fn new_on_disk(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::executable_root(), name);
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-
-    /// Creates a directory for fixture files the test or its child processes
-    /// execute. These use the traditional system temp root rather than
-    /// `/dev/shm`, which Linux systems may mount `noexec`.
-    pub fn new_executable(name: &str) -> Self {
-        Self::new_on_disk(name)
-    }
-
-    /// The directory.
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// The `ord` binary Cargo built for this test run.
 pub fn binary() -> PathBuf {
@@ -199,6 +149,16 @@ impl OrdHarness {
         Self::sharing_keys(name, shared_keys())
     }
 
+    /// A fresh executable-fixture environment sharing the process-wide
+    /// read-only key directories from [`shared_keys`].
+    pub fn shared_executable(name: &str) -> Self {
+        let holder = shared_keys();
+        Self::with_shared_keys(
+            TestDir::new_executable(name),
+            (holder.key_dir(), holder.sign_key_dir()),
+        )
+    }
+
     /// The directory everything happens in.
     pub fn dir(&self) -> &Path {
         self.dir.path()
@@ -266,7 +226,6 @@ impl OrdHarness {
     /// environment (`PQVCS_KEY_DIR`, `PQVCS_SIGN_KEY_DIR`, `ORD_CONFIG_HOME`,
     /// removing `ORD_AGENT_RUN` and `ORD_AGENT_KEY`), without mutating the
     /// process working directory or process-wide environment.
-    #[allow(dead_code)]
     pub fn run_in_process_in<I, S>(&self, cwd: &Path, args: I) -> Output
     where
         I: IntoIterator<Item = S>,
@@ -277,7 +236,6 @@ impl OrdHarness {
 
     /// Runs `ord` in-process in the harness's working directory with isolated
     /// thread-local environment and captured stdout/stderr.
-    #[allow(dead_code)]
     pub fn run_in_process<I, S>(&self, args: I) -> Output
     where
         I: IntoIterator<Item = S>,
@@ -288,7 +246,6 @@ impl OrdHarness {
 
     /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
     /// environment plus per-call `(key, Some(val) | None)` overrides.
-    #[allow(dead_code)]
     pub fn run_in_process_with_env<I, S>(
         &self,
         cwd: &Path,
@@ -318,7 +275,6 @@ impl OrdHarness {
     }
 }
 
-#[allow(dead_code)]
 fn in_process_to_output(result: pqvcs_cli::InProcessOutput) -> Output {
     #[cfg(unix)]
     let status = {
@@ -407,61 +363,51 @@ pub fn run_ok(out: Output, command: &str) {
 }
 
 /// Lossily decodes `out.stdout` into an owned `String`.
-#[allow(dead_code)]
 pub fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// Lossily decodes `out.stderr` into an owned `String`.
-#[allow(dead_code)]
 pub fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 /// Lossily decodes `bytes` into an owned `String`.
-#[allow(dead_code)]
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// Decodes UTF-8 `bytes` and trims leading and trailing whitespace.
-#[allow(dead_code)]
 pub fn trimmed_text(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).unwrap().trim().to_owned()
 }
 
 /// Loads and decodes a canonical object `T` from `repo`'s store.
-#[allow(dead_code)]
 pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 /// Loads and decodes a [`View`] from `repo`'s store.
-#[allow(dead_code)]
 pub fn load_view(repo: &Repo, id: &ObjectId) -> View {
     load(repo, id)
 }
 
 /// Loads and decodes a [`Change`] from `repo`'s store.
-#[allow(dead_code)]
 pub fn load_change(repo: &Repo, id: &ObjectId) -> Change {
     load(repo, id)
 }
 
 /// Loads and decodes the current [`View`] from `idx`.
-#[allow(dead_code)]
 pub fn current_view(repo: &Repo, idx: &OpIndex) -> View {
     load_view(repo, idx.current_view().unwrap())
 }
 
 /// Reads `ord.work().join(name)` as raw bytes.
-#[allow(dead_code)]
 pub fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
     std::fs::read(ord.work().join(name)).unwrap()
 }
 
 /// Returns the sequence of `op_type` values recorded in `ord`'s Operation_Log.
-#[allow(dead_code)]
 pub fn op_types(ord: &OrdHarness) -> Vec<u64> {
     inspect_read_only(ord, |_, idx| {
         idx.ops().iter().map(|op| op.op_type).collect()
@@ -472,7 +418,6 @@ pub fn op_types(ord: &OrdHarness) -> Vec<u64> {
 /// `key`, `run`, and `workload`. When `publish` is `true`, publishes the
 /// delegation to `repo` via [`publish_delegation`]; when `false`, leaves the
 /// repository untouched.
-#[allow(dead_code)]
 pub fn agent_signer_with_key(
     repo: &Repo,
     device: &Signer,
@@ -513,7 +458,6 @@ pub fn agent_signer_with_key(
 
 /// Generates a fresh agent key and builds an [`Signer::Agent`] signed by
 /// `device` with explicit `workload` and `publish` parameters.
-#[allow(dead_code)]
 pub fn agent_signer(
     repo: &Repo,
     device: &Signer,
@@ -770,7 +714,6 @@ pub fn shard_range_with_offset(
 
 /// Returns the number of cases assigned to `shard` out of `shards` total
 /// shards for a property whose default case count is `default_cases`.
-#[allow(dead_code)]
 pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset: usize) -> u32 {
     u32::try_from(shard_indices_with_offset(cases(default_cases), shard, shards, offset).len())
         .expect("shard case count fits in u32")
@@ -791,7 +734,7 @@ pub fn workers_from(
     if nextest_var.is_some_and(|value| !value.is_empty()) {
         return 1;
     }
-    available_parallelism.map_or(4, |n| n.get().min(8))
+    available_parallelism.map_or(2, |n| n.get().min(2))
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
@@ -799,7 +742,7 @@ pub fn workers_from(
 /// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
 /// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
 /// so nextest schedules one shard per CPU slot without internal thread
-/// oversubscription), else the machine's parallelism capped at 8.
+/// oversubscription), else the machine's parallelism capped at 2.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),
@@ -951,23 +894,8 @@ where
     )
 }
 
-/// Installs thread-local environment isolation for non-Git in-process `ord`
-/// commands so host user config and global ignore files cannot leak into tests.
-#[allow(dead_code)]
-pub(crate) fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
-    let mut env = pqvcs_cli::test_env::EnvGuard::new();
-    env.set("HOME", ord.dir());
-    env.set("USERPROFILE", ord.dir());
-    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
-    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
-    env.set("GIT_CONFIG_NOSYSTEM", "1");
-    env.set("GIT_ATTR_NOSYSTEM", "1");
-    env
-}
-
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
 /// at `ord.work()` and `ord.key_dir()` with device-only signing.
-#[allow(dead_code)]
 pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
     pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
         .unwrap()
@@ -977,24 +905,9 @@ pub(crate) fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
 
 /// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` whose
 /// `child_dir()` is `Some(ord.work())`, matching `ord -C <work>` for `ord agent`.
-#[allow(dead_code)]
 pub(crate) fn run_context_with_child_dir(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
     pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[PathBuf::from(".")], None)
         .unwrap()
         .with_key_store_dir(ord.key_dir())
         .without_agent_credentials()
-}
-
-/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` with
-/// explicit agent credentials (`run` hex and `Secret_Key_Text`).
-#[allow(dead_code)]
-pub(crate) fn run_context_with_agent(
-    ord: &OrdHarness,
-    run: &str,
-    key: &str,
-) -> pqvcs_cli::commands::RunContext {
-    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
-        .unwrap()
-        .with_key_store_dir(ord.key_dir())
-        .with_agent_credentials(pqvcs_cli::keys::AgentCredentials::from_str_pair(run, key))
 }

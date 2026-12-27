@@ -26,8 +26,11 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
+mod observations;
 mod verifier;
 
+pub(crate) use observations::DEFAULT_OBSERVATION_CAPACITY;
+pub use observations::{EndpointLog, EndpointRecord, TlsPhase, TransportEnd};
 use verifier::PinningClientVerifier;
 
 use crate::{
@@ -49,93 +52,6 @@ pub fn cert_digest(der: &[u8]) -> [u8; 48] {
     let mut out = [0u8; 48];
     out.copy_from_slice(digest(&SHA384, der).as_ref());
     out
-}
-
-/// The phase an endpoint reached before failure or completion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TlsPhase {
-    /// TCP connect or accept.
-    Connect,
-    /// The TLS handshake itself.
-    Handshake,
-    /// Post-handshake pin, identity, revocation and ALPN verification.
-    PeerVerification,
-    /// The canonical framed exchange, including challenge and nonce checks.
-    FrameExchange,
-}
-
-/// One redacted endpoint observation. Never carries secrets or payload bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndpointRecord {
-    /// Which end of the connection produced the record.
-    pub end: TransportEnd,
-    /// Negotiated protocol string, or `none` when negotiation never completed.
-    pub protocol: String,
-    /// Whether the exact required ALPN token was negotiated.
-    pub alpn_match: bool,
-    /// Authenticated transport role bound to the peer pin, when established.
-    pub role: Option<PeerRole>,
-    /// Identity bound to the peer leaf pin, when established.
-    pub peer_identity: Option<String>,
-    /// Whether the peer leaf digest matched an enrolled pin for that identity.
-    pub pin_match: bool,
-    /// Furthest phase reached successfully.
-    pub reached: TlsPhase,
-    /// Phase in which the exchange failed, when it failed.
-    pub failure_phase: Option<TlsPhase>,
-    /// Stable failure detail class, never a secret or payload fragment.
-    pub detail: String,
-}
-
-/// One end of a transport session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TransportEnd {
-    /// The connecting side.
-    Client,
-    /// The listening side.
-    Server,
-}
-
-impl EndpointRecord {
-    fn new(end: TransportEnd) -> Self {
-        Self {
-            end,
-            protocol: "none".into(),
-            alpn_match: false,
-            role: None,
-            peer_identity: None,
-            pin_match: false,
-            reached: TlsPhase::Connect,
-            failure_phase: None,
-            detail: String::new(),
-        }
-    }
-    fn fail(mut self, phase: TlsPhase, detail: &'static str) -> Self {
-        self.failure_phase = Some(phase);
-        self.detail = detail.into();
-        self
-    }
-}
-
-/// A thread-safe observation sink shared between endpoint and verifier.
-#[derive(Clone, Default, Debug)]
-pub struct EndpointLog(Arc<Mutex<Vec<EndpointRecord>>>);
-
-impl EndpointLog {
-    /// Creates an empty log.
-    pub fn new() -> Self {
-        Self::default()
-    }
-    /// Appends one record.
-    pub fn push(&self, record: EndpointRecord) {
-        if let Ok(mut log) = self.0.lock() {
-            log.push(record);
-        }
-    }
-    /// Copies all records in connection order.
-    pub fn records(&self) -> Vec<EndpointRecord> {
-        self.0.lock().map(|log| log.clone()).unwrap_or_default()
-    }
 }
 
 /// Pin enrollment for one identity. Several simultaneous leaf digests express
@@ -346,17 +262,21 @@ impl TlsConn for ServerConnection {
 
 fn verify_negotiated<C: TlsConn>(
     conn: &C,
-    record: &mut EndpointRecord,
+    mut record: Option<&mut EndpointRecord>,
 ) -> Result<(), TransportError> {
     if !conn.negotiated_protocol_tls13() {
         return Err(TransportError::AuthenticationFailed);
     }
-    record.protocol = TLS13_PROTOCOL.into();
+    if let Some(record) = record.as_deref_mut() {
+        record.protocol = TLS13_PROTOCOL.into();
+    }
     if conn.alpn().as_deref() != Some(TLS_TRANSPORT_ALPN) {
         return Err(TransportError::AuthenticationFailed);
     }
-    record.alpn_match = true;
-    record.reached = TlsPhase::Handshake;
+    if let Some(record) = record {
+        record.alpn_match = true;
+        record.reached = TlsPhase::Handshake;
+    }
     Ok(())
 }
 
@@ -364,7 +284,7 @@ fn verify_leaf<C: TlsConn>(
     conn: &C,
     trust: &TlsTrust,
     expected_identity: Option<&str>,
-    record: &mut EndpointRecord,
+    record: Option<&mut EndpointRecord>,
 ) -> Result<(String, PeerRole, [u8; 48]), TransportError> {
     let leaf = conn
         .leaf_cert()
@@ -375,10 +295,12 @@ fn verify_leaf<C: TlsConn>(
     {
         return Err(TransportError::AuthenticationFailed);
     }
-    record.pin_match = true;
-    record.peer_identity = Some(identity.clone());
-    record.role = Some(role);
-    record.reached = TlsPhase::PeerVerification;
+    if let Some(record) = record {
+        record.pin_match = true;
+        record.peer_identity = Some(identity.clone());
+        record.role = Some(role);
+        record.reached = TlsPhase::PeerVerification;
+    }
     Ok((identity, role, digest))
 }
 
@@ -552,7 +474,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             handler: Arc::new(handler),
             challenges: Arc::new(Mutex::new(ChallengeTable::new())),
             redeemed_nonces: Arc::new(Mutex::new(NonceTable::new())),
-            observations: EndpointLog::new(),
+            observations: EndpointLog::disabled(),
             keep_alive: KeepAliveConfig::default(),
             accepted_connections: Arc::new(AtomicUsize::new(0)),
         })
@@ -560,6 +482,16 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
     /// Overrides the server-side keep-alive bounds for persistent TLS connections.
     pub fn with_keep_alive(mut self, keep_alive: KeepAliveConfig) -> Self {
         self.keep_alive = keep_alive;
+        self
+    }
+    /// Attaches an explicit [`EndpointLog`] sink to this listener.
+    pub fn with_observations(mut self, observations: EndpointLog) -> Self {
+        self.observations = observations;
+        self
+    }
+    /// Enables bounded observation capture with a ring buffer of `capacity` records.
+    pub fn with_observation_capacity(mut self, capacity: usize) -> Self {
+        self.observations = EndpointLog::with_capacity(capacity);
         self
     }
     /// Number of TCP connections accepted by this listener.
@@ -668,7 +600,9 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         keep_alive: KeepAliveConfig,
         cancel: &CancellationToken,
     ) -> Result<(), TransportError> {
-        let mut record = EndpointRecord::new(TransportEnd::Server);
+        let mut record = observations
+            .is_enabled()
+            .then(|| EndpointRecord::new(TransportEnd::Server));
         let result = Self::serve_stream_inner(
             &mut stream,
             server_config,
@@ -679,29 +613,31 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             redeemed_nonces,
             keep_alive,
             cancel,
-            &mut record,
+            record.as_mut(),
         );
-        if let Err(error) = &result
-            && record.failure_phase.is_none()
-        {
-            let phase = if record.reached == TlsPhase::PeerVerification {
-                TlsPhase::FrameExchange
-            } else {
-                record.reached
-            };
-            let detail: &'static str = match error {
-                TransportError::DeadlineExceeded => "deadline",
-                TransportError::AuthenticationFailed => "authentication",
-                TransportError::StaleChallenge => "stale-challenge",
-                TransportError::ScopeDenied => "scope-denied",
-                TransportError::FrameTooLarge => "frame-too-large",
-                TransportError::MalformedFrame(_) => "malformed-frame",
-                TransportError::UnknownFrame => "unknown-frame",
-                _ => "io-or-rejected",
-            };
-            record = record.fail(phase, detail);
+        if let Some(mut record) = record {
+            if let Err(error) = &result
+                && record.failure_phase.is_none()
+            {
+                let phase = if record.reached == TlsPhase::PeerVerification {
+                    TlsPhase::FrameExchange
+                } else {
+                    record.reached
+                };
+                let detail: &'static str = match error {
+                    TransportError::DeadlineExceeded => "deadline",
+                    TransportError::AuthenticationFailed => "authentication",
+                    TransportError::StaleChallenge => "stale-challenge",
+                    TransportError::ScopeDenied => "scope-denied",
+                    TransportError::FrameTooLarge => "frame-too-large",
+                    TransportError::MalformedFrame(_) => "malformed-frame",
+                    TransportError::UnknownFrame => "unknown-frame",
+                    _ => "io-or-rejected",
+                };
+                record = record.fail(phase, detail);
+            }
+            observations.push(record);
         }
-        observations.push(record);
         result
     }
 
@@ -716,7 +652,7 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         redeemed_nonces: &Mutex<NonceTable>,
         keep_alive: KeepAliveConfig,
         cancel: &CancellationToken,
-        record: &mut EndpointRecord,
+        mut record: Option<&mut EndpointRecord>,
     ) -> Result<(), TransportError> {
         configure_socket(stream)?;
         let mut conn = ServerConnection::new(Arc::clone(server_config))
@@ -724,14 +660,20 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
         let verified = (|| -> Result<(String, PeerRole), TransportError> {
             conn.complete_io_bounded(stream, Deadline::after(Duration::from_secs(15)), cancel)
                 .inspect_err(|_| {
-                    record.failure_phase = Some(TlsPhase::Handshake);
+                    if let Some(rec) = record.as_deref_mut() {
+                        rec.failure_phase = Some(TlsPhase::Handshake);
+                    }
                 })?;
-            verify_negotiated(&conn, record).inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::Handshake);
+            verify_negotiated(&conn, record.as_deref_mut()).inspect_err(|_| {
+                if let Some(rec) = record.as_deref_mut() {
+                    rec.failure_phase = Some(TlsPhase::Handshake);
+                }
             })?;
-            let (identity, role, _) =
-                verify_leaf(&conn, trust, None, record).inspect_err(|_| {
-                    record.failure_phase = Some(TlsPhase::PeerVerification);
+            let (identity, role, _) = verify_leaf(&conn, trust, None, record.as_deref_mut())
+                .inspect_err(|_| {
+                    if let Some(rec) = record.as_deref_mut() {
+                        rec.failure_phase = Some(TlsPhase::PeerVerification);
+                    }
                 })?;
             Ok((identity, role))
         })();
@@ -806,7 +748,7 @@ impl TlsClient {
             trust,
             framed_service_identity: service_identity.to_string(),
             credential,
-            observations: EndpointLog::new(),
+            observations: EndpointLog::disabled(),
             pool: Arc::new(Mutex::new(ConnectionPool::new(ClientPoolConfig::default()))),
             hello_version: HelloVersion::default(),
         })
@@ -821,11 +763,21 @@ impl TlsClient {
         self.hello_version = version;
         self
     }
+    /// Attaches an explicit [`EndpointLog`] sink to this client.
+    pub fn with_observations(mut self, observations: EndpointLog) -> Self {
+        self.observations = observations;
+        self
+    }
+    /// Enables bounded observation capture with a ring buffer of `capacity` records.
+    pub fn with_observation_capacity(mut self, capacity: usize) -> Self {
+        self.observations = EndpointLog::with_capacity(capacity);
+        self
+    }
     /// Clones this client while sharing its underlying connection pool and
-    /// attaching a fresh per-call [`EndpointLog`].
+    /// attaching a fresh bounded per-call [`EndpointLog`].
     pub fn with_fresh_observations(&self) -> Self {
         let mut cloned = self.clone();
-        cloned.observations = EndpointLog::new();
+        cloned.observations = EndpointLog::with_capacity(DEFAULT_OBSERVATION_CAPACITY);
         cloned
     }
     /// Resolves a host:port endpoint and rejects empty, multi-address or
@@ -896,29 +848,34 @@ impl TlsClient {
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<HostedResponse, TransportError> {
-        let mut record = EndpointRecord::new(TransportEnd::Client);
-        let outcome = self.exchange_recorded(request, deadline, cancel, &mut record);
-        if let Err(error) = &outcome {
-            if record.failure_phase.is_none() {
-                let phase = if record.reached == TlsPhase::PeerVerification {
-                    TlsPhase::FrameExchange
-                } else {
-                    record.reached
-                };
-                let detail: &'static str = match error {
-                    TransportError::DeadlineExceeded => "deadline",
-                    TransportError::AuthenticationFailed => "authentication",
-                    TransportError::StaleChallenge => "stale-challenge",
-                    TransportError::ScopeDenied => "scope-denied",
-                    TransportError::RedirectDenied => "redirect-denied",
-                    _ => "io-or-rejected",
-                };
-                record = record.fail(phase, detail);
+        let mut record = self
+            .observations
+            .is_enabled()
+            .then(|| EndpointRecord::new(TransportEnd::Client));
+        let outcome = self.exchange_recorded(request, deadline, cancel, record.as_mut());
+        if let Some(mut record) = record {
+            if let Err(error) = &outcome {
+                if record.failure_phase.is_none() {
+                    let phase = if record.reached == TlsPhase::PeerVerification {
+                        TlsPhase::FrameExchange
+                    } else {
+                        record.reached
+                    };
+                    let detail: &'static str = match error {
+                        TransportError::DeadlineExceeded => "deadline",
+                        TransportError::AuthenticationFailed => "authentication",
+                        TransportError::StaleChallenge => "stale-challenge",
+                        TransportError::ScopeDenied => "scope-denied",
+                        TransportError::RedirectDenied => "redirect-denied",
+                        _ => "io-or-rejected",
+                    };
+                    record = record.fail(phase, detail);
+                }
+            } else {
+                record.reached = TlsPhase::FrameExchange;
             }
-        } else {
-            record.reached = TlsPhase::FrameExchange;
+            self.observations.push(record);
         }
-        self.observations.push(record);
         outcome
     }
 
@@ -927,7 +884,7 @@ impl TlsClient {
         request: HostedRequest,
         deadline: Deadline,
         cancel: &CancellationToken,
-        record: &mut EndpointRecord,
+        mut record: Option<&mut EndpointRecord>,
     ) -> Result<HostedResponse, TransportError> {
         if cancel.is_cancelled() {
             return Err(TransportError::Cancelled);
@@ -936,12 +893,14 @@ impl TlsClient {
         let request_descriptor = descriptor_from_bytes(&request_bytes);
 
         if let Some(mut pooled) = self.checkout_trusted() {
-            record.protocol = TLS13_PROTOCOL.into();
-            record.alpn_match = true;
-            record.pin_match = true;
-            record.peer_identity = Some(pooled.conn.peer.peer_identity.clone());
-            record.role = Some(pooled.conn.peer.role);
-            record.reached = TlsPhase::PeerVerification;
+            if let Some(rec) = record.as_deref_mut() {
+                rec.protocol = TLS13_PROTOCOL.into();
+                rec.alpn_match = true;
+                rec.pin_match = true;
+                rec.peer_identity = Some(pooled.conn.peer.peer_identity.clone());
+                rec.role = Some(pooled.conn.peer.role);
+                rec.reached = TlsPhase::PeerVerification;
+            }
 
             match client_framed_exchange_retryable(
                 &mut pooled.conn.stream,
@@ -967,7 +926,9 @@ impl TlsClient {
                         return Err(TransportError::AuthenticationFailed);
                     }
                     // Reset observation for the fresh retry attempt.
-                    *record = EndpointRecord::new(TransportEnd::Client);
+                    if let Some(rec) = record.as_deref_mut() {
+                        *rec = EndpointRecord::new(TransportEnd::Client);
+                    }
                 }
                 Err(ExchangeFailure::Fatal(error)) => {
                     drop(pooled);
@@ -978,7 +939,9 @@ impl TlsClient {
 
         let mut stream = TcpStream::connect_timeout(&self.endpoint, deadline.remaining()?)
             .map_err(|error| {
-                record.failure_phase = Some(TlsPhase::Connect);
+                if let Some(rec) = record.as_deref_mut() {
+                    rec.failure_phase = Some(TlsPhase::Connect);
+                }
                 io_err(error)
             })?;
         configure_socket(&stream)?;
@@ -986,17 +949,26 @@ impl TlsClient {
             .map_err(|_| TransportError::AuthenticationFailed)?;
         conn.complete_io_bounded(&mut stream, deadline, cancel)
             .inspect_err(|_| {
-                record.failure_phase = Some(TlsPhase::Handshake);
+                if let Some(rec) = record.as_deref_mut() {
+                    rec.failure_phase = Some(TlsPhase::Handshake);
+                }
             })?;
-        verify_negotiated(&conn, record).inspect_err(|_| {
-            record.failure_phase = Some(TlsPhase::Handshake);
+        verify_negotiated(&conn, record.as_deref_mut()).inspect_err(|_| {
+            if let Some(rec) = record.as_deref_mut() {
+                rec.failure_phase = Some(TlsPhase::Handshake);
+            }
         })?;
-        let (peer_identity, role, leaf_digest) =
-            verify_leaf(&conn, &self.trust, Some(&self.service_identity), record).inspect_err(
-                |_| {
-                    record.failure_phase = Some(TlsPhase::PeerVerification);
-                },
-            )?;
+        let (peer_identity, role, leaf_digest) = verify_leaf(
+            &conn,
+            &self.trust,
+            Some(&self.service_identity),
+            record.as_deref_mut(),
+        )
+        .inspect_err(|_| {
+            if let Some(rec) = record {
+                rec.failure_phase = Some(TlsPhase::PeerVerification);
+            }
+        })?;
         let mut fresh = PooledEntry::new(
             PooledTlsStream {
                 stream: StreamOwned::new(conn, stream),

@@ -19,11 +19,170 @@ use super::integrate::{
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
+
+/// Structured summary of a commit-reshaping operation, rendered centrally with
+/// [`Style`] so normal and `--dry-run` outputs share consistent formatting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReshapeSummary {
+    Describe {
+        dry_run: bool,
+        change_prefix: String,
+        rev_prefix: String,
+        message: String,
+        replayed_descendants: usize,
+    },
+    Squash {
+        dry_run: bool,
+        source_change_prefix: String,
+        dest_change_prefix: String,
+        new_dest_rev_prefix: String,
+    },
+    Split {
+        dry_run: bool,
+        target_change_prefix: String,
+        first_change_prefix: String,
+        first_rev_prefix: String,
+        second_change_prefix: String,
+        second_rev_prefix: String,
+    },
+    Abandon {
+        dry_run: bool,
+        abandoned_count: usize,
+        replayed_descendants: usize,
+    },
+    /// No default summary (used by commands with custom output emitters such as `ord absorb`).
+    None,
+}
+
+impl ReshapeSummary {
+    pub(crate) fn render(&self, style: Style) -> String {
+        let style_verb = |dry_run: bool, verb: &str| {
+            if dry_run {
+                style.header(verb)
+            } else {
+                style.ok(verb)
+            }
+        };
+        match self {
+            Self::Describe {
+                dry_run,
+                change_prefix,
+                rev_prefix,
+                message,
+                replayed_descendants,
+            } => {
+                let verb = if *dry_run {
+                    "would describe"
+                } else {
+                    "described"
+                };
+                let mut out = format!(
+                    "{} {} ({})",
+                    style_verb(*dry_run, verb),
+                    style.change_id_unique(change_prefix),
+                    style.revision_id_unique(rev_prefix),
+                );
+                if !message.is_empty() {
+                    out.push_str(": ");
+                    out.push_str(&escape(message.as_bytes()));
+                }
+                if *replayed_descendants > 0 {
+                    let line = format!(
+                        "{} {} {}",
+                        if *dry_run { "would replay" } else { "replayed" },
+                        replayed_descendants,
+                        if *replayed_descendants == 1 {
+                            "descendant"
+                        } else {
+                            "descendants"
+                        }
+                    );
+                    out.push('\n');
+                    out.push_str(&style.dim(&line));
+                }
+                out
+            }
+            Self::Squash {
+                dry_run,
+                source_change_prefix,
+                dest_change_prefix,
+                new_dest_rev_prefix,
+            } => {
+                let verb = if *dry_run { "would squash" } else { "squashed" };
+                format!(
+                    "{} {} into {} ({})",
+                    style_verb(*dry_run, verb),
+                    style.change_id_unique(source_change_prefix),
+                    style.change_id_unique(dest_change_prefix),
+                    style.revision_id_unique(new_dest_rev_prefix),
+                )
+            }
+            Self::Split {
+                dry_run,
+                target_change_prefix,
+                first_change_prefix,
+                first_rev_prefix,
+                second_change_prefix,
+                second_rev_prefix,
+            } => {
+                let verb = if *dry_run { "would split" } else { "split" };
+                format!(
+                    "{} {} into {} ({}) and {} ({})",
+                    style_verb(*dry_run, verb),
+                    style.change_id_unique(target_change_prefix),
+                    style.change_id_unique(first_change_prefix),
+                    style.revision_id_unique(first_rev_prefix),
+                    style.change_id_unique(second_change_prefix),
+                    style.revision_id_unique(second_rev_prefix),
+                )
+            }
+            Self::Abandon {
+                dry_run,
+                abandoned_count,
+                replayed_descendants,
+            } => {
+                let verb = if *dry_run {
+                    "would abandon"
+                } else {
+                    "abandoned"
+                };
+                let mut out = format!(
+                    "{} {} {}",
+                    style_verb(*dry_run, verb),
+                    abandoned_count,
+                    if *abandoned_count == 1 {
+                        "revision"
+                    } else {
+                        "revisions"
+                    }
+                );
+                if *replayed_descendants > 0 {
+                    let line = format!(
+                        "{} {} {}",
+                        if *dry_run { "would replay" } else { "replayed" },
+                        replayed_descendants,
+                        if *replayed_descendants == 1 {
+                            "descendant"
+                        } else {
+                            "descendants"
+                        }
+                    );
+                    out.push('\n');
+                    out.push_str(&style.dim(&line));
+                }
+                out
+            }
+            Self::None => String::new(),
+        }
+    }
+}
 
 /// Planned rewrite produced by a commit-reshaping command.
 pub(crate) struct ReshapePlan {
@@ -31,7 +190,7 @@ pub(crate) struct ReshapePlan {
     pub(crate) new_wc_tree: ObjectId,
     pub(crate) next_view: View,
     pub(crate) created: Vec<ObjectId>,
-    pub(crate) summary: String,
+    pub(crate) summary: ReshapeSummary,
     pub(crate) conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
 }
 
@@ -48,21 +207,81 @@ pub(crate) fn run_reshape<F>(
 where
     F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
 {
+    run_reshape_with_output(
+        ctx,
+        key_store,
+        force,
+        |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
+        |ctx, repo, plan, _op, ()| {
+            let Some(plan) = plan else {
+                return Ok(());
+            };
+            let style = ctx.presentation().style();
+            let mut out = plan.summary.render(style);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            if !plan.conflicted_revs.is_empty() {
+                let next_wc = repo.workspace_working_copy(&plan.next_view)?;
+                out.push_str(&format_conflict_summary(
+                    &plan.conflicted_revs,
+                    next_wc,
+                    style,
+                ));
+            }
+            ctx.print_human(&out)
+        },
+    )
+}
+
+/// Runs a reshaping command under `LockMode::Write` with custom human/JSON output
+/// rendering and optional noop short-circuiting when `compute` returns `None`
+/// for the [`ReshapePlan`].
+pub(crate) fn run_reshape_with_output<R, F, Emit>(
+    ctx: &RunContext,
+    key_store: &KeyStore,
+    force: bool,
+    compute: F,
+    emit: Emit,
+) -> Result<(), CliError>
+where
+    F: FnOnce(
+        &Repo,
+        &dyn ObjectStore,
+        &OpIndex,
+        &View,
+    ) -> Result<(Option<ReshapePlan>, R), CliError>,
+    Emit: FnOnce(
+        &RunContext,
+        &Repo,
+        Option<&ReshapePlan>,
+        Option<&ObjectId>,
+        R,
+    ) -> Result<(), CliError>,
+{
     let repo = ctx.open_repo(LockMode::Write)?;
+    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer =
         LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    if !ctx.is_json() {
+        print_snapshot_warnings(ctx, &report);
+    }
     let snapshot_op = report.op.clone();
 
-    let plan = (|| -> Result<ReshapePlan, CliError> {
+    let (maybe_plan, extra) = (|| -> Result<(Option<ReshapePlan>, R), CliError> {
         let view = load_current_view(repo.store(), &idx)?;
         repo.with_store_batch(|batch| compute(&repo, batch, &idx, &view))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+
+    let Some(plan) = maybe_plan else {
+        return emit(ctx, &repo, None, None, extra)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+    };
 
     let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
     if needs_checkout {
@@ -100,18 +319,7 @@ where
         bridge.set_wc_state(wc_state);
     }
 
-    let mut out = plan.summary;
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
-    }
-
-    ctx.print_human(&out)
+    emit(ctx, &repo, Some(&plan), Some(&op), extra)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -131,25 +339,169 @@ pub(crate) fn run_reshape_dry_run<F>(
 where
     F: FnOnce(&Repo, &dyn ObjectStore, &OpIndex, &View) -> Result<ReshapePlan, CliError>,
 {
+    run_reshape_dry_run_with_output(
+        ctx,
+        force,
+        command,
+        |repo, store, idx, view| compute(repo, store, idx, view).map(|plan| (Some(plan), ())),
+        |ctx, store, plan, ()| {
+            let Some(plan) = plan else {
+                return Ok(());
+            };
+            let style = ctx.presentation().style();
+            let mut out = plan.summary.render(style);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
+            out.push_str(&render_wc_diff(
+                store,
+                &plan.old_wc_tree,
+                &plan.new_wc_tree,
+                style,
+            )?);
+            write_stdout(ctx, &out)
+        },
+    )
+}
+
+/// Read-only `--dry-run` runner with custom human/JSON output rendering.
+pub(crate) fn run_reshape_dry_run_with_output<R, F, Emit>(
+    ctx: &RunContext,
+    force: bool,
+    command: &str,
+    compute: F,
+    emit: Emit,
+) -> Result<(), CliError>
+where
+    F: FnOnce(
+        &Repo,
+        &dyn ObjectStore,
+        &OpIndex,
+        &View,
+    ) -> Result<(Option<ReshapePlan>, R), CliError>,
+    Emit: FnOnce(&RunContext, &dyn ObjectStore, Option<&ReshapePlan>, R) -> Result<(), CliError>,
+{
     run_dry_run(ctx, force, command, |state| {
         let view = state.effective_view()?;
-        let plan = compute(state.repo, state.overlay, state.idx, &view)?;
-        let mut out = plan.summary;
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
-        out.push_str(&render_wc_diff(
-            state.overlay,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            ctx.presentation().style(),
-        )?);
-        write_stdout(ctx, &out)
+        let (plan, extra) = compute(state.repo, state.overlay, state.idx, &view)?;
+        emit(ctx, state.overlay, plan.as_ref(), extra)
     })
 }
 
 /// Builds a short 8-character prefix for a `ChangeId`.
 pub(crate) fn change_prefix(id: &pqvcs_kernel::history::ChangeId) -> String {
     id.render().chars().take(8).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn assert_parity(summary: &ReshapeSummary, expected_plain: &str) {
+        let plain = summary.render(Style::plain());
+        let colored = summary.render(Style::colored());
+        assert_eq!(plain, expected_plain);
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains("\x1b["));
+        assert_eq!(strip_ansi(&colored), plain);
+    }
+
+    #[test]
+    fn reshape_summary_describe_squash_split_abandon_parity() {
+        assert_parity(
+            &ReshapeSummary::Describe {
+                dry_run: false,
+                change_prefix: "chg_1111".into(),
+                rev_prefix: "aaaa11112222".into(),
+                message: "fix\x1bbug".into(),
+                replayed_descendants: 2,
+            },
+            "described chg_1111 (aaaa11112222): fix\\x1bbug\nreplayed 2 descendants",
+        );
+        assert_parity(
+            &ReshapeSummary::Describe {
+                dry_run: true,
+                change_prefix: "chg_1111".into(),
+                rev_prefix: "aaaa11112222".into(),
+                message: String::new(),
+                replayed_descendants: 1,
+            },
+            "would describe chg_1111 (aaaa11112222)\nwould replay 1 descendant",
+        );
+        assert_parity(
+            &ReshapeSummary::Squash {
+                dry_run: false,
+                source_change_prefix: "chg_src1".into(),
+                dest_change_prefix: "chg_dst2".into(),
+                new_dest_rev_prefix: "bbbb33334444".into(),
+            },
+            "squashed chg_src1 into chg_dst2 (bbbb33334444)",
+        );
+        assert_parity(
+            &ReshapeSummary::Squash {
+                dry_run: true,
+                source_change_prefix: "chg_src1".into(),
+                dest_change_prefix: "chg_dst2".into(),
+                new_dest_rev_prefix: "bbbb33334444".into(),
+            },
+            "would squash chg_src1 into chg_dst2 (bbbb33334444)",
+        );
+        assert_parity(
+            &ReshapeSummary::Split {
+                dry_run: false,
+                target_change_prefix: "chg_tgt0".into(),
+                first_change_prefix: "chg_one1".into(),
+                first_rev_prefix: "cccc11112222".into(),
+                second_change_prefix: "chg_two2".into(),
+                second_rev_prefix: "dddd33334444".into(),
+            },
+            "split chg_tgt0 into chg_one1 (cccc11112222) and chg_two2 (dddd33334444)",
+        );
+        assert_parity(
+            &ReshapeSummary::Split {
+                dry_run: true,
+                target_change_prefix: "chg_tgt0".into(),
+                first_change_prefix: "chg_one1".into(),
+                first_rev_prefix: "cccc11112222".into(),
+                second_change_prefix: "chg_two2".into(),
+                second_rev_prefix: "dddd33334444".into(),
+            },
+            "would split chg_tgt0 into chg_one1 (cccc11112222) and chg_two2 (dddd33334444)",
+        );
+        assert_parity(
+            &ReshapeSummary::Abandon {
+                dry_run: false,
+                abandoned_count: 1,
+                replayed_descendants: 0,
+            },
+            "abandoned 1 revision",
+        );
+        assert_parity(
+            &ReshapeSummary::Abandon {
+                dry_run: true,
+                abandoned_count: 3,
+                replayed_descendants: 2,
+            },
+            "would abandon 3 revisions\nwould replay 2 descendants",
+        );
+    }
 }

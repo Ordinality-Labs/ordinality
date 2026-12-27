@@ -443,6 +443,48 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
 }
 
 #[test]
+fn unix_fingerprint_settled_threshold_selects_margin_and_uses_max_timestamp() {
+    // Sub-second ctime_ns with whole-second mtime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 10_000_500_000),
+        Some(10_000_500_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Sub-second mtime_ns with whole-second nonzero ctime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_250_000, 10_000_000_000),
+        Some(12_000_250_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // When mtime_ns > ctime_ns and both are sub-second, threshold is anchored to mtime_ns.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(15_000_750_000, 14_000_250_000),
+        Some(15_000_750_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2 s) from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 11_000_000_000),
+        Some(11_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_000_000, 10_000_000_000),
+        Some(12_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    // Zero ctime_ns falls back to FAST_PATH_MARGIN_NS (2 s) even if mtime_ns is sub-second.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_123_456, 0),
+        Some(10_000_123_456 + FAST_PATH_MARGIN_NS)
+    );
+    // Overflow returns None.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(u64::MAX, 10_000_000_001),
+        None
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, u64::MAX),
+        None
+    );
+}
+
+#[test]
 fn fingerprints_round_trip_and_reject_malformed_trailers() {
     let mut s = WcState::new(9_000);
     s.records.insert(
@@ -585,7 +627,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
     )));
 }
 
-fn populated_state(count: usize, written_ms: u64) -> WcState {
+pub(super) fn populated_state(count: usize, written_ms: u64) -> WcState {
     let mut s = WcState::new(written_ms);
     for i in 0..count {
         let path = format!("src/mod_{:04}/file_{:04}.rs", i / 50, i).into_bytes();
@@ -655,6 +697,8 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
             (b"src/mod_0000/file_win.rs".to_vec(), win_rec.clone()),
         ],
         deletes: vec![b"src/mod_0000/file_0001.rs".to_vec()],
+        base_tree: None,
+        summary_flags: 0,
     };
     loaded.written_ms = 11_000;
     loaded.records.apply_delta(
@@ -749,6 +793,8 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
             written_ms: 2_000 + i as u64,
             upserts: vec![(p.clone(), r.clone())],
             deletes: Vec::new(),
+            base_tree: None,
+            summary_flags: 0,
         };
         loaded2.written_ms = 2_000 + i as u64;
         loaded2.records.insert(p, r);
@@ -836,6 +882,8 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
         written_ms: 2_000,
         upserts: vec![(b"conf2".to_vec(), conflict_rec.clone())],
         deletes: vec![b"src/mod_0000/file_0000.rs".to_vec()],
+        base_tree: None,
+        summary_flags: 0,
     };
     loaded.written_ms = 2_000;
     loaded.records.insert(b"conf2".to_vec(), conflict_rec);

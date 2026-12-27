@@ -4,10 +4,13 @@ use std::fmt::Write as _;
 
 use super::GcSummary;
 use crate::commands::orphan::OrphanItem;
+use crate::display::escape;
 use crate::json::{self, Json};
+use crate::term::Style;
+use pqvcs_cli_runtime::term::format_bytes;
 
 /// Human-readable output for `ord gc`.
-pub fn render(summary: &GcSummary) -> String {
+pub fn render(summary: &GcSummary, style: Style) -> String {
     if summary.dry_run {
         let total_removable_files = summary
             .loose_removed
@@ -20,19 +23,42 @@ pub fn render(summary: &GcSummary) -> String {
             .saturating_add(summary.temp_bytes_removed)
             .saturating_add(summary.discarded_sidecar_bytes_removed)
             .saturating_add(summary.pack_bytes_reclaimed);
-        let mut out = format!(
-            "dry-run: {} reachable objects; would pack {} objects ({} bytes), consolidate {} packs ({} bytes), remove {} unreachable loose objects, {} temp files, {} temp dirs, and {} discarded sidecars ({} files / {} bytes before compression)\n",
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "{} {} reachable objects",
+            style.header("dry-run:"),
             summary.reachable_objects,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} objects ({})",
+            style.header("pack:"),
             summary.packed_objects,
-            summary.packed_uncompressed_bytes,
+            format_bytes(summary.packed_uncompressed_bytes),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} packs ({})",
+            style.header("consolidate:"),
             summary.packs_consolidated,
-            summary.pack_bytes_reclaimed,
+            format_bytes(summary.pack_bytes_reclaimed),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} unreachable, {} temp files, {} temp dirs, {} discarded sidecars",
+            style.header("remove:"),
             summary.unreachable_removed,
             summary.temp_files_removed,
             summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} files ({} before compression)",
+            style.header("reclaimable:"),
             total_removable_files,
-            total_removable_bytes,
+            format_bytes(total_removable_bytes),
         );
         if summary.oplog_ops_compacted > 0 {
             let _ = writeln!(
@@ -51,7 +77,8 @@ pub fn render(summary: &GcSummary) -> String {
         if summary.guard_blocked {
             let _ = writeln!(
                 out,
-                "safety guard: would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                "{} would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                style.warning("safety guard:"),
                 summary.blocking_orphans.len(),
             );
         }
@@ -63,22 +90,41 @@ pub fn render(summary: &GcSummary) -> String {
         let files_reclaimed = summary
             .metadata_files_before
             .saturating_sub(summary.metadata_files_after);
-        let mut out = format!(
-            "gc: packed {} objects ({} bytes -> {} bytes), consolidated {} packs ({} bytes reclaimed), removed {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
+        let mut out = String::new();
+        let _ = writeln!(out, "{} compacted repository", style.ok("gc:"));
+        let _ = writeln!(
+            out,
+            "  {} {} objects ({} -> {})",
+            style.header("packed:"),
             summary.packed_objects,
-            summary.packed_uncompressed_bytes,
-            summary.pack_bytes_written,
+            format_bytes(summary.packed_uncompressed_bytes),
+            format_bytes(summary.pack_bytes_written),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} packs ({} reclaimed)",
+            style.header("consolidated:"),
             summary.packs_consolidated,
-            summary.pack_bytes_reclaimed,
+            format_bytes(summary.pack_bytes_reclaimed),
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars",
+            style.header("removed:"),
             summary.loose_removed,
             summary.unreachable_removed,
             summary.temp_files_removed,
             summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
-            bytes_reclaimed,
+        );
+        let _ = writeln!(
+            out,
+            "  {} {} and {} files ({} -> {}, {} -> {} files)",
+            style.header("reclaimed:"),
+            format_bytes(bytes_reclaimed),
             files_reclaimed,
-            summary.metadata_bytes_before,
-            summary.metadata_bytes_after,
+            format_bytes(summary.metadata_bytes_before),
+            format_bytes(summary.metadata_bytes_after),
             summary.metadata_files_before,
             summary.metadata_files_after,
         );
@@ -100,9 +146,13 @@ pub fn render(summary: &GcSummary) -> String {
             );
         }
         if let Some(rev) = &summary.rescued_revision {
+            let escaped_rev = escape(rev.as_bytes());
             let _ = writeln!(
                 out,
-                "rescued unsaved working-copy files into revision {rev} (RESCUE)"
+                "{} unsaved working-copy files into revision {} {}",
+                style.ok("rescued"),
+                style.revision_id_unique(&escaped_rev),
+                style.warning("(RESCUE)"),
             );
         }
         out
@@ -281,4 +331,107 @@ pub fn summary_json(summary: &GcSummary) -> Json {
             Json::Number(summary.archive_bytes_pruned),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::orphan::{OrphanClass, RecoveryGuidance};
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut bytes = s.bytes().peekable();
+        while let Some(b) = bytes.next() {
+            if b == 0x1b && bytes.peek() == Some(&b'[') {
+                bytes.next();
+                for c in bytes.by_ref() {
+                    if (0x40..=0x7e).contains(&c) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(b as char);
+            }
+        }
+        out
+    }
+
+    fn sample_summary(dry_run: bool) -> GcSummary {
+        GcSummary {
+            dry_run,
+            reachable_objects: 42,
+            packed_objects: 10,
+            packed_uncompressed_bytes: 1536,
+            pack_bytes_written: 512,
+            packs_consolidated: 2,
+            pack_bytes_reclaimed: 2048,
+            loose_removed: 10,
+            loose_bytes_removed: 1536,
+            unreachable_removed: 1,
+            unreachable_bytes_removed: 256,
+            temp_files_removed: 1,
+            temp_dirs_removed: 0,
+            temp_bytes_removed: 128,
+            discarded_sidecars_removed: 1,
+            discarded_sidecar_bytes_removed: 128,
+            metadata_bytes_before: 4096,
+            metadata_bytes_after: 1024,
+            metadata_files_before: 20,
+            metadata_files_after: 5,
+            guard_blocked: dry_run,
+            blocking_orphans: if dry_run {
+                vec![OrphanItem {
+                    class: OrphanClass::UnsavedFiles,
+                    id: "working-copy".to_owned(),
+                    summary: "1 unsaved file".to_owned(),
+                    reachable_elsewhere: false,
+                    reachability_locations: Vec::new(),
+                    recovery: RecoveryGuidance::command("ord save"),
+                    blocks_gc: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            rescued_revision: if dry_run {
+                None
+            } else {
+                Some("deadbeef\x1b[31m".to_owned())
+            },
+            oplog_ops_compacted: 0,
+            oplog_bytes_before: 0,
+            oplog_bytes_after: 0,
+            oplog_bytes_reclaimed: 0,
+            archives_pruned: 0,
+            archive_bytes_pruned: 0,
+        }
+    }
+
+    #[test]
+    fn dry_run_render_formats_units_and_preserves_strip_ansi_parity() {
+        let summary = sample_summary(true);
+        let plain = render(&summary, Style::plain());
+        let colored = render(&summary, Style::colored());
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&colored), plain);
+        assert!(plain.contains("dry-run: 42 reachable objects\n"));
+        assert!(plain.contains("  pack: 10 objects (1.5 KiB)\n"));
+        assert!(plain.contains("  consolidate: 2 packs (2 KiB)\n"));
+        assert!(plain.contains("  reclaimable: 13 files (4 KiB before compression)\n"));
+        assert!(plain.contains("safety guard: would block a real 'ord gc'"));
+    }
+
+    #[test]
+    fn real_render_formats_units_escapes_rescue_id_and_preserves_strip_ansi_parity() {
+        let summary = sample_summary(false);
+        let plain = render(&summary, Style::plain());
+        let colored = render(&summary, Style::colored());
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&colored), plain);
+        assert!(plain.contains("gc: compacted repository\n"));
+        assert!(plain.contains("  packed: 10 objects (1.5 KiB -> 512 B)\n"));
+        assert!(plain.contains("  reclaimed: 3 KiB and 15 files (4 KiB -> 1 KiB, 20 -> 5 files)\n"));
+        assert!(plain.contains("deadbeef\\x1b[31m"));
+    }
 }

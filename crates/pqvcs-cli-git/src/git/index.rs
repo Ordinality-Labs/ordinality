@@ -14,9 +14,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
@@ -36,68 +37,12 @@ pub const INDEX_LOCK_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
 /// Counter for unique temporary index files inside `.git/`.
 static TEMP_INDEX_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Raw bytes and modification timestamp of `.git/index` at capture time, or
-/// `None` when `.git/index` did not exist. Equality compares only the raw
-/// index bytes so compare-and-swap validation under `.git/index.lock` remains
-/// strictly content-based while preserving the prior mtime for racy-git
-/// detection during `git read-tree --reset`.
-#[derive(Debug, Clone)]
-pub struct IndexSnapshot {
-    bytes: Option<Vec<u8>>,
-    #[doc(hidden)]
-    pub mtime: Option<SystemTime>,
-}
-
-impl PartialEq for IndexSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
-    }
-}
-
-impl Eq for IndexSnapshot {}
-
-/// The staged tree and raw `.git/index` snapshot captured together.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedIndex {
-    /// The tree ID produced by `git write-tree` on `snapshot`.
-    pub staged: GitId,
-    /// The exact `.git/index` bytes that `staged` was computed from.
-    pub snapshot: IndexSnapshot,
-}
-
-/// Reads an index file's bytes and modification timestamp from one open handle.
-fn read_index_file(path: &Path) -> Result<(Vec<u8>, Option<SystemTime>), CliError> {
-    let mut file = fs::File::open(path).map_err(|e| CliError::io(path, e))?;
-    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| CliError::io(path, e))?;
-    Ok((bytes, mtime))
-}
-
-/// Reads the current `.git/index` bytes and mtime, or `None` if `.git/index` is absent.
+mod snapshot;
+#[cfg(debug_assertions)]
 #[doc(hidden)]
-pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
-    let path = git_dir.join("index");
-    let mut file = match fs::File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(IndexSnapshot {
-                bytes: None,
-                mtime: None,
-            });
-        }
-        Err(e) => return Err(CliError::io(path.as_path(), e)),
-    };
-    let mtime = file.metadata().and_then(|meta| meta.modified()).ok();
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|e| CliError::io(path.as_path(), e))?;
-    Ok(IndexSnapshot {
-        bytes: Some(bytes),
-        mtime,
-    })
-}
+pub use snapshot::take_lock_index_read_count;
+use snapshot::{index_matches_under_lock, read_index_file};
+pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;
@@ -278,7 +223,7 @@ pub struct PendingReset {
     pub sparse: Vec<Vec<u8>>,
 }
 
-/// The outcome of [`reset_to_head`] and [`retry_pending_reset`].
+/// The outcome of [`reset_to_head_in_session`] and [`retry_pending_reset_in_session`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum ResetOutcome {
@@ -308,18 +253,6 @@ pub enum ResetOutcome {
 /// leaves it untouched and returns [`ResetOutcome::Changed`]. A crashed
 /// attempt leaves an owned textual lock or recognisable temporary files, both
 /// of which the next bridge command removes before retrying.
-#[cfg_attr(not(test), allow(dead_code))]
-#[doc(hidden)]
-pub fn reset_to_head(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-    expected: &IndexSnapshot,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
-}
-
 #[doc(hidden)]
 pub fn reset_to_head_in_session(
     session: &mut IndexSession,
@@ -370,28 +303,10 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
 }
 
 /// Retries a pending index reset, preserving the sparse paths captured before
-/// the first attempt, only if `.git/index` still matches `expected` under
-/// `.git/index.lock` (Requirement 8.9).
-#[cfg_attr(not(test), allow(dead_code))]
+/// the first attempt, only if `.git/index` still matches `captured.snapshot`
+/// under `.git/index.lock` (Requirement 8.9).
 #[doc(hidden)]
-pub fn retry_pending_reset(
-    git: &Git,
-    cfg: &GitConfig,
-    pending: &PendingReset,
-    expected: &IndexSnapshot,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    reset_with(
-        git,
-        cfg,
-        &pending.target,
-        expected,
-        ResetPlan::Resume(&pending.sparse),
-        target_tree,
-    )
-}
-
-pub(crate) fn retry_pending_reset_in_session(
+pub fn retry_pending_reset_in_session(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
@@ -415,9 +330,7 @@ pub(crate) fn retry_pending_reset_in_session(
 }
 
 /// Whether the sparse set is listed fresh or carried in from the first try.
-#[doc(hidden)]
-#[allow(missing_debug_implementations)]
-pub enum ResetPlan<'a> {
+enum ResetPlan<'a> {
     Fresh,
     Resume(&'a [Vec<u8>]),
 }
@@ -565,7 +478,10 @@ fn capture_staged_with_session(
     }
     let expected_format = old_head_tree.or(working_copy_tree).map(GitId::format);
     let outcome = retry_loop(git.git_dir(), schedule, || {
-        let snapshot = snapshot_index(git.git_dir())?;
+        let mut snapshot = snapshot_index(git.git_dir())?;
+        if let Some(bytes) = snapshot.bytes.as_deref() {
+            snapshot.parsed = dirc::parse_dirc_validated_auto(bytes, expected_format).map(Arc::new);
+        }
         if let Some(tree) = cached_index_tree(git, &snapshot, old_head_tree) {
             return Ok((CaptureRead::Cached(tree), snapshot));
         }
@@ -623,31 +539,6 @@ fn capture_staged_with_session(
     Ok(CaptureOutcome::Rescue(captured))
 }
 
-#[doc(hidden)]
-pub fn reset_with(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-    expected: &IndexSnapshot,
-    plan: ResetPlan<'_>,
-    target_tree: Option<&GitId>,
-) -> Result<ResetOutcome, CliError> {
-    let mut session = IndexSession::new();
-    let mut cat_file = None;
-    reset_with_session(
-        &mut session,
-        git,
-        cfg,
-        target,
-        expected,
-        plan,
-        None,
-        target_tree,
-        false,
-        &mut cat_file,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn reset_with_session(
     session: &mut IndexSession,
@@ -672,7 +563,7 @@ fn reset_with_session(
     let replacements_may_apply = session.replacements_may_apply(git, cfg);
     let temp = TempIndex::new(git.git_dir());
     let in_process = if sparse.is_empty() && !replacements_may_apply {
-        dirc::build_replacement_index(
+        dirc::build_replacement_entries(
             git,
             cfg.object_format,
             target,
@@ -681,13 +572,13 @@ fn reset_with_session(
             target_tree,
             cat_file,
         )
-        .and_then(|mut buf| {
+        .and_then(|mut entries| {
             let write_time = SystemTime::now()
                 .checked_sub(Duration::from_millis(50))
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            match refresh::refresh_zeroed_entries(git, cfg, &mut buf, write_time) {
+            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
-                    Some(buf)
+                    dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
                 }
                 refresh::TargetedRefresh::FallbackToGit => None,
             }
@@ -696,7 +587,13 @@ fn reset_with_session(
         None
     };
 
-    let replacement = if let Some(buf) = in_process {
+    enum ReplacementState {
+        Verified { len: usize, checksum: Vec<u8> },
+        Raw(Vec<u8>),
+    }
+
+    let replacement = if let Some((buf, checksum)) = in_process {
+        let len = buf.len();
         fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -710,7 +607,7 @@ fn reset_with_session(
                 Ok(())
             })
             .map_err(|e| CliError::io(&temp.path, e))?;
-        buf
+        ReplacementState::Verified { len, checksum }
     } else {
         let tree_ish = match target {
             ResetTarget::Commit(id) => hex::encode(id.bytes()),
@@ -823,7 +720,7 @@ fn reset_with_session(
                 }
             }
         }
-        replacement
+        ReplacementState::Raw(replacement)
     };
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
@@ -838,15 +735,14 @@ fn reset_with_session(
     if let Some(operation) = in_progress(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
     }
-    let current = snapshot_index(git.git_dir())?;
-    if current != *expected {
+    if !index_matches_under_lock(git.git_dir(), expected)? {
         return Ok(ResetOutcome::Changed(PendingReset {
             target: target.clone(),
             sparse,
         }));
     }
 
-    let index = git.git_dir().join("index");
+    let index = git.index_path();
     rename_with_retry(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
@@ -863,7 +759,26 @@ fn reset_with_session(
         // body, so skip the cache whenever a replacement could have changed
         // the installed tree.
         if !replacements_may_apply {
-            let _ = write_last_index_state(&last_index_state_path(git), &replacement, tree);
+            match replacement {
+                ReplacementState::Verified { len, checksum } => {
+                    let _ = write_last_index_state_with_checksum(
+                        &last_index_state_path(git),
+                        len,
+                        &checksum,
+                        tree,
+                    );
+                }
+                ReplacementState::Raw(bytes) => {
+                    if let Some(checksum) = dirc::verify_dirc_checksum(tree.format(), &bytes) {
+                        let _ = write_last_index_state_with_checksum(
+                            &last_index_state_path(git),
+                            bytes.len(),
+                            checksum,
+                            tree,
+                        );
+                    }
+                }
+            }
         }
     }
     Ok(ResetOutcome::Updated)
@@ -982,9 +897,9 @@ pub mod dirc;
 #[doc(hidden)]
 pub mod refresh;
 mod state;
-use state::last_index_state_path;
 #[doc(hidden)]
 pub use state::{cached_index_tree, read_marked, state_path, write_last_index_state, write_marked};
+use state::{last_index_state_path, write_last_index_state_with_checksum};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use state::{

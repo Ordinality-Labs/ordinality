@@ -653,6 +653,10 @@ mod tests {
                 .count(),
             1
         );
+        assert!(
+            git_ok(&ord, &["diff", "--cached", "--raw", "-z"]).is_empty(),
+            "index should match HEAD after rescuing staged work"
+        );
     }
 
     #[test]
@@ -787,6 +791,55 @@ mod tests {
             "",
             "ord save in linked worktree must not spawn git: {}",
             probe.starts()
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn staged_colocated_save_reuses_cached_trees_with_zero_attr_tree_decodes() {
+        let ord = colocated_repo("staged-save-cached-trees");
+        for i in 0..20 {
+            let dir = ord.work().join(format!("d{i:02}/sub"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("file.txt"), format!("initial {i}\n")).unwrap();
+        }
+        fs::write(ord.work().join(".gitattributes"), "*.txt text\n").unwrap();
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "initial tree"]);
+
+        // 1. Single-file edit: scan populates BridgeContext.snapshot_tree.cached_trees,
+        // so staged colocated export performs zero redundant packfile Tree decodes.
+        fs::write(ord.work().join("d03/sub/file.txt"), "edited v2\n").unwrap();
+        let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
+        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "single edit"]);
+        let edit_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
+        assert_eq!(
+            edit_decodes, 0,
+            "staged colocated single-file save must reuse scan-cached trees with 0 attr tree decodes (got {edit_decodes})"
+        );
+        assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
+        assert_eq!(
+            git_text(&ord, &["show", "HEAD:d03/sub/file.txt"]),
+            "edited v2"
+        );
+
+        // 2. Editing `.gitattributes` still reflects updated attribute rules
+        // while reusing scan-cached trees with zero redundant decodes.
+        fs::write(ord.work().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+        fs::write(ord.work().join("d07/sub/file.txt"), "crlf-to-lf\r\n").unwrap();
+        let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
+        pqvcs_cli_test_support::git::ok_ord_in_process(
+            &ord,
+            &["save", "-m", "update gitattributes"],
+        );
+        let attr_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
+        assert_eq!(
+            attr_decodes, 0,
+            "staged colocated save editing .gitattributes must reuse scan-cached trees (got {attr_decodes})"
+        );
+        assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
+        assert_eq!(
+            git_ok(&ord, &["cat-file", "blob", "HEAD:d07/sub/file.txt"]),
+            b"crlf-to-lf\n"
         );
     }
 }

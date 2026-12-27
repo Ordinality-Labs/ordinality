@@ -8,7 +8,7 @@
 //! Chunk boundaries are part of the format, so `fastcdc` is pinned exactly and
 //! a golden vector (`vectors/chunking/`) pins the boundaries for a fixed input.
 
-use std::io::{self, Read as _};
+use std::io;
 
 use fastcdc::v2020;
 
@@ -17,7 +17,7 @@ use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::{
     check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
-    ObjectKind,
+    ObjectKind, CHUNK_HEADER_LEN,
 };
 use crate::store::{available_parallel_workers, ObjectStore};
 
@@ -32,8 +32,8 @@ pub mod small_blob;
 
 use cdc::{CdcConfig, ReaderCdc, SliceCdc};
 use pipeline::{
-    hash_chunk, prepare_chunk, run_pipelined_chunks, run_pipelined_owned_chunks, slice_chunk,
-    store_chunks_serial, store_owned_chunks_serial,
+    hash_chunk, peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_chunks,
+    run_pipelined_owned_chunks, slice_chunk, store_chunks_serial, store_owned_chunks_serial,
 };
 pub use reader::{open_file, read_file_prefix, FileReader};
 pub use small_blob::{read_blob_from_reader, read_small_file_blob, SmallFileBlob};
@@ -146,13 +146,18 @@ fn put_with(
     }
 }
 
-/// Converts a [`ReaderCdc`] item into an owned chunk payload and `u64` length.
+/// Converts a pre-encoded [`ReaderCdc`] item into an owned encoded chunk buffer
+/// and its unencoded payload length in bytes.
 #[doc(hidden)]
 pub fn map_reader_chunk(chunk_res: io::Result<Vec<u8>>) -> Result<(Vec<u8>, u64), KernelError> {
-    let data = chunk_res.map_err(KernelError::Io)?;
-    let len = u64::try_from(data.len())
+    let encoded = chunk_res.map_err(KernelError::Io)?;
+    let payload_len = encoded
+        .len()
+        .checked_sub(CHUNK_HEADER_LEN)
+        .ok_or(KernelError::InvalidParams("encoded chunk missing header"))?;
+    let len = u64::try_from(payload_len)
         .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-    Ok((data, len))
+    Ok((encoded, len))
 }
 
 /// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
@@ -191,26 +196,25 @@ pub fn store_file(
     }
     // validate() checked every size fits the crate's usize limits.
     let config = CdcConfig::from_params(params)?;
-    let mut cdc = SliceCdc::new(data, config);
-    let chunks = if let Some((offset, length)) = cdc.next() {
-        let first_slice = slice_chunk(data, offset, length)?;
-        if offset == 0 && length == data.len() {
-            let id = put_with(store, alg, &encode_chunk(first_slice.0)?)?;
-            vec![(id, first_slice.1)]
-        } else {
-            let iter = std::iter::once(Ok(first_slice))
-                .chain(cdc.map(|(off, len)| slice_chunk(data, off, len)));
-            let available = available_parallel_workers();
-            if available <= 1 {
+    let mut cdc = SliceCdc::new(data, config).map(|(off, len)| slice_chunk(data, off, len));
+    let available = available_parallel_workers();
+    let (peeked, worker_count) = peek_slice_chunks(&mut cdc, available)?;
+    let chunks = match peeked.as_slice() {
+        [] => Vec::new(),
+        [(content, len)] if *len == total_length => {
+            let id = put_with(store, alg, &encode_chunk(content)?)?;
+            vec![(id, *len)]
+        }
+        _ => {
+            let iter = peeked.into_iter().map(Ok).chain(cdc);
+            if worker_count <= 1 {
                 store_chunks_serial(store, alg, iter)?
             } else {
-                run_pipelined_chunks(store, alg, iter, available, |_, content| {
+                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
                     hash_chunk(alg, content)
                 })?
             }
         }
-    } else {
-        Vec::new()
     };
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
@@ -224,53 +228,69 @@ pub fn store_file(
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
-/// Buffers at most [`CHUNK_THRESHOLD`] (1 MiB) bytes to decide between storing
-/// one [`Blob`] (for files strictly under [`CHUNK_THRESHOLD`]) and streaming
-/// [`Chunk`] objects through FastCDC followed by a [`FileManifest`].
-/// Produces bit-identical chunk boundaries, manifests, and Object_IDs as
-/// [`store_file`].
+/// Buffers at least [`CHUNK_THRESHOLD`] (1 MiB) bytes directly in the chunker
+/// buffer to decide between storing one [`Blob`] (for files strictly under
+/// [`CHUNK_THRESHOLD`]) and streaming pre-encoded [`Chunk`] objects through
+/// FastCDC followed by a [`FileManifest`]. Produces bit-identical chunk
+/// boundaries, manifests, and Object_IDs as [`store_file`].
 pub fn store_file_reader<R: io::Read>(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
-    mut reader: R,
+    reader: R,
+    params: &ChunkerParams,
+) -> Result<(ObjectId, u64), KernelError> {
+    store_file_reader_with_prefix(store, alg, Vec::new(), reader, params)
+}
+
+/// Streams a file from `prefix` followed by `reader` into `store` and returns
+/// its Object_ID and total byte length.
+///
+/// Reuses `prefix` directly as the chunker buffer when non-empty (avoiding
+/// `read_small_file_blob` re-reads and `io::Cursor::chain` copies), and still
+/// falls back to storing a single [`Blob`] if the combined input ends below
+/// [`CHUNK_THRESHOLD`].
+pub fn store_file_reader_with_prefix<R: io::Read>(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    prefix: Vec<u8>,
+    reader: R,
     params: &ChunkerParams,
 ) -> Result<(ObjectId, u64), KernelError> {
     params.validate()?;
-    let prefix = match read_small_file_blob(&mut reader, 0)? {
-        SmallFileBlob::Blob { encoded, len } => {
-            let id = put_with(store, alg, &encoded)?;
-            return Ok((id, len));
-        }
-        SmallFileBlob::ReachedThreshold { prefix } => prefix,
-    };
+    let threshold = usize::try_from(CHUNK_THRESHOLD)
+        .map_err(|_| KernelError::InvalidParams("chunk threshold exceeds usize"))?;
     let config = CdcConfig::from_params(params)?;
-    let chained = io::Cursor::new(prefix).chain(reader);
-    let mut cdc = ReaderCdc::new(chained, config);
-    let chunks = match cdc.next().map(map_reader_chunk) {
-        None => Vec::new(),
-        Some(first_res) => {
-            let (first_data, first_len) = first_res?;
-            match cdc.next().map(map_reader_chunk) {
-                None => {
-                    let id = put_with(store, alg, &encode_chunk(&first_data)?)?;
-                    vec![(id, first_len)]
-                }
-                Some(second_res) => {
-                    let (second_data, second_len) = second_res?;
-                    let iter = [Ok((first_data, first_len)), Ok((second_data, second_len))]
-                        .into_iter()
-                        .chain(cdc.map(map_reader_chunk));
-                    let available = available_parallel_workers();
-                    if available <= 1 {
-                        store_owned_chunks_serial(store, alg, iter)?
-                    } else {
-                        let worker_count = available.saturating_sub(1).max(1);
-                        run_pipelined_owned_chunks(store, alg, iter, worker_count, |_, content| {
-                            prepare_chunk(alg, content)
-                        })?
-                    }
-                }
-            }
+    let mut cdc = ReaderCdc::with_prefix_and_min_buffer(reader, config, prefix, threshold);
+    cdc.fill_at_least(threshold)?;
+    if cdc.buffered_len() < threshold {
+        let content = cdc.buffered_slice();
+        let len = u64::try_from(content.len())
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
+        let encoded = encode_content(Blob::TAG, content)?;
+        let id = put_with(store, alg, &encoded)?;
+        return Ok((id, len));
+    }
+    let mut cdc = cdc.map(map_reader_chunk);
+    let available = available_parallel_workers();
+    let (peeked, worker_count, hit_eof) =
+        peek_owned_chunks(&mut cdc, available, u64::from(params.max))?;
+    let chunks = if peeked.is_empty() {
+        Vec::new()
+    } else if peeked.len() == 1 && hit_eof {
+        let mut iter = peeked.into_iter();
+        let Some((first_encoded, first_len)) = iter.next() else {
+            return Err(KernelError::InvalidParams("missing peeked chunk"));
+        };
+        let id = put_with(store, alg, &first_encoded)?;
+        vec![(id, first_len)]
+    } else {
+        let iter = peeked.into_iter().map(Ok).chain(cdc);
+        if worker_count <= 1 {
+            store_owned_chunks_serial(store, alg, iter)?
+        } else {
+            run_pipelined_owned_chunks(store, alg, iter, worker_count, |_, encoded| {
+                Ok(prepare_encoded_chunk(alg, encoded))
+            })?
         }
     };
     let total_length = chunks.iter().try_fold(0u64, |acc, (_, len)| {

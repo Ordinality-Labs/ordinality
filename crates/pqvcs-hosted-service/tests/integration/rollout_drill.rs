@@ -12,28 +12,28 @@ use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader, TypedId};
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::ProofSetInput;
-use pqvcs_server_hosted::hosted_exit::{
-    evaluate_exit_access, exit_deadlines, verify_export_portable, CustodyCopyLedger, ExitAccess,
-    HostedCopyClass, TrustedServiceTime,
-};
-use pqvcs_server_hosted::hosted_review::{
-    ProofIngest, QueueFilter, ServiceProjection, SharedExceptionQueue,
-};
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, ScopedPolicyRelease};
-use pqvcs_server_ops::hosted_incident::{
+use pqvcs_server_hosted_ops::hosted_incident::{
     evaluate_promotion_control, select_recovery_strategy, DeploymentCutoverState, EvidenceState,
     HostedIncidentError, PromotionDecision, PromotionHaltReason, PromotionStage,
     RecoveryChecklistInput, RecoveryStrategy, RecoveryStrategyDecision,
 };
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     evaluate_saturation, summarize_availability, AlarmDetector, AlarmKind, AlarmTransition,
     CanaryKind, CanaryObservation, CanaryResult, Deployment, DetectorConfig, FairProgress,
     MetricPhase, OperationLatencyMeasurement, OperationOutcome, SampleWindow, SaturationLimits,
     SaturationMeasurement, ServiceOperation, ServiceReadiness,
 };
-use pqvcs_server_proofs::change_proof::canonical_policy_digest;
-use pqvcs_server_proofs::hosted_witness::WitnessRosterPin;
+use pqvcs_server_hosted_runtime::hosted_archive::ProofSetInput;
+use pqvcs_server_hosted_runtime::hosted_exit::{
+    evaluate_exit_access, exit_deadlines, verify_export_portable, CustodyCopyLedger, ExitAccess,
+    HostedCopyClass, TrustedServiceTime,
+};
+use pqvcs_server_hosted_runtime::hosted_review::{
+    ProofIngest, QueueFilter, ServiceProjection, SharedExceptionQueue,
+};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, ScopedPolicyRelease};
+use pqvcs_server_proofs_change::change_proof::canonical_policy_digest;
+use pqvcs_server_proofs_witness::hosted_witness::WitnessRosterPin;
 use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedScope};
 use pqvcs_wire::roster_transition::{
     verify_witness_roster_pin, PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope,
@@ -115,12 +115,12 @@ fn measure_operation(
         black_box(scope.encode_vec().unwrap());
     });
     let (storage_ms, _) = timed(|| {
-        black_box(pqvcs_server_proofs::change_proof::sha384(
+        black_box(pqvcs_server_proofs_change::change_proof::sha384(
             &produced().proof_bytes,
         ));
     });
     let (witness_ms, _) = timed(|| {
-        black_box(pqvcs_server_proofs::change_proof::sha384(
+        black_box(pqvcs_server_proofs_change::change_proof::sha384(
             b"m7-rollout-witness-pin",
         ));
     });
@@ -175,7 +175,7 @@ fn canary_observation(result: CanaryResult, seed: u8) -> CanaryObservation {
         result,
         correlation_id: [seed; 16],
         proof_digest: if result == CanaryResult::Pass {
-            pqvcs_server_proofs::change_proof::sha384(&produced().proof_bytes)
+            pqvcs_server_proofs_change::change_proof::sha384(&produced().proof_bytes)
         } else {
             [0; 48]
         },
@@ -416,7 +416,7 @@ fn retain_once(
     fixture: &Fixture,
     input: &ProofSetInput,
     request_text: &str,
-) -> pqvcs_server_hosted::hosted_archive::ArchiveReceipt {
+) -> pqvcs_server_hosted_runtime::hosted_archive::ArchiveReceipt {
     let outcome = worker
         .retain_proof_set(
             fixture.client,
@@ -438,7 +438,7 @@ fn export_once(
     fixture: &Fixture,
     proof_id: [u8; 48],
     request_text: &str,
-) -> pqvcs_server_hosted::hosted_archive::ExportArtifact {
+) -> pqvcs_server_hosted_runtime::hosted_archive::ExportArtifact {
     let outcome = worker
         .create_export(
             fixture.client,
@@ -1128,15 +1128,15 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
     );
 
     // Complete the ordered recovery checklist and dual approval before a manual routing switch.
-    let permit =
-        pqvcs_server_ops::hosted_incident::evaluate_recovery_checklist(RecoveryChecklistInput {
+    let permit = pqvcs_server_hosted_ops::hosted_incident::evaluate_recovery_checklist(
+        RecoveryChecklistInput {
             items: &recovery_harness::checklist(50),
             scope_digest: [72; 48],
             incident_digest: [71; 48],
             recovery_plan_digest: [73; 48],
             dual_approvals: &[
                 recovery_harness::approval(
-                    pqvcs_server_ops::hosted_incident::IncidentRole::RecoveryOwner,
+                    pqvcs_server_hosted_ops::hosted_incident::IncidentRole::RecoveryOwner,
                     21,
                     [71; 48],
                     [72; 48],
@@ -1144,7 +1144,7 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
                     41,
                 ),
                 recovery_harness::approval(
-                    pqvcs_server_ops::hosted_incident::IncidentRole::SecurityCustodyOwner,
+                    pqvcs_server_hosted_ops::hosted_incident::IncidentRole::SecurityCustodyOwner,
                     22,
                     [71; 48],
                     [72; 48],
@@ -1155,8 +1155,9 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             old_writers_fenced: true,
             client_traffic_disabled: true,
             evaluation_time_ms: 2_000,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert!(!permit.automatic_switch);
 
     // Perform a forward write on recovered state, then prove a stale pre-write fence
@@ -1220,13 +1221,8 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             .unwrap();
     }
 
-    let hex = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    let digest = |bytes: &[u8]| hex(&pqvcs_server_proofs::change_proof::sha384(bytes));
+    let digest =
+        |bytes: &[u8]| hex::encode(pqvcs_server_proofs_change::change_proof::sha384(bytes));
     let family_counts = json!({
         "enrollment": 40,
         "policy-publish": 160,
@@ -1307,8 +1303,8 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             "vector": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
             "rosterEpoch": rotated.roster().epoch,
             "continuityFloor": rotated.continuity_floor(),
-            "rosterDigest": hex(&rotated.roster_digest()),
-            "witnessPinDigest": hex(&roster_pin.digest)
+            "rosterDigest": hex::encode(rotated.roster_digest()),
+            "witnessPinDigest": hex::encode(roster_pin.digest)
         },
         "recovery": {
             "historyRollback": "prohibited",

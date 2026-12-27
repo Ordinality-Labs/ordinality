@@ -60,9 +60,9 @@ ord pull --dry-run --json
 
 By default `ord pull` uses fast-forward-only integration (`--ff-only`) and suggests `ord pull --rebase` or `ord pull --merge` if the local branch has diverged. Pass `--rebase` to replay local changes on top of the fetched tip, `--merge` to create a native Ordinality merge revision, `--force` to allow pulling during an active Git operation or with unsaved working-copy edits, `-n` / `--dry-run` to preview without modifying history, or `--json` to emit the `ordinality.cli.v1` JSON envelope (`pqvcs/pull/v1`).
 
-### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping>`
+### `ord git <colocate | sync | clone | fetch | pull | push | lfs | submodule | mapping | setup-signing>`
 
-The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, and `mapping` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
+The `ord git` subcommands manage and inspect the colocated Git bridge. Global `--json` emits the `ordinality.cli.v1` JSON envelope on `colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `mapping`, and `setup-signing` (`lfs` and `submodule` are pass-through Git commands and do not support `--json`):
 
 - `ord git colocate [--json]`: adds Git colocation to an existing `ord` repository at its root (exclusive write lock; requires Git 2.34+):
 
@@ -107,6 +107,13 @@ The `ord git` subcommands manage and inspect the colocated Git bridge. Global `-
   ord git mapping --json
   ```
 
+- `ord git setup-signing [--global] [-n | --dry-run] [--ssh-key <PATH>] [--allowed-signers <PATH>] [--principal <IDENTITY>] [--program <PATH>] [--format <ssh|dual>] [--json]`: configures Git SSH commit/tag signing (`gpg.format=ssh` and `gpg.ssh.program` pointing at `pqvcs-sign`) along with an OpenSSH Ed25519 signing key and `allowed_signers` entry. Pass `--global` to write to `~/.gitconfig` instead of the current repository, `-n` / `--dry-run` to preview planned paths and `git config` values without writing changes, or `--format dual` to emit companion `.pqsig` files alongside OpenSSH `SSHSIG` signatures:
+
+  ```console
+  ord git setup-signing --dry-run
+  ord git setup-signing --format dual
+  ```
+
 Colocation writes the `/.ord/` line in `.git/info/exclude`, writes `.ord/git/config`, and creates an empty bare repository at `.ord/.git`. That marker protects `.ord` from a normal `git clean -fdx`. Except for that exclude line and the files Git itself writes during `git init`, the bridge does not change Git configuration or hooks. The bridge's own plumbing does not run hooks; a user's `git commit` still runs its normal Git hooks.
 
 For ordinary `ord` commands, if Git is missing or older than 2.34, the bridge turns off for that command and the command continues without Git. `ord git colocate` requires a usable Git; install Git 2.34 or newer, or set `ORD_GIT` to the full path of a suitable `git`, then retry.
@@ -115,19 +122,31 @@ Colocation refuses a `.git` file, a bare repository, or a repository with `core.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
-### `ord pr <list | view | create | review | merge>`
+### `ord pr <check | list | view | create | sync | checkout | checks | edit | close | reopen | ready | diff | status | review | merge>`
 
-The `ord pr` subcommands manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
+The `ord pr` subcommands run local read-only readiness checks (`check`) and manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
 
+- `ord pr check [--head <BRANCH> | --stack] [--base <BRANCH>] [--against <REV>]... [--compare <OLD_REVSET> | --predecessors] [--require-proof] [--proof <PATH>] [--overlay-cap-mib <MIB>] [--remote <REMOTE>] [--json]`: runs a strictly local, read-only readiness preflight under a shared read lock with zero network calls and zero repository mutations. Orchestrates offline repository verification, signed human/agent provenance (with an advisory note for unverified Git metadata), in-memory merge rehearsal against the base branch and optional `--against <REV>` sibling candidates, optional `Change_ID`-aware range-diff (`--compare` / `--predecessors`), and offline `.ocp` proof verification (`--proof` / `--require-proof`). Exits `0` (`ready`), `1` (`blocked`), or `2` (`incomplete`).
 - `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
 - `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
-- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
-- `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--dry-run] [--json]`: submits a review on a pull or merge request.
+- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--check] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack` (maintaining stack navigation links and refreshing `.ocp` proof receipts on re-run). When `--push` is passed, stale Ordinality commits are exported to Git before pushing. Pass `--check` to run the read-only readiness preflight first and abort before pushing or invoking `gh`/`glab` if readiness is `blocked` or `incomplete`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
+- `ord pr sync [--base <BRANCH>] [--no-push] [--dry-run] [--json]`: fetches remote trunk, queries forge states for local stack branches, prunes merged local branches, rebases surviving stack branches in topological order, exports and pushes updated refs, and retargets open PR/MR base branches.
+- `ord pr checkout <NUMBER> [--dry-run] [--json]`: checks out a pull or merge request branch locally.
+- `ord pr checks <NUMBER> [--json]`: displays CI check or pipeline statuses for a pull or merge request.
+- `ord pr edit <NUMBER> [--title <TITLE>] [--body <TEXT>] [--base <BRANCH>] [--add-label <LABEL>] [--remove-label <LABEL>] [--dry-run] [--json]`: edits metadata, base branch, or labels on a pull or merge request.
+- `ord pr close <NUMBER> [--comment <TEXT>] [--delete-branch] [--dry-run] [--json]`: closes an open pull or merge request.
+- `ord pr reopen <NUMBER> [--comment <TEXT>] [--dry-run] [--json]`: reopens a closed pull or merge request.
+- `ord pr ready <NUMBER> [--undo] [--dry-run] [--json]`: marks a draft pull or merge request ready for review (or converts back to draft with `--undo`).
+- `ord pr diff <NUMBER> [--json]`: prints the unified diff for a pull or merge request.
+- `ord pr status [--json]`: shows pull or merge request status for the current branch and authenticated user.
+- `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--path <FILE> --line <N>] [--dry-run] [--json]`: submits a review (or inline file/line review comment) on a pull or merge request.
 - `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
 
 ```console
+ord pr check --json
+ord pr check --stack --require-proof
 ord pr list
-ord pr create --push --draft
+ord pr create --check --push --draft
 ord pr create --stack --attach-proof --dry-run
 ord pr review 42 --approve
 ord pr merge 42 --squash --delete-branch

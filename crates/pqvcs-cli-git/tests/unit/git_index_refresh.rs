@@ -132,6 +132,7 @@ fn make_cfg(autocrlf: AutoCrlf) -> GitConfig {
         non_deterministic_filters: std::collections::BTreeSet::new(),
         lfs_storage: None,
         hooks_path: None,
+        partial_clone_remote: None,
     }
 }
 
@@ -719,5 +720,83 @@ fn targeted_refresh_hashes_only_zeroed_filtered_entries_and_detects_dirty() {
     assert!(
         status.contains(" M f_00.up"),
         "dirty filtered entry must remain modified in git status: {status}"
+    );
+}
+
+#[test]
+fn refresh_dirc_entries_updates_in_memory_and_falls_back_on_broken_filter() {
+    use pqvcs_cli_git::git::index::dirc::{self, DircEntry, StatFields};
+    use pqvcs_cli_git::git::index::refresh::refresh_dirc_entries;
+
+    let Some((scratch, git)) = init_scratch("refresh-dirc-entries") else {
+        return;
+    };
+    commit_bytes(&scratch, "clean.txt", b"clean\n");
+    commit_bytes(&scratch, "dirty.txt", b"committed\n");
+    fs::write(scratch.work.join("dirty.txt"), b"modified-in-wt\n").unwrap();
+
+    let raw = fs::read(scratch.git_dir().join("index")).unwrap();
+    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &raw).unwrap();
+    let mut entries: Vec<DircEntry> = parsed
+        .entries
+        .iter()
+        .map(|entry| DircEntry {
+            stat: StatFields::default(),
+            mode: entry.mode,
+            oid: entry.oid.to_vec(),
+            path: entry.path.to_vec(),
+        })
+        .collect();
+
+    let outcome = refresh_dirc_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut entries,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(outcome, TargetedRefresh::Updated);
+
+    let clean_entry = entries.iter().find(|e| e.path == b"clean.txt").unwrap();
+    let dirty_entry = entries.iter().find(|e| e.path == b"dirty.txt").unwrap();
+    assert_ne!(
+        clean_entry.stat,
+        StatFields::default(),
+        "matching working-tree file must have its in-memory stat populated"
+    );
+    assert_eq!(
+        dirty_entry.stat,
+        StatFields::default(),
+        "dirty working-tree file must remain zeroed"
+    );
+
+    // Serialize once after in-memory refresh and verify Git sees clean.txt clean and dirty.txt modified.
+    let serialized = dirc::serialize_dirc(ObjectFormat::Sha1, &entries).unwrap();
+    let status = write_index_and_status(&scratch, &serialized);
+    assert!(
+        status.contains(" M dirty.txt") && !status.contains("clean.txt"),
+        "unexpected status after single serialize: {status}"
+    );
+
+    // Failing required filter must return FallbackToGit without mutating entries.
+    git_ok(&scratch, &["config", "filter.broken.clean", "exit 1"]);
+    git_ok(&scratch, &["config", "filter.broken.required", "true"]);
+    fs::write(
+        scratch.work.join(".gitattributes"),
+        b"*.txt filter=broken\n",
+    )
+    .unwrap();
+    for entry in &mut entries {
+        entry.stat = StatFields::default();
+    }
+    let fallback = refresh_dirc_entries(
+        &git,
+        &make_cfg(AutoCrlf::False),
+        &mut entries,
+        SystemTime::now() + Duration::from_secs(5),
+    );
+    assert_eq!(fallback, TargetedRefresh::FallbackToGit);
+    assert!(
+        entries.iter().all(|e| e.stat == StatFields::default()),
+        "FallbackToGit must leave entries unmutated"
     );
 }
