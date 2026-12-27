@@ -286,7 +286,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -312,7 +312,7 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
@@ -325,7 +325,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -357,6 +357,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
@@ -439,7 +440,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -465,7 +466,7 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
@@ -478,7 +479,7 @@ Early developer preview: runs locally with no remote server or daemon, contactin
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -510,6 +511,7 @@ History editing and conflict resolution:
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
   duplicate    Copy revisions with new Change_IDs, optionally onto a new destination
+  cherry-pick  Replay revisions linearly onto the active branch or working copy [aliases: pick]
   resolve      Inspect and resolve working-copy conflicts
 
 Agent control, proofs, and verification:
