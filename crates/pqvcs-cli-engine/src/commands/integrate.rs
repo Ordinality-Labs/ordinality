@@ -17,6 +17,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
+use crate::term::Style;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
@@ -216,10 +217,11 @@ pub fn ensure_no_existing_conflicts(
 }
 
 /// Formats the conflict list and revision-targeted `ord resolve` hint for
-/// `ord rebase`, `ord merge`, and `ord duplicate`.
+/// `ord rebase`, `ord merge`, `ord duplicate`, and commit-reshaping commands.
 pub fn format_conflict_summary(
     conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
     working_copy: &ObjectId,
+    style: Style,
 ) -> String {
     if conflicted_revs.is_empty() {
         return String::new();
@@ -229,38 +231,45 @@ pub fn format_conflict_summary(
         .find(|(rev, _)| rev != working_copy)
         .map(|(rev, _)| rev);
 
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     if first_non_wc.is_some() {
         for (rev, paths) in conflicted_revs {
-            let prefix = rev_prefix(rev);
+            let prefix = style.revision_id_unique(&rev_prefix(rev));
             for path in paths {
-                out.push_str(&format!("  {} (in {prefix})\n", escape(path)));
+                out.push_str(&format!("  {} (in {prefix})\n", style.path(&escape(path))));
             }
         }
     } else {
         for (_, paths) in conflicted_revs {
             for path in paths {
-                out.push_str(&format!("  {}\n", escape(path)));
+                out.push_str(&format!("  {}\n", style.path(&escape(path))));
             }
         }
     }
 
     if let Some(rev) = first_non_wc {
         let prefix = rev_prefix(rev);
-        out.push_str(&format!(
-            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve\n"
-        ));
-    } else {
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
+        let hint = format!(
+            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve"
         );
+        out.push_str(&format!("{}\n", style.dim(&hint)));
+    } else {
+        out.push_str(&format!(
+            "{}\n",
+            style.dim(
+                "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
+            )
+        ));
     }
     out
 }
 
 /// Formats deduplicated conflicted paths for `--dry-run` previews without
 /// referencing simulated revision IDs that were never persisted.
-pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> String {
+pub fn format_dry_run_conflicts(
+    conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
+    style: Style,
+) -> String {
     let mut paths: Vec<&[u8]> = conflicted_revs
         .iter()
         .flat_map(|(_, rev_paths)| rev_paths.iter().map(Vec::as_slice))
@@ -270,9 +279,9 @@ pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) ->
     if paths.is_empty() {
         return String::new();
     }
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     for path in paths {
-        out.push_str(&format!("  {}\n", escape(path)));
+        out.push_str(&format!("  {}\n", style.path(&escape(path))));
     }
     out
 }
@@ -374,6 +383,80 @@ pub fn descendants_of(
     out
 }
 
+/// Discovers local branches in the working copy's stack in bottom-up
+/// topological order (closest to trunk first, tips last).
+///
+/// Collects both ancestors of `working_copy`'s parents above `trunk_revs` and
+/// descendants of `working_copy`'s parents using [`reachable_children`] and
+/// [`descendants_of`]. Branches for which `is_excluded_branch` returns `true`
+/// (such as parked branches, and trunk when `include_trunk` is `false`) are
+/// omitted.
+pub fn discover_stack_branches(
+    store: &dyn ObjectStore,
+    view: &View,
+    working_copy: &ObjectId,
+    trunk_revs: &[ObjectId],
+    include_trunk: bool,
+    mut is_excluded_branch: impl FnMut(&[u8]) -> bool,
+) -> Result<Vec<(String, ObjectId)>, CliError> {
+    let wc = load_change(store, working_copy)?;
+    let wc_ancestors = revset::ancestors_of_with(store, wc.parents.clone())?;
+    let trunk_ancestors = if trunk_revs.is_empty() {
+        HashSet::new()
+    } else {
+        revset::ancestors_of_with(store, trunk_revs.to_vec())?
+    };
+    let children = reachable_children(store, view)?;
+    let descendants = descendants_of(wc.parents.iter().cloned(), &children);
+
+    let excluded_revs: HashSet<ObjectId> = if include_trunk {
+        let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
+        trunk_ancestors
+            .into_iter()
+            .filter(|id| !trunk_tips.contains(id))
+            .collect()
+    } else {
+        trunk_ancestors
+    };
+
+    let mut stack_revs: HashSet<ObjectId> = wc_ancestors
+        .into_iter()
+        .chain(descendants)
+        .filter(|id| !excluded_revs.contains(id))
+        .collect();
+    stack_revs.remove(working_copy);
+
+    let mut branches: Vec<(String, ObjectId)> = Vec::new();
+    for (name_bytes, rev) in view.branches() {
+        if is_excluded_branch(name_bytes) {
+            continue;
+        }
+        if !stack_revs.contains(rev) {
+            continue;
+        }
+        let Ok(branch) = std::str::from_utf8(name_bytes) else {
+            continue;
+        };
+        branches.push((branch.to_owned(), rev.clone()));
+    }
+    if branches.is_empty() {
+        return Ok(branches);
+    }
+
+    let ordered_revs = topo_sort(store, &stack_revs)?;
+    let rank: HashMap<ObjectId, usize> = ordered_revs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| (id, idx))
+        .collect();
+    branches.sort_by(|(name_a, rev_a), (name_b, rev_b)| {
+        let rank_a = rank.get(rev_a).copied().unwrap_or(usize::MAX);
+        let rank_b = rank.get(rev_b).copied().unwrap_or(usize::MAX);
+        rank_a.cmp(&rank_b).then_with(|| name_a.cmp(name_b))
+    });
+    Ok(branches)
+}
+
 /// Topologically sorts `revs` (parents before children) with deterministic
 /// tie-breaking by revision digest in O(V log V + E) time.
 pub fn topo_sort(
@@ -457,7 +540,7 @@ pub fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 /// Computes the lowest common ancestors (maximal common ancestors) of `a` and
 /// `b`, sorted deterministically.
-pub fn find_lcas(
+fn find_lcas(
     store: &dyn ObjectStore,
     a: &ObjectId,
     b: &ObjectId,

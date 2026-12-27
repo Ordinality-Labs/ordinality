@@ -14,6 +14,7 @@ use super::{AbsorbReport, ABSORB_JSON_SCHEMA};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::json;
+use crate::term::Style;
 
 pub(super) fn emit_absorb_output(
     ctx: &RunContext,
@@ -23,7 +24,7 @@ pub(super) fn emit_absorb_output(
     if ctx.is_json() {
         return emit_absorb_json(ctx, op_id, report);
     }
-    let out = render_absorb_human(report);
+    let out = render_absorb_human(report, ctx.presentation().style());
     if report.dry_run {
         write_stdout(ctx, &out)
     } else {
@@ -31,7 +32,7 @@ pub(super) fn emit_absorb_output(
     }
 }
 
-fn render_absorb_human(report: &AbsorbReport) -> String {
+fn render_absorb_human(report: &AbsorbReport, style: Style) -> String {
     let mut out = String::new();
     let absorbed_count = report.absorbed_hunks.len();
     let skipped_count = report.skipped_hunks.len();
@@ -121,11 +122,12 @@ fn render_absorb_human(report: &AbsorbReport) -> String {
 
     if !report.conflicted_revs.is_empty() {
         if report.dry_run {
-            out.push_str(&format_dry_run_conflicts(&report.conflicted_revs));
+            out.push_str(&format_dry_run_conflicts(&report.conflicted_revs, style));
         } else {
             out.push_str(&format_conflict_summary(
                 &report.conflicted_revs,
                 &report.source_revision,
+                style,
             ));
         }
     }
