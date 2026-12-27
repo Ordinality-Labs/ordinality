@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 53853,
-      "sha384": "sha384:ddf7cf056aa4a5ba17021e1a49fc96cba39e31e4bb81e8f1c06817986ab415dbc42f05f2fb5b1ecb8d0ebb7f515ab397",
+      "bytes": 56217,
+      "sha384": "sha384:9c7ea4c8a80fc57870cc10b9ce79b374e79b8d5f2700df066640f85d4093ae9b593862d1b4191174e81a20a6cf81ef6e",
       "notes": "M3 Git bridge formats"
     },
     {
