@@ -60,7 +60,7 @@ pub(crate) fn cached_signer(profile: Profile) -> &'static Signer {
     }
 }
 
-pub(crate) fn cached_other_signer(profile: Profile) -> &'static Signer {
+pub fn cached_other_signer(profile: Profile) -> &'static Signer {
     match profile {
         Profile::Default => &CACHED_OTHER_DEFAULT_SIGNER,
         Profile::Strict => &CACHED_OTHER_STRICT_SIGNER,
@@ -621,25 +621,9 @@ pub fn write_frames(oplog: &Path, bodies: &[Vec<u8>]) {
     for body in bodies {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
         out.extend_from_slice(body);
-        out.extend_from_slice(&crc32c(body).to_be_bytes());
+        out.extend_from_slice(&crc32c::crc32c(body).to_be_bytes());
     }
     fs::write(oplog, out).unwrap();
-}
-
-/// CRC-32C (Castagnoli), bit by bit: an independent copy for the tests.
-fn crc32c(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0x82F6_3B78
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
 }
 
 /// Copies a directory tree.

@@ -151,9 +151,9 @@ fn fixture(signer: &Signer) -> Fixture<'_> {
     }
 }
 
-fn blob(f: &Fixture<'_>, bytes: &[u8]) -> ObjectId {
+fn blob(f: &Fixture<'_>, store: &dyn ObjectStore, bytes: &[u8]) -> ObjectId {
     store_file(
-        f.repo.store(),
+        store,
         f.repo.config().hash,
         bytes,
         &ChunkerParams::default(),
@@ -161,10 +161,10 @@ fn blob(f: &Fixture<'_>, bytes: &[u8]) -> ObjectId {
     .unwrap()
 }
 
-fn file_entry(f: &Fixture<'_>, bytes: &[u8]) -> Entry {
+fn file_entry(f: &Fixture<'_>, store: &dyn ObjectStore, bytes: &[u8]) -> Entry {
     Entry {
         kind: EntryKind::File,
-        target: blob(f, bytes),
+        target: blob(f, store, bytes),
     }
 }
 
@@ -383,172 +383,178 @@ fn run_case(case: CaseInput, signer: &Signer) {
     let mut map = BTreeMap::new();
     let mut specials = Vec::new();
 
-    // One to three platform-restricted names. On Linux they are ordinary names;
-    // on Windows checkout must leave all of them unwritten; on macOS APFS
-    // non-UTF-8 names must remain unmaterialized.
-    let mut seen = BTreeSet::new();
-    for name in names {
-        if !seen.insert(name.clone()) {
-            continue;
-        }
-        let mut path = if nest { b"w/".to_vec() } else { Vec::new() };
-        path.extend_from_slice(&name);
-        let bytes = seeded_bytes(seed, &format!("name-{name:?}"));
-        let entry = file_entry(&f, &bytes);
-        let expect = if (cfg!(windows) && windows_name_problem(&name).is_some())
-            || (cfg!(target_os = "macos") && std::str::from_utf8(&name).is_err())
-        {
-            Expect::Unmaterialized
-        } else {
-            Expect::Materialized
-        };
-        add_special(&mut map, &mut specials, path, entry, expect);
-    }
-
-    // A sibling case clash. The pure portability rule picks the loser; the
-    // repository's own case probe decides whether this disk has a clash.
-    if with_clash {
-        let first = &b"CaseName.txt"[..];
-        let second = &b"casename.txt"[..];
-        let losers = case_clashes(&[first, second]);
-        for (i, name) in [first, second].into_iter().enumerate() {
-            let mut path = b"clash/".to_vec();
-            path.extend_from_slice(name);
-            let bytes = seeded_bytes(seed, &format!("clash-{i}"));
-            let entry = file_entry(&f, &bytes);
-            let expect = if f.repo.config().case_insensitive && losers.contains(&i) {
-                Expect::Unmaterialized
-            } else {
-                Expect::Materialized
-            };
-            add_special(&mut map, &mut specials, path, entry, expect);
-        }
-    }
-
-    // `longfilename.txt` usually owns the 8.3 alias `LONGFI~1.TXT` on an
-    // 8.3-enabled NTFS volume. Seed the long file before checkout so the
-    // alias lookup has something to answer; detect rather than assume 8.3.
-    if with_alias {
-        let dir = f.repo.root().join("alias");
-        fs::create_dir_all(&dir).unwrap();
-        let long_bytes = seeded_bytes(seed, "alias-long");
-        fs::write(dir.join("longfilename.txt"), &long_bytes).unwrap();
-        let alias_active = cfg!(windows) && fs::symlink_metadata(dir.join("LONGFI~1.TXT")).is_ok();
-
-        let mut long_path = b"alias/".to_vec();
-        long_path.extend_from_slice(b"longfilename.txt");
-        let long_entry = file_entry(&f, &long_bytes);
-        add_special(
-            &mut map,
-            &mut specials,
-            long_path,
-            long_entry,
-            Expect::Materialized,
-        );
-
-        let alias_bytes = seeded_bytes(seed, "alias-short");
-        let mut alias_path = b"alias/".to_vec();
-        alias_path.extend_from_slice(b"LONGFI~1.TXT");
-        let alias_entry = file_entry(&f, &alias_bytes);
-        add_special(
-            &mut map,
-            &mut specials,
-            alias_path,
-            alias_entry,
-            if alias_active {
-                Expect::Unmaterialized
-            } else {
-                Expect::Materialized
-            },
-        );
-    }
-
     // Requirement 3.4: a target whose tag this build doesn't read.
+    // Kept outside `FsStoreBatch` because it writes an invalid object tag
+    // directly to disk.
     let unknown = write_unknown_object(&f, b"pqvcs/sealed/v1\0\0\0\0\x05bytes");
-    add_special(
-        &mut map,
-        &mut specials,
-        b"unknown.bin".to_vec(),
-        Entry {
-            kind: EntryKind::File,
-            target: unknown,
-        },
-        Expect::Unmaterialized,
-    );
 
-    // Requirement 3.6: known target kinds that don't fit their Entry_Kinds.
-    let empty_tree = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
-    add_special(
-        &mut map,
-        &mut specials,
-        b"wrong-file".to_vec(),
-        Entry {
-            kind: EntryKind::File,
-            target: empty_tree,
-        },
-        Expect::Unmaterialized,
-    );
-    let not_tree = blob(&f, &seeded_bytes(seed, "not-a-tree"));
-    add_special(
-        &mut map,
-        &mut specials,
-        b"wrong-dir".to_vec(),
-        Entry {
-            kind: EntryKind::Directory,
-            target: not_tree,
-        },
-        Expect::Unmaterialized,
-    );
-
-    // Kinds the disk may represent approximately rather than exactly.
-    // Snapshots still preserve their Tree entries byte-for-byte.
-    let executable = Entry {
-        kind: EntryKind::Executable,
-        target: blob(&f, &seeded_bytes(seed, "executable")),
-    };
-    add_special(
-        &mut map,
-        &mut specials,
-        b"kinds/executable".to_vec(),
-        executable,
-        Expect::Materialized,
-    );
-    let link = Entry {
-        kind: EntryKind::Symlink,
-        target: blob(&f, b"kinds/executable"),
-    };
-    add_special(
-        &mut map,
-        &mut specials,
-        b"kinds/link".to_vec(),
-        link,
-        Expect::Materialized,
-    );
-
-    // Ordinary portable paths, used only for edits beside the special paths.
-    for path in CONTROL {
-        let entry = file_entry(&f, &seeded_bytes(seed, path));
-        map.insert(path.as_bytes().to_vec(), entry);
-    }
     let pending_path = b"pending.txt".to_vec();
-    let pending_old = file_entry(&f, &seeded_bytes(seed, "pending-old"));
-    map.insert(pending_path.clone(), pending_old.clone());
-    map.insert(
-        b"nested/inner.txt".to_vec(),
-        file_entry(&f, &seeded_bytes(seed, "nested-old")),
-    );
-    if with_unreadable {
-        map.insert(
-            b"locked.txt".to_vec(),
-            file_entry(&f, &seeded_bytes(seed, "locked-old")),
-        );
-    }
+    let (pending_old, target) = f
+        .repo
+        .with_store_batch(|batch| {
+            // One to three platform-restricted names. On Linux they are ordinary names;
+            // on Windows checkout must leave all of them unwritten; on macOS APFS
+            // non-UTF-8 names must remain unmaterialized.
+            let mut seen = BTreeSet::new();
+            for name in names {
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let mut path = if nest { b"w/".to_vec() } else { Vec::new() };
+                path.extend_from_slice(&name);
+                let bytes = seeded_bytes(seed, &format!("name-{name:?}"));
+                let entry = file_entry(&f, batch, &bytes);
+                let expect = if (cfg!(windows) && windows_name_problem(&name).is_some())
+                    || (cfg!(target_os = "macos") && std::str::from_utf8(&name).is_err())
+                {
+                    Expect::Unmaterialized
+                } else {
+                    Expect::Materialized
+                };
+                add_special(&mut map, &mut specials, path, entry, expect);
+            }
 
-    let target = build_tree(f.repo.store(), &map).unwrap();
+            // A sibling case clash. The pure portability rule picks the loser; the
+            // repository's own case probe decides whether this disk has a clash.
+            if with_clash {
+                let first = &b"CaseName.txt"[..];
+                let second = &b"casename.txt"[..];
+                let losers = case_clashes(&[first, second]);
+                for (i, name) in [first, second].into_iter().enumerate() {
+                    let mut path = b"clash/".to_vec();
+                    path.extend_from_slice(name);
+                    let bytes = seeded_bytes(seed, &format!("clash-{i}"));
+                    let entry = file_entry(&f, batch, &bytes);
+                    let expect = if f.repo.config().case_insensitive && losers.contains(&i) {
+                        Expect::Unmaterialized
+                    } else {
+                        Expect::Materialized
+                    };
+                    add_special(&mut map, &mut specials, path, entry, expect);
+                }
+            }
+
+            // `longfilename.txt` usually owns the 8.3 alias `LONGFI~1.TXT` on an
+            // 8.3-enabled NTFS volume. Seed the long file before checkout so the
+            // alias lookup has something to answer; detect rather than assume 8.3.
+            if with_alias {
+                let dir = f.repo.root().join("alias");
+                fs::create_dir_all(&dir).unwrap();
+                let long_bytes = seeded_bytes(seed, "alias-long");
+                fs::write(dir.join("longfilename.txt"), &long_bytes).unwrap();
+                let alias_active =
+                    cfg!(windows) && fs::symlink_metadata(dir.join("LONGFI~1.TXT")).is_ok();
+
+                let mut long_path = b"alias/".to_vec();
+                long_path.extend_from_slice(b"longfilename.txt");
+                let long_entry = file_entry(&f, batch, &long_bytes);
+                add_special(
+                    &mut map,
+                    &mut specials,
+                    long_path,
+                    long_entry,
+                    Expect::Materialized,
+                );
+
+                let alias_bytes = seeded_bytes(seed, "alias-short");
+                let mut alias_path = b"alias/".to_vec();
+                alias_path.extend_from_slice(b"LONGFI~1.TXT");
+                let alias_entry = file_entry(&f, batch, &alias_bytes);
+                add_special(
+                    &mut map,
+                    &mut specials,
+                    alias_path,
+                    alias_entry,
+                    if alias_active {
+                        Expect::Unmaterialized
+                    } else {
+                        Expect::Materialized
+                    },
+                );
+            }
+
+            add_special(
+                &mut map,
+                &mut specials,
+                b"unknown.bin".to_vec(),
+                Entry {
+                    kind: EntryKind::File,
+                    target: unknown,
+                },
+                Expect::Unmaterialized,
+            );
+
+            // Requirement 3.6: known target kinds that don't fit their Entry_Kinds.
+            let empty_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
+            add_special(
+                &mut map,
+                &mut specials,
+                b"wrong-file".to_vec(),
+                Entry {
+                    kind: EntryKind::File,
+                    target: empty_tree,
+                },
+                Expect::Unmaterialized,
+            );
+            let not_tree = blob(&f, batch, &seeded_bytes(seed, "not-a-tree"));
+            add_special(
+                &mut map,
+                &mut specials,
+                b"wrong-dir".to_vec(),
+                Entry {
+                    kind: EntryKind::Directory,
+                    target: not_tree,
+                },
+                Expect::Unmaterialized,
+            );
+
+            // Kinds the disk may represent approximately rather than exactly.
+            // Snapshots still preserve their Tree entries byte-for-byte.
+            let executable = Entry {
+                kind: EntryKind::Executable,
+                target: blob(&f, batch, &seeded_bytes(seed, "executable")),
+            };
+            add_special(
+                &mut map,
+                &mut specials,
+                b"kinds/executable".to_vec(),
+                executable,
+                Expect::Materialized,
+            );
+            let link = Entry {
+                kind: EntryKind::Symlink,
+                target: blob(&f, batch, b"kinds/executable"),
+            };
+            add_special(
+                &mut map,
+                &mut specials,
+                b"kinds/link".to_vec(),
+                link,
+                Expect::Materialized,
+            );
+
+            // Ordinary portable paths, used only for edits beside the special paths.
+            for path in CONTROL {
+                let entry = file_entry(&f, batch, &seeded_bytes(seed, path));
+                map.insert(path.as_bytes().to_vec(), entry);
+            }
+            let pending_old = file_entry(&f, batch, &seeded_bytes(seed, "pending-old"));
+            map.insert(pending_path.clone(), pending_old.clone());
+            map.insert(
+                b"nested/inner.txt".to_vec(),
+                file_entry(&f, batch, &seeded_bytes(seed, "nested-old")),
+            );
+            if with_unreadable {
+                map.insert(
+                    b"locked.txt".to_vec(),
+                    file_entry(&f, batch, &seeded_bytes(seed, "locked-old")),
+                );
+            }
+
+            let target = build_tree(batch, &map)?;
+            Ok((pending_old, target))
+        })
+        .unwrap();
     let report = checkout_tree(&mut f, &target);
 
     let want_unmat: BTreeSet<Vec<u8>> = specials
@@ -583,9 +589,15 @@ fn run_case(case: CaseInput, signer: &Signer) {
     fs::set_permissions(&pending_abs, readonly).unwrap();
 
     let mut target2_map = map.clone();
-    let pending_new = file_entry(&f, &seeded_bytes(seed, "pending-new"));
-    target2_map.insert(pending_path.clone(), pending_new.clone());
-    let target2 = build_tree(f.repo.store(), &target2_map).unwrap();
+    let (pending_new, target2) = f
+        .repo
+        .with_store_batch(|batch| {
+            let pending_new = file_entry(&f, batch, &seeded_bytes(seed, "pending-new"));
+            target2_map.insert(pending_path.clone(), pending_new.clone());
+            let target2 = build_tree(batch, &target2_map)?;
+            Ok((pending_new, target2))
+        })
+        .unwrap();
     let second = checkout_tree(&mut f, &target2);
     assert_eq!(
         second.pending,

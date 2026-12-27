@@ -16,6 +16,7 @@ doctest = false
 pqvcs-cli = { path = "../pqvcs-cli", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+crc32c.workspace = true
 hex.workspace = true
 proptest.workspace = true
 

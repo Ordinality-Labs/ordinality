@@ -14,13 +14,12 @@
 //! rescue) by different keys is not detectable by the seven checks, and
 //! neither is removing the last Operation; agent Operations are Property 16.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli::commands::verify::Summary;
-use pqvcs_cli::keys::{signer_path, Signer};
+use pqvcs_cli::keys::signer_path;
 use pqvcs_cli::CliError;
-use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
+use pqvcs_kernel::crypto::{Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, Conflict, Tree, View};
@@ -31,7 +30,7 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
 use pqvcs_cli_test_support::fixture::{
-    copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
+    cached_other_signer, copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
 };
 use pqvcs_cli_test_support::TestDir;
 use proptest::prelude::*;
@@ -280,61 +279,12 @@ fn decode(body: &[u8]) -> (SignedRecord<LocalOperationRecord>, LocalOperationRec
     (signed, rec)
 }
 
-struct ShardKeys {
-    default_signer: Option<Signer>,
-    strict_signer: Option<Signer>,
-    default_tamper: PublicKey,
-    strict_tamper: PublicKey,
-}
-
-impl ShardKeys {
-    fn new() -> Self {
-        let default_signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-        let strict_signer = Signer::Device(KeyPair::generate(Profile::Strict).unwrap());
-        let default_tamper = KeyPair::generate(Profile::Default)
-            .unwrap()
-            .public()
-            .clone();
-        let strict_tamper = KeyPair::generate(Profile::Strict).unwrap().public().clone();
-        Self {
-            default_signer: Some(default_signer),
-            strict_signer: Some(strict_signer),
-            default_tamper,
-            strict_tamper,
-        }
-    }
-
-    fn take_signer(&mut self, profile: Profile) -> Signer {
-        let slot = match profile {
-            Profile::Default => &mut self.default_signer,
-            Profile::Strict => &mut self.strict_signer,
-        };
-        slot.take()
-            .unwrap_or_else(|| Signer::Device(KeyPair::generate(profile).unwrap()))
-    }
-
-    fn put_signer(&mut self, profile: Profile, signer: Signer) {
-        let slot = match profile {
-            Profile::Default => &mut self.default_signer,
-            Profile::Strict => &mut self.strict_signer,
-        };
-        *slot = Some(signer);
-    }
-
-    fn tamper_key(&self, profile: Profile) -> &PublicKey {
-        match profile {
-            Profile::Default => &self.default_tamper,
-            Profile::Strict => &self.strict_tamper,
-        }
-    }
-}
-
-fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
+fn run_case(case: &Case, tamper_key: &PublicKey) {
     let (hash, profile, p) = (case.hash, case.profile, &case.picks);
     let dir = TestDir::new("prop-verify");
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
-    let mut h = Hist::new_with_signer(&root, hash, profile, signer);
+    let mut h = Hist::new(&root, hash, profile);
 
     // Generate, checking after each Operation that everything it references
     // is stored.
@@ -514,8 +464,6 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
         let s = verify_at(&to).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
         assert_eq!(s.operations as usize, n);
     }
-
-    h.into_signer()
 }
 
 fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
@@ -525,14 +473,10 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
     if shard_case_count(shard) == 0 {
         return;
     }
-    let keys = RefCell::new(ShardKeys::new());
     let mut runner = prop::test_runner::TestRunner::new(verify_config(shard, test_name));
     runner
         .run(&case(), |c| {
-            let signer = keys.borrow_mut().take_signer(c.profile);
-            let tamper_key = keys.borrow().tamper_key(c.profile).clone();
-            let signer = run_case(&c, signer, &tamper_key);
-            keys.borrow_mut().put_signer(c.profile, signer);
+            run_case(&c, cached_other_signer(c.profile).key().public());
             Ok(())
         })
         .unwrap();
