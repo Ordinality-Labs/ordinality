@@ -224,7 +224,7 @@ classify_paths() {
                     linux_rust=true
                     path_rust=true
                     ;;
-                scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|.config/nextest-archive-bins.txt)
+                scripts/aws-lc-prefix.py|scripts/aws_lc_prefix.py|scripts/pack-nextest-archive.py|.config/nextest-archive-bins.txt)
                     linux_rust=true
                     windows_rust=true
                     macos_rust=true
