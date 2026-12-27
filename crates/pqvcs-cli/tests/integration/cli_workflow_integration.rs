@@ -18,6 +18,7 @@ mod cli_inline_patches;
 mod cli_integrate;
 mod cli_interactive_workflows;
 mod cli_pr;
+mod cli_pr_lifecycle;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
 mod cli_rehearse_pairs;

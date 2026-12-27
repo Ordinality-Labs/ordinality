@@ -515,26 +515,15 @@ pub(super) fn scan_checked_from<T>(
     Ok(scanned)
 }
 
-/// Scans `file` and applies `rule`'s corruption boundary without changing anything.
-/// Returns the scan and the file's length.
-fn scan_checked<T>(
-    file: &File,
-    rule: TailRule,
-    decode: &mut impl FnMut(&[u8]) -> Option<T>,
-) -> Result<(Scan<T>, u64), KernelError> {
-    let file_len = file.metadata()?.len();
-    let scanned = scan_checked_from(file, file_len, rule, 0, Vec::new(), decode)?;
-    Ok((scanned, file_len))
-}
-
 /// Opens the existing frame file at `path` for reading only and scans it.
 fn scan_file<T>(
     path: &Path,
     rule: TailRule,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<(File, Scan<T>, u64), KernelError> {
-    let file = regular_file::open(path, false)?;
-    let (scan, file_len) = scan_checked(&file, rule, &mut decode)?;
+    let (file, metadata) = regular_file::open_with_metadata(path, false)?;
+    let file_len = metadata.len();
+    let scan = scan_checked_from(&file, file_len, rule, 0, Vec::new(), &mut decode)?;
     Ok((file, scan, file_len))
 }
 
@@ -639,44 +628,14 @@ pub(super) fn save_tail(
 pub fn open<T>(
     path: &Path,
     rule: TailRule,
-    mut decode: impl FnMut(&[u8]) -> Option<T>,
+    decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Opened<T>, KernelError> {
-    let file = regular_file::open(path, true)?;
-    let (
-        Scan {
-            frames,
-            end,
-            bodies,
-            corruption,
-        },
-        file_len,
-    ) = scan_checked(&file, rule, &mut decode)?;
-    if let Some(index) = corruption {
-        return Err(KernelError::Corrupt { index });
-    }
-    let discarded_tail_bytes = file_len.saturating_sub(end);
-    let sidecar = if discarded_tail_bytes > 0 {
-        let sidecar = save_tail(&file, path, end, discarded_tail_bytes)?;
-        file.set_len(end)?;
-        file.sync_data()?;
-        Some(sidecar)
-    } else {
-        None
-    };
-    Ok(Opened {
-        file,
-        frames,
-        end,
-        bodies,
-        report: OpenReport {
-            discarded_tail_bytes,
-            discarded_tail_offset: end,
-            sidecar,
-        },
-    })
+    open_verified(path, rule, |_, _| Ok(()), decode)
 }
 
-pub(crate) use super::frames_resume::{open_from, read_from, refresh_from};
+pub(crate) use super::frames_resume::{
+    open_from, open_verified, read_from, read_verified, refresh_from,
+};
 
 /// Opens the existing frame file at `path` for reading only and reads every
 /// frame, keeping what `decode` returns for each good one. The file is never
@@ -692,16 +651,7 @@ pub fn read<T>(
     rule: TailRule,
     decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<ReadOnly<T>, KernelError> {
-    let (file, scan, file_len) = scan_file(path, rule, decode)?;
-    if let Some(index) = scan.corruption {
-        return Err(KernelError::Corrupt { index });
-    }
-    Ok(ReadOnly {
-        file,
-        frames: scan.frames,
-        bodies: scan.bodies,
-        report: read_report(scan.end, file_len, None),
-    })
+    read_verified(path, rule, |_, _| Ok(()), decode)
 }
 
 /// Opens the existing frame file at `path` for reading only and returns the

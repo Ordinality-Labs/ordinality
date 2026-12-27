@@ -23,6 +23,7 @@ mod fast_path;
 mod fast_path_tests;
 mod help;
 mod in_process;
+mod metadata;
 #[cfg(test)]
 mod shallow_help_tests;
 #[cfg(test)]
@@ -39,6 +40,7 @@ use alias::expand_cli_aliases_from;
 use alias::scan_leading_for_alias;
 use command_name::command_name;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
+use metadata::{command_label, supports_json};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -78,7 +80,7 @@ use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
-use crate::commands::stash::{self, StashArgs, StashCommand};
+use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -146,6 +148,13 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
+    /// Disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
+    #[arg(
+        long = "non-interactive",
+        global = true,
+        help_heading = "Global Options"
+    )]
+    non_interactive: bool,
     /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
     #[arg(
         long = "lock-timeout",
@@ -198,7 +207,7 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
-    /// Fetch from a Git remote and integrate upstream commits into the active branch.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
@@ -278,15 +287,10 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
+    /// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.
     ///
-    /// Default builds keep all `ord hosted` subcommands strictly offline on local
-    /// pins, policies, and transfer gates without contacting a remote host.
-    /// Building with `--features hosted-client` opts into TLS appliance sync
-    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
-    /// fetches; `disable-sync` and `enable-sync` always remain offline local
-    /// transfer gate controls.
-    #[command(subcommand, hide = true)]
+    /// Offline-first by default: local subcommands never contact a remote host, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches only run when explicitly invoked against an enrolled self-hosted appliance (`--features hosted-client`, enabled by default; omit with `--no-default-features --features mldsa-context`). `disable-sync` and `enable-sync` always remain offline local transfer gate controls.
+    #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -334,40 +338,6 @@ fn is_json_mode(cli: &Cli) -> bool {
             &cli.command,
             Command::Provenance(args) if args.format == ProvenanceFormat::Json
         )
-}
-
-fn supports_json(command: &Command) -> bool {
-    match command {
-        Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
-            false
-        }
-        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
-        Command::Agent(args) if args.subcommand.is_none() => false,
-        Command::Op(OpCommand::Restore(_)) => false,
-        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(
-            args.subcommand,
-            None | Some(StashCommand::List(_) | StashCommand::Show(_))
-        ),
-        Command::Proof(ProofCommand::Protect(_)) => false,
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_)
-            | HostedCommand::Status(_)
-            | HostedCommand::PolicyImport(_) => true,
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
-            | HostedCommand::ProofPush(_)
-            | HostedCommand::SyncStatus(_) => true,
-            HostedCommand::Enroll(_)
-            | HostedCommand::Unenroll(_)
-            | HostedCommand::TrustPublisher(_)
-            | HostedCommand::DisableSync
-            | HostedCommand::EnableSync => false,
-        },
-        Command::Tag(_) => true,
-        Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
-        _ => true,
-    }
 }
 
 fn load_ui_preferences(
@@ -442,7 +412,8 @@ fn run_with_sinks(
             Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
             None => base,
         }
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
     let resolved = match caller_cwd {
@@ -458,6 +429,7 @@ fn run_with_sinks(
         None => resolved,
     }
     .with_presentation(presentation)
+    .with_non_interactive(cli.global.non_interactive)
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));
@@ -526,62 +498,6 @@ fn run_with_sinks(
         Command::Workspace(command) => workspace::workspace(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
-    }
-}
-
-fn command_label(command: &Command) -> &'static str {
-    match command {
-        Command::Init(_) => "init",
-        Command::Clone(_) => "clone",
-        Command::Pull(_) => "pull",
-        Command::Status(_) => "status",
-        Command::Diff(_) => "diff",
-        Command::Show(_) => "show",
-        Command::RangeDiff(_) => "range-diff",
-        Command::Save(_) => "save",
-        Command::Describe(_) => "describe",
-        Command::Squash(_) => "squash",
-        Command::Absorb(_) => "absorb",
-        Command::Split(_) => "split",
-        Command::Abandon(_) => "abandon",
-        Command::Rebase(_) => "rebase",
-        Command::Merge(_) => "merge",
-        Command::Duplicate(_) => "duplicate",
-        Command::CherryPick(_) => "cherry-pick",
-        Command::Resolve(_) => "resolve",
-        Command::Restore(_) => "restore",
-        Command::Apply(_) => "apply",
-        Command::Undo(_) => "undo",
-        Command::Redo(_) => "redo",
-        Command::Log(_) => "log",
-        Command::Evolog(_) => "evolog",
-        Command::Op(_) => "op",
-        Command::Who(_) => "who",
-        Command::Verify(_) => "verify",
-        Command::Provenance(_) => "provenance",
-        Command::Gc(_) => "gc",
-        Command::Config(_) => "config",
-        Command::Proof(_) => "proof",
-        Command::Version(_) => "version",
-        Command::Agent(_) => "agent",
-        Command::Hosted(_) => "hosted",
-        Command::Git(_) => "git",
-        Command::Sparse(_) => "sparse",
-        Command::Pr(_) => "pr",
-        Command::File(_) => "file",
-        Command::Blame(_) => "blame",
-        Command::Branch(_) => "branch",
-        Command::Switch(_) => "switch",
-        Command::Stash(_) => "stash",
-        Command::Tag(_) => "tag",
-        Command::Key(_) => "key",
-        Command::Rehearse(_) => "rehearse",
-        Command::Bisect(_) => "bisect",
-        Command::Workspace(_) => "workspace",
-        Command::Shelve(_) => "shelve",
-        Command::Doctor(_) => "doctor",
-        Command::Completions(_) => "completions",
-        Command::Bugreport(_) => "bugreport",
     }
 }
 
