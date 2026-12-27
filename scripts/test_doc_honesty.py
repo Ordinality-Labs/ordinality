@@ -52,10 +52,12 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
         for rel in (
-            "README.md", "CONTRIBUTING.md", "SECURITY.md", "docs/format-spec/03-keys-and-signatures.md",
+            "README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md",
+            "docs/format-spec/03-keys-and-signatures.md",
             "docs/onramp/README.md", "docs/guides/agent-workflows.md", "docs/guides/five-minute-demo.md",
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
-            "docs/prototypes/README.md", "sidecars/sentry-telemetry/README.md",
+            "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
+            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
         ):
             self.assertIn(Path(rel), files)
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
@@ -103,7 +105,13 @@ class DocHonestyRepositoryTests(unittest.TestCase):
 
     def test_spec_paths_and_links_resolve(self) -> None:
         files = iter_spec_markdown_files(REPO)
-        for rel in ("docs/format-spec/01-encoding.md", "docs/m2/format.md", "docs/m3/format.md", "docs/m4/approved-wire-table.md", "docs/m5/verifier-contract.md"):
+        for rel in (
+            "README.md", "docs/format-spec/01-encoding.md", "docs/guides/proofs-and-hosted.md",
+            "docs/m2/format.md", "docs/m3/format.md", "docs/m4/approved-wire-table.md",
+            "docs/m5/verifier-contract.md", "docs/m7/operations-telemetry.md",
+            "docs/m8/wire-compatibility.md", "docs/m9/design.md",
+            "deploy/appliance/README.md", "actions/sign/README.md",
+        ):
             self.assertIn(Path(rel), files)
         violations = scan_spec_paths(REPO)
         self.assertEqual(violations, [], "Spec path-integrity violations found:\n" + "\n".join(violations))
@@ -174,10 +182,16 @@ class DocHonestySyntheticTests(unittest.TestCase):
     def test_rejects_unqualified_platform_and_capability_claims_in_expanded_surfaces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "docs/guides").mkdir(parents=True)
-            (root / "docs/prototypes").mkdir(parents=True)
+            for rel in ("docs/guides", "docs/prototypes", "actions/sign", "deploy/appliance", "infra/pulumi"):
+                (root / rel).mkdir(parents=True)
             (root / "CONTRIBUTING.md").write_text("Install with `brew install ord` on Intel macOS.\n", encoding="utf-8")
             (root / "SECURITY.md").write_text("Ordinality is SOC 2 certified and uses hardware-backed keys via HSM.\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text("Ordinality ships a background daemon.\n", encoding="utf-8")
+            (root / "CLAUDE.md").write_text("Uses FIPS 140-3 validated modules.\n", encoding="utf-8")
+            (root / "SUPPORT.md").write_text("Start `ord forge --port 9000` for support.\n", encoding="utf-8")
+            (root / "actions/sign/README.md").write_text("Certified CNSA 2.0 compliant.\n", encoding="utf-8")
+            (root / "deploy/appliance/README.md").write_text("Supports Intel macOS out of the box.\n", encoding="utf-8")
+            (root / "infra/pulumi/README.md").write_text("Runs a production hosted service with HSM keys.\n", encoding="utf-8")
             (root / "docs/guides/integration-and-conflicts.md").write_text("Ordinality ships a background daemon and supports Linux, macOS, and Windows.\n", encoding="utf-8")
             (root / "docs/prototypes/README.md").write_text("Start the server with `ord forge --port 8080`.\n", encoding="utf-8")
             violations = scan_repository(root)
@@ -185,6 +199,12 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 ("CONTRIBUTING.md:1:", ""),
                 ("SECURITY.md:1:", "certification"),
                 ("SECURITY.md:1:", "hardware-backed"),
+                ("AGENTS.md:1:", "daemon"),
+                ("CLAUDE.md:1:", "FIPS"),
+                ("SUPPORT.md:1:", "forge --port"),
+                ("actions/sign/README.md:1:", "CNSA 2.0"),
+                ("deploy/appliance/README.md:1:", "platform"),
+                ("infra/pulumi/README.md:1:", "hardware-backed"),
                 ("docs/guides/integration-and-conflicts.md:1:", "daemon"),
                 ("docs/guides/integration-and-conflicts.md:1:", "platform"),
                 ("docs/prototypes/README.md:1:", "forge --port"),
@@ -264,6 +284,27 @@ class DocHonestySyntheticTests(unittest.TestCase):
         )
         violations = scan_markdown_text("README.md", sample)
         self.assertEqual(violations, [])
+
+    def test_rejects_stale_source_only_and_no_homebrew_claims_when_release_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (".github/workflows", "packaging/homebrew", "docs/guides"):
+                (root / rel).mkdir(parents=True)
+            (root / ".github/workflows/release.yml").write_text("name: release\n", encoding="utf-8")
+            (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("class Ordinality < Formula\nend\n", encoding="utf-8")
+            (root / "docs/guides/proofs-and-hosted.md").write_text(
+                "This preview is source-only with no published release binaries and no Homebrew formula.\n",
+                encoding="utf-8",
+            )
+            violations = scan_repository(root)
+            self.assertTrue(
+                any(v.startswith("docs/guides/proofs-and-hosted.md:1:") and "source-only" in v for v in violations),
+                violations,
+            )
+            self.assertTrue(
+                any(v.startswith("docs/guides/proofs-and-hosted.md:1:") and "no-Homebrew" in v for v in violations),
+                violations,
+            )
 
     def test_detects_workflow_dispatch_macos_gate(self) -> None:
         manual = "name: check\njobs:\n  macos:\n    needs: [scope]\n    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
@@ -391,20 +432,35 @@ class DocHonestySyntheticTests(unittest.TestCase):
     def test_spec_path_check_rejects_missing_paths_broken_links_and_forbidden_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "docs/m3").mkdir(parents=True)
-            (root / "crates/demo/src").mkdir(parents=True)
+            for rel in ("docs/m3", "docs/guides", "docs/m6", "docs/m9", "deploy/appliance", "actions/sign", "crates/demo/src"):
+                (root / rel).mkdir(parents=True)
             (root / "crates/demo/src/lib.rs").write_text("", encoding="utf-8")
+            (root / "README.md").write_text("See `crates/demo/src/gone.rs`.\n", encoding="utf-8")
+            (root / "docs/guides/g.md").write_text("See [broken](../m2/nope.md).\n", encoding="utf-8")
+            (root / "docs/m6/spec.md").write_text("See [broken](missing.md).\n", encoding="utf-8")
+            (root / "docs/m9/spec.md").write_text("See `crates/demo/src/missing_m9.rs`.\n", encoding="utf-8")
+            (root / "deploy/appliance/README.md").write_text("See [broken](missing_deploy.md).\n", encoding="utf-8")
+            (root / "actions/sign/README.md").write_text("See [broken](missing_action.md).\n", encoding="utf-8")
             (root / "docs/m3/format.md").write_text(
                 "See `crates/demo/src/missing.rs` and [gone](../m2/missing.md).\n"
                 "Legacy `.kiro/specs/m3/design.md` and `docs/decisions-log.md`.\n",
                 encoding="utf-8",
             )
             violations = scan_spec_paths(root)
-            self.assertEqual(len(violations), 3)
-            for needle in ("crates/demo/src/missing.rs", "../m2/missing.md", ".kiro/"):
-                self.assertTrue(any(needle in v for v in violations))
+            for needle in (
+                "README.md:1:",
+                "docs/guides/g.md:1:",
+                "docs/m6/spec.md:1:",
+                "docs/m9/spec.md:1:",
+                "deploy/appliance/README.md:1:",
+                "actions/sign/README.md:1:",
+                "crates/demo/src/missing.rs",
+                "../m2/missing.md",
+                ".kiro/",
+            ):
+                self.assertTrue(any(needle in v for v in violations), violations)
             (root / "docs/m3/format.md").write_text("Recorded in `docs/decisions-log.md`.\n", encoding="utf-8")
-            decisions_violations = scan_spec_paths(root)
+            decisions_violations = [v for v in scan_spec_paths(root) if v.startswith("docs/m3/format.md:")]
             self.assertEqual(len(decisions_violations), 1)
             self.assertIn("docs/decisions-log.md", decisions_violations[0])
 
@@ -414,9 +470,10 @@ class DocHonestySyntheticTests(unittest.TestCase):
             for rel in ("docs/m2", "docs/m3", "crates/demo/src"):
                 (root / rel).mkdir(parents=True)
             (root / "crates/demo/src/lib.rs").write_text("", encoding="utf-8")
+            (root / "crates/demo/src/other.rs").write_text("", encoding="utf-8")
             (root / "docs/m2/format.md").write_text("# M2\n", encoding="utf-8")
             (root / "docs/m3/format.md").write_text(
-                "Valid `crates/demo/src/lib.rs#L1` and [M2](../m2/format.md#m2).\n"
+                "Valid `crates/demo/src/lib.rs#L1`, `crates/demo/src/{lib.rs,other.rs}`, and [M2](../m2/format.md#m2).\n"
                 "Placeholders `crates/demo/src/<module>.rs`, `crates/*/src/lib.rs`, and [example](../m2/<name>.md).\n"
                 "External [link](https://example.com/nonexistent) and [anchor](#top) are ignored.\n"
                 "```text\nInside fence: `crates/missing/file.rs` .kiro/specs/foo docs/decisions-log.md [bad](../nope.md)\n```\n"
