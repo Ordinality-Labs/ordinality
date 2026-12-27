@@ -16,6 +16,7 @@ mod cli_evolog_op_presentation;
 mod cli_hunk_select;
 mod cli_inline_patches;
 mod cli_integrate;
+mod cli_interactive_workflows;
 mod cli_pr;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
