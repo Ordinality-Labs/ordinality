@@ -9,6 +9,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+use pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules_options;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
@@ -160,6 +161,29 @@ pub fn scan_revision_with_store(
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
 }
 
+/// [`scan_revision_with_store`] that retains [`SnapshotTreeState`] on the
+/// returned [`RevisionScan`] for downstream read-only callers such as
+/// `ord apply --dry-run`.
+pub(crate) fn scan_revision_with_store_retaining_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_and_rules_options(
+        repo,
+        idx,
+        include,
+        &[],
+        scan_store,
+        None,
+        rules,
+        None,
+        true,
+    )
+}
+
 /// [`scan_revision_with_store`] limited to traversing `path_scope` (and its
 /// ancestor directories), leaving non-scoped tracked entries unchanged from
 /// the persisted tree.
@@ -208,8 +232,9 @@ pub fn scan_revision_with_store_and_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
-    let rules = git_wc_rules(repo, ctx)?;
-    scan_revision_with_store_and_rules(
+    let rules = git_wc_rules(repo, ctx.as_deref_mut())?;
+    let retain_snapshot_tree = ctx.is_some();
+    let mut scan = scan_revision_with_store_and_rules_options(
         repo,
         idx,
         include,
@@ -218,7 +243,14 @@ pub fn scan_revision_with_store_and_context(
         None,
         rules,
         cached_wc_state,
-    )
+        retain_snapshot_tree,
+    )?;
+    if let Some(ctx) = ctx
+        && let Some(snapshot_tree) = scan.take_snapshot_tree()
+    {
+        ctx.set_snapshot_tree(snapshot_tree);
+    }
+    Ok(scan)
 }
 
 /// Fast stat-only verification that the working copy still matches `state`,

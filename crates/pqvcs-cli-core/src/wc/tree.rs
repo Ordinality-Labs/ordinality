@@ -358,7 +358,7 @@ pub(super) enum SubtreeConflictSummary {
 /// inspected during checkout planning for Step 4 staging handoff.
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
-    trees: BoundedLruMap<Option<Rc<Tree>>>,
+    pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
     kinds: BoundedLruMap<Option<ObjectKind>>,
     stats: BoundedLruMap<Option<TreeStats>>,
     conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,

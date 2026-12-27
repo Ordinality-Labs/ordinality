@@ -22,7 +22,7 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
+use crate::wc::scan::scan_revision_with_store_retaining_tree;
 use crate::wc::tree::{SnapshotTreeState, TreeCache};
 
 /// Read-only state for a single `--dry-run` invocation.
@@ -73,7 +73,7 @@ pub fn run_dry_run<T>(
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let (simulated_view, snapshot_tree) = if idx.current_view().is_some() {
-        let mut scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+        let mut scan = scan_revision_with_store_retaining_tree(&repo, &idx, &[], &overlay)?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }

@@ -212,7 +212,7 @@ certified; these commands do not request a push or PR.
 
 | Label | Exact command |
 | --- | --- |
-| `CODEC` | `cargo test --locked -p pqvcs-server-core m8_wire` |
+| `CODEC` | `cargo test --locked -p pqvcs-server-proofs m8_wire` |
 | `READER` | `python -m unittest docs/m8/test_independent_reader.py` |
 | `TLS` | `cargo test --locked -p pqvcs-hosted-net m8_tls` |
 | `TX` | `cargo test --locked -p pqvcs-hosted-store m8_transaction` |
@@ -222,12 +222,12 @@ certified; these commands do not request a push or PR.
 | `CUSTODY` | `cargo test --locked -p pqvcs-hosted-store m8_custody` |
 | `OPS` | `cargo test --locked -p pqvcs-hosted-service m8_operations` |
 | `SIGNALS` | `python scripts/m7-qualify.py signals --mode contract` |
-| `CUT` | `cargo test --locked -p pqvcs-server-core m8_cutover` |
+| `CUT` | `cargo test --locked -p pqvcs-server-ops m8_cutover` |
 | `CLI` | `cargo test --locked -p pqvcs-cli --features hosted-client m8_protected` |
 | `INGRESS` | `cargo test --locked -p pqvcs-hosted-service m8_ingress` |
 | `COLLAB` | `cargo test --locked -p pqvcs-hosted-service m8_collaboration` |
 | `OPERATORS` | `cargo test --locked -p pqvcs-hosted-service m8_operators` |
-| `ROTATION` | `cargo test --locked -p pqvcs-server-core m7_roster_transition` |
+| `ROTATION` | `cargo test --locked -p pqvcs-wire m7_roster_transition` |
 | `LIFETIME` | `cargo test --locked -p pqvcs-hosted-service m8_lifecycle` |
 | `RECOVERY` | `cargo test --locked -p pqvcs-hosted-service m8_recovery` |
 | `JOURNEY` | `cargo test --locked -p pqvcs-cli --test backend_integration m7_protected_journey -- --test-threads=1` |
@@ -235,7 +235,7 @@ certified; these commands do not request a push or PR.
 
 For Rust iteration also run the repository worker lane using the actual
 package and registered test prefix, e.g.
-`bash scripts/check.sh --worker -p pqvcs-server-core -E 'test(m8_wire)'`.
+`bash scripts/check.sh --worker -p pqvcs-server-proofs -E 'test(m8_wire)'`.
 It is not full validation. `MATRIX` must run the pinned historical and
 current binaries plus independent reader, not just validate a table.
 
