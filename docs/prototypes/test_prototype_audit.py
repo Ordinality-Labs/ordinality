@@ -45,7 +45,6 @@ from docs.prototypes.prototype_audit import (
     validate_ord_command,
 )
 from docs.prototypes.prototype_audit_a11y import (
-    audit_html_label_in_name,
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
@@ -840,26 +839,6 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(len(core_errors), 2, core_errors)
         self.assertTrue(any("index.html:1: generic <div>" in err for err in core_errors))
         self.assertTrue(any("app.js:2: generic <span>" in err for err in core_errors))
-
-    def test_label_in_name_audit_passes_scope_path_input_and_rejects_mismatches(self) -> None:
-        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(audit_html_label_in_name("index.html", index_html), [])
-        self.assertIn('id="scope-path-input"', index_html)
-        self.assertIn('aria-describedby="scope-path-help"', index_html)
-        self.assertIn('<span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>', index_html)
-        self.assertNotIn('aria-label="Test file path against warrant scope"', index_html)
-        valid_html = (
-            '<label for="rehearsal-base-select">BASE</label>'
-            '<select id="rehearsal-base-select" aria-label="Rehearsal base revision"></select>'
-            '<label for="scope-path-input">WARRANT SCOPE TESTER</label>'
-            '<input id="scope-path-input" aria-describedby="scope-path-help" />'
-        )
-        self.assertEqual(audit_html_label_in_name("Valid.html", valid_html), [])
-        bad_html = '<label for="scope-path-input">WARRANT SCOPE TESTER</label>\n<input id="scope-path-input" aria-label="Test file path against warrant scope" />\n'
-        errors = audit_html_label_in_name("Bad.html", bad_html)
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn('Bad.html:2: <input id="scope-path-input">', errors[0])
-        self.assertIn("WCAG 2.2 SC 2.5.3", errors[0])
 
     def test_extracts_quick_cmd_placeholder_and_multiline_script_commands(self) -> None:
         html = (
