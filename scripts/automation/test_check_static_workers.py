@@ -800,16 +800,18 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 10, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 10)
+        self.assertEqual(len(st_json), 9, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 9)
         fw_build_calls = [c for c in calls_st if c[:1] == ["build"] and "pqvcs-build-firewall" in c]
         self.assertEqual(len(fw_build_calls), 1, fw_build_calls)
         self.assertNotIn("--no-default-features", fw_build_calls[0])
+        self.assertIn("--bin", fw_build_calls[0])
         boundary_build_calls = [
             c for c in calls_st
             if c[:1] == ["build"] and "pqvcs-bench" in c and "aws_lc_primitive_boundary" in c
         ]
         self.assertEqual(len(boundary_build_calls), 1, boundary_build_calls)
+        self.assertEqual(fw_build_calls, boundary_build_calls)
         self.assertTrue(
             any(c[:1] == ["clippy"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c for c in calls_st),
             calls_st,
