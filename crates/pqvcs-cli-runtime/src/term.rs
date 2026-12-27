@@ -936,6 +936,9 @@ pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
     pager::validate_pager_command_impl(value)
 }
 
+mod progress;
+pub use progress::{format_elapsed, ProgressReporter};
+
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`), preserving standalone `\x1b`
 /// bytes and all non-escape text.
 #[cfg(any(test, debug_assertions))]
