@@ -217,31 +217,32 @@ impl CatFile {
     ///
     /// Drop this reader after an error, since the batch stream may not be aligned.
     pub fn read(&mut self, id: &GitId) -> Result<Option<(GitObjectType, Vec<u8>)>, CliError> {
-        let hex = hex::encode(id.bytes());
-        if self.allow_in_process {
-            if let Some((shard, name)) = hex.split_at_checked(2) {
-                let path = self.git.common_dir().join("objects").join(shard).join(name);
-                match zlib::read_loose_zlib(&path) {
-                    Ok((kind, body)) => {
-                        #[cfg(debug_assertions)]
-                        record_cat_file_read(kind);
-                        return Ok(Some((kind, body)));
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => {
-                        // A loose file exists on disk but could not be inflated in-process
-                        // (e.g. corrupt or oversized); fall back to `git cat-file --batch`.
-                        return self.read_via_batch(&hex);
-                    }
-                }
-            }
-            if let Some((kind, body)) = self
+        if self.allow_in_process
+            && let Some((kind, body)) = self
                 .ensure_packs(id.format())
                 .and_then(|packs| packs.read_object(id))
-            {
-                #[cfg(debug_assertions)]
-                record_cat_file_read(kind);
-                return Ok(Some((kind, body)));
+        {
+            #[cfg(debug_assertions)]
+            record_cat_file_read(kind);
+            return Ok(Some((kind, body)));
+        }
+        let hex = hex::encode(id.bytes());
+        if self.allow_in_process
+            && let Some((shard, name)) = hex.split_at_checked(2)
+        {
+            let path = self.git.common_dir().join("objects").join(shard).join(name);
+            match zlib::read_loose_zlib(&path) {
+                Ok((kind, body)) => {
+                    #[cfg(debug_assertions)]
+                    record_cat_file_read(kind);
+                    return Ok(Some((kind, body)));
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    // A loose file exists on disk but could not be inflated in-process
+                    // (e.g. corrupt or oversized); fall back to `git cat-file --batch`.
+                    return self.read_via_batch(&hex);
+                }
             }
         }
         self.read_via_batch(&hex)
@@ -257,15 +258,6 @@ pub fn loose_object_exists(git: &Git, id: &GitId) -> bool {
         return false;
     };
     fs::metadata(git.common_dir().join("objects").join(shard).join(name)).is_ok()
-}
-
-/// Reads a loose stored-zlib Git object directly from `.git/objects`, returning
-/// `None` if the object is absent, packed, or deflate-compressed.
-pub(crate) fn read_loose_stored_object(git: &Git, id: &GitId) -> Option<(GitObjectType, Vec<u8>)> {
-    let hex = hex::encode(id.bytes());
-    let (shard, name) = hex.split_at_checked(2)?;
-    let path = git.common_dir().join("objects").join(shard).join(name);
-    zlib::read_stored_zlib(&path).ok()
 }
 
 /// An object-existence checker that inspects loose Git object headers

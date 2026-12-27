@@ -763,12 +763,27 @@ pub fn decode_loose_zlib_bytes(
     parse_loose_git_object(raw)
 }
 
+#[cfg(debug_assertions)]
+std::thread_local! {
+    static LOOSE_OBJECT_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets and returns the number of loose-object `File::open` calls attempted
+/// by [`read_loose_zlib_with_limits`] on the current thread.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn take_loose_object_opens() -> usize {
+    LOOSE_OBJECT_OPENS.with(|count| count.replace(0))
+}
+
 #[doc(hidden)]
 pub fn read_loose_zlib_with_limits(
     path: &Path,
     max_compressed: u64,
     max_uncompressed: usize,
 ) -> io::Result<(GitObjectType, Vec<u8>)> {
+    #[cfg(debug_assertions)]
+    LOOSE_OBJECT_OPENS.with(|count| count.set(count.get().saturating_add(1)));
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > max_compressed {
