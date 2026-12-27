@@ -230,7 +230,8 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "offline proof verification",
         "no remote server",
         "daemon",
-        "local-only",
+        "offline enrollment pins/policies by default",
+        "--features hosted-client",
     ] {
         assert!(
             top_stdout.contains(needle),
@@ -242,15 +243,50 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     for needle in [
-        "local-only",
-        "local pins",
-        "never contact a remote host",
-        "no remote server",
+        "offline by default",
+        "--features hosted-client",
+        "policy-pull",
+        "proof-push",
+        "sync-status",
+        "--from-bundle",
+        "disable-sync",
+        "enable-sync",
     ] {
         assert!(
             hosted_stdout.contains(needle),
             "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
         );
+    }
+    assert!(
+        !hosted_stdout.contains(
+            "These subcommands manage local pins and policy state and never contact a remote host"
+        ),
+        "ord hosted --help must not make an unqualified never-contact claim:\n{hosted_stdout}"
+    );
+
+    #[cfg(feature = "hosted-client")]
+    {
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_eq!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to succeed with hosted-client feature:\n{}",
+                String::from_utf8_lossy(&sub_help.stderr)
+            );
+        }
+    }
+
+    #[cfg(not(feature = "hosted-client"))]
+    {
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_ne!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to be unavailable in default offline build"
+            );
+        }
     }
 }
 
@@ -262,8 +298,9 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
-        top_text.contains("local-only") && top_text.contains("no remote server"),
-        "ord --help must state local-only hosted scope:\n{top_text}"
+        top_text.contains("offline enrollment pins/policies by default")
+            && top_text.contains("--features hosted-client"),
+        "ord --help must distinguish default offline hosted scope from opt-in hosted-client:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
@@ -275,7 +312,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
         hosted_text.contains("without contacting a host"),
-        "ord hosted --help must state no host contact:\n{hosted_text}"
+        "ord hosted --help must state no host contact for offline transfer gate controls:\n{hosted_text}"
     );
     assert!(
         hosted_text.contains("Disable the offline local transfer gate"),
@@ -334,10 +371,25 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         !top_text.contains("runs entirely locally"),
         "ord --help must not claim it runs entirely locally:\n{top_text}"
     );
+    assert!(
+        !top_text.contains("ord rehearse --github"),
+        "ord --help must not advertise invalid `ord rehearse --github` syntax:\n{top_text}"
+    );
     for needle in [
-        "ord git fetch",
-        "ord git push",
-        "ord rehearse --github",
+        "ord clone",
+        "ord pull",
+        "ord pr",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
         "commit mappings",
     ] {
         assert!(

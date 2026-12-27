@@ -25,6 +25,7 @@ RUNNER_PATH = REPO / "docs" / "m5" / "demo_contract.py"
 SH_PATH = REPO / "scripts" / "m5-demo-contract.sh"
 PS1_PATH = REPO / "scripts" / "m5-demo-contract.ps1"
 DEMAND_KIT_PATH = REPO / "docs" / "m5" / "demand-test-kit.md"
+FIVE_MINUTE_DEMO_PATH = REPO / "docs" / "guides" / "five-minute-demo.md"
 
 
 def load_manifest() -> dict:
@@ -73,12 +74,24 @@ class ContractManifestTests(unittest.TestCase):
 
     def test_wire_schemas_match_runner(self) -> None:
         wires = self.manifest["wireContracts"]
+        self.assertEqual(wires["cliEnvelope"], "ordinality.cli.v1")
+        self.assertEqual(wires["legacyProofJsonEnv"], "ORD_LEGACY_PROOF_JSON=1")
         self.assertEqual(wires["proofBundle"], "pqvcs/change-proof/v1")
         self.assertEqual(wires["agentChangeWarrant"], "pqvcs/agent-change-warrant/v1")
         self.assertEqual(wires["proofCreateResult"], demo_contract.CREATE_SCHEMA)
         self.assertEqual(wires["proofRefusal"], demo_contract.REFUSAL_SCHEMA)
         self.assertEqual(wires["proofVerifyResult"], demo_contract.VERIFY_SCHEMA)
         self.assertEqual(wires["harnessResult"], demo_contract.RESULT_SCHEMA)
+
+    def test_manifest_documents_legacy_env_and_verify_flags(self) -> None:
+        step1_env = self.manifest["steps"][0]["environment"]
+        self.assertEqual(step1_env["ORD_LEGACY_PROOF_JSON"], "1")
+        step4_cmd = self.manifest["steps"][3]["command"]
+        self.assertIn("--trust-anchors", step4_cmd)
+        self.assertIn("--evaluation-time", step4_cmd)
+        step6_cmds = "\n".join(self.manifest["steps"][5]["commands"])
+        self.assertIn("--trust-anchors", step6_cmds)
+        self.assertIn("--evaluation-time", step6_cmds)
 
     def test_no_committed_key_or_nonce_literals(self) -> None:
         manifest_text = MANIFEST_PATH.read_text(encoding="utf-8")
@@ -729,12 +742,18 @@ class HarnessArtifactTests(unittest.TestCase):
             "m5-demo-digests.json",
             "refuses to overwrite",
             "pwsh scripts/m5-demo-contract.ps1",
-            "--offline-runner $OfflineRunner",
+            "scripts/m7-offline.py",
+            "--offline-runner",
             "ORD_M5_OFFLINE_RUNNER",
             "network access actually removed",
             "never count a self-test run as customer evidence",
         ):
             self.assertIn(required, normalized)
+        self.assertNotIn("$OfflineRunner", text)
+
+        guide_text = FIVE_MINUTE_DEMO_PATH.read_text(encoding="utf-8")
+        self.assertIn("scripts/m7-offline.py", guide_text)
+        self.assertNotIn("$OfflineRunner", guide_text)
 
     def test_self_test_mode_passes_and_is_not_product_evidence(self) -> None:
         proc = self.shared_proc
