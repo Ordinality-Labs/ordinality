@@ -429,7 +429,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    mode = "apply" if args.apply else "verify"
+    mode = "apply" if (args.apply and not args.dry_run) else "verify"
 
     try:
         token = resolve_token(args.token_env, mode=mode)
