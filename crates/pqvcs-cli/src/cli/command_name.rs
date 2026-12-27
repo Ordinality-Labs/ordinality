@@ -98,6 +98,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             HostedCommand::DisableSync => "hosted disable-sync",
             HostedCommand::EnableSync => "hosted enable-sync",
             #[cfg(feature = "hosted-client")]
+            HostedCommand::Login(_) => "hosted login",
+            #[cfg(feature = "hosted-client")]
             HostedCommand::PolicyPull(_) => "hosted policy-pull",
             #[cfg(feature = "hosted-client")]
             HostedCommand::ProofPush(_) => "hosted proof-push",

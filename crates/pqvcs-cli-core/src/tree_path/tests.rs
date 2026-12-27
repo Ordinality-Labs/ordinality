@@ -354,12 +354,12 @@ fn lookup_case_aware_exact_folded_ambiguous_and_strict() {
         Some((EntryKind::File, mixed_blob))
     );
 
-    // Non-exact query colliding with two siblings returns InvalidParams.
+    // Non-exact query colliding with two siblings returns AmbiguousPath.
     let err =
         lookup_in_store(&store, &colliding_root, &[b"readme.md".to_vec()], CASE_ONLY).unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-        "expected InvalidParams, got {err:?}"
+        matches!(err, CliError::AmbiguousPath(_)),
+        "expected AmbiguousPath, got {err:?}"
     );
     let err = lookup_cached(
         &mut cache,
@@ -369,8 +369,8 @@ fn lookup_case_aware_exact_folded_ambiguous_and_strict() {
     )
     .unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-        "expected InvalidParams, got {err:?}"
+        matches!(err, CliError::AmbiguousPath(_)),
+        "expected AmbiguousPath, got {err:?}"
     );
 
     // Strict mode returns Ok(None) for non-exact query and exact match for exact spelling.
@@ -426,11 +426,11 @@ fn path_prefix_and_resolve_filter_respect_case_mode_and_ambiguity() {
         resolve_path_filter(paths.iter().copied(), b"src/main.rs", CASE_ONLY).unwrap(),
         Some(b"Src/Main.rs".to_vec())
     );
-    // Ambiguous folded match returns InvalidParams.
+    // Ambiguous folded match returns AmbiguousPath.
     let err = resolve_path_filter(paths.iter().copied(), b"docs/readme.md", CASE_ONLY).unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-        "expected InvalidParams, got {err:?}"
+        matches!(err, CliError::AmbiguousPath(_)),
+        "expected AmbiguousPath, got {err:?}"
     );
     // Strict mode misses case variants.
     assert_eq!(
@@ -553,11 +553,11 @@ fn unicode_normalization_lookup_prefix_and_ambiguity() {
     );
     assert!(matches!(
         lookup_in_store(&store, &colliding, &[angstrom.to_vec()], canon_cs),
-        Err(CliError::Kernel(KernelError::InvalidParams(_)))
+        Err(CliError::AmbiguousPath(_))
     ));
     assert!(matches!(
         resolve_path_filter([nfc_a, nfd_a], angstrom, canon_cs),
-        Err(CliError::Kernel(KernelError::InvalidParams(_)))
+        Err(CliError::AmbiguousPath(_))
     ));
     // Under Hfs (TN1150 excludes U+212B), angstrom does not match; lowercase NFD collides under case: true.
     assert_eq!(
@@ -571,7 +571,7 @@ fn unicode_normalization_lookup_prefix_and_ambiguity() {
             &["a\u{030a}.txt".as_bytes().to_vec()],
             hfs_ci
         ),
-        Err(CliError::Kernel(KernelError::InvalidParams(_)))
+        Err(CliError::AmbiguousPath(_))
     ));
 }
 #[cfg(windows)]

@@ -18,10 +18,19 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo
 COPY crates ./crates
 
-RUN export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
-    && export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
-    && cargo build --locked --profile release-dist -p pqvcs-cli --bin ord \
-    && cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign --features https-transport \
+ARG ORD_OFFLINE_ONLY=false
+
+RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
+    bash -euo pipefail -c ' \
+        if [ "${ORD_OFFLINE_ONLY}" = "true" ]; then \
+            cargo build --locked --profile release-dist -p pqvcs-cli --no-default-features --features mldsa-context --bin ord; \
+            cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign; \
+        else \
+            cargo build --locked --profile release-dist -p pqvcs-cli --bin ord --features pqvcs-cli/hosted-client; \
+            cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign --features https-transport; \
+        fi \
+    ' \
     && for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
         dyn="$(readelf -d "$bin")"; \
         printf '%s\n' "$dyn" | grep -Fq '(RELR)' || { echo "Missing DT_RELR (RELR) in $bin" >&2; printf '%s\n' "$dyn" >&2; exit 1; }; \
@@ -36,7 +45,7 @@ RUN export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,p
 FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
 LABEL org.opencontainers.image.title="Ordinality Evaluation Container" \
-      org.opencontainers.image.description="Local-first early developer preview of Ordinality (ord and pqvcs-sign). No server, no numbered release, no frozen file format, and no cryptographic certification." \
+      org.opencontainers.image.description="Offline-first Ordinality CLI (ord and pqvcs-sign) with optional self-hosted appliance client support. Zero network access when unenrolled; no frozen file format and no cryptographic certification." \
       org.opencontainers.image.source="https://github.com/Ordinality-Labs/ordinality" \
       org.opencontainers.image.licenses="Apache-2.0"
 
@@ -70,8 +79,8 @@ RUN printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'exec /opt/ordinalit
     && printf '%s\n' \
       'case $- in *i*)' \
       '  printf "\nOrdinality Evaluation Container (early developer preview)\n"' \
-      '  printf "Local-first preview only: no server, draft unfrozen file formats, no CNSA 2.0/FIPS certification.\n"' \
-      '  printf "Try: ord --version | pqvcs-sign --version | ord-demo | ord init\n\n"' \
+      '  printf "Offline-first by default (zero network unless enrolled in a self-hosted appliance). Draft file formats, no CNSA 2.0/FIPS certification.\n"' \
+      '  printf "Try: ord --version | pqvcs-sign --version | ord-demo | ord init | ord hosted --help\n\n"' \
       ';; esac' \
       >> /home/dev/.bashrc \
     && chown dev:dev /home/dev/.bashrc
