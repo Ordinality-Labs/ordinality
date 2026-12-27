@@ -825,16 +825,10 @@ fn m8_ingress_tls13_end_to_end_dispatch() {
     let listener = EncryptedIntakeListener::bind(tls_cfg, dispatcher)
         .unwrap()
         .with_observation_capacity(16);
-    let addr = listener.local_addr().unwrap();
-    let server_obs = listener.observations();
-
-    let server = std::thread::spawn(move || {
-        listener.serve_once().unwrap();
-    });
-
-    let client = TlsClient::new(addr, peer, &cli_mat, trust, "service")
-        .unwrap()
-        .with_observation_capacity(16);
+    let (addr, server_obs) = (listener.local_addr().unwrap(), listener.observations());
+    let server = std::thread::spawn(move || listener.serve_once().unwrap());
+    let client = TlsClient::new(addr, peer, &cli_mat, trust, "service").unwrap();
+    let client = client.with_observation_capacity(16);
     let client_obs = client.observations();
     let resp = client
         .exchange(
