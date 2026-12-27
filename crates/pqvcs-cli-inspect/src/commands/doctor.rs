@@ -17,6 +17,8 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
+use pqvcs_kernel::error::KernelError;
+use pqvcs_kernel::record::op_type;
 
 use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
@@ -179,7 +181,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                 Some(store) => ensure_key_store_outside_repo(repo.root(), store).map(|_| ()),
                 None => Ok(()),
             };
-            match (key_outside, super::open_index_read_only(&repo)) {
+            match (key_outside, super::open_index_read_only_uncached(&repo)) {
                 (Err(err), _) => {
                     checks.push(DoctorCheck {
                         name: "repository",
@@ -188,62 +190,89 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                     });
                 }
                 (Ok(()), Err(err)) => {
+                    let message = if matches!(err, CliError::Kernel(KernelError::Corrupt { .. })) {
+                        format!(
+                            "repository at {root_display}: {err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                        )
+                    } else {
+                        format!("repository at {root_display}: {err}")
+                    };
                     checks.push(DoctorCheck {
                         name: "repository",
                         status: CheckStatus::Error,
-                        message: format!("repository at {root_display}: {err}"),
+                        message,
                     });
                 }
-                (Ok(()), Ok(idx)) => {
-                    let profile = match repo.config().profile {
-                        Profile::Default => "default",
-                        Profile::Strict => "strict",
-                    };
-                    let hash = repo.config().hash.name();
-                    let ops = idx.ops().len();
-                    checks.push(DoctorCheck {
-                        name: "repository",
-                        status: CheckStatus::Ok,
-                        message: format!(
-                            "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
-                        ),
-                    });
-                    match orphan::scan_repo(&repo, &idx, lock_status) {
-                        Ok(report) => {
-                            match &report.metadata_status {
-                                WorkingCopyMetadataStatus::Ok => {}
-                                WorkingCopyMetadataStatus::Warn(msg) => {
-                                    checks.push(DoctorCheck {
-                                        name: "working_copy_cache",
-                                        status: CheckStatus::Warn,
-                                        message: format!(
-                                            "{msg}; will compact automatically on next save, or run 'ord verify --repair'"
-                                        ),
-                                    });
+                (Ok(()), Ok(idx)) => match idx.ops().first() {
+                    None => {
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Error,
+                            message: format!(
+                                "repository at {root_display}: operation log is empty (missing INIT operation); run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                            ),
+                        });
+                    }
+                    Some(first) if first.op_type != op_type::INIT => {
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Error,
+                            message: format!(
+                                "repository at {root_display}: first operation in log is not INIT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                            ),
+                        });
+                    }
+                    Some(_) => {
+                        let profile = match repo.config().profile {
+                            Profile::Default => "default",
+                            Profile::Strict => "strict",
+                        };
+                        let hash = repo.config().hash.name();
+                        let ops = idx.ops().len();
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Ok,
+                            message: format!(
+                                "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                            ),
+                        });
+                        match orphan::scan_repo(&repo, &idx, lock_status) {
+                            Ok(report) => {
+                                match &report.metadata_status {
+                                    WorkingCopyMetadataStatus::Ok => {}
+                                    WorkingCopyMetadataStatus::Warn(msg) => {
+                                        checks.push(DoctorCheck {
+                                            name: "working_copy_cache",
+                                            status: CheckStatus::Warn,
+                                            message: format!(
+                                                "{msg}; will compact automatically on next save, or run 'ord verify --repair'"
+                                            ),
+                                        });
+                                    }
+                                    WorkingCopyMetadataStatus::Error(msg) => {
+                                        checks.push(DoctorCheck {
+                                            name: "working_copy_cache",
+                                            status: CheckStatus::Error,
+                                            message: format!(
+                                                "{msg}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                            ),
+                                        });
+                                    }
                                 }
-                                WorkingCopyMetadataStatus::Error(msg) => {
-                                    checks.push(DoctorCheck {
-                                        name: "working_copy_cache",
-                                        status: CheckStatus::Error,
-                                        message: format!(
-                                            "{msg}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
-                                        ),
-                                    });
-                                }
+                                orphan_report = Some(report);
                             }
-                            orphan_report = Some(report);
-                        }
-                        Err(err) => {
-                            checks.push(DoctorCheck {
-                                name: "working_copy_cache",
-                                status: CheckStatus::Error,
-                                message: format!(
-                                    "{err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
-                                ),
-                            });
+                            Err(err) => {
+                                checks.push(DoctorCheck {
+                                    name: "working_copy_cache",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "{err}; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                    ),
+                                });
+                            }
                         }
                     }
-                }
+                },
             }
             opened_repo = Some(repo);
         }
