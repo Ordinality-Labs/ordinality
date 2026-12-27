@@ -62,6 +62,7 @@
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
 - `crates/pqvcs-build-firewall/` - dependency, trust-boundary, and release checks.
 - `crates/pqvcs-test-git-shim/` - dev-only Git shim binaries used by `pqvcs-cli` property tests.
+- `crates/pqvcs-primitive-boundary/` - line-oriented AWS-LC primitive boundary helper for independent Python conformance checkers.
 - `crates/pqvcs-bench/` - benchmarks.
 
 ## Entry points

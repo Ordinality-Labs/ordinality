@@ -469,7 +469,7 @@ class RequiredChecksContractTest(unittest.TestCase):
                         "linux_secondary",
                         "windows_e5",
                         "windows_secondary_fault_build",
-                        "windows_secondary_no_default",
+                        "windows_secondary_no_default_build",
                         "macos_secondary",
                     }:
                         self.assertIn(
@@ -499,7 +499,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             "windows_static",
             "windows_e5",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
             "macos_build",
             "macos_clippy",
             "macos_secondary",
