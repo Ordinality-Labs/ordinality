@@ -2,12 +2,8 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::Tree;
 
 use super::*;
-#[cfg(unix)]
-use crate::wc::test_support::blob;
-use crate::wc::test_support::{root, setup, snap_report as snap, write};
-#[cfg(unix)]
-use crate::wc::tree::build_tree;
-use crate::wc::tree::flatten;
+use crate::wc::test_support::{blob, root, setup, snap_report as snap, write};
+use crate::wc::tree::{build_tree, flatten};
 use pqvcs_cli_core::ops::test_support::Fixture;
 use std::fs;
 
@@ -61,7 +57,6 @@ fn file(content: &str) -> (EntryKind, Vec<u8>) {
     (EntryKind::File, content.as_bytes().to_vec())
 }
 
-#[cfg(unix)]
 fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
     let store = f.repo.store();
     let map: BTreeMap<Vec<u8>, Entry> = entries

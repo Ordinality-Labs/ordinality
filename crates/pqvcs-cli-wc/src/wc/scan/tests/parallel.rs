@@ -68,59 +68,56 @@ fn parallel_matches_serial_across_gitignore_symlinks_submodules_conflicts_and_wa
     let conflict_written_id = blob(&f, b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n");
     let unmat_id = blob(&f, b"unmat-content");
 
-    #[cfg(unix)]
-    {
-        let a1_id = blob(&f, b"a1");
-        let kept_id = blob(&f, b"kept");
-        let nested_id = blob(&f, b"nested");
-        set_tree(
-            &mut f,
-            &[
-                (
-                    "a/tracked.txt",
-                    Entry {
-                        kind: EntryKind::File,
-                        target: a1_id,
-                    },
-                ),
-                (
-                    "a/ignored_dir/kept.txt",
-                    Entry {
-                        kind: EntryKind::File,
-                        target: kept_id,
-                    },
-                ),
-                (
-                    "c_conflict.txt",
-                    Entry {
-                        kind: EntryKind::Conflict,
-                        target: conflict_id.clone(),
-                    },
-                ),
-                (
-                    "m_submod",
-                    Entry {
-                        kind: EntryKind::Submodule,
-                        target: submod_id.clone(),
-                    },
-                ),
-                (
-                    "u_unmat.txt",
-                    Entry {
-                        kind: EntryKind::File,
-                        target: unmat_id.clone(),
-                    },
-                ),
-                (
-                    "z_nested/tracked.txt",
-                    Entry {
-                        kind: EntryKind::File,
-                        target: nested_id,
-                    },
-                ),
-            ],
-        );
-    }
+    let a1_id = blob(&f, b"a1");
+    let kept_id = blob(&f, b"kept");
+    let nested_id = blob(&f, b"nested");
+    set_tree(
+        &mut f,
+        &[
+            (
+                "a/tracked.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: a1_id,
+                },
+            ),
+            (
+                "a/ignored_dir/kept.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: kept_id,
+                },
+            ),
+            (
+                "c_conflict.txt",
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: conflict_id.clone(),
+                },
+            ),
+            (
+                "m_submod",
+                Entry {
+                    kind: EntryKind::Submodule,
+                    target: submod_id,
+                },
+            ),
+            (
+                "u_unmat.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: unmat_id.clone(),
+                },
+            ),
+            (
+                "z_nested/tracked.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: nested_id,
+                },
+            ),
+        ],
+    );
 
     // Write nested `.gitignore` rules with negation and directory-only rules.
     write(&f, ".gitignore", b"*.tmp\nignored_root/\n");
@@ -342,6 +339,7 @@ fn small_repo_and_narrow_path_scope_spawn_zero_background_threads() {
 fn parallel_walk_preserves_symlink_metadata_log_and_file_open_count() {
     let mut f = setup();
     write(&f, ".gitignore", b"*.ign\n");
+    write(&f, "d2/.gitignore", b"*.tmp\n");
     for d in 0..4usize {
         write(&f, &format!("d{d}/keep.txt"), b"keep");
         write(&f, &format!("d{d}/skip.ign"), b"skip");
@@ -361,11 +359,16 @@ fn parallel_walk_preserves_symlink_metadata_log_and_file_open_count() {
         "expected modified file open to be recorded on coordinator thread"
     );
     assert!(
-        logged.contains(&root(&f).join("d2/keep.txt")),
+        logged.contains(&root(&f).join("d2").join(".gitignore")),
+        "expected symlink_metadata_log to include worker-statted .gitignore"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        logged.contains(&root(&f).join("d2").join("keep.txt")),
         "expected symlink_metadata_log to include worker-statted paths"
     );
     assert!(
-        !logged.contains(&root(&f).join("d2/skip.ign")),
+        !logged.contains(&root(&f).join("d2").join("skip.ign")),
         "ignored untracked files must still skip symlink_metadata in parallel mode"
     );
 }
