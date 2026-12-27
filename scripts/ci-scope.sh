@@ -549,7 +549,7 @@ map_failed_job_to_flags() {
             saw_linux_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
-        "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard)
+        "check (linux build)"|linux_build|"check (linux refusals)"|linux_refusals|"check (linux shard "*|linux_shard|"check (linux cli smoke)"|linux_cli_smoke)
             force_rust=true
             force_linux_rust=true
             saw_linux_leaf_failure=true

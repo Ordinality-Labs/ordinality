@@ -418,6 +418,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_E5_RESULT": "skipped",
+                    "LINUX_CLI_SMOKE_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
