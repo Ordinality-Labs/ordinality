@@ -434,11 +434,8 @@ mod tests {
     }
 
     fn manifest_path_for(export_digest: &[u8; 48]) -> StoragePath {
-        let mut p = b"archive/export/".to_vec();
-        for byte in export_digest {
-            p.extend_from_slice(format!("{byte:02x}").as_bytes());
-        }
-        StoragePath::parse(&p).expect("valid export path")
+        let p = format!("archive/export/{}", hex::encode(export_digest));
+        StoragePath::parse(p.as_bytes()).expect("valid export path")
     }
 
     #[test]
