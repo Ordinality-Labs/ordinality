@@ -19,7 +19,7 @@ mod nested;
 pub(super) use nested::NestedChild;
 
 use super::color::{apply_clap_color, resolve_clap_color_choice};
-use super::help::{with_categorized_help, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
+use super::help::{with_cached_categorized_help, CLI_ABOUT, CLI_LONG_ABOUT};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
@@ -123,6 +123,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
+    #[cfg(test)]
     pub(super) const ALL: [Self; 49] = [
         Self::Init,
         Self::Clone,
@@ -315,156 +316,113 @@ impl TopCommand {
         self.is_group() || self.is_hybrid_group()
     }
 
-    fn apply_about(self, cmd: ClapCommand) -> ClapCommand {
+    pub(super) const fn about(self) -> &'static str {
         match self {
-            Self::Init => cmd
-                .about("Create a repository in the current or target directory")
-                .long_about(None),
-            Self::Clone => cmd
-                .about("Clone a Git repository and initialize Ordinality colocation in one step")
-                .long_about(None),
-            Self::Pull => cmd
-                .about("Fetch from a Git remote and integrate upstream commits into the active branch")
-                .long_about(None),
-            Self::Status => cmd
-                .about("Show what changed in the working copy")
-                .long_about(None),
-            Self::Diff => cmd
-                .about("Show line-level changes in the working copy or between revisions")
-                .long_about(None),
-            Self::Show => cmd
-                .about("Show revision metadata, signer provenance, and diff output")
-                .long_about(None),
-            Self::RangeDiff => cmd
-                .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
-                .long_about(None),
-            Self::Save => cmd
-                .about("Describe the current change and start a new one")
-                .long_about(None),
-            Self::Branch => cmd
-                .about("List, create, move, or delete named branches")
-                .long_about(None)
-                .visible_alias("bookmark"),
-            Self::Switch => cmd
-                .about("Switch the working copy onto a branch or revision")
-                .long_about(None)
-                .visible_alias("checkout"),
-            Self::Stash => cmd
-                .about("Stash, list, pop, or drop uncommitted working-copy edits")
-                .long_about(None),
-            Self::Describe => cmd
-                .about("Update the description of a revision")
-                .long_about(None),
-            Self::Squash => cmd
-                .about("Fold changes from one revision into another")
-                .long_about(None),
-            Self::Absorb => cmd
-                .about("Conservatively fold unambiguous hunks into their originating ancestor revisions")
-                .long_about(None),
-            Self::Split => cmd
-                .about("Partition a revision into two sequential revisions by path")
-                .long_about(None),
-            Self::Abandon => cmd
-                .about("Remove revisions from the active history and reparent their children")
-                .long_about(None),
-            Self::Rebase => cmd
-                .about("Rebase revisions onto a new destination, preserving conflicts")
-                .long_about(None),
-            Self::Merge => cmd
-                .about("Merge two or more revisions into a multi-parent change")
-                .long_about(None),
-            Self::Duplicate => cmd
-                .about("Copy revisions with new Change_IDs, optionally onto a new destination")
-                .long_about(None),
-            Self::Resolve => cmd
-                .about("Inspect and resolve working-copy conflicts")
-                .long_about(None),
-            Self::Restore => cmd
-                .about("Take files back from another revision")
-                .long_about(None),
-            Self::Shelve => cmd
-                .about("Park and reapply uncommitted working-copy edits as named local shelves")
-                .long_about(None),
-            Self::Apply => cmd
-                .about("Apply unified diff patches to the working copy")
-                .long_about(None),
-            Self::Undo => cmd
-                .about("Take back the last step, files included")
-                .long_about(None),
-            Self::Redo => cmd
-                .about("Redo the last undone step, files included")
-                .long_about(None),
-            Self::Log => cmd.about("List revisions or operations").long_about(None),
-            Self::Evolog => cmd
-                .about("Show the predecessor evolution history of a change")
-                .long_about(None),
-            Self::Op => cmd
-                .about("Inspect signed operations and compare repository views between operations")
-                .long_about(None),
-            Self::Who => cmd
-                .about("Show this computer's key, or who changed a path")
-                .long_about(None),
-            Self::Verify => cmd
-                .about("Check the whole repository offline")
-                .long_about(None),
-            Self::Provenance => cmd
-                .about("Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)")
-                .long_about(None),
-            Self::Gc => cmd
-                .about("Pack loose objects into compressed packfiles and clean up stale files")
-                .long_about(None),
-            Self::Doctor => cmd
-                .about("Check local environment, repository health, stranded work, and stale locks (read-only)")
-                .long_about(None),
-            Self::Config => cmd
-                .about("Inspect or update repository configuration in `.ord/config`")
-                .long_about(None),
-            Self::Proof => cmd
-                .about("Create, warrant, verify, protect, or show proof bundles")
-                .long_about(None),
-            Self::Version => cmd
-                .about("Identify this Ordinality binary")
-                .long_about(None),
-            Self::Agent => cmd
-                .about("Run a command (a coding agent) under its own key")
-                .long_about(None),
-            Self::Hosted => cmd
-                .about("Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync)")
-                .long_about("Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).\n\nDefault builds keep all `ord hosted` subcommands strictly offline on local pins, policies, and transfer gates without contacting a remote host. Building with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches; `disable-sync` and `enable-sync` always remain offline local transfer gate controls."),
-            Self::Git => cmd
-                .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
-                .long_about(None),
-            Self::Pr => cmd
-                .about("Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab")
-                .long_about(None),
-            Self::File => cmd
-                .about("Inspect files at any revision without modifying the working copy")
-                .long_about(None),
-            Self::Blame => cmd
-                .about("Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)")
-                .long_about(None),
-            Self::Tag => cmd
-                .about("Create, list, or delete lightweight tags")
-                .long_about(None),
-            Self::Key => cmd
-                .about("Export, list, label, and manage local trust for signer keys")
-                .long_about(None),
-            Self::Rehearse => cmd
-                .about("Rehearse integrating several candidates without changing anything")
-                .long_about(None),
-            Self::Bisect => cmd
-                .about("Binary-search revision history to isolate a regression without recording operations")
-                .long_about(None),
-            Self::Workspace => cmd
-                .about("Add, list, forget, or update linked workspaces sharing this repository")
-                .long_about(None),
-            Self::Completions => cmd
-                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
-                .long_about(None),
-            Self::Bugreport => cmd
-                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
-                .long_about(None),
+            Self::Init => "Create a repository in the current or target directory",
+            Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
+            Self::Pull => {
+                "Fetch from a Git remote and integrate upstream commits into the active branch"
+            }
+            Self::Status => "Show what changed in the working copy",
+            Self::Diff => "Show line-level changes in the working copy or between revisions",
+            Self::Show => "Show revision metadata, signer provenance, and diff output",
+            Self::RangeDiff => {
+                "Compare two revision ranges or a revision against its predecessor using Change_IDs"
+            }
+            Self::Save => "Describe the current change and start a new one",
+            Self::Branch => "List, create, move, or delete named branches",
+            Self::Switch => "Switch the working copy onto a branch or revision",
+            Self::Stash => "Stash, list, pop, or drop uncommitted working-copy edits",
+            Self::Describe => "Update the description of a revision",
+            Self::Squash => "Fold changes from one revision into another",
+            Self::Absorb => {
+                "Conservatively fold unambiguous hunks into their originating ancestor revisions"
+            }
+            Self::Split => "Partition a revision into two sequential revisions by path",
+            Self::Abandon => {
+                "Remove revisions from the active history and reparent their children"
+            }
+            Self::Rebase => "Rebase revisions onto a new destination, preserving conflicts",
+            Self::Merge => "Merge two or more revisions into a multi-parent change",
+            Self::Duplicate => {
+                "Copy revisions with new Change_IDs, optionally onto a new destination"
+            }
+            Self::Resolve => "Inspect and resolve working-copy conflicts",
+            Self::Restore => "Take files back from another revision",
+            Self::Shelve => {
+                "Park and reapply uncommitted working-copy edits as named local shelves"
+            }
+            Self::Apply => "Apply unified diff patches to the working copy",
+            Self::Undo => "Take back the last step, files included",
+            Self::Redo => "Redo the last undone step, files included",
+            Self::Log => "List revisions or operations",
+            Self::Evolog => "Show the predecessor evolution history of a change",
+            Self::Op => {
+                "Inspect signed operations and compare repository views between operations"
+            }
+            Self::Who => "Show this computer's key, or who changed a path",
+            Self::Verify => "Check the whole repository offline",
+            Self::Provenance => {
+                "Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)"
+            }
+            Self::Gc => "Pack loose objects into compressed packfiles and clean up stale files",
+            Self::Doctor => {
+                "Check local environment, repository health, stranded work, and stale locks (read-only)"
+            }
+            Self::Config => "Inspect or update repository configuration in `.ord/config`",
+            Self::Proof => "Create, warrant, verify, protect, or show proof bundles",
+            Self::Version => "Identify this Ordinality binary",
+            Self::Agent => "Run a command (a coding agent) under its own key",
+            Self::Hosted => {
+                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync)"
+            }
+            Self::Git => {
+                "Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository"
+            }
+            Self::Pr => {
+                "Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab"
+            }
+            Self::File => "Inspect files at any revision without modifying the working copy",
+            Self::Blame => {
+                "Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)"
+            }
+            Self::Tag => "Create, list, or delete lightweight tags",
+            Self::Key => "Export, list, label, and manage local trust for signer keys",
+            Self::Rehearse => "Rehearse integrating several candidates without changing anything",
+            Self::Bisect => {
+                "Binary-search revision history to isolate a regression without recording operations"
+            }
+            Self::Workspace => {
+                "Add, list, forget, or update linked workspaces sharing this repository"
+            }
+            Self::Completions => {
+                "Generate shell completion scripts for bash, zsh, fish, or powershell"
+            }
+            Self::Bugreport => {
+                "Generate a sanitized diagnostic bundle for bug reports (read-only)"
+            }
         }
+    }
+
+    pub(super) const fn visible_aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Branch => &["bookmark"],
+            Self::Switch => &["checkout"],
+            _ => &[],
+        }
+    }
+
+    fn apply_about(self, cmd: ClapCommand) -> ClapCommand {
+        let mut cmd = cmd.about(self.about()).long_about(None);
+        if self == Self::Hosted {
+            cmd = cmd.long_about(
+                "Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).\n\nDefault builds keep all `ord hosted` subcommands strictly offline on local pins, policies, and transfer gates without contacting a remote host. Building with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches; `disable-sync` and `enable-sync` always remain offline local transfer gate controls.",
+            );
+        }
+        for &alias in self.visible_aliases() {
+            cmd = cmd.visible_alias(alias);
+        }
+        cmd
     }
 }
 
@@ -472,6 +430,7 @@ impl TopCommand {
 pub(super) struct StageOneMatch {
     top: TopCommand,
     child: Option<NestedChild>,
+    via_help: bool,
 }
 
 #[cfg(test)]
@@ -482,6 +441,10 @@ impl StageOneMatch {
 
     pub(super) fn child(self) -> Option<NestedChild> {
         self.child
+    }
+
+    pub(super) fn via_help(self) -> bool {
+        self.via_help
     }
 }
 
@@ -558,7 +521,7 @@ fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
 /// Skip leading global flags starting at `idx`, returning the index of the
 /// first non-flag token if all skipped flags are well-formed known global
 /// flags, or `None` to fall back to a broader parser.
-fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
+pub(super) fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
     match scan_leading_global_flags(args, idx) {
         LeadingScan::Token(token_idx) => Some(token_idx),
         LeadingScan::HelpFlag | LeadingScan::EndOfArgs | LeadingScan::Fallback => None,
@@ -571,11 +534,9 @@ fn is_help_all_at(args: &[OsString], idx: usize) -> bool {
         && idx.saturating_add(2) == args.len()
 }
 
-fn is_top_level_help_all_request(args: &[OsString]) -> bool {
-    matches!(
-        scan_leading_global_flags(args, 1),
-        LeadingScan::Token(idx) if is_help_all_at(args, idx)
-    )
+fn is_top_level_help_subcommand_at(args: &[OsString], idx: usize) -> bool {
+    args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
+        && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
 }
 
 pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
@@ -584,10 +545,7 @@ pub(super) fn is_top_level_help_request(args: &[OsString]) -> bool {
     }
     match scan_leading_global_flags(args, 1) {
         LeadingScan::HelpFlag => true,
-        LeadingScan::Token(idx) => {
-            args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
-                && (idx.saturating_add(1) == args.len() || is_help_all_at(args, idx))
-        }
+        LeadingScan::Token(idx) => is_top_level_help_subcommand_at(args, idx),
         LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
     }
 }
@@ -607,15 +565,35 @@ fn has_help_flag_before_separator(args: &[OsString]) -> bool {
 pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     let top_idx = skip_global_flags(args, 1)?;
     let top_name = args.get(top_idx)?.to_str()?;
+
+    if top_name == "help" {
+        let target_idx = skip_global_flags(args, top_idx.saturating_add(1))?;
+        let target_name = args.get(target_idx)?.to_str()?;
+        let top = TopCommand::from_name(target_name)?;
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            via_help: true,
+        });
+    }
+
     let top = TopCommand::from_name(top_name)?;
 
     if !top.has_subcommands() {
-        return Some(StageOneMatch { top, child: None });
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            via_help: false,
+        });
     }
 
     let after_top = args.get(top_idx.saturating_add(1)..).unwrap_or_default();
     if has_help_flag_before_separator(after_top) {
-        return Some(StageOneMatch { top, child: None });
+        return Some(StageOneMatch {
+            top,
+            child: None,
+            via_help: false,
+        });
     }
 
     let child_idx = if top == TopCommand::Agent {
@@ -628,16 +606,25 @@ pub(super) fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
         .and_then(|arg| arg.to_str())
         .and_then(|child_name| NestedChild::from_group_and_name(top, child_name));
 
-    Some(StageOneMatch { top, child })
+    Some(StageOneMatch {
+        top,
+        child,
+        via_help: false,
+    })
 }
 
-fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapCommand {
+fn build_top_subcommand(
+    top: TopCommand,
+    child: Option<NestedChild>,
+    via_help: bool,
+) -> ClapCommand {
     let base = ClapCommand::new(top.cli_name());
     let cmd = if let Some(nested) = child {
-        base.subcommand_required(true)
-            .arg_required_else_help(true)
-            .disable_help_subcommand(true)
-            .subcommand(nested.build_command())
+        let mut group = base.subcommand_required(true).arg_required_else_help(true);
+        if !via_help {
+            group = group.disable_help_subcommand(true);
+        }
+        group.subcommand(nested.build_command())
     } else {
         match top {
             TopCommand::Init => InitArgs::augment_args(base),
@@ -721,21 +708,13 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
 }
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
-    let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
+    let root = GlobalArgs::augment_args(ClapCommand::new("ord"))
         .about(CLI_ABOUT)
         .long_about(CLI_LONG_ABOUT)
         .version(version::CLAP_VERSION)
-        .arg_required_else_help(true)
-        .subcommand_required(true)
-        .after_help(CLI_AFTER_HELP);
-    for top in TopCommand::ALL {
-        let mut sub = top.apply_about(ClapCommand::new(top.cli_name()));
-        if top.is_hidden() {
-            sub = sub.hide(true);
-        }
-        root = root.subcommand(sub);
-    }
-    with_categorized_help(root)
+        .override_usage("ord [OPTIONS] <COMMAND>")
+        .arg_required_else_help(true);
+    with_cached_categorized_help(root)
 }
 
 pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
@@ -743,12 +722,17 @@ pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)
         .subcommand_required(true);
-    let can_disable_help_subcommand = stage_one.child.is_some() || !stage_one.top.has_subcommands();
+    let can_disable_help_subcommand =
+        !stage_one.via_help && (stage_one.child.is_some() || !stage_one.top.has_subcommands());
     if can_disable_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
     let root = GlobalArgs::augment_args(root);
-    root.subcommand(build_top_subcommand(stage_one.top, stage_one.child))
+    root.subcommand(build_top_subcommand(
+        stage_one.top,
+        stage_one.child,
+        stage_one.via_help,
+    ))
 }
 
 fn extract_top_command(
@@ -829,6 +813,7 @@ pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
         Some(StageOneMatch {
             top: TopCommand::Proof,
             child: Some(NestedChild::ProofVerify),
+            via_help: false,
         })
     )
 }
@@ -847,12 +832,17 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     }
     if is_top_level_help_request(args) {
         let cmd = apply_clap_color(build_shallow_top_level_command(), clap_color);
-        let effective_args = if is_top_level_help_all_request(args) {
-            args.split_last().map_or(args, |(_, rest)| rest)
+        if let LeadingScan::Token(help_idx) = scan_leading_global_flags(args, 1)
+            && is_top_level_help_subcommand_at(args, help_idx)
+            && let Some(prefix) = args.get(..help_idx)
+        {
+            let mut effective = Vec::with_capacity(help_idx.saturating_add(1));
+            effective.extend_from_slice(prefix);
+            effective.push(OsString::from("--help"));
+            let _matches = cmd.try_get_matches_from(&effective)?;
         } else {
-            args
-        };
-        let _matches = cmd.try_get_matches_from(effective_args)?;
+            let _matches = cmd.try_get_matches_from(args)?;
+        }
     }
     let matches =
         apply_clap_color(super::build_cli_command(), clap_color).try_get_matches_from(args)?;
