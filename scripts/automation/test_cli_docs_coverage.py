@@ -59,6 +59,7 @@ class CliDocsCoverageTests(unittest.TestCase):
         self.assertEqual(len(cli_commands), 50)
         self.assertIn("absorb", cli_commands)
         self.assertIn("bisect", cli_commands)
+        self.assertIn("cherry-pick", cli_commands)
         self.assertIn("clone", cli_commands)
         self.assertIn("pr", cli_commands)
         self.assertIn("pull", cli_commands)
@@ -78,6 +79,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             "show",
             "range-diff",
             "branch",
+            "cherry-pick",
             "switch",
             "stash",
             "sparse",

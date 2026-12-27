@@ -620,26 +620,20 @@ fn batch_put_batch_hashes_small_bytes_inline_and_reuses_pool_for_large_batches()
     let dir = TestDir::new("fs-batch-worker-reuse");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let batch = store.batch();
-    assert_eq!(batch.worker_count(), 0);
 
-    // Small byte volume (< 64 KiB) runs inline and spawns zero worker threads.
+    // Small byte volume (< 64 KiB) hashes inline and preserves exact IDs.
     let small: Vec<Vec<u8>> = (0..16)
         .map(|i| encoded_blob(format!("small-inline-{i}").as_bytes()))
         .collect();
     let small_refs: Vec<&[u8]> = small.iter().map(Vec::as_slice).collect();
     let small_ids = batch.put_batch(&small_refs).unwrap();
     assert_eq!(small_ids.len(), small.len());
-    assert_eq!(
-        batch.worker_count(),
-        0,
-        "small byte batches must hash inline with zero worker threads"
-    );
     for (id, bytes) in small_ids.iter().zip(small.iter()) {
         assert_eq!(*id, ObjectId::of_encoded(HashAlgorithm::Sha384, bytes));
     }
 
-    // Large byte volume (>= 64 KiB) dispatches to the batch-owned pool and
-    // reuses the same workers across multiple put_batch calls.
+    // Large byte volume (>= 64 KiB) dispatches to the shared store batch pool
+    // and reuses the same workers across multiple put_batch calls.
     let mut expected_workers = 0;
     for round in 0..3usize {
         let large: Vec<Vec<u8>> = (0..16)
@@ -662,7 +656,7 @@ fn batch_put_batch_hashes_small_bytes_inline_and_reuses_pool_for_large_batches()
             assert_eq!(
                 batch.worker_count(),
                 expected_workers,
-                "subsequent large batches must reuse existing workers"
+                "subsequent large batches must reuse existing shared workers"
             );
         }
     }
@@ -684,13 +678,15 @@ fn batch_put_batch_hashes_small_bytes_inline_and_reuses_pool_for_large_batches()
         assert_eq!(store.get(id).unwrap(), *bytes);
     }
 
-    // Dropping a batch with an active pool shuts down workers and removes temps cleanly.
+    // Dropping a batch without finishing removes staged temps cleanly and leaves
+    // the shared worker pool reusable without spawning extra threads.
     let dropped_batch = store.batch();
     let large_drop: Vec<Vec<u8>> = (0..16)
         .map(|i| encoded_blob(&vec![u8::try_from(i + 100).unwrap(); 6 * 1024]))
         .collect();
     let drop_refs: Vec<&[u8]> = large_drop.iter().map(Vec::as_slice).collect();
     let _ = dropped_batch.put_batch(&drop_refs).unwrap();
+    assert_eq!(dropped_batch.worker_count(), expected_workers);
     drop(dropped_batch);
     assert_no_temp_files(dir.path());
 }

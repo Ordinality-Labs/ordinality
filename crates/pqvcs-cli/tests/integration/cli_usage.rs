@@ -499,7 +499,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     );
 
     // Verify all five category headings appear in `ord --help` and list
-    // all 48 visible local-ready commands, including `rehearse` and omitting `hosted`.
+    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
         "Setup, maintenance, and diagnostics:\n",
@@ -560,6 +560,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "describe",
         "squash",
         "absorb",
+        "cherry-pick",
         "split",
         "abandon",
         "shelve",
