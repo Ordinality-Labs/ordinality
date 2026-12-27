@@ -49,9 +49,9 @@ PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "infra", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -161,7 +161,7 @@ UNQUALIFIED_KEYCHAIN_RE = re.compile(r"(?:\bOS\s+keychain\b|\boperating-system\s
 KEYCHAIN_QUALIFICATION_RE = re.compile(
     r"(?:\bmacOS\s+and\s+Linux\s+only\b|\bmacOS/Linux\s+only\b|\bUnix-only\b"
     r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b|\bunsupported\s+on\s+Windows\b"
-    r"|\bexternal\s+helper\s+on\s+Windows\b)",
+    r"|\bexternal\s+helper\s+on\s+Windows\b|\bWindows\s+Credential\s+Manager\b)",
     re.IGNORECASE,
 )
 UNSHIPPED_CERT_RE = re.compile(r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b", re.IGNORECASE)

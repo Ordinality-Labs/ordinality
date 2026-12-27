@@ -74,7 +74,7 @@ The kernel's object store accepts 11 `ObjectKind` values (`crates/pqvcs-kernel/s
 | `View` | `pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3` | M2: repository view object (defined in `docs/m2/format.md`) |
 | `Conflict` | `pqvcs/conflict/v1`, `pqvcs/conflict/v2` | M2: conflict object (defined in `docs/m2/format.md`) |
 | `GitCommit` | `pqvcs/gitcommit/v1` | M3: Git commit bridge record (defined in `docs/m3/format.md`) |
-| `GitSync` | `pqvcs/gitsync/v1` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
+| `GitSync` | `pqvcs/gitsync/v1`, `pqvcs/gitsync/v2` | M3: Git sync bridge record (defined in `docs/m3/format.md`) |
 | `GitLink` | `pqvcs/gitlink/v1` | M3: Git link bridge object (defined in `docs/m3/format.md`) |
 | `AgentChangeWarrant` | `pqvcs/agent-change-warrant/v1` | M5: device-signed agent change warrant payload |
 
@@ -256,7 +256,7 @@ if:
 
 ## 2.8 Object store layout (informative)
 
-The filesystem store keeps one file per object:
+The filesystem store initially writes one loose file per object:
 
 ```text
 <root>/objects/<algorithm name>/<first 2 hex digits>/<remaining hex digits>
@@ -269,8 +269,17 @@ values listed in section 2.3 (`Blob`, `Chunk`, `File_Manifest`, `Tree`,
 `AgentChangeWarrant`); bytes with any other tag fail as `UnknownRecord`. A
 write goes to a temporary file in the same directory (named `.tmp-<pid>-<n>`,
 never valid hex), is flushed to disk, then renamed into place; an existing
-object is never rewritten. There is no delete or overwrite. Every read
-re-hashes the bytes.
+loose object is never overwritten. Every read re-hashes the bytes.
 
-This layout is how M1 stores objects. It is not a transfer format, and later
-milestones may add packed or remote stores.
+When `ord gc` runs, it compacts reachable loose objects into draft compressed
+packfiles and sorted indexes under `<root>/objects/packs/` (using two-phase
+atomic `.pack` / `.idx` publication) and then removes the superseded loose
+object files as well as unreachable loose objects. An independent verifier
+reading a compacted repository MUST therefore read both loose files and
+published packs under `<root>/objects/packs/`; see
+[docs/m2/format.md](../m2/format.md#packfiles-and-indexes-ordobjectspacks-draft)
+for the draft `.pack`, `.idx`, and LEB128 delta specifications and golden
+vectors.
+
+This layout is not a transfer format, and later milestones may add remote
+stores or freeze the packfile layout.

@@ -11,6 +11,31 @@ use pqvcs_keystore::KeyStoreError;
 
 pub use crate::diagnostic::CliDiagnostic;
 
+/// Why a user-supplied repository path was rejected before command execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvalidPathReason {
+    /// The resolved path lies outside the repository root.
+    OutsideRepository,
+    /// A path component is not valid Unicode on this platform.
+    InvalidUnicode,
+    /// A path component is not a valid Merkle tree entry name (for example,
+    /// `.ord`, `.git`, a NUL byte, or an overly long component).
+    InvalidTreeEntryName,
+    /// A path component is an HFS+ ignorable-codepoint alias for `.ord` or `.git`.
+    RepositoryAlias,
+}
+
+impl std::fmt::Display for InvalidPathReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OutsideRepository => "path is outside the repository",
+            Self::InvalidUnicode => "path is not valid Unicode on this platform",
+            Self::InvalidTreeEntryName => "path contains a name a tree cannot hold",
+            Self::RepositoryAlias => "path contains a repository directory alias",
+        })
+    }
+}
+
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
@@ -124,6 +149,14 @@ pub enum CliError {
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
     PathNotFound(Vec<u8>),
+    /// A user-supplied path could not be resolved to a valid repository-relative path.
+    #[error("{}: {reason}", crate::display::escape(.path.as_os_str().as_encoded_bytes()))]
+    InvalidPath {
+        /// The user-supplied path that was rejected.
+        path: PathBuf,
+        /// Why the path was rejected.
+        reason: InvalidPathReason,
+    },
     /// `ord restore --from` resolved to the working-copy revision (`@`).
     #[error(
         "cannot restore from the working copy (@); pass '--from @-' or omit '--from' to restore from the parent revision"
@@ -204,6 +237,9 @@ pub enum CliError {
     /// `ord resolve` was given invalid arguments or an unsupported side operation.
     #[error("{0}")]
     Resolve(String),
+    /// `ord diff --tool` failed due to an invalid diff tool selector, launch failure, or non-zero exit.
+    #[error("{0}")]
+    DiffTool(String),
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
@@ -462,6 +498,14 @@ impl CliError {
         }
     }
 
+    /// Constructs a [`CliError::InvalidPath`] from a path-like value and reason.
+    pub(crate) fn invalid_path(path: impl Into<PathBuf>, reason: InvalidPathReason) -> Self {
+        Self::InvalidPath {
+            path: path.into(),
+            reason,
+        }
+    }
+
     /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
@@ -495,6 +539,7 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
+            Self::InvalidPath { .. } => "invalid_path",
             Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
@@ -511,6 +556,7 @@ impl CliError {
             Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
+            Self::DiffTool(_) => "diff_tool_error",
             Self::Integrate(_) => "integration_error",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
@@ -873,5 +919,38 @@ mod tests {
         assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
         assert!(shown.contains("ord bugreport"), "{shown}");
         assert_eq!(err.stable_kind(), "verification_failed");
+    }
+
+    #[test]
+    fn diff_tool_diagnostic_hints_tool_and_env_without_resolve_list() {
+        let err = CliError::DiffTool("unknown diff tool 'bogus'".to_owned());
+        assert_eq!(err.stable_kind(), "diff_tool_error");
+        let diag = err.diagnostic();
+        assert_eq!(diag.summary, "unknown diff tool 'bogus'");
+        let hint = diag
+            .hint
+            .as_deref()
+            .expect("DiffTool error should have hint");
+        assert!(hint.contains("--tool"), "{hint}");
+        assert!(hint.contains("ORD_DIFFTOOL"), "{hint}");
+        assert!(
+            !hint.contains("ord resolve --list"),
+            "DiffTool error hint must not mention 'ord resolve --list': {hint}"
+        );
+        let rendered = diag.render_terminal();
+        assert!(!rendered.contains("ord resolve --list"), "{rendered}");
+    }
+
+    #[test]
+    fn invalid_path_escapes_control_bytes_and_has_stable_kind() {
+        let err =
+            CliError::invalid_path("../evil\x1b[31m\n.rs", InvalidPathReason::OutsideRepository);
+        let shown = err.to_string();
+        assert_eq!(
+            shown,
+            "../evil\\x1b[31m\\x0a.rs: path is outside the repository"
+        );
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "invalid_path");
     }
 }

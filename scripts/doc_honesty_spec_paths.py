@@ -12,6 +12,7 @@ SPEC_PATH_CHECK_DIRS = tuple(
     for p in (
         "docs/format-spec",
         "docs/guides",
+        "docs/reference",
         "docs/m2",
         "docs/m3",
         "docs/m4",
@@ -22,6 +23,7 @@ SPEC_PATH_CHECK_DIRS = tuple(
         "docs/m9",
         "deploy",
         "actions",
+        "examples",
     )
 )
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
