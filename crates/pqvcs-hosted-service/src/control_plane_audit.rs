@@ -680,6 +680,7 @@ impl JsonlAuditExporter {
         }
     }
 
+    #[cfg(unix)]
     fn open_locked_file(&self) -> Result<(std::fs::File, std::fs::Metadata), String> {
         const MAX_ROTATION_RETRIES: usize = 8;
         for _ in 0..MAX_ROTATION_RETRIES {
@@ -689,26 +690,28 @@ impl JsonlAuditExporter {
             let fd_meta = file
                 .metadata()
                 .map_err(|err| format!("stat audit jsonl {}: {err}", self.path.display()))?;
-            #[cfg(unix)]
-            {
-                if let Ok(path_meta) = std::fs::metadata(&self.path)
-                    && FileIdentity::from_metadata(&fd_meta)
-                        == FileIdentity::from_metadata(&path_meta)
-                {
-                    return Ok((file, fd_meta));
-                }
-                // Path was unlinked or rotated while waiting for the lock; drop and re-open.
-                continue;
-            }
-            #[cfg(not(unix))]
+            if let Ok(path_meta) = std::fs::metadata(&self.path)
+                && FileIdentity::from_metadata(&fd_meta) == FileIdentity::from_metadata(&path_meta)
             {
                 return Ok((file, fd_meta));
             }
+            // Path was unlinked or rotated while waiting for the lock; drop and re-open.
         }
         Err(format!(
             "audit jsonl {} was rotated concurrently too many times",
             self.path.display()
         ))
+    }
+
+    #[cfg(not(unix))]
+    fn open_locked_file(&self) -> Result<(std::fs::File, std::fs::Metadata), String> {
+        let file = self.open_read_append()?;
+        file.lock()
+            .map_err(|err| format!("lock audit jsonl {}: {err}", self.path.display()))?;
+        let fd_meta = file
+            .metadata()
+            .map_err(|err| format!("stat audit jsonl {}: {err}", self.path.display()))?;
+        Ok((file, fd_meta))
     }
 
     fn write_record_to_file(
