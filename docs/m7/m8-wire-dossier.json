@@ -112,7 +112,7 @@
   "goldenInputs": {
     "wireVectorManifest": {
       "path": "docs/m7/wire-vectors/manifest.json",
-      "sha384": "sha384:a3609c681a0e611dc753b5ce9d56fd40dfba918e34026ea852fc3d3fa23e49c7ffaad9999079c6a3131c7970208f5d98",
+      "sha384": "sha384:9cf796c41ff2a4110f7b24f5c363d084a679231c57bd7341b1157e337191ca95aec45ee349f135874d713f4919f6c3e6",
       "bytes": 1517092
     },
     "rosterTransitionVectorManifest": {
@@ -164,7 +164,7 @@
       {
         "id": "legacy/m6-hosted-fixture-contract",
         "path": "docs/m6/hosted-fixture-contract.md",
-        "sha384": "sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0",
+        "sha384": "sha384:d482f021b950a775387ba99953b9820c78283187b303a013de8e4b019919365726635d1549d1978d01a11a41e100625f",
         "outcome": "unchanged M6 hosted fixture contract; HF-WIT-07 extends it"
       }
     ],
