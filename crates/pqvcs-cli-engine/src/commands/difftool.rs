@@ -22,16 +22,16 @@ pub const DIFFTOOL_ENV: &str = "ORD_DIFFTOOL";
 
 /// Temporary file paths passed to an external 2-way diff tool.
 #[derive(Debug, Clone)]
-pub struct DiffPaths {
+pub(crate) struct DiffPaths {
     /// Left / old snapshot file.
-    pub left: PathBuf,
+    pub(crate) left: PathBuf,
     /// Right / new snapshot file.
-    pub right: PathBuf,
+    pub(crate) right: PathBuf,
 }
 
 /// Resolves `--tool <tool>` and optional `$ORD_DIFFTOOL` into a concrete
 /// 2-way command and argument vector for `paths`.
-pub fn build_launch_spec(
+pub(crate) fn build_launch_spec(
     tool: &str,
     env_template: Option<&str>,
     paths: &DiffPaths,

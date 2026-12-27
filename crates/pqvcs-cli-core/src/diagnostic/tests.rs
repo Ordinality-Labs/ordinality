@@ -700,11 +700,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("Resolve", CliError::Resolve("bad side".to_owned()), true),
-        (
-            "DiffTool",
-            CliError::DiffTool("unknown diff tool 'bogus'".to_owned()),
-            true,
-        ),
+        ("DiffTool", CliError::DiffTool("bad".to_owned()), true),
         (
             "Integrate",
             CliError::Integrate("rebase conflict".to_owned()),
@@ -760,11 +756,31 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DeadRunRecovery", CliError::DeadRunRecovery, true),
         ("AgentWindow", CliError::AgentWindow, true),
         (
+            "AgentTimeout",
+            CliError::AgentTimeout {
+                limit: "2s".to_owned(),
+                reason: "timeout",
+                forced_kill: false,
+            },
+            true,
+        ),
+        (
             "AgentScopeViolation",
             CliError::AgentScopeViolation {
                 paths: vec!["Cargo.toml".to_owned()],
                 allow_patterns: vec!["src/**".to_owned()],
                 deny_patterns: vec!["src/secret/**".to_owned()],
+                reverted: false,
+            },
+            true,
+        ),
+        (
+            "AgentScopeViolationReverted",
+            CliError::AgentScopeViolation {
+                paths: vec!["Cargo.toml".to_owned()],
+                allow_patterns: vec!["src/**".to_owned()],
+                deny_patterns: vec!["src/secret/**".to_owned()],
+                reverted: true,
             },
             true,
         ),
@@ -872,7 +888,7 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ("DoctorExit", CliError::DoctorExit { exit_code: 1 }, false),
     ];
 
-    assert_eq!(cases.len(), 74);
+    assert_eq!(cases.len(), 76);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

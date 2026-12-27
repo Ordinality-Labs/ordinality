@@ -189,7 +189,7 @@ pub fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> Stri
 }
 
 /// Searches `PATH` in order for the first installed preset from [`PRESET_NAMES`].
-pub fn detect_installed_preset() -> Option<&'static str> {
+pub(crate) fn detect_installed_preset() -> Option<&'static str> {
     PRESET_NAMES
         .iter()
         .copied()
@@ -199,7 +199,7 @@ pub fn detect_installed_preset() -> Option<&'static str> {
 /// Splits a command template into tokens without invoking a shell.
 /// Supports single quotes, double quotes, and backslash escapes before quotes,
 /// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
-pub fn tokenize_template(input: &str, env_var: &str) -> Result<Vec<String>, CliError> {
+pub(crate) fn tokenize_template(input: &str, env_var: &str) -> Result<Vec<String>, CliError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
