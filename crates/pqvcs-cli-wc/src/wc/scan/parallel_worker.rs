@@ -7,12 +7,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 
 use crate::wc::file_kind;
 use crate::wc::ignore::IgnoreRules;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{fingerprint_of_metadata, mtime_ns, Entry, PathState, WcRecord};
+use crate::wc::state::{fingerprint_of_metadata, mtime_ns, PathState, WcRecord};
 use crate::wc::tree::join;
 
 use super::batch::file_fingerprint;
@@ -434,8 +435,8 @@ fn process_entry_dir(
 ) {
     if input
         .old
-        .get(&path)
-        .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+        .get_ref(&path)
+        .is_some_and(|(kind, _)| kind == EntryKind::Submodule)
     {
         match nested_repository(&abs) {
             Ok(false) => {}
@@ -503,12 +504,12 @@ fn process_entry(
         }
         if ft.is_file() || ft.is_symlink() {
             let old_idx = input.old.index_of(&path);
-            let old_entry = old_idx.and_then(|i| input.old.get_index(i).map(|(_, e)| e));
+            let old_entry =
+                old_idx.and_then(|i| input.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
             let rec_idx = input.old_state.records.index_of(&path);
             let old_rec =
                 rec_idx.and_then(|i| input.old_state.records.get_index(i).map(|(_, r)| r));
-            let has_nondirectory_entry =
-                old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+            let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
             let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
             let basename = path.get(basename_start..).unwrap_or(&path);
             if !has_nondirectory_entry
@@ -556,12 +557,12 @@ fn process_entry(
         Some(quad) => quad,
         None => {
             let old_idx = input.old.index_of(&path);
-            let old_entry = old_idx.and_then(|i| input.old.get_index(i).map(|(_, e)| e));
+            let old_entry =
+                old_idx.and_then(|i| input.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
             let rec_idx = input.old_state.records.index_of(&path);
             let old_rec =
                 rec_idx.and_then(|i| input.old_state.records.get_index(i).map(|(_, r)| r));
-            let has_nondirectory_entry =
-                old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+            let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
             let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
             let basename = path.get(basename_start..).unwrap_or(&path);
             if !has_nondirectory_entry
@@ -599,7 +600,7 @@ fn classify_symlink(
     path: Vec<u8>,
     meta: Metadata,
     old_idx: Option<usize>,
-    old_entry: Option<&Entry>,
+    old_entry: Option<(EntryKind, &ObjectId)>,
     rec_idx: Option<usize>,
     old_rec: Option<&WcRecord>,
     input: &ScanInput<'_>,
@@ -612,8 +613,9 @@ fn classify_symlink(
         && entry.kind == EntryKind::Symlink
         && input.old_state.is_fresh(rec, meta.len(), mtime, fp)
     {
-        if let (Some(oi), Some(oe), Some(ri)) = (old_idx, old_entry, rec_idx)
-            && *oe == *entry
+        if let (Some(oi), Some((ok, ot)), Some(ri)) = (old_idx, old_entry, rec_idx)
+            && ok == entry.kind
+            && *ot == entry.target
             && rec.size == meta.len()
             && rec.mtime_ns == mtime
             && rec.fingerprint.is_none()
@@ -641,7 +643,7 @@ fn classify_file(
     path: Vec<u8>,
     meta: Metadata,
     old_idx: Option<usize>,
-    old_entry: Option<&Entry>,
+    old_entry: Option<(EntryKind, &ObjectId)>,
     rec_idx: Option<usize>,
     old_rec: Option<&WcRecord>,
     input: &ScanInput<'_>,
@@ -649,12 +651,12 @@ fn classify_file(
 ) {
     let mtime = mtime_ns(&meta);
     let state = old_rec.map(|r| &r.state);
-    let kind = file_kind::classify_regular_file(&meta, old_entry.map(|e| e.kind));
+    let kind = file_kind::classify_regular_file(&meta, old_entry.map(|(k, _)| k));
     let git_link_target =
         if input.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
             old_entry
-                .filter(|entry| entry.kind == EntryKind::Symlink)
-                .map(|entry| entry.target.clone())
+                .filter(|(k, _)| *k == EntryKind::Symlink)
+                .map(|(_, target)| target.clone())
         } else {
             None
         };
@@ -665,7 +667,7 @@ fn classify_file(
         }
         _ => None,
     };
-    let has_nondirectory_entry = old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+    let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
     if matches!(state, None | Some(PathState::Normal(_)))
         && !has_nondirectory_entry
         && input.max_new != 0
@@ -680,9 +682,10 @@ fn classify_file(
         if input.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
             let fp = file_fingerprint(&abs, &meta, meta.len(), mtime);
             if git_link_target.is_none()
-                && let (Some(oi), Some(oe), Some(ri)) = (old_idx, old_entry, rec_idx)
+                && let (Some(oi), Some((ok, ot)), Some(ri)) = (old_idx, old_entry, rec_idx)
                 && let PathState::Normal(entry) = &rec.state
-                && *oe == *entry
+                && ok == entry.kind
+                && *ot == entry.target
                 && rec.size == meta.len()
                 && rec.mtime_ns == mtime
                 && rec.fingerprint == fp

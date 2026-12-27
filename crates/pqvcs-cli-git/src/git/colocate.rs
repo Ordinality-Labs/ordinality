@@ -44,6 +44,38 @@ pub struct ResolvedGitDirs {
     pub is_linked_worktree: bool,
 }
 
+impl ResolvedGitDirs {
+    /// Returns the shared `common_dir/info/exclude` path.
+    pub fn info_exclude_path(&self) -> PathBuf {
+        self.common_dir.join("info").join("exclude")
+    }
+
+    /// Returns the shared `common_dir/config` path.
+    pub fn config_path(&self) -> PathBuf {
+        self.common_dir.join("config")
+    }
+
+    /// Returns the shared `common_dir/hooks` directory path.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.common_dir.join("hooks")
+    }
+
+    /// Returns the per-worktree `git_dir/info/sparse-checkout` path.
+    pub fn sparse_checkout_path(&self) -> PathBuf {
+        self.git_dir.join("info").join("sparse-checkout")
+    }
+
+    /// Returns the per-worktree `git_dir/index` path.
+    pub fn index_path(&self) -> PathBuf {
+        self.git_dir.join("index")
+    }
+
+    /// Returns the per-worktree `git_dir/HEAD` path.
+    pub fn head_path(&self) -> PathBuf {
+        self.git_dir.join("HEAD")
+    }
+}
+
 /// Checks that `path` is owned by the current user on Unix.
 #[cfg(unix)]
 fn check_git_owner(path: &Path, meta: &fs::Metadata) -> Result<(), CliError> {

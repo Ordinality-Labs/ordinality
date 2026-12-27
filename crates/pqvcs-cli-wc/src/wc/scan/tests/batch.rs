@@ -342,7 +342,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
             include: &include,
             path_scope: Vec::new(),
             scope_folded: Vec::new(),
-            old: &old,
+            old: OldTree::Flattened(&old),
             old_state: &old_state,
             started: 0,
             symlinks_as_files: false,
@@ -377,7 +377,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     .unwrap();
     scan.flush_small_batch().unwrap();
     assert_eq!(
-        scan.logical_get(b"grown.bin").unwrap().target,
+        *scan.logical_get_ref(b"grown.bin").unwrap().1,
         expected_grown_id
     );
     assert_eq!(

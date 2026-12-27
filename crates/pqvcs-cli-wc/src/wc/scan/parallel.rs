@@ -513,7 +513,7 @@ impl<'a> Scan<'a> {
                     );
                 }
                 WalkEvent::DirtyFile { abs, path, meta } => {
-                    let old_entry = self.input.old.get(&path);
+                    let old_entry = self.input.old.get_ref(&path);
                     let old_rec = self.input.old_state.records.get(&path);
                     self.file(&abs, path, &meta, old_entry, old_rec)?;
                 }

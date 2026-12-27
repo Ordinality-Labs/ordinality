@@ -8,6 +8,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
@@ -245,8 +246,8 @@ impl<'a> Scan<'a> {
         if self
             .input
             .old
-            .get(&path)
-            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+            .get_ref(&path)
+            .is_some_and(|(kind, _)| kind == EntryKind::Submodule)
         {
             match nested_repository(abs) {
                 Ok(false) => {}
@@ -296,13 +297,13 @@ impl<'a> Scan<'a> {
             if ft.is_file() || ft.is_symlink() {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.input.old.get(&path);
+                let old_entry = self.input.old.get_ref(&path);
                 let old_rec = self.input.old_state.records.get(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
                 let checkout_record =
                     old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
@@ -340,13 +341,13 @@ impl<'a> Scan<'a> {
             None => {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.input.old.get(&path);
+                let old_entry = self.input.old.get_ref(&path);
                 let old_rec = self.input.old_state.records.get(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
                 let checkout_record =
                     old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
@@ -465,19 +466,19 @@ impl<'a> Scan<'a> {
         abs: &Path,
         path: Vec<u8>,
         meta: &Metadata,
-        old_entry: Option<&'a Entry>,
+        old_entry: Option<(EntryKind, &'a ObjectId)>,
         old_rec: Option<&'a WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
         let rec = old_rec;
         let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|(k, _)| k));
         let git_link_target = if self.input.symlinks_as_files
             && !matches!(state, Some(PathState::SymlinkAsFile { .. }))
         {
             old_entry
-                .filter(|entry| entry.kind == EntryKind::Symlink)
-                .map(|entry| entry.target.clone())
+                .filter(|(k, _)| *k == EntryKind::Symlink)
+                .map(|(_, target)| target.clone())
         } else {
             None
         };
@@ -490,8 +491,7 @@ impl<'a> Scan<'a> {
         };
         // Pending_Paths, conflicts and links written as files are Checkout's
         // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
         if matches!(state, None | Some(PathState::Normal(_)))
             && !has_nondirectory_entry
             && self.input.max_new != 0

@@ -1,0 +1,216 @@
+# shellcheck shell=bash
+# Regression checks for harness fork reduction, conditional helper sourcing,
+# paired state capture, and read-only base-repo reuse. Sourced by
+# scripts/experiment-2/selftest.sh.
+
+file_manifest_parity() {
+    local dir="$tmp/manifest-repo"
+    mkdir -p "$dir/sub/deep" "$dir/.git" "$dir/.ord"
+    printf 'hello\n' > "$dir/README.md"
+    printf '#!/bin/sh\necho hi\n' > "$dir/sub/run.sh"
+    chmod +x "$dir/sub/run.sh" 2>/dev/null || true
+    printf 'nested file\n' > "$dir/sub/deep/a b.txt"
+    printf 'ignored git\n' > "$dir/.git/HEAD"
+    printf 'ignored ord\n' > "$dir/.ord/state"
+    ln -s README.md "$dir/link-to-readme" 2>/dev/null || true
+
+    # Reference per-file baseline
+    (
+        cd "$dir" || exit 1
+        find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
+            | LC_ALL=C sort -z \
+            | while IFS= read -r -d '' path; do
+                local_rel="${path#./}"
+                [ "$local_rel" = "." ] && continue
+                if [ -L "$path" ]; then
+                    target="$(readlink "$path")" || exit 1
+                    printf 'L %s -> %s\n' "$local_rel" "$target"
+                elif [ -f "$path" ]; then
+                    mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
+                    hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
+                    printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
+                elif [ -d "$path" ]; then
+                    printf 'D %s\n' "$local_rel"
+                else
+                    printf 'O %s\n' "$local_rel"
+                fi
+            done
+    ) > "$tmp/manifest.expected"
+    e2e_file_manifest "$dir" > "$tmp/manifest.actual"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual" || return 1
+    E2E_FIND_HAS_PRINTF=0 e2e_file_manifest "$dir" > "$tmp/manifest.bsd"
+    cmp -s "$tmp/manifest.expected" "$tmp/manifest.bsd"
+}
+check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
+
+run_eval_repeated_path_launch_failure() {
+    local out="$tmp/repeat.out" err="$tmp/repeat.err" code
+    code="$(e2e_run_eval "$tmp/repo" 'true' "$out" "$err" "" "$tmp" "")"
+    [ "$code" = "0" ] || return 1
+    [ ! -s "$out.started" ] || return 1
+    code="$(PATH="$rejecting_path" e2e_run_eval "$tmp/repo" 'true' "$out" "$err" "" "$tmp" "")"
+    e2e_launch_failed "$code" && [ ! -s "$out.started" ]
+}
+check 'e2e_run_eval detects launch failure across repeated output paths' run_eval_repeated_path_launch_failure
+
+run_eval_conditional_helpers() {
+    local dir="$tmp/cond-helpers" code
+    mkdir -p "$dir/bin" "$dir/repo"
+    cat > "$dir/bin/fake-git" <<'SH'
+#!/bin/sh
+printf 'fake-git:%s\n' "$*"
+SH
+    cat > "$dir/bin/fake-ord" <<'SH'
+#!/bin/sh
+printf 'fake-ord:%s\n' "$*"
+SH
+    chmod +x "$dir/bin/fake-git" "$dir/bin/fake-ord"
+
+    # Sentinel helpers file that records every time it is sourced.
+    cat > "$dir/sentinel-helpers.sh" <<EOF
+printf 'sourced\n' >> "$dir/sourced.log"
+source "$E2E_HELPERS_PATH"
+EOF
+    : > "$dir/sourced.log"
+
+    # 1. Plain git/ord script must NOT source helpers.sh and must still invoke wrappers.
+    code="$(
+        E2E_GIT_BIN="$dir/bin/fake-git" E2E_ORD_BIN="$dir/bin/fake-ord" \
+            E2E_HELPERS_PATH="$dir/sentinel-helpers.sh" \
+            e2e_run_eval "$dir/repo" 'git status --short; ord status' "$dir/plain.out" "$dir/plain.err" "" "$dir" ""
+    )"
+    [ "$code" = "0" ] || return 1
+    [ ! -s "$dir/sourced.log" ] || return 1
+    grep -Fq 'fake-git:status --short' "$dir/plain.out" || return 1
+    grep -Fq 'fake-ord:status' "$dir/plain.out" || return 1
+
+    # 2. Script referencing a helper MUST source helpers.sh and execute the helper.
+    code="$(
+        E2E_GIT_BIN="$dir/bin/fake-git" E2E_ORD_BIN="$dir/bin/fake-ord" \
+            E2E_HELPERS_PATH="$dir/sentinel-helpers.sh" \
+            e2e_run_eval "$dir/repo" 'expect_exit 7 sh -c "exit 7"' "$dir/helper.out" "$dir/helper.err" "" "$dir" ""
+    )"
+    [ "$code" = "0" ] || return 1
+    [ -s "$dir/sourced.log" ] || return 1
+}
+if command -v timeout >/dev/null 2>&1; then
+    check 'e2e_run_eval sources helpers.sh only when a helper is referenced' run_eval_conditional_helpers
+fi
+
+capture_state_pair_parity() {
+    local dir="$tmp/pair-parity"
+    mkdir -p "$dir/repo-a/sub" "$dir/repo-b/sub"
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+
+        local r
+        for r in "$dir/repo-a" "$dir/repo-b"; do
+            git init -q --template= -b main "$r"
+            git -C "$r" config user.name 'Selftest'
+            git -C "$r" config user.email 'selftest@example.invalid'
+            printf 'hello\n' > "$r/README.md"
+            printf 'space file\n' > "$r/sub/a b.txt"
+            printf '#!/bin/sh\necho hi\n' > "$r/sub/run.sh"
+            chmod +x "$r/sub/run.sh" 2>/dev/null || true
+            ln -s README.md "$r/link-readme" 2>/dev/null || true
+            git -C "$r" add README.md 'sub/a b.txt' sub/run.sh
+            [ ! -L "$r/link-readme" ] || git -C "$r" add link-readme
+            git -C "$r" commit -q -m 'base'
+        done
+        # Diverge repo-b slightly so paired hashing exercises distinct files on each side.
+        printf 'extra b\n' > "$dir/repo-b/extra.txt"
+        mkdir -p "$dir/repo-a/.ord"
+        printf 'ignored\n' > "$dir/repo-a/.ord/state"
+
+        local mode
+        for mode in 1 0; do
+            if [ "$mode" = "1" ]; then
+                e2e_probe_find_printf
+                [ "${E2E_FIND_HAS_PRINTF:-0}" = "1" ] || continue
+            fi
+            E2E_FIND_HAS_PRINTF="$mode" e2e_file_manifest "$dir/repo-a/" > "$dir/m-slash-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_file_manifest "$dir/repo-a" > "$dir/m-plain-$mode" || exit 1
+            cmp -s "$dir/m-slash-$mode" "$dir/m-plain-$mode" || exit 1
+
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state "$dir/repo-a" "$dir/single-a-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state "$dir/repo-b" "$dir/single-b-$mode" || exit 1
+            E2E_FIND_HAS_PRINTF="$mode" e2e_capture_state_pair "$dir/repo-a" "$dir/pair-a-$mode" "$dir/repo-b" "$dir/pair-b-$mode" || exit 1
+            cmp -s "$dir/single-a-$mode" "$dir/pair-a-$mode" || exit 1
+            cmp -s "$dir/single-b-$mode" "$dir/pair-b-$mode" || exit 1
+        done
+    )
+}
+check 'e2e_capture_state_pair and trailing-slash e2e_file_manifest match single-repo output in both find modes' capture_state_pair_parity
+
+readonly_row_safety() {
+    local dir="$tmp/readonly-safety"
+    mkdir -p "$dir/base-colocated/.ord" "$dir/base-plain" "$dir/rows/commands"
+    (
+        export E2E_WORK="$dir"
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1
+        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+
+        # Allowlist / denylist predicate checks.
+        e2e_is_readonly_command_row archimport service - git_help 0 || exit 1
+        e2e_is_readonly_command_row log inspect - 'git log --oneline --all' 0 || exit 1
+        e2e_is_readonly_command_row remote-http helper - 'git_remote_capabilities http://example.invalid/repo.git' 0 || exit 1
+        ! e2e_is_readonly_command_row check-ignore inspect - 'printf "ignored\n" > ignored.tmp; git check-ignore -v ignored.tmp' 0 || exit 1
+        ! e2e_is_readonly_command_row diff-pairs inspect - 'git diff-tree -r -z HEAD~1 HEAD | git diff-pairs -z -p > pairs.out; grep -q "^+gamma" pairs.out' 0 || exit 1
+        ! e2e_is_readonly_command_row mailinfo inspect - 'printf "x\n" | git mailinfo msg patch' 0 || exit 1
+        ! e2e_is_readonly_command_row mailsplit inspect - 'printf "x\n" > mbox; git mailsplit -o. mbox' 0 || exit 1
+        ! e2e_is_readonly_command_row log inspect prepare_topic 'git log --oneline --all' 0 || exit 1
+        ! e2e_is_readonly_command_row log inspect - 'git log --oneline --all' 1 || exit 1
+        ! e2e_is_readonly_command_row add change - 'git status' 0 || exit 1
+
+        git init -q --template= -b main "$dir/base-colocated"
+        git -C "$dir/base-colocated" config user.name 'Selftest'
+        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
+        printf '*.tmp\n' > "$dir/base-colocated/.gitignore"
+        printf 'hello\n' > "$dir/base-colocated/README.md"
+        printf 'marker\n' > "$dir/base-colocated/.ord/state"
+        mkdir -p "$dir/base-colocated/.git/info"
+        printf '/.ord/\n' >> "$dir/base-colocated/.git/info/exclude"
+        git -C "$dir/base-colocated" add .gitignore README.md
+        git -C "$dir/base-colocated" commit -q -m 'base'
+        cp -a "$dir/base-colocated/." "$dir/base-plain/"
+        e2e_strip_ord_from_plain "$dir/base-plain"
+
+        E2E_BASE_COLOCATED="$dir/base-colocated"
+        E2E_BASE_PLAIN="$dir/base-plain"
+        export E2E_BASE_COLOCATED E2E_BASE_PLAIN
+        e2e_capture_base_fingerprints || exit 1
+
+        E2E_COMMAND_RESULTS=()
+        E2E_COMMAND_SAME_OR_DOCUMENTED=0
+        E2E_COMMAND_FAILURES=0
+
+        # 1. Read-only row skips cp -a and leaves base repos byte-for-byte intact.
+        e2e_run_command_row $'log\tinspect\t-\tgit log --oneline --all\t0\t-' 1
+        [ "$E2E_COMMAND_FAILURES" -eq 0 ] || exit 1
+        [ ! -d "$dir/rows/commands/001-log/colocated" ] || exit 1
+        [ ! -d "$dir/rows/commands/001-log/plain" ] || exit 1
+
+        e2e_capture_state "$E2E_BASE_COLOCATED" "$dir/post-colocated.state" || exit 1
+        e2e_capture_state "$E2E_BASE_PLAIN" "$dir/post-plain.state" || exit 1
+        e2e_capture_objects_fingerprint "$E2E_BASE_COLOCATED" "$dir/post-colocated.objects" || exit 1
+        e2e_capture_objects_fingerprint "$E2E_BASE_PLAIN" "$dir/post-plain.objects" || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_STATE" "$dir/post-colocated.state" || exit 1
+        cmp -s "$E2E_BASE_PLAIN_STATE" "$dir/post-plain.state" || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_OBJECTS" "$dir/post-colocated.objects" || exit 1
+        cmp -s "$E2E_BASE_PLAIN_OBJECTS" "$dir/post-plain.objects" || exit 1
+
+        # 2. Mutating inspect row (check-ignore) still copies both repos and does not touch base repos.
+        e2e_run_command_row $'check-ignore\tinspect\t-\tprintf "ignored\\n" > ignored.tmp; git check-ignore -v ignored.tmp\t0\t-' 2
+        [ "$E2E_COMMAND_FAILURES" -eq 0 ] || exit 1
+        [ -d "$dir/rows/commands/002-check-ignore/colocated" ] || exit 1
+        [ -d "$dir/rows/commands/002-check-ignore/plain" ] || exit 1
+        [ ! -e "$E2E_BASE_COLOCATED/ignored.tmp" ] || exit 1
+        [ ! -e "$E2E_BASE_PLAIN/ignored.tmp" ] || exit 1
+    )
+}
+check 'read-only command rows skip repo copies and preserve base-repo immutability' readonly_row_safety

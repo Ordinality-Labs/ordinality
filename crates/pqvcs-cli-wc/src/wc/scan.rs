@@ -26,27 +26,35 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
 #[cfg(test)]
 use pqvcs_kernel::record::op_type;
 
 mod helpers;
+mod old_tree;
 mod verify;
-use helpers::{build_watch_seen, list_dir};
+use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
 pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
 pub use helpers::{
     scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
-    scan_revision_with_store_at, scan_revision_with_store_scoped,
+    scan_revision_with_store_at, scan_revision_with_store_for_status,
+    scan_revision_with_store_scoped,
 };
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
 #[cfg(test)]
 use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
+use old_tree::{collect_added_paths, collect_fast_opaque, store_changed_view, OldTree};
 pub use verify::verify_wc_matches_state;
+
+/// Conservative entry-count threshold below which `patch_tree_delta` skips
+/// decoding unchanged sibling directory trees (well under `MAX_ENTRIES = 1_000_000`).
+const FAST_PATCH_MAX_ENTRIES: usize = 250_000;
 
 #[allow(clippy::too_many_arguments)]
 fn scan_revision_with_store_and_rules_inner(
@@ -106,18 +114,17 @@ fn scan_revision_with_store_and_rules_configured(
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
     let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
-    let mut tree_cache = TreeCache::new(store);
-    let mut old = FlatEntries::new();
-    let mut opaque = Vec::new();
-    // Empty-directory markers can carry Git foreign-only structure that the
-    // filesystem scan cannot observe; keep them as opaque entries.
-    tree_cache.flatten_entries(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
     let old_state_on_disk = match cached_wc_state {
         Some(state) => Some(state),
         None => WcState::load_optional(repo)?,
     };
     let state_existed = old_state_on_disk.is_some();
     let mut old_state = old_state_on_disk.unwrap_or_default();
+    let old_state_was_synced = state_existed && old_state.base_tree.as_ref() == Some(&old_rev.tree);
+    let can_use_state_fast_path = state_existed
+        && old_state.can_derive_flat_entries(&old_rev.tree)
+        && git_rules.sparse.is_empty()
+        && preserve_conflicts.is_empty();
 
     let folding = repo.config().name_folding();
     let resolved_include: Vec<Vec<u8>> = if folding.any() {
@@ -128,6 +135,206 @@ fn scan_revision_with_store_and_rules_configured(
     } else {
         include.to_vec()
     };
+    let normalized_scope: Vec<Vec<u8>> =
+        if path_scope.is_empty() || path_scope.iter().any(|p| p.is_empty()) {
+            Vec::new()
+        } else {
+            path_scope.to_vec()
+        };
+    let scope_folded: Vec<Vec<u8>> = if folding.any() {
+        normalized_scope
+            .iter()
+            .map(|p| folded_path_key(folding, p))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut tree_cache = TreeCache::new(scan_store);
+    let max_workers = worker_override.unwrap_or_else(parallel::default_worker_budget);
+
+    if can_use_state_fast_path {
+        let fast_opaque = collect_fast_opaque(&old_state);
+        let watch_seen = build_watch_seen_from_state(&fast_opaque, &old_state);
+        let old_tree = OldTree::State(&old_state.records);
+        let input = ScanInput {
+            max_new: repo.config().max_new_file_size,
+            include: &resolved_include,
+            path_scope: normalized_scope.clone(),
+            scope_folded: scope_folded.clone(),
+            old: old_tree,
+            old_state: &old_state,
+            started,
+            symlinks_as_files: git_rules.symlinks_as_files,
+            folding,
+            skip_paths: BTreeSet::new(),
+            skip_folded: BTreeSet::new(),
+            watch_seen,
+        };
+        let mut scan = Scan {
+            batch: scan_store,
+            alg: repo.config().hash,
+            params: ChunkerParams::default(),
+            input,
+            rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
+            visited_old: vec![false; old_tree.len()],
+            entry_delta: BTreeMap::new(),
+            visited_records: vec![false; old_state.records.len()],
+            upserts: BTreeMap::new(),
+            gains_freshness: false,
+            seen: HashSet::new(),
+            kept: Vec::new(),
+            small_batch: Vec::new(),
+            small_batch_bytes: 0,
+            read_buf: Vec::new(),
+            report: SnapshotReport::default(),
+        };
+        let excludes_read =
+            scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
+        let initial_in_scope = !scan.has_path_scope();
+        if excludes_read {
+            scan.walk_root(
+                repo.root(),
+                initial_in_scope,
+                max_workers,
+                parallel_min_entries,
+            )?;
+            scan.flush_small_batch()?;
+        }
+        if excludes_read && scan.kept.is_empty() {
+            scan.preserve_unscoped();
+            scan.add_back(&fast_opaque);
+            let Scan {
+                visited_old,
+                mut entry_delta,
+                visited_records,
+                upserts,
+                gains_freshness,
+                mut report,
+                ..
+            } = scan;
+            for (idx, &visited) in visited_old.iter().enumerate() {
+                if !visited && let Some((path, _, _)) = old_tree.get_index_ref(idx) {
+                    entry_delta.insert(path.to_vec(), None);
+                }
+            }
+            let changed_parts = if entry_delta.is_empty() {
+                None
+            } else {
+                let root = if old_state.records.len().saturating_add(entry_delta.len())
+                    <= FAST_PATCH_MAX_ENTRIES
+                {
+                    tree_cache.patch_tree_delta(scan_store, &old_rev.tree, &entry_delta)?
+                } else {
+                    tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?
+                };
+                if root != old_rev.tree {
+                    Some(store_changed_view(
+                        repo,
+                        scan_store,
+                        &view,
+                        &ws_rev,
+                        &old_rev,
+                        root,
+                        change_time,
+                    )?)
+                } else {
+                    None
+                }
+            };
+            let added_paths = collect_added_paths(check_portability, &entry_delta, old_tree);
+            let mut attr_summaries = Vec::new();
+            let materialized = if retain_snapshot_tree || !added_paths.is_empty() {
+                let mut flat = FlatEntries::from_wc_records(&old_state.records);
+                if retain_snapshot_tree
+                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
+                {
+                    attr_summaries.push((old_rev.tree.clone(), summary));
+                }
+                if !entry_delta.is_empty() {
+                    flat.apply_entry_delta(&entry_delta);
+                }
+                if retain_snapshot_tree
+                    && let Some((_, _, _, ref change)) = changed_parts
+                    && change.tree != old_rev.tree
+                    && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
+                {
+                    attr_summaries.push((change.tree.clone(), summary));
+                }
+                if check_portability && !added_paths.is_empty() {
+                    let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
+                    for (path, problem) in
+                        portability_warnings_for_added(repo.root(), &added_slices, &flat)
+                    {
+                        report.warnings.push(Warning::Portability {
+                            path: path.to_vec(),
+                            problem,
+                        });
+                    }
+                }
+                Some(flat)
+            } else {
+                None
+            };
+            let effective_tree = changed_parts
+                .as_ref()
+                .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+            let (changed, snapshot_tree) = match changed_parts {
+                Some((new_view_id, new_view, rev, change)) => (
+                    Some((new_view.clone(), rev)),
+                    materialized
+                        .filter(|_| retain_snapshot_tree)
+                        .map(|entries| SnapshotTreeState {
+                            view_id: new_view_id,
+                            view: new_view,
+                            working_copy: change,
+                            entries,
+                            cached_trees: tree_cache.into_cached_trees(),
+                            attr_summaries,
+                        }),
+                ),
+                None => (
+                    None,
+                    materialized
+                        .filter(|_| retain_snapshot_tree)
+                        .map(|entries| SnapshotTreeState {
+                            view_id,
+                            view,
+                            working_copy: old_rev,
+                            entries,
+                            cached_trees: tree_cache.into_cached_trees(),
+                            attr_summaries,
+                        }),
+                ),
+            };
+            let (save_state, state_delta) = helpers::finalize_state_delta(
+                &mut old_state,
+                &visited_records,
+                upserts,
+                gains_freshness,
+                changed.is_some(),
+                state_existed,
+                started,
+                Some(effective_tree),
+                false,
+            );
+            return Ok(RevisionScan {
+                changed,
+                state: old_state,
+                save_state,
+                state_delta,
+                report,
+                snapshot_tree,
+            });
+        }
+    }
+
+    let mut old = FlatEntries::new();
+    let mut opaque = Vec::new();
+    // Empty-directory markers can carry Git foreign-only structure that the
+    // filesystem scan cannot observe; keep them as opaque entries.
+    tree_cache.flatten_entries(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
+
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
         git_rules
@@ -151,27 +358,13 @@ fn scan_revision_with_store_and_rules_configured(
             }
         }
     }
-    let normalized_scope: Vec<Vec<u8>> =
-        if path_scope.is_empty() || path_scope.iter().any(|p| p.is_empty()) {
-            Vec::new()
-        } else {
-            path_scope.to_vec()
-        };
-    let scope_folded: Vec<Vec<u8>> = if folding.any() {
-        normalized_scope
-            .iter()
-            .map(|p| folded_path_key(folding, p))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let watch_seen = build_watch_seen(&opaque, &old, &old_state);
     let input = ScanInput {
         max_new: repo.config().max_new_file_size,
         include: &resolved_include,
-        path_scope: normalized_scope,
+        path_scope: normalized_scope.clone(),
         scope_folded,
-        old: &old,
+        old: OldTree::Flattened(&old),
         old_state: &old_state,
         started,
         symlinks_as_files: git_rules.symlinks_as_files,
@@ -203,7 +396,6 @@ fn scan_revision_with_store_and_rules_configured(
     let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     // Steps 1 to 3.
     let initial_in_scope = !scan.has_path_scope();
-    let max_workers = worker_override.unwrap_or_else(parallel::default_worker_budget);
     if excludes_read {
         scan.walk_root(
             repo.root(),
@@ -213,6 +405,7 @@ fn scan_revision_with_store_and_rules_configured(
         )?;
         scan.flush_small_batch()?;
     }
+    let had_kept = !excludes_read || !scan.kept.is_empty();
     scan.preserve_unscoped();
     // Step 4.
     scan.add_back(&opaque);
@@ -236,32 +429,36 @@ fn scan_revision_with_store_and_rules_configured(
     } else {
         let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &entry_delta)?;
         if root != old_rev.tree {
-            let change = Change {
-                id: old_rev.id,
-                parents: old_rev.parents.clone(),
-                predecessors: vec![ws_rev.clone()],
-                tree: root,
-                description: old_rev.description.clone(),
-                time: change_time.unwrap_or_else(|| SystemClock.now()),
-            };
-            let rev = scan_store.put(&change.encode()?)?;
-            let new_view = repo.with_workspace_revision(&view, rev.clone())?;
-            let new_view_id = scan_store.put(&new_view.encode()?)?;
-            Some((new_view_id, new_view, rev, change))
+            Some(store_changed_view(
+                repo,
+                scan_store,
+                &view,
+                &ws_rev,
+                &old_rev,
+                root,
+                change_time,
+            )?)
         } else {
             None
         }
     };
+    let has_empty_dirs = opaque.iter().any(|path| {
+        old.get(path)
+            .is_some_and(|e| e.kind == EntryKind::Directory)
+            && match entry_delta.get(path) {
+                Some(Some(e)) => e.kind == EntryKind::Directory,
+                Some(None) => false,
+                None => true,
+            }
+    });
+    let effective_tree = changed_parts
+        .as_ref()
+        .map_or_else(|| old_rev.tree.clone(), |(_, _, _, c)| c.tree.clone());
+    let new_base_tree = (!had_kept && (normalized_scope.is_empty() || old_state_was_synced))
+        .then_some(effective_tree);
     // Step 6.
-    let added_paths: Vec<Vec<u8>> = if check_portability && !entry_delta.is_empty() {
-        entry_delta
-            .iter()
-            .filter(|(path, entry)| entry.is_some() && !old.contains_key(path.as_slice()))
-            .map(|(path, _)| path.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let added_paths =
+        collect_added_paths(check_portability, &entry_delta, OldTree::Flattened(&old));
     if (retain_snapshot_tree || !added_paths.is_empty()) && !entry_delta.is_empty() {
         old.apply_entry_delta(&entry_delta);
     }
@@ -283,6 +480,7 @@ fn scan_revision_with_store_and_rules_configured(
                 working_copy: change,
                 entries: old,
                 cached_trees: tree_cache.into_cached_trees(),
+                attr_summaries: Vec::new(),
             }),
         ),
         None => (
@@ -293,6 +491,7 @@ fn scan_revision_with_store_and_rules_configured(
                 working_copy: old_rev,
                 entries: old,
                 cached_trees: tree_cache.into_cached_trees(),
+                attr_summaries: Vec::new(),
             }),
         ),
     };
@@ -304,6 +503,8 @@ fn scan_revision_with_store_and_rules_configured(
         changed.is_some(),
         state_existed,
         started,
+        new_base_tree,
+        has_empty_dirs,
     );
     Ok(RevisionScan {
         changed,
@@ -316,6 +517,7 @@ fn scan_revision_with_store_and_rules_configured(
 }
 
 mod batch;
+mod input;
 mod parallel;
 mod parallel_worker;
 mod paths;
@@ -323,134 +525,13 @@ mod walk;
 use batch::PendingSmallFile;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
-#[cfg(test)]
-use paths::iter_under;
+use input::{ScanInput, ScopeMatch};
 use paths::{
     ancestors, folded_path_key, has_key_under, keys_under, os_bytes, resolve_include_path,
-    shown_path, under,
+    shown_path,
 };
-
-/// Relationship of a candidate path to [`Scan::path_scope`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ScopeMatch {
-    /// Outside `path_scope` and not an ancestor of any scoped path.
-    Outside,
-    /// Proper ancestor of at least one scoped path (descend only if directory).
-    AncestorOnly,
-    /// Matches or lies beneath at least one scoped path (scan normally).
-    InScope,
-}
-
-/// Read-only traversal inputs shared across coordinator and parallel worker
-/// threads during working-copy scanning.
-pub(super) struct ScanInput<'a> {
-    pub(super) max_new: u64,
-    pub(super) include: &'a [Vec<u8>],
-    /// Optional walk scope limiting filesystem traversal to matching paths and
-    /// their ancestor directories (empty means walk the entire repository).
-    /// Separate from `include` so `max_new_file_size` is never bypassed.
-    pub(super) path_scope: Vec<Vec<u8>>,
-    /// Folded keys of `path_scope` when `folding.any()` is true.
-    pub(super) scope_folded: Vec<Vec<u8>>,
-    /// The Working_Copy_Change's Tree, by path.
-    pub(super) old: &'a FlatEntries,
-    pub(super) old_state: &'a WcState,
-    pub(super) started: u64,
-    /// Whether plain files written for symlinks read back as symlinks.
-    pub(super) symlinks_as_files: bool,
-    /// How names compare on the working copy's volume.
-    pub(super) folding: NameFolding,
-    /// Paths kept from the previous Tree without reading disk (Git sparse
-    /// checkout skip-worktree paths and targeted conflict paths preserved for
-    /// `ord resolve`).
-    pub(super) skip_paths: BTreeSet<Vec<u8>>,
-    /// Folded keys of `skip_paths` when `folding.any()` is true.
-    pub(super) skip_folded: BTreeSet<Vec<u8>>,
-    /// Special paths (`opaque` submodules and `Unmaterialized`, `Pending`, or
-    /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
-    /// queries via `seen`.
-    pub(super) watch_seen: HashSet<&'a [u8]>,
-}
-
-impl<'a> ScanInput<'a> {
-    pub(super) fn has_path_scope(&self) -> bool {
-        !self.path_scope.is_empty()
-    }
-
-    pub(super) fn scope_match(&self, path: &[u8]) -> ScopeMatch {
-        if self.path_scope.is_empty() {
-            return ScopeMatch::InScope;
-        }
-        if self.folding.any() {
-            let folded = folded_path_key(self.folding, path);
-            let mut ancestor = false;
-            for scope in &self.scope_folded {
-                if under(&folded, scope) {
-                    return ScopeMatch::InScope;
-                }
-                if under(scope, &folded) {
-                    ancestor = true;
-                }
-            }
-            if ancestor {
-                ScopeMatch::AncestorOnly
-            } else {
-                ScopeMatch::Outside
-            }
-        } else {
-            let mut ancestor = false;
-            for scope in &self.path_scope {
-                if under(path, scope) {
-                    return ScopeMatch::InScope;
-                }
-                if under(scope, path) {
-                    ancestor = true;
-                }
-            }
-            if ancestor {
-                ScopeMatch::AncestorOnly
-            } else {
-                ScopeMatch::Outside
-            }
-        }
-    }
-
-    pub(super) fn in_path_scope(&self, path: &[u8]) -> bool {
-        self.scope_match(path) == ScopeMatch::InScope
-    }
-
-    /// Whether `path` matches a skip-worktree or preserved-conflict entry
-    /// (exact or under the volume's `NameFolding`).
-    pub(super) fn is_skipped(&self, path: &[u8]) -> bool {
-        if self.skip_paths.is_empty() {
-            return false;
-        }
-        if self.skip_paths.contains(path) {
-            return true;
-        }
-        self.folding.any()
-            && self
-                .skip_folded
-                .contains(&folded_path_key(self.folding, path))
-    }
-
-    /// Whether the Working_Copy_Change's Tree has a non-directory entry at
-    /// `path` or below, or WC_State has a Checkout record there (a Pending_Path
-    /// that Checkout wanted removed has no entry, but must still be looked at).
-    pub(super) fn tracked_under(&self, path: &[u8]) -> bool {
-        self.old
-            .any_under(path, |entry| entry.kind != EntryKind::Directory)
-            || self
-                .old_state
-                .records
-                .any_under(path, |r| !matches!(r.state, PathState::Normal(_)))
-    }
-
-    /// Whether `path` is watched for `seen` tracking.
-    pub(super) fn is_watched(&self, path: &[u8]) -> bool {
-        !self.watch_seen.is_empty() && self.watch_seen.contains(path)
-    }
-}
+#[cfg(test)]
+use paths::{iter_under, under};
 
 /// One Snapshot's working state (coordinator-only mutable accumulators plus
 /// read-only [`ScanInput`]).
@@ -505,8 +586,9 @@ impl<'a> Scan<'a> {
         }
         let old = self.input.old;
         let old_state = self.input.old_state;
-        for (idx, (k, _)) in old.iter().enumerate() {
-            if !self.in_path_scope(k)
+        for idx in 0..old.len() {
+            if let Some((k, _, _)) = old.get_index_ref(idx)
+                && !self.in_path_scope(k)
                 && !self.overlaps_new_entry(k)
                 && let Some(slot) = self.visited_old.get_mut(idx)
             {
@@ -599,15 +681,15 @@ impl<'a> Scan<'a> {
         self.input.tracked_under(path)
     }
 
-    /// Returns the entry currently live at `path` in the logical new Tree.
-    fn logical_get(&self, path: &[u8]) -> Option<&Entry> {
+    /// Returns the `(kind, target)` currently live at `path` in the logical new Tree.
+    fn logical_get_ref(&self, path: &[u8]) -> Option<(EntryKind, &ObjectId)> {
         if let Some(Some(entry)) = self.entry_delta.get(path) {
-            return Some(entry);
+            return Some((entry.kind, &entry.target));
         }
         if let Some(idx) = self.input.old.index_of(path)
             && self.visited_old.get(idx).copied().unwrap_or(false)
         {
-            return self.input.old.get_index(idx).map(|(_, e)| e);
+            return self.input.old.get_index_ref(idx).map(|(_, k, t)| (k, t));
         }
         None
     }
@@ -653,8 +735,10 @@ impl<'a> Scan<'a> {
             if self
                 .input
                 .old
-                .get_index(idx)
-                .is_some_and(|(_, old_entry)| *old_entry == entry)
+                .get_index_ref(idx)
+                .is_some_and(|(_, old_kind, old_target)| {
+                    old_kind == entry.kind && *old_target == entry.target
+                })
             {
                 self.entry_delta.remove(&path);
                 return;
@@ -686,7 +770,7 @@ impl<'a> Scan<'a> {
                     if let Some(slot) = self.visited_old.get_mut(idx) {
                         *slot = false;
                     }
-                    if let Some((k, _)) = self.input.old.get_index(idx) {
+                    if let Some((k, _, _)) = self.input.old.get_index_ref(idx) {
                         self.remove_state_record(k);
                     }
                     removed_any = true;
@@ -708,7 +792,7 @@ impl<'a> Scan<'a> {
                     if let Some(slot) = self.visited_old.get_mut(idx) {
                         *slot = false;
                     }
-                    if let Some((k, _)) = self.input.old.get_index(idx) {
+                    if let Some((k, _, _)) = self.input.old.get_index_ref(idx) {
                         self.remove_state_record(k);
                     }
                     removed_any = true;
@@ -774,8 +858,10 @@ impl<'a> Scan<'a> {
         let old = self.input.old;
         let old_state = self.input.old_state;
         for prefix in std::mem::take(&mut self.kept) {
-            for (k, e) in old.iter_under(&prefix) {
-                self.put_entry(k.to_vec(), e.clone());
+            if let OldTree::Flattened(flat) = old {
+                for (k, e) in flat.iter_under(&prefix) {
+                    self.put_entry(k.to_vec(), e.clone());
+                }
             }
             for k in old_state.records.keys_under(&prefix) {
                 if let Some(r) = old_state.records.get(&k) {
@@ -793,14 +879,18 @@ impl<'a> Scan<'a> {
             if self.has_path_scope() && !self.in_path_scope(path) {
                 continue;
             }
-            let Some(e) = old.get(path) else {
+            let Some((e_kind, e_target)) = old.get_ref(path) else {
                 continue;
+            };
+            let e = Entry {
+                kind: e_kind,
+                target: e_target.clone(),
             };
             if e.kind != EntryKind::Submodule {
                 if e.kind == EntryKind::Directory && self.overlaps_new_entry(path) {
                     continue;
                 }
-                self.put_entry(path.clone(), e.clone());
+                self.put_entry(path.clone(), e);
                 continue;
             }
             // Checkout never writes a submodule, so it is an
@@ -816,7 +906,7 @@ impl<'a> Scan<'a> {
                     _ => None,
                 })
                 .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
-            let kept = self.logical_get(path) == Some(e);
+            let kept = self.logical_get_ref(path) == Some((e.kind, &e.target));
             let displaced = self.put_entry(path.clone(), e.clone());
             if !kept && (displaced || self.seen.contains(path.as_slice())) {
                 self.warn(Warning::UnmaterializedKept { path: path.clone() });
@@ -824,10 +914,7 @@ impl<'a> Scan<'a> {
             self.record_state_only(
                 path,
                 WcRecord {
-                    state: PathState::Unmaterialized {
-                        entry: e.clone(),
-                        reason,
-                    },
+                    state: PathState::Unmaterialized { entry: e, reason },
                     size: 0,
                     mtime_ns: 0,
                     fingerprint: None,
