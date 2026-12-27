@@ -778,6 +778,8 @@ fn command_label(command: &Command) -> &'static str {
     }
 }
 
+use in_process::finish_exit_code;
+
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
