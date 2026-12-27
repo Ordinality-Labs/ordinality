@@ -977,5 +977,17 @@ fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, Cli
     Ok(true)
 }
 
+mod units;
+
+/// Formats a byte count using compact binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
+pub fn format_bytes(bytes: u64) -> String {
+    units::format_bytes(bytes)
+}
+
+/// Formats a millisecond duration into compact human-readable units (`ms`, `s`, `m`, `h`, `d`).
+pub fn format_duration_ms(ms: u64) -> String {
+    units::format_duration_ms(ms)
+}
+
 #[cfg(test)]
 mod tests;

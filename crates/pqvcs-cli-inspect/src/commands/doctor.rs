@@ -25,6 +25,7 @@ use crate::json::{self, Json};
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::Repo;
+use crate::term::Style;
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
@@ -358,9 +359,13 @@ fn emit_report(
     let style = presentation.style();
     let mut out = String::new();
     if let Some(report) = orphan_report {
-        out.push_str(&render(report, env_healthy));
+        out.push_str(&render(report, env_healthy, style));
     } else if !env_healthy {
-        let _ = writeln!(out, "doctor: unhealthy (check error(s) detected)");
+        let _ = writeln!(
+            out,
+            "{} (check error(s) detected)",
+            style.conflict("doctor: unhealthy")
+        );
     }
     for check in checks {
         if presentation.is_quiet() && matches!(check.status, CheckStatus::Info | CheckStatus::Warn)
@@ -381,7 +386,7 @@ fn emit_report(
             check.message
         );
     }
-    ctx.print_human(&out)?;
+    ctx.print_paged(&out)?;
     if should_fail {
         Err(CliError::DoctorExit { exit_code: 1 })
     } else {
@@ -391,21 +396,28 @@ fn emit_report(
 
 /// Renders the human-readable `ord doctor` orphan report following R11 guidance
 /// (what happened, what was kept, what to do next).
-pub(crate) fn render(report: &OrphanReport, env_healthy: bool) -> String {
+pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> String {
     let mut out = String::new();
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
+    let styled_root = style.path(&root_display);
     if report.is_clean() {
         if env_healthy {
-            let _ = writeln!(out, "doctor: healthy (0 orphan items) in {root_display}");
+            let _ = writeln!(
+                out,
+                "{} (0 orphan items) in {styled_root}",
+                style.ok("doctor: healthy"),
+            );
         } else {
             let _ = writeln!(
                 out,
-                "doctor: unhealthy (check error(s) detected; 0 orphan items) in {root_display}"
+                "{} (check error(s) detected; 0 orphan items) in {styled_root}",
+                style.conflict("doctor: unhealthy"),
             );
         }
         let _ = writeln!(
             out,
-            "kept: repository inspected read-only; no files or metadata were modified"
+            "{} repository inspected read-only; no files or metadata were modified",
+            style.dim("kept:"),
         );
         return out;
     }
@@ -415,37 +427,61 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool) -> String {
     if env_healthy {
         let _ = writeln!(
             out,
-            "doctor: found {total} orphan item(s) ({blocking} blocking gc) in {root_display}"
+            "{} found {total} orphan item(s) ({blocking} blocking gc) in {styled_root}",
+            style.warning("doctor:"),
         );
     } else {
         let _ = writeln!(
             out,
-            "doctor: unhealthy (check error(s) detected; found {total} orphan item(s), {blocking} blocking gc) in {root_display}"
+            "{} (check error(s) detected; found {total} orphan item(s), {blocking} blocking gc) in {styled_root}",
+            style.conflict("doctor: unhealthy"),
         );
     }
     let _ = writeln!(
         out,
-        "kept: repository inspected read-only; no files or metadata were modified"
+        "{} repository inspected read-only; no files or metadata were modified",
+        style.dim("kept:"),
     );
 
     for item in &report.items {
         let reachability = if item.reachable_elsewhere {
-            format!(
-                "reachable elsewhere ({})",
-                item.reachability_locations.join(", ")
-            )
+            let locs: Vec<String> = item
+                .reachability_locations
+                .iter()
+                .map(|loc| escape(loc.as_bytes()))
+                .collect();
+            format!("reachable elsewhere ({})", locs.join(", "))
         } else {
             "local-only (not reachable elsewhere)".to_owned()
         };
-        let gc_note = if item.blocks_gc { " [blocks gc]" } else { "" };
+        let gc_note = if item.blocks_gc {
+            format!(" {}", style.warning("[blocks gc]"))
+        } else {
+            String::new()
+        };
+        let class_tag = style.header(&format!("[{}]", item.class.label()));
+        let escaped_id = style.revision_id_unique(&escape(item.id.as_bytes()));
+        let escaped_summary = escape(item.summary.as_bytes());
+        let styled_reachability = style.dim(&format!("({reachability})"));
         let _ = writeln!(
             out,
-            "  - [{}] {}: {} ({reachability}){gc_note}",
-            item.class.label(),
-            item.id,
-            item.summary,
+            "  - {class_tag} {escaped_id}: {escaped_summary} {styled_reachability}{gc_note}",
         );
-        let _ = writeln!(out, "    next: {}", item.recovery.next_line());
+        let next_label = style.header("next:");
+        match &item.recovery.command {
+            Some(cmd) => {
+                let escaped_cmd = escape(cmd.as_bytes());
+                let _ = writeln!(
+                    out,
+                    "    {next_label} run '{}'",
+                    style.branch_badge(&escaped_cmd),
+                );
+            }
+            None => {
+                let escaped_guidance = escape(item.recovery.guidance.as_bytes());
+                let _ = writeln!(out, "    {next_label} {escaped_guidance}");
+            }
+        }
     }
     out
 }
@@ -481,4 +517,83 @@ fn orphan_counts_json(report: &OrphanReport) -> Json {
             Json::Number(report.count_by_class(OrphanClass::StaleLockOrRoot)),
         ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::orphan::{OrphanItem, RecoveryGuidance};
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut bytes = s.bytes().peekable();
+        while let Some(b) = bytes.next() {
+            if b == 0x1b && bytes.peek() == Some(&b'[') {
+                bytes.next();
+                for c in bytes.by_ref() {
+                    if (0x40..=0x7e).contains(&c) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(b as char);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn render_clean_and_orphan_reports_preserve_strip_ansi_and_escape_untrusted_fields() {
+        let clean = OrphanReport {
+            root: PathBuf::from("/tmp/repo-\x1b[31mclean"),
+            colocated: false,
+            items: Vec::new(),
+            unsaved_paths: Vec::new(),
+            metadata_status: WorkingCopyMetadataStatus::Ok,
+        };
+        let clean_plain = render(&clean, true, Style::plain());
+        let clean_colored = render(&clean, true, Style::colored());
+        assert!(!clean_plain.contains('\x1b'));
+        assert!(clean_colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&clean_colored), clean_plain);
+        assert!(clean_plain.contains("/tmp/repo-\\x1b[31mclean"));
+
+        let dirty = OrphanReport {
+            root: PathBuf::from("/tmp/repo"),
+            colocated: true,
+            items: vec![
+                OrphanItem {
+                    class: OrphanClass::UnsavedFiles,
+                    id: "wc\x1b[2J".to_owned(),
+                    summary: "1 unsaved file\x1b[31m".to_owned(),
+                    reachable_elsewhere: true,
+                    reachability_locations: vec!["refs/heads/\x1b[1mmain".to_owned()],
+                    recovery: RecoveryGuidance::command("ord save -m 'ok\x1b[0m'"),
+                    blocks_gc: true,
+                },
+                OrphanItem {
+                    class: OrphanClass::StaleLockOrRoot,
+                    id: ".git/index.lock".to_owned(),
+                    summary: "stale lock".to_owned(),
+                    reachable_elsewhere: false,
+                    reachability_locations: Vec::new(),
+                    recovery: RecoveryGuidance::manual("delete '\x1b[31m.git/index.lock'"),
+                    blocks_gc: false,
+                },
+            ],
+            unsaved_paths: Vec::new(),
+            metadata_status: WorkingCopyMetadataStatus::Ok,
+        };
+        let plain = render(&dirty, false, Style::plain());
+        let colored = render(&dirty, false, Style::colored());
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains('\x1b'));
+        assert_eq!(strip_ansi(&colored), plain);
+        assert!(plain.contains("[blocks gc]"));
+        assert!(plain.contains("wc\\x1b[2J"));
+        assert!(plain.contains("1 unsaved file\\x1b[31m"));
+        assert!(plain.contains("refs/heads/\\x1b[1mmain"));
+        assert!(plain.contains("next: run 'ord save -m 'ok\\x1b[0m''"));
+        assert!(plain.contains("next: delete '\\x1b[31m.git/index.lock'"));
+    }
 }
