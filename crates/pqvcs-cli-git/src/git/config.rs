@@ -961,13 +961,13 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Verifies that `git_dir` is a real local directory and `.git/config` is a
-/// bounded regular file (refusing missing `.git/config` when `require_exists`
-/// is true, i.e., for an already-colocated repository).
+/// Verifies that `common_dir` is a real local directory and `common_dir/config`
+/// is a bounded regular file (refusing missing `config` when `require_exists`
+/// is true, i.e., for an already-colocated repository or linked worktree).
 #[doc(hidden)]
-pub fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
-    super::colocate::validate_git_dir(git_dir)?;
-    let path = git_dir.join("config");
+pub fn check_repo_config_regular(common_dir: &Path, require_exists: bool) -> Result<(), CliError> {
+    super::colocate::validate_git_dir(common_dir)?;
+    let path = common_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(_)) => Ok(()),
         Ok(BoundedFile::NotFound) if !require_exists => Ok(()),
