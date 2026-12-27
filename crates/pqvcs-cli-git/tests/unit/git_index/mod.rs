@@ -151,6 +151,7 @@ fn test_config(sparse_checkout: bool) -> GitConfig {
         filters: std::collections::BTreeMap::new(),
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
+        partial_clone_remote: None,
     }
 }
 
