@@ -755,3 +755,85 @@ fn atc02_matching_head_stale_generation_or_fence_makes_no_storage_writes() {
         Some(rebuilt.tiles[0].bytes.as_slice())
     );
 }
+
+#[test]
+fn atc02_multi_tile_cut_and_exact_retry_batch_sync_and_single_read_per_tile() {
+    let built = build_records(MERKLE_TILE_HASHES * 3);
+    let projected = records(&built);
+    let cut = cut_for(&projected);
+    let rebuilt =
+        rebuild_verified_tiles(&projected, &cut, NativeHash::Sha384, &TestHasher).expect("rebuild");
+    assert_eq!(rebuilt.tiles.len(), 3);
+    assert_eq!(rebuilt.tiles[0].bytes.len(), MERKLE_TILE_HASHES * 48);
+
+    let mut installer = make_installer(SimFs::new());
+    let outcome = installer
+        .publish_exact_cut(
+            &projected,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &TestHasher,
+        )
+        .expect("publish 3-tile cut");
+    match outcome {
+        ProjectionPublishOutcome::Published(report) => assert_eq!(report.tiles_created, 3),
+        ProjectionPublishOutcome::AlreadyPublished(_) => panic!("expected fresh 3-tile publish"),
+    }
+    let after_publish = installer.storage().counts();
+    assert_eq!(after_publish.create_exclusive, 3);
+    assert_eq!(after_publish.publish, 1);
+    // 1 sync_dir for the shared tile directory + 1 sync_dir for the head parent.
+    assert_eq!(after_publish.sync_dir, 2);
+    // 1 read_at per 12,288-byte SHA-384 tile (3) + 1 read_at for head readback verification.
+    assert_eq!(after_publish.read_at, 4);
+
+    // Exact retry reuses all 3 tiles, syncs tile directory once, and reads each tile once.
+    let retry = installer
+        .publish_exact_cut(
+            &projected,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &TestHasher,
+        )
+        .expect("exact retry of 3-tile cut");
+    assert!(matches!(
+        retry,
+        ProjectionPublishOutcome::AlreadyPublished(_)
+    ));
+    let after_retry = installer.storage().counts();
+    assert_eq!(
+        after_retry.create_exclusive - after_publish.create_exclusive,
+        3
+    );
+    assert_eq!(after_retry.publish - after_publish.publish, 0);
+    assert_eq!(after_retry.sync_dir - after_publish.sync_dir, 2);
+    // 1 read_at for read_current_head + 1 read_at per tile (3).
+    assert_eq!(after_retry.read_at - after_publish.read_at, 4);
+
+    // Mutating one tile in a multi-tile cut still fails closed on exact retry.
+    let tile_one = &rebuilt.tiles[1];
+    let tile_one_path = paths().tile_path(&tile_one.digest).expect("tile 1 path");
+    let (generation, fence) = installer
+        .storage()
+        .volatile_metadata(&tile_one_path)
+        .expect("tile 1 metadata");
+    let mut mutated = tile_one.bytes.clone();
+    mutated[0] ^= 0xff;
+    installer
+        .storage_mut()
+        .publish(
+            &tile_one_path,
+            &mutated,
+            PublishMode::ReplaceExpected { generation, fence },
+        )
+        .expect("inject mutated tile 1");
+    assert!(matches!(
+        installer.publish_exact_cut(
+            &projected,
+            &cut,
+            ProjectionPublishMode::Initialize,
+            &TestHasher,
+        ),
+        Err(ProjectionError::TileMismatch { index: 1 })
+    ));
+}

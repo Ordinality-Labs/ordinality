@@ -30,11 +30,12 @@ use crate::projected_carrier::{
 use crate::proof_preimage::{
     encoded_typed_id, NativeHasher, PreimageError, PreimageForm, PreimageItem,
 };
-use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, HashAlg, Reader, RecordError, TypedId,
 };
 use pqvcs_server_foundation::storage::{
+    read_bounded_object_with_scratch, BoundedReadError, BoundedReadOptions, CreateExclusiveOutcome,
     FenceToken, PublishMode, PublishReceipt, StorageFs, StoragePath,
 };
 use pqvcs_server_foundation::wire::{Reader as WireReader, WireError};
@@ -1070,7 +1071,7 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         if let Some(current) = &current
             && current.bytes == head_bytes
         {
-            let _tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
+            let _tiles_created = self.ensure_tiles(&rebuilt.tiles)?;
             let head_path = self.paths.head().clone();
             self.storage
                 .sync_dir(&head_path.parent())
@@ -1093,7 +1094,7 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
             }
         };
 
-        let tiles_created = self.ensure_tiles(&rebuilt.tiles, hasher)?;
+        let tiles_created = self.ensure_tiles(&rebuilt.tiles)?;
         let receipt = self
             .storage
             .publish(self.paths.head(), &head_bytes, publish_mode)
@@ -1122,12 +1123,12 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
             &mut self.storage,
             self.paths.head(),
             MAX_PROJECTION_HEAD_BYTES,
+            &mut Vec::new(),
         )?
         else {
             return Err(ProjectionError::InvalidHead("read"));
         };
-        let head = ProjectionHead::decode(&bytes, self.native)?;
-        let _validated = head;
+        let _validated = ProjectionHead::decode(&bytes, self.native)?;
         Ok(Some(CurrentHead {
             bytes,
             generation: metadata.0,
@@ -1135,38 +1136,43 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         }))
     }
 
-    fn ensure_tiles(
-        &mut self,
-        tiles: &[MerkleTile],
-        hasher: &dyn NativeHasher,
-    ) -> Result<u64, ProjectionError> {
-        let mut created = 0u64;
-        for tile in tiles {
-            let path = self.paths.tile_path(&tile.digest)?;
-            let max_bytes = tile.bytes.len().saturating_add(1);
-            match self
-                .storage
-                .publish(&path, &tile.bytes, PublishMode::NoReplace)
-            {
-                Ok(_) => {
-                    created = created.saturating_add(1);
-                }
-                Err(StorageFailure::AlreadyExists) => {}
-                Err(error) => return Err(ProjectionError::Storage(error)),
-            }
-            let Some(actual) = read_object_limited(&mut self.storage, &path, max_bytes)? else {
-                return Err(ProjectionError::TileMismatch { index: tile.index });
-            };
-            let digest = native_hash(hasher, hash_alg(self.native), &actual, "tile.readback")?;
-            if actual != tile.bytes || digest != tile.digest {
-                return Err(ProjectionError::TileMismatch { index: tile.index });
-            }
-            let parent = path.parent();
-            self.storage
-                .sync_dir(&parent)
-                .map_err(ProjectionError::Storage)?;
+    fn ensure_tiles(&mut self, tiles: &[MerkleTile]) -> Result<u64, ProjectionError> {
+        if tiles.is_empty() {
+            return Ok(0);
         }
-        Ok(created)
+        let paths = tiles
+            .iter()
+            .map(|tile| self.paths.tile_path(&tile.digest))
+            .collect::<Result<Vec<_>, _>>()?;
+        let batch: Vec<_> = paths
+            .iter()
+            .zip(tiles)
+            .map(|(path, tile)| (path, tile.bytes.as_slice()))
+            .collect();
+        let outcomes = self
+            .storage
+            .create_exclusive_batch(&batch)
+            .map_err(ProjectionError::Storage)?;
+        if outcomes.len() != tiles.len() {
+            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
+            return Err(ProjectionError::Storage(StorageFailure::Backend(err)));
+        }
+        let created = outcomes
+            .into_iter()
+            .filter(|outcome| *outcome == CreateExclusiveOutcome::Created)
+            .count();
+        self.storage
+            .sync_dir(&self.paths.tile_directory)
+            .map_err(ProjectionError::Storage)?;
+        let mut scratch = Vec::new();
+        for (tile, path) in tiles.iter().zip(&paths) {
+            let limit = tile.bytes.len().saturating_add(1);
+            let actual = read_object_limited(&mut self.storage, path, limit, &mut scratch)?;
+            if actual.as_deref() != Some(tile.bytes.as_slice()) {
+                return Err(ProjectionError::TileMismatch { index: tile.index });
+            }
+        }
+        Ok(u64::try_from(created).unwrap_or(u64::MAX))
     }
 
     fn verify_exact_object(
@@ -1175,14 +1181,10 @@ impl<S: FloorStorageFs> ProjectionInstaller<S> {
         bytes: &[u8],
     ) -> Result<(), ProjectionError> {
         let limit = bytes.len().saturating_add(1);
-        let Some(actual) = read_object_limited(&mut self.storage, path, limit)? else {
-            return Err(ProjectionError::Storage(StorageFailure::Corrupted));
-        };
-        if actual == bytes {
-            Ok(())
-        } else {
-            Err(ProjectionError::Storage(StorageFailure::Corrupted))
-        }
+        let actual = read_object_limited(&mut self.storage, path, limit, &mut Vec::new())?;
+        (actual.as_deref() == Some(bytes))
+            .then_some(())
+            .ok_or(ProjectionError::Storage(StorageFailure::Corrupted))
     }
 }
 
@@ -1199,14 +1201,12 @@ fn read_object_limited<S: StorageFs>(
     storage: &mut S,
     path: &StoragePath,
     limit: usize,
+    scratch: &mut Vec<u8>,
 ) -> Result<Option<Vec<u8>>, ProjectionError> {
-    use pqvcs_server_foundation::storage::{
-        read_bounded_object, BoundedReadError, BoundedReadOptions,
-    };
-    let mut options = BoundedReadOptions::new(8192, Some(limit));
+    let mut options = BoundedReadOptions::new(limit.clamp(1, 65_536), Some(limit));
     options.clamp_to_adapter_max = true;
     options.stop_on_short_read = true;
-    match read_bounded_object(storage, path, options) {
+    match read_bounded_object_with_scratch(storage, path, options, scratch) {
         Ok(output) => Ok(Some(output.bytes)),
         Err(BoundedReadError::NotFoundAtStart) => Ok(None),
         Err(BoundedReadError::NotFoundMidRead) => {
