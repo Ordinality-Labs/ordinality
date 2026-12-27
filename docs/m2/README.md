@@ -861,16 +861,19 @@ Each reported orphan item includes whether it is reachable elsewhere (`reachable
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
-Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
+Compacts reachable loose objects into compressed draft v2 (`ORDPACK\x02`) packfiles under `.ord/objects/packs/`, consolidates existing packs (including upgrading legacy v1 `ORDPACK\x01` packs to v2), and removes superseded or unreachable loose objects and stale crash artifacts.
 
-Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock and runs the same shared read-only orphan scanner used by `ord doctor` before deleting anything. When blocking orphans or active recovery markers exist and `--force` is not passed, `ord gc` refuses without deleting objects, temp files, or recovery sidecars (error kind `gc_blocked_by_orphans`). When clear (or under human `--force`), it walks the full operation-log reachability graph (plus `.ord/wc-state` references), then:
+
+- **Pack consolidation and v1-to-v2 upgrade:** when multiple published packs exist, any published pack contains unreachable entries, a legacy v1 (`ORDPACK\x01`) pack is present, or newly packed loose objects can be merged with an existing pack, `ord gc` streams all reachable objects for the store's hash algorithm into a single new atomic v2 (`ORDPACK\x02`) `.pack` and sorted `.idx` pair before removing the superseded pack pairs and loose copies. Otherwise, any remaining reachable loose objects are published into a new v2 `.pack`/`.idx` pair before unlinking their loose copies.
+- **Cleanup:** removes unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files without a sibling `.idx`, abandoned init staging directories, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
 
 Flags:
 
-- `--dry-run`: opens the repository with a shared read lock, reports what would be packed and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
+- `--dry-run`: opens the repository with a shared read lock, reports what would be packed, consolidated (`packs_consolidated`, `pack_bytes_reclaimed`), and reclaimed (and whether the orphan guard would block a real run), and modifies no files.
 - `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
 - `--force`: proceeds even when blocking orphans exist (human-only; refused inside `ord agent` runs with `agent_gc_force`). When unsaved working-copy files exist, records a `RESCUE` (9) forward operation before pruning.
-- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, cleanup, and guard counts.
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction, consolidation (`packs_consolidated`, `pack_bytes_reclaimed`), cleanup, and guard counts.
 
 ### `ord version [--json]`
 
@@ -938,17 +941,31 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord stash <push | pop | list | show | drop>`
+### `ord stash <push | list | show | apply | pop | drop | clear>`
 
-Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog`.
+Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog` (with read/show/apply/pop/drop compatibility for legacy `.ord/shelves/<name>.json` files). `ord shelve` is retained as a compatibility alias backed by the same signed operation log.
 
 Subcommands:
 
-- `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
-- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
-- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: opens the repository with a shared read lock and displays metadata and the diff (or `--stat` summary) stored in an active stash (default `stash@{0}`) without mutating the repository. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash show"`) with stash metadata, `files`, and `summary`.
+- `ord stash push [-m <message> | --message <message>] [--name <name>] [-p | --patch] [-f | --force] [-n | --dry-run] [<paths>...]`: snapshots the working copy (optionally filtered to `<paths>` or interactively selected hunks with `-p`), stores the edits as a stashed change, and resets those changes in the working copy. Records a signed `stash_push` operation.
+- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active signed stashes newest-first (`stash@{0}`, ...) plus any legacy `.ord/shelves/*.json` entries. Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: opens the repository with a shared read lock and displays metadata and the diff (or `--stat` summary) stored in a signed stash (by `stash@{n}` or name) or legacy shelf without mutating the repository. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash show"`) with stash metadata, `files`, and `summary`.
+- `ord stash apply [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change onto the current working copy while keeping the stash entry intact.
 - `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
+- `ord stash clear`: drops all active signed stashes via signed `stash_drop` operations without touching legacy `.ord/shelves/*.json` files.
+
+### `ord sparse <init | set | add | list | disable>`
+
+Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking.
+
+Subcommands:
+
+- `ord sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
+- `ord sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
+- `ord sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
+- `ord sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
+- `ord sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
 
 ### `ord tag <list | set | delete>`
 

@@ -4,7 +4,10 @@
 
 mod interactive;
 mod splice;
+mod stack;
 mod todo;
+
+pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
@@ -52,7 +55,14 @@ pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
     ),
     group(
         ArgGroup::new("mode")
-            .args(["destination", "insert_after", "insert_before", "interactive"])
+            .args([
+                "destination",
+                "insert_after",
+                "insert_before",
+                "interactive",
+                "continue_rebase",
+                "abort",
+            ])
             .multiple(true)
             .required(true)
     )
@@ -82,16 +92,25 @@ pub struct RebaseArgs {
     /// Splice moved revision(s) immediately before REV, reparenting REV onto the moved tip.
     #[arg(short = 'B', long = "insert-before", value_name = "REV")]
     pub insert_before: Option<String>,
-    /// Edit a linear stack plan interactively in your configured editor (atomic execution).
+    /// Edit a linear stack plan interactively in your configured editor.
     #[arg(
         short = 'i',
         long = "interactive",
-        conflicts_with_all = ["insert_after", "insert_before", "dry_run"]
+        conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"]
     )]
     pub interactive: bool,
     /// Base revision for interactive rebase (`ord rebase -i <BASE>`).
     #[arg(value_name = "BASE", requires = "interactive")]
     pub base: Option<String>,
+    /// Run a shell command after each rebased commit (may be repeated); pauses on failure.
+    #[arg(long = "exec", value_name = "CMD", action = ArgAction::Append, conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"])]
+    pub exec: Vec<String>,
+    /// Resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
+    #[arg(long = "continue", conflicts_with_all = ["abort", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
+    pub continue_rebase: bool,
+    /// Abort a paused interactive or `--exec` rebase and restore the original view.
+    #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
+    pub abort: bool,
     /// Allow rebase during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
@@ -113,14 +132,30 @@ pub(super) struct RebasePlan {
 /// a linear stack, or executes an atomic interactive rebase plan, preserving
 /// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.continue_rebase || args.abort || !args.exec.is_empty() {
+        if !args.continue_rebase && !args.abort && args.destination.is_empty() {
+            return Err(CliError::Integrate(
+                "rebase requires at least one destination revision (-d/--destination)".to_owned(),
+            ));
+        }
+        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+    }
     if args.interactive {
-        return interactive::rebase_interactive(args, ctx);
+        if args.base.is_some() || args.destination.is_empty() {
+            return interactive::rebase_interactive(args, ctx);
+        }
+        return super::rebase_interactive::run_interactive_rebase(args, ctx);
     }
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
+    if super::rebase_interactive::has_rebase_in_progress(&repo) {
+        return Err(CliError::Integrate(
+            "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
+                .to_owned(),
+        ));
+    }
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -268,6 +303,7 @@ pub(super) fn record_and_emit_rebase_plan(
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_view.working_copy,
+            ctx.presentation().style(),
         ));
     }
 
@@ -336,12 +372,13 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "revisions"
             }
         );
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -393,13 +430,11 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             dest_id,
             dest_change,
             &view.working_copy,
@@ -423,7 +458,6 @@ fn compute_rebase(
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &target,
             &target_change,
             &view.working_copy,
@@ -436,7 +470,6 @@ fn compute_rebase(
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 desc_id,
                 desc_change,
                 &view.working_copy,
@@ -509,14 +542,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -579,14 +605,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         replay_set(
