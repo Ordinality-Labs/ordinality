@@ -639,9 +639,32 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         self.assertEqual(violations, [], "\n".join(violations))
 
     def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
+        self.assertEqual(MAX_CLAUDE_COMMAND_HOOK_TIMEOUT, 30)
         base_payload: dict[str, Any] = {
             "hooks": {
                 "PostToolUse": [
+                    {
+                        "matcher": "Agent",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    },
+                    {
+                        "matcher": "Skill",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    },
                     {
                         "matcher": "Bash",
                         "hooks": [
@@ -652,7 +675,7 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                                 "timeout": 10,
                             }
                         ],
-                    }
+                    },
                 ],
                 "PreToolUse": [
                     {
@@ -665,7 +688,18 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                                 "timeout": 5,
                             }
                         ],
-                    }
+                    },
+                    {
+                        "matcher": "Agent",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    },
                 ],
                 "SessionStart": [
                     {
@@ -682,7 +716,40 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
                 "Stop": [
                     {
                         "matcher": "",
-                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 120}],
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                ],
+                "StopFailure": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                ],
+                "SubagentStop": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
                     }
                 ],
             }
@@ -699,6 +766,42 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         slow_edit["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
         regressions.append(("excessive edit timeout", slow_edit))
 
+        sync_pre_agent = json.loads(json.dumps(base_payload))
+        del sync_pre_agent["hooks"]["PreToolUse"][1]["hooks"][0]["async"]
+        regressions.append(("synchronous PreToolUse Agent hook", sync_pre_agent))
+
+        slow_pre_agent = json.loads(json.dumps(base_payload))
+        slow_pre_agent["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] = 30
+        regressions.append(("excessive PreToolUse Agent timeout", slow_pre_agent))
+
+        sync_post_agent = json.loads(json.dumps(base_payload))
+        del sync_post_agent["hooks"]["PostToolUse"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Agent hook", sync_post_agent))
+
+        sync_post_skill = json.loads(json.dumps(base_payload))
+        del sync_post_skill["hooks"]["PostToolUse"][1]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Skill hook", sync_post_skill))
+
+        sync_post_bash = json.loads(json.dumps(base_payload))
+        del sync_post_bash["hooks"]["PostToolUse"][2]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Bash hook", sync_post_bash))
+
+        sync_stop = json.loads(json.dumps(base_payload))
+        del sync_stop["hooks"]["Stop"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous Stop hook", sync_stop))
+
+        sync_stop_failure = json.loads(json.dumps(base_payload))
+        del sync_stop_failure["hooks"]["StopFailure"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous StopFailure hook", sync_stop_failure))
+
+        sync_subagent_stop = json.loads(json.dumps(base_payload))
+        del sync_subagent_stop["hooks"]["SubagentStop"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous SubagentStop hook", sync_subagent_stop))
+
+        slow_stop = json.loads(json.dumps(base_payload))
+        slow_stop["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 120
+        regressions.append(("120s Claude Stop timeout", slow_stop))
+
         unbounded_session_end = json.loads(json.dumps(base_payload))
         del unbounded_session_end["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"]
         regressions.append(("unbounded SessionEnd", unbounded_session_end))
@@ -708,7 +811,7 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
         regressions.append(("slow SessionStart", slow_session_start))
 
         unbounded_bash = json.loads(json.dumps(base_payload))
-        del unbounded_bash["hooks"]["PostToolUse"][0]["hooks"][0]["timeout"]
+        del unbounded_bash["hooks"]["PostToolUse"][2]["hooks"][0]["timeout"]
         regressions.append(("unbounded PostToolUse Bash", unbounded_bash))
 
         missing_stop = json.loads(json.dumps(base_payload))
