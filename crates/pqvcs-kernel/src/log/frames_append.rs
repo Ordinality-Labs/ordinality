@@ -110,8 +110,7 @@ pub fn append(
 /// committed frames while `sync_data` is in flight. If the write or sync fails,
 /// the file is cut back to `batch_start` and that rollback is flushed; a
 /// rollback failure poisons `state` exactly as in [`append`].
-#[doc(hidden)]
-pub fn write_batch_with<T>(
+pub(crate) fn write_batch_with<T>(
     file: &mut impl AppendIo,
     batch_start: u64,
     state: &mut AppendState,

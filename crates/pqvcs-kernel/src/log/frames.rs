@@ -822,7 +822,6 @@ pub fn encode_frame(body: &[u8]) -> Result<(Vec<u8>, u32), KernelError> {
     Ok((frame, len))
 }
 
+pub(crate) use super::frames_append::write_batch_with;
 #[doc(hidden)]
-pub use super::frames_append::{
-    append, append_batch, append_batch_with, write_batch_with, AppendIo,
-};
+pub use super::frames_append::{append, append_batch, append_batch_with, AppendIo};
