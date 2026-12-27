@@ -551,7 +551,7 @@ fn supports_json(command: &Command) -> bool {
             | HostedCommand::DisableSync
             | HostedCommand::EnableSync => false,
         },
-        Command::Tag(cmd) => matches!(cmd, TagCommand::List(_)),
+        Command::Tag(_) => true,
         Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
         _ => true,
     }
