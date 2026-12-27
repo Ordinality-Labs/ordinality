@@ -463,7 +463,9 @@ impl NestedChild {
             Self::GitSync => "Import from and export to colocated Git",
             Self::GitClone => "Clone a Git repository and initialize Ordinality colocation in one step",
             Self::GitFetch => "Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality",
-            Self::GitPull => "Fetch from a Git remote and fast-forward or rebase the active branch onto its upstream",
+            Self::GitPull => {
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
+            }
             Self::GitPush => "Export local changes, push to a Git remote, and sync updated remote-tracking refs",
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",

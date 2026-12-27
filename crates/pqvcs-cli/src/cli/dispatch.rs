@@ -335,7 +335,7 @@ impl TopCommand {
             Self::Init => "Create a repository in the current or target directory",
             Self::Clone => "Clone a Git repository and initialize Ordinality colocation in one step",
             Self::Pull => {
-                "Fetch from a Git remote and integrate upstream commits into the active branch"
+                "Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)"
             }
             Self::Status => "Show what changed in the working copy",
             Self::Diff => "Show line-level changes in the working copy or between revisions",
