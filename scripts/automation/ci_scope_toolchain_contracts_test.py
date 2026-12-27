@@ -72,7 +72,16 @@ class CiScopeToolchainContractsMixin:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-                self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                if job_name == "linux_e5":
+                    self.assertIn(
+                        "      - name: Setup pinned Rust toolchain (standalone binary replay)\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'\n"
+                        "        uses: ./actions/setup-rust-toolchain\n",
+                        job_body,
+                    )
+                    self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
+                else:
+                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertNotIn("actions/cache/restore@", job_body)

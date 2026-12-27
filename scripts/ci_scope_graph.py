@@ -268,6 +268,29 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "sidecars/sentry-telemetry/*",
 )
 
+# Audited CI config and helper paths that still trigger primary Rust checks in
+# scripts/ci-scope.sh (rust=true) but do not require secondary-lane expansion
+# (fault, no_default, e5, doctest). Kept separate from NON_RUST_ALLOWLIST_PATTERNS
+# so non-Rust allowlist parity checks remain disjoint from rust=true paths.
+NON_SECONDARY_CI_CONFIG_PATTERNS = (
+    ".config/windows-shard-weights.json",
+    ".config/linux-shard-weights.json",
+    ".config/nextest.toml",
+    ".config/nextest-archive-bins.txt",
+    "actions/configure-windows-lld-link/action.yml",
+    "scripts/check_fmt.py",
+    "scripts/test_check_fmt.py",
+    "scripts/prune-target-cache.py",
+    "scripts/prune_target_cache.py",
+    "scripts/prune_target_cache_units.py",
+    "scripts/cargo-env.sh",
+    "scripts/sccache-probe.sh",
+    "scripts/sccache-probe.ps1",
+    "scripts/aws-lc-prefix.py",
+    "scripts/aws_lc_prefix.py",
+    "scripts/onramp-action-test.sh",
+)
+
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
 # as a dependency of another crate.
 NON_LIB_DEP_PREFIXES = ("tests/", "benches/", "examples/")
@@ -574,6 +597,9 @@ def _classify_lanes_for_graph(
             continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
+            continue
+
+        if _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS):
             continue
 
         parts = path.split("/")
