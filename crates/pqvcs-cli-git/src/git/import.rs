@@ -503,22 +503,14 @@ pub use self::conversion::{AttrReuse, Conversion};
 pub struct GitTreeShape {
     #[doc(hidden)]
     pub leaves: BTreeMap<Vec<u8>, (u64, GitId)>,
-    /// Directories whose representable Git entries are all foreign or absent.
-    /// Conversion still puts such a directory in the ord Tree, so the checkout
-    /// overlay has to carry it even though no leaf path names it.
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[doc(hidden)]
-    pub empty_dirs: BTreeSet<Vec<u8>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub fn flatten_git_tree(
     reader: &mut CatFile,
     format: ObjectFormat,
     tree: &GitId,
     prefix: &[u8],
-    representable_path: bool,
     budget_cache: &mut TreeBudgetCache,
     tree_cache: &mut ParsedGitTreeCache,
     out: &mut GitTreeShape,
@@ -538,44 +530,22 @@ pub fn flatten_git_tree(
     } else {
         prefix.split(|&b| b == b'/').count()
     };
-    let mut work = vec![(
-        tree.clone(),
-        prefix.to_vec(),
-        initial_depth,
-        representable_path,
-    )];
-    while let Some((tree_id, dir_prefix, depth, is_representable_path)) = work.pop() {
+    let mut work = vec![(tree.clone(), prefix.to_vec(), initial_depth)];
+    while let Some((tree_id, dir_prefix, depth)) = work.pop() {
         let entries = tree_cache.get_or_parse(reader, format, &tree_id)?;
         budget.enter_raw(
             depth,
             dir_prefix.len(),
             entries.iter().map(|entry| entry.name.len()),
         )?;
-        let mut representable = false;
         let mut subdirs = Vec::new();
         for entry in entries.iter() {
             let path = join(&dir_prefix, &entry.name);
-            let name_valid = check_entry_name(&entry.name).is_ok();
-            let supported = matches!(
-                entry.mode,
-                0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
-            );
-            if name_valid && supported {
-                representable = true;
-            }
             if entry.mode == 0o040000 {
-                subdirs.push((
-                    entry.id.clone(),
-                    path,
-                    depth.saturating_add(1),
-                    is_representable_path && name_valid,
-                ));
+                subdirs.push((entry.id.clone(), path, depth.saturating_add(1)));
             } else {
                 out.leaves.insert(path, (entry.mode, entry.id.clone()));
             }
-        }
-        if !representable && is_representable_path && !dir_prefix.is_empty() {
-            out.empty_dirs.insert(dir_prefix);
         }
         work.extend(subdirs.into_iter().rev());
     }

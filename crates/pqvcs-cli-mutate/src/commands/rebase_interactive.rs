@@ -94,15 +94,10 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
             ));
         };
 
+        let active_wc = repo.workspace_working_copy(&view)?;
         let mut cache = TreeCache::new(repo.store());
         let dest_change = load_change(repo.store(), &dest_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &dest_id,
-            &dest_change,
-            &view.working_copy,
-            "rebase onto",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "rebase onto")?;
 
         let (order, trailing_empty_wc) =
             collect_interactive_order(&repo, repo.store(), &idx, &view, &destinations, args)?;
@@ -114,7 +109,7 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
         let mut commits_with_summaries = Vec::with_capacity(order.len());
         for oid in &order {
             let change = load_change(repo.store(), oid)?;
-            ensure_no_existing_conflicts(&mut cache, oid, &change, &view.working_copy, "rebase")?;
+            ensure_no_existing_conflicts(&mut cache, oid, &change, active_wc, "rebase")?;
             commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
         }
 
@@ -639,37 +634,15 @@ fn finish_interactive_rebase(
         state.current_head.clone()
     };
 
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = base_view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = state
+    let next_view = base_view
+        .remap_revisions(|id| {
+            state
                 .rewritten
-                .get(tip)
+                .get(id)
                 .cloned()
-                .unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
+                .unwrap_or_else(|| id.clone())
         })
-        .collect();
-    let next_workspaces: Vec<(Vec<u8>, ObjectId)> = base_view
-        .workspaces()
-        .iter()
-        .map(|(name, rev)| {
-            let updated = state
-                .rewritten
-                .get(rev)
-                .cloned()
-                .unwrap_or_else(|| rev.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_workspaces(
-        final_wc_rev.clone(),
-        next_branches,
-        base_view.tags().to_vec(),
-        next_workspaces,
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
+        .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
 
     let new_wc_tree = load_change(repo.store(), &final_wc_rev)?.tree;
     let needs_checkout = old_wc_tree != new_wc_tree;
@@ -711,7 +684,13 @@ fn finish_interactive_rebase(
                 obj.field_bool("noop", false);
                 obj.field_str("op_id", &op.render());
                 obj.field_u64("rebased_count", rebased_count as u64);
-                obj.field_str("working_copy", &next_view.working_copy.render());
+                obj.field_str(
+                    "working_copy",
+                    &repo
+                        .workspace_working_copy(&next_view)
+                        .unwrap_or(&final_wc_rev)
+                        .render(),
+                );
                 obj.field_array("created_revisions", |arr| {
                     for rev in &state.created {
                         arr.str(&rev.render());

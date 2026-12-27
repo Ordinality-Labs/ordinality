@@ -19,15 +19,18 @@ use pqvcs_server_proofs_change::change_proof::{self, sha384};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::control_plane::FencedOperationExecutor;
-use crate::control_plane_audit::{ControlPlaneAuditState, ControlPlaneOperationsAudit};
+use crate::control_plane_audit::{
+    replay_subject_audit_rows, AuditReplayError, ControlPlaneAuditState,
+    ControlPlaneOperationsAudit,
+};
 use crate::lifecycle::transport::{canonical_export_input, canonical_scope_input};
 use crate::lifecycle::{
     canonical_input_bytes, decode_archive_receipt, decode_cancel_receipt, decode_deletion_report,
     decode_export_receipt, decode_stored_outcome, encode_archive_receipt, encode_cancel_receipt,
     encode_deletion_report, encode_export_receipt, encode_stored_outcome, inventory_matches,
-    logical_digest, malformed, outcome_is_definitive, proof_matches_scope,
-    replay_lifecycle_audit_chains, trusted_interval, ExpectedArchiveInventory, LifecycleError,
-    LifecycleTransactionContext, LifecycleWork, ARCHIVE_STATE_SUBJECT, MAX_COMMIT_ROUNDS,
+    logical_digest, malformed, outcome_is_definitive, proof_matches_scope, trusted_interval,
+    ExpectedArchiveInventory, LifecycleError, LifecycleTransactionContext, LifecycleWork,
+    ARCHIVE_STATE_SUBJECT, MAX_COMMIT_ROUNDS,
 };
 use crate::lifecycle_journal::{
     CachedArchiveState, CachedTimeHighWater, LifecycleReadHandle, PublishedArchiveService,
@@ -119,17 +122,19 @@ where
             .store
             .load(&self.subject)?
             .map_or(0, |snapshot| snapshot.revision);
-        let payloads = coordinator.read_audit_payloads(&self.subject)?;
-        let chains = replay_lifecycle_audit_chains(
-            &self.subject,
-            operations_audit,
-            &payloads,
-            expected_revision,
-        )?;
+        let rows = coordinator.read_audit_payloads_after(&self.subject, 0)?;
+        let replayed =
+            replay_subject_audit_rows(&self.subject, operations_audit, &rows, expected_revision)
+                .map_err(|err| match err {
+                    AuditReplayError::Store(e) => LifecycleError::Store(e),
+                    AuditReplayError::Validation(msg) => malformed(msg),
+                })?;
         self.transaction_executor = Some(Box::new(coordinator));
         self.operations_audit = Some(ControlPlaneAuditState {
             binding: operations_audit,
-            chains,
+            chains: replayed.chains,
+            last_audit_id: replayed.last_audit_id,
+            applied_revision: replayed.applied_revision,
         });
         self.publish_audit_chains();
         Ok(())

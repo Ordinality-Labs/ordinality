@@ -1204,7 +1204,7 @@ fn rewrite_and_replay_in(
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
     let mut changes = HashMap::from([(target_rev.clone(), target_change.clone())]);
-    let old_wc = load_change_cached(store, &view.working_copy, &mut changes)?;
+    let old_wc = load_change_cached(store, repo.workspace_working_copy(view)?, &mut changes)?;
     let old_wc_tree = old_wc.tree.clone();
     let descendants = descendants_of_target_cached(store, view, target_rev, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
@@ -1250,19 +1250,8 @@ fn rewrite_and_replay_in(
         }
     }
 
-    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
-    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
-        entries
-            .iter()
-            .map(|(n, id)| (n.clone(), remap(id)))
-            .collect()
-    };
-    let next_view = View::new_with_workspaces(
-        remap(&view.working_copy),
-        remap_entries(view.branches()),
-        view.tags().to_vec(),
-        remap_entries(view.workspaces()),
-    )?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
     store.put(&next_view.encode()?)?;
     let new_wc_tree =
         super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;

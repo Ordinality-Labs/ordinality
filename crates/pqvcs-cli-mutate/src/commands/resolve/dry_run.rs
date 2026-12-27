@@ -142,7 +142,12 @@ pub(super) fn apply_resolution_dry_run(
             )?
         } else {
             let effective_view = state.effective_view()?;
-            load_revision_meta_by_id_in(state.overlay, effective_view, &pre_target.rev_id)?
+            load_revision_meta_by_id_in(
+                state.repo,
+                state.overlay,
+                effective_view,
+                &pre_target.rev_id,
+            )?
         };
 
         let wc_state = match mode {

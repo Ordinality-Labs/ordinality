@@ -58,10 +58,10 @@ pub(super) fn load_target_revision_meta_in(
     rev_expr: Option<&str>,
 ) -> Result<TargetRevisionMeta, CliError> {
     let rev_id = match rev_expr {
-        None => view.working_copy.clone(),
+        None => repo.workspace_working_copy(view)?.clone(),
         Some(expr) => resolve_single(repo, store, idx, view, expr)?,
     };
-    load_revision_meta_by_id_in(store, view.clone(), &rev_id)
+    load_revision_meta_by_id_in(repo, store, view.clone(), &rev_id)
 }
 
 pub(super) fn load_revision_meta_by_id(
@@ -76,15 +76,16 @@ pub(super) fn load_revision_meta_by_id(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    load_revision_meta_by_id_in(repo.store(), view, rev_id)
+    load_revision_meta_by_id_in(repo, repo.store(), view, rev_id)
 }
 
 pub(super) fn load_revision_meta_by_id_in(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: View,
     rev_id: &ObjectId,
 ) -> Result<TargetRevisionMeta, CliError> {
-    let is_wc = rev_id == &view.working_copy;
+    let is_wc = rev_id == repo.workspace_working_copy(&view)?;
     let change = Change::decode(&store.get(rev_id)?).map_err(KernelError::from)?;
     Ok(TargetRevisionMeta {
         view,

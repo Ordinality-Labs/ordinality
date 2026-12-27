@@ -543,7 +543,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     let cold_direct = plan_apply(
         &cold_direct_store,
         HashAlgorithm::Sha384,
-        &view,
+        view.default_working_copy(),
         &direct_patch,
         false,
         None,
@@ -561,7 +561,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     let warm_direct = plan_apply(
         &warm_direct_store,
         HashAlgorithm::Sha384,
-        &view,
+        view.default_working_copy(),
         &direct_patch,
         false,
         Some(warm_trees.clone()),
@@ -597,7 +597,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     let cold_3w = plan_apply(
         &cold_3w_store,
         HashAlgorithm::Sha384,
-        &view,
+        view.default_working_copy(),
         &three_way_patch,
         true,
         None,
@@ -609,7 +609,7 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
     let warm_3w = plan_apply(
         &warm_3w_store,
         HashAlgorithm::Sha384,
-        &view,
+        view.default_working_copy(),
         &three_way_patch,
         true,
         Some(warm_trees),

@@ -564,20 +564,17 @@ pub fn build_target(
             plans,
             refuse_error,
         )?;
+        let active_wc = repo.workspace_working_copy(current_view)?;
         let revision_change = Change {
             id: current_change.id,
             parents: current_change.parents.clone(),
-            predecessors: vec![current_view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: tree.clone(),
             description: current_change.description.clone(),
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
-        let view = View::new_with_tags(
-            revision.clone(),
-            current_view.branches().to_vec(),
-            current_view.tags().to_vec(),
-        )?;
+        let view = repo.with_workspace_revision(current_view, revision.clone())?;
         batch.put(&view.encode()?)?;
         Ok(Target {
             tree,

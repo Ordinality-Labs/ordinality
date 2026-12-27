@@ -1,12 +1,15 @@
-//! `ord doctor [--json]`: strictly read-only, non-blocking diagnostics for
-//! local environment, device key store, preferences, Git binary/colocation,
+//! `ord doctor [--strict] [--fix [--dry-run] [--yes]] [--json]`: diagnostics
+//! for local environment, device key store, preferences, Git binary/colocation,
 //! repository health, and stranded local work across all seven M9b R13 orphan
-//! classes (SCRUM-333).
+//! classes (SCRUM-333), with optional guarded auto-repair (`--fix`).
 //!
-//! Strictly read-only: when inside a repository, opens it via
-//! [`Repo::open_read_only_nonblocking`], opens the operation index read-only,
-//! scans unsaved working-copy edits through an ephemeral `ScanOverlayStore`,
-//! and never mutates `.ord` or blocks behind an active writer.
+//! Default `ord doctor` is strictly read-only: when inside a repository, it
+//! opens it via [`Repo::open_read_only_nonblocking`], opens the operation index
+//! read-only, scans unsaved working-copy edits through an ephemeral
+//! `ScanOverlayStore`, and never mutates `.ord` or blocks behind an active
+//! writer.
+
+mod repair;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -15,6 +18,7 @@ use std::path::PathBuf;
 use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 
+use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::RunContext;
 use crate::display::escape;
@@ -24,7 +28,7 @@ use crate::git::colocate;
 use crate::json::{self, Json};
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
-use crate::repo::Repo;
+use crate::repo::{LockProbeStatus, Repo};
 use crate::term::Style;
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
@@ -36,10 +40,19 @@ pub struct DoctorArgs {
     /// Exit with status 1 if any check error or orphan item is found.
     #[arg(long)]
     strict: bool,
+    /// Automatically repair safe, deterministic lock and workspace metadata issues.
+    #[arg(long)]
+    fix: bool,
+    /// Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/`.
+    #[arg(short = 'n', long, requires = "fix")]
+    dry_run: bool,
+    /// Apply `ord doctor --fix` without asking for interactive confirmation.
+    #[arg(long, requires = "fix")]
+    yes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CheckStatus {
+pub(crate) enum CheckStatus {
     Ok,
     Warn,
     Error,
@@ -47,7 +60,7 @@ enum CheckStatus {
 }
 
 impl CheckStatus {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Warn => "warn",
@@ -56,7 +69,7 @@ impl CheckStatus {
         }
     }
 
-    const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Warn => "warn",
@@ -66,17 +79,29 @@ impl CheckStatus {
     }
 }
 
-#[derive(Debug)]
-struct DoctorCheck {
-    name: &'static str,
-    status: CheckStatus,
-    message: String,
+#[derive(Debug, Clone)]
+pub(crate) struct DoctorCheck {
+    pub(crate) name: &'static str,
+    pub(crate) status: CheckStatus,
+    pub(crate) message: String,
 }
 
-/// Runs `ord doctor` in strictly read-only, non-blocking mode, checking the
-/// local environment (device key store, preferences, Git) and, when inside an
-/// `.ord` repository, repository health and stranded local work.
-pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
+/// Strictly read-only, non-blocking diagnostic snapshot shared by `ord doctor`
+/// and `ord bugreport`.
+pub(crate) struct DoctorSnapshot {
+    pub(crate) in_repository: bool,
+    pub(crate) checks: Vec<DoctorCheck>,
+    pub(crate) orphan_report: Option<OrphanReport>,
+    pub(crate) lock_status: Option<LockProbeStatus>,
+    pub(crate) git_version: Option<String>,
+    pub(crate) git_unavailable: Option<&'static str>,
+    pub(crate) opened_repo: Option<Repo>,
+    pub(crate) repo_open_error: Option<String>,
+}
+
+/// Collects strictly read-only, non-blocking environment and repository
+/// diagnostics via [`Repo::open_read_only_nonblocking`].
+pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     let presentation = ctx.presentation();
     let work_dir = ctx.repo_dir();
     presentation.verbose(&format!(
@@ -134,6 +159,8 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut discovered_repo_dir: Option<PathBuf> = None;
     let mut opened_repo: Option<Repo> = None;
     let mut orphan_report: Option<OrphanReport> = None;
+    let mut lock_status_out: Option<LockProbeStatus> = None;
+    let mut repo_open_error: Option<String> = None;
 
     match Repo::open_read_only_nonblocking(work_dir) {
         Err(CliError::NoRepository) => {
@@ -145,6 +172,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         Ok((repo, lock_status)) => {
             in_repository = true;
+            lock_status_out = Some(lock_status);
             discovered_repo_dir = Some(repo.dir().to_path_buf());
             let root_display = escape(repo.root().as_os_str().as_encoded_bytes());
             let key_outside = match &key_store {
@@ -221,10 +249,12 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         Err(err) => {
             in_repository = true;
+            let err_text = err.to_string();
+            repo_open_error = Some(err_text.clone());
             checks.push(DoctorCheck {
                 name: "repository",
                 status: CheckStatus::Error,
-                message: err.to_string(),
+                message: err_text,
             });
         }
     }
@@ -266,15 +296,20 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     // 4. Git binary and colocation check.
     let git_search_dir = opened_repo.as_ref().map_or(work_dir, |repo| repo.root());
+    let mut git_version = None;
+    let mut git_unavailable = None;
     match Git::find(git_search_dir) {
-        Ok(_) => {
+        Ok(git) => {
+            let (major, minor, patch) = git.version();
+            let ver = format!("{major}.{minor}.{patch}");
             let message = match &opened_repo {
                 Some(repo) if colocate::is_colocated(repo) => {
-                    "Git binary available; colocation active".to_owned()
+                    format!("Git {ver} available; colocation active")
                 }
-                Some(_) => "Git binary available; colocation inactive".to_owned(),
-                None => "Git binary available".to_owned(),
+                Some(_) => format!("Git {ver} available; colocation inactive"),
+                None => format!("Git {ver} available"),
             };
+            git_version = Some(ver);
             checks.push(DoctorCheck {
                 name: "git",
                 status: CheckStatus::Ok,
@@ -282,6 +317,7 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
         Err(unavailable) => {
+            git_unavailable = Some(unavailable.0);
             let message = match &opened_repo {
                 Some(repo) if colocate::is_colocated(repo) => {
                     format!("Git unavailable ({}); colocation is enabled", unavailable.0)
@@ -296,22 +332,36 @@ pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
-    emit_report(
-        ctx,
+    DoctorSnapshot {
         in_repository,
-        &checks,
-        orphan_report.as_ref(),
-        args.strict,
-    )
+        checks,
+        orphan_report,
+        lock_status: lock_status_out,
+        git_version,
+        git_unavailable,
+        opened_repo,
+        repo_open_error,
+    }
+}
+
+/// Runs `ord doctor` in strictly read-only, non-blocking mode by default, or
+/// performs guarded auto-repair when `--fix` is passed.
+pub fn doctor(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.fix {
+        return repair::run_fix(args, ctx);
+    }
+    let snapshot = collect_diagnostics(ctx);
+    emit_report(ctx, &snapshot, None, args.strict)
 }
 
 fn emit_report(
     ctx: &RunContext,
-    in_repository: bool,
-    checks: &[DoctorCheck],
-    orphan_report: Option<&OrphanReport>,
+    snapshot: &DoctorSnapshot,
+    repair_summary: Option<&RepairSummary>,
     strict: bool,
 ) -> Result<(), CliError> {
+    let checks = &snapshot.checks;
+    let orphan_report = snapshot.orphan_report.as_ref();
     let env_healthy = !checks.iter().any(|c| c.status == CheckStatus::Error);
     let healthy = env_healthy && orphan_report.is_none_or(OrphanReport::is_clean);
     let should_fail = !env_healthy || (strict && !healthy);
@@ -326,10 +376,10 @@ fn emit_report(
                 ])
             })
             .collect();
-        let data = match orphan_report {
+        let mut fields = match orphan_report {
             Some(report) => {
                 let root_display = escape(report.root.as_os_str().as_encoded_bytes());
-                Json::Object(vec![
+                vec![
                     ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
                     ("healthy", Json::Bool(healthy)),
                     ("in_repository", Json::Bool(true)),
@@ -342,18 +392,25 @@ fn emit_report(
                         Json::Array(report.items.iter().map(|i| i.to_json()).collect()),
                     ),
                     ("checks", Json::Array(items)),
-                ])
+                ]
             }
-            None => Json::Object(vec![
+            None => vec![
                 ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
                 ("healthy", Json::Bool(healthy)),
-                ("in_repository", Json::Bool(in_repository)),
+                ("in_repository", Json::Bool(snapshot.in_repository)),
                 ("blocking_gc", Json::Bool(false)),
                 ("orphans", Json::Array(Vec::new())),
                 ("checks", Json::Array(items)),
-            ]),
+            ],
         };
-        ctx.print_stdout(&json::success("doctor", data))?;
+        fields.push((
+            "git_version",
+            Json::opt_text(snapshot.git_version.as_deref()),
+        ));
+        if let Some(summary) = repair_summary {
+            fields.push(("repair", summary.to_json()));
+        }
+        ctx.print_stdout(&json::success("doctor", Json::Object(fields)))?;
         return if should_fail {
             Err(CliError::DoctorExit { exit_code: 1 })
         } else {
@@ -364,6 +421,9 @@ fn emit_report(
     let presentation = ctx.presentation();
     let style = presentation.style();
     let mut out = String::new();
+    if let Some(summary) = repair_summary {
+        out.push_str(&summary.render_human());
+    }
     if let Some(report) = orphan_report {
         out.push_str(&render(report, env_healthy, style));
     } else if !env_healthy {
@@ -484,7 +544,7 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
     out
 }
 
-fn orphan_counts_json(report: &OrphanReport) -> Json {
+pub(crate) fn orphan_counts_json(report: &OrphanReport) -> Json {
     Json::Object(vec![
         (
             "dead_agent_run",

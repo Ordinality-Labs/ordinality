@@ -355,14 +355,6 @@ impl<S: FencedTransactionStore, C: TransactionCoverage> TransactionCoordinator<S
         (self.store, self.coverage)
     }
 
-    /// Reads durable audit payloads for one subject in insertion order.
-    pub fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>
-    where
-        S: crate::HostedAuditReplay,
-    {
-        self.store.read_audit_payloads(subject)
-    }
-
     /// Resolves an operation through the same authoritative pre-dispatch
     /// classification used by [`Self::execute`]. Service boundaries can use
     /// this to avoid recomputing reducer input for an already committed exact
@@ -1589,5 +1581,6 @@ impl FencedTransactionStore for PgHostedStore {
     }
 }
 
+mod audit;
 #[cfg(test)]
 mod tests;
