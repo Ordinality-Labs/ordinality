@@ -366,17 +366,6 @@ impl Presentation {
         resolve_color_with_vt(color, &mut stderr_is_tty, crate::console::enable_stderr_vt)
     }
 
-    /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
-    pub const fn with_quiet(mut self, quiet: bool) -> Self {
-        if quiet {
-            self.verbosity = Verbosity::Quiet;
-            self.pager = false;
-        } else if self.verbosity.is_quiet() {
-            self.verbosity = Verbosity::Normal;
-        }
-        self
-    }
-
     /// Returns a [`Style`] handle matching this presentation's stdout color setting.
     pub const fn style(self) -> Style {
         Style {

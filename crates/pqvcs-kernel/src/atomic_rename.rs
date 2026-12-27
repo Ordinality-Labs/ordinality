@@ -187,13 +187,6 @@ pub struct AtomicPublishError {
     pub source: io::Error,
 }
 
-impl AtomicPublishError {
-    /// Consumes the error and returns the underlying [`io::Error`].
-    pub fn into_io_error(self) -> io::Error {
-        self.source
-    }
-}
-
 impl fmt::Display for AtomicPublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.path.display(), self.source)

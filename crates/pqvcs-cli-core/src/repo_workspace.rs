@@ -498,11 +498,6 @@ impl Repo {
         &self.workspace_name
     }
 
-    /// Whether this handle was opened from a secondary workspace.
-    pub fn is_secondary_workspace(&self) -> bool {
-        self.workspace_dir != self.dir
-    }
-
     /// Resolves this workspace's working-copy revision from `view`.
     /// Returns [`CliError::WorkspaceForgotten`] if a secondary workspace is no
     /// longer present in `view`.

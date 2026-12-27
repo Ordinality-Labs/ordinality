@@ -1720,27 +1720,6 @@ pub fn capture_working_copy(
 
 pub use crate::wc::overlay::ScanOverlayStore;
 
-/// Scans and captures proof evidence without publishing newly scanned objects,
-/// with an optional deterministic revision timestamp.
-///
-/// The returned overlay owns the only copies of new scan objects. Drop it for a
-/// refusal, or call [`ScanOverlayStore::persist`] after authorization admits the
-/// exact proposal.
-pub fn capture_working_copy_ephemeral_at<'a>(
-    repo: &Repo,
-    idx: &OpIndex,
-    include: &[Vec<u8>],
-    input: CaptureInput<'_>,
-    backing: &'a dyn ObjectStore,
-    change_time: Option<u64>,
-) -> Result<(CapturedSnapshot, ScanOverlayStore<'a>), ProofSnapshotError> {
-    let overlay = ScanOverlayStore::new(backing, repo.config().hash);
-    let scan =
-        crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
-    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
-    Ok((CapturedSnapshot { scan, snapshot }, overlay))
-}
-
 /// Captures an ephemeral proof snapshot for an existing agent run without
 /// requiring the agent's secret key (used by human-side warrant issuance).
 #[allow(clippy::too_many_arguments)]

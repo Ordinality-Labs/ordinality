@@ -86,19 +86,6 @@ pub fn squash(args: &SquashArgs, ctx: &RunContext) -> Result<(), CliError> {
     squash_with_terminal_and_input(args, ctx, &key_store, stdin.is_terminal(), &mut input)
 }
 
-/// Test-only entrypoint allowing integration tests to exercise interactive TTY
-/// prompting deterministically without allocating a platform PTY.
-#[cfg(any(test, debug_assertions))]
-pub fn squash_with_terminal_for_test(
-    args: &SquashArgs,
-    ctx: &RunContext,
-    key_store: &KeyStore,
-    is_terminal: bool,
-) -> Result<(), CliError> {
-    let mut empty: &[u8] = &[];
-    squash_with_terminal_and_input(args, ctx, key_store, is_terminal, &mut empty)
-}
-
 /// Test-only entrypoint allowing integration tests to drive interactive
 /// `ord squash -p` deterministically with scripted input.
 #[cfg(any(test, debug_assertions))]

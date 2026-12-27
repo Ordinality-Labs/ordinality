@@ -57,18 +57,6 @@ pub fn describe(args: &DescribeArgs, ctx: &RunContext) -> Result<(), CliError> {
     describe_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
-/// Test-only entrypoint allowing integration tests to exercise interactive TTY
-/// prompting deterministically without allocating a platform PTY.
-#[cfg(any(test, debug_assertions))]
-pub fn describe_with_terminal_for_test(
-    args: &DescribeArgs,
-    ctx: &RunContext,
-    key_store: &KeyStore,
-    is_terminal: bool,
-) -> Result<(), CliError> {
-    describe_with_terminal(args, ctx, key_store, is_terminal)
-}
-
 fn describe_with_terminal(
     args: &DescribeArgs,
     ctx: &RunContext,

@@ -151,11 +151,6 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Runs garbage collection and packfile compaction on an already-opened `repo`.
-pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, CliError> {
-    gc_repo_with_key_store(repo, args, now_ms, None)
-}
-
 fn gc_repo_with_key_store(
     repo: &Repo,
     args: &GcArgs,

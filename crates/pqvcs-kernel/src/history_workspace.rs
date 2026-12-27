@@ -45,13 +45,6 @@ impl View {
             .map(|(_, id)| id)
     }
 
-    /// Iterates over all workspaces (`default` first, then secondary workspaces
-    /// in name-byte order).
-    pub fn all_working_copies(&self) -> impl Iterator<Item = (&[u8], &ObjectId)> {
-        std::iter::once((Self::DEFAULT_WORKSPACE, &self.working_copy))
-            .chain(self.workspaces.iter().map(|(n, id)| (n.as_slice(), id)))
-    }
-
     /// Returns a copy of this `View` with workspace `name` pointing at
     /// `revision`, preserving all other workspaces, branches, and tags.
     pub fn with_workspace_revision(

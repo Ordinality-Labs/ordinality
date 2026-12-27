@@ -922,10 +922,6 @@ pub struct WitnessReplayContext<'a> {
     pub verifiers: WitnessReplayVerifiers<'a>,
 }
 
-/// Type alias for an optional custom signature-verification callback `(alg, pk, payload, sig) -> bool`.
-pub type CustomSignatureVerifier<'a> =
-    dyn Fn(&[u8], &[u8], &[u8], &[u8]) -> bool + Send + Sync + 'a;
-
 /// Internal collector for deferring witness signature checks into a single batch
 /// alongside envelope signatures while retaining exact refusal attribution.
 pub(crate) type DeferredWitnessSignatureCollector<'a> =
@@ -934,7 +930,6 @@ pub(crate) type DeferredWitnessSignatureCollector<'a> =
 /// Built-in `aws-lc-rs` cryptographic verifier implementation for protected v2 witness replay.
 pub struct AwsLcWitnessVerifiers<'a> {
     anchors: &'a WitnessTrustAnchors,
-    custom_sig: Option<&'a CustomSignatureVerifier<'a>>,
     deferred_sig: Option<&'a DeferredWitnessSignatureCollector<'a>>,
 }
 
@@ -942,7 +937,6 @@ impl fmt::Debug for AwsLcWitnessVerifiers<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AwsLcWitnessVerifiers")
             .field("anchors", &self.anchors)
-            .field("has_custom_sig", &self.custom_sig.is_some())
             .field("has_deferred_sig", &self.deferred_sig.is_some())
             .finish()
     }
@@ -990,15 +984,8 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
     pub fn new(anchors: &'a WitnessTrustAnchors) -> Self {
         Self {
             anchors,
-            custom_sig: None,
             deferred_sig: None,
         }
-    }
-
-    /// Attaches a custom signature verifier (for example, RFC 10073 composite verification).
-    pub fn with_signature_verifier(mut self, verifier: &'a CustomSignatureVerifier<'a>) -> Self {
-        self.custom_sig = Some(verifier);
-        self
     }
 
     /// Attaches a crate-internal deferred signature collector for batched verification.
@@ -1047,16 +1034,7 @@ impl<'a> AwsLcWitnessVerifiers<'a> {
             );
             return true;
         }
-        if let Some(custom) = self.custom_sig {
-            custom(signature_algorithm, &pinned.public_key, payload, signature)
-        } else {
-            verify_aws_lc_signing_signature(
-                signature_algorithm,
-                &pinned.public_key,
-                payload,
-                signature,
-            )
-        }
+        verify_aws_lc_signing_signature(signature_algorithm, &pinned.public_key, payload, signature)
     }
 
     fn verify_note_signers_with_error(

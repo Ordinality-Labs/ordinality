@@ -11,12 +11,6 @@ impl Attributes {
             && self.info_bytes == other.info_bytes
     }
 
-    /// Reports whether subtrees exported/imported under `other` can be reused
-    /// unchanged under `self`.
-    pub fn reusable_with(&self, other: &Self) -> bool {
-        self.same_attr_sources(other) && !self.has_delegated_rules() && !other.has_delegated_rules()
-    }
-
     fn has_root_delegated_rules(&self) -> bool {
         self.info
             .iter()

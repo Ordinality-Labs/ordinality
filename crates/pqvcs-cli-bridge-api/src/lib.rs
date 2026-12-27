@@ -229,11 +229,6 @@ impl BridgeContext {
         self.snapshot_tree = Some(snapshot);
     }
 
-    /// Clears the cached [`SnapshotTreeState`].
-    pub fn invalidate_snapshot_tree(&mut self) {
-        self.snapshot_tree = None;
-    }
-
     /// Stores the decoded [`View`] and working-copy [`Change`] for `view_id`
     /// so later phases (such as `finish_with_context`) avoid re-decoding them.
     pub fn set_view_change(&mut self, view_id: ObjectId, view: View, working_copy: Change) {
