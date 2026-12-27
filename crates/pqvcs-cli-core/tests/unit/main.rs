@@ -1,0 +1,26 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
+
+mod diag;
+mod diagnostic;
+mod display;
+mod env;
+mod error;
+mod executable;
+mod head;
+mod helpers;
+mod keys;
+mod ops_rebase;
+mod prefs;
+mod repo;
+mod temp_name;
+mod test_tmp;
+mod tree_path;
+mod wc;
+#[cfg(windows)]
+mod windows_owner;

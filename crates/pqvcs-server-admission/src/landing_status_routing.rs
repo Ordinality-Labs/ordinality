@@ -67,7 +67,8 @@ const HTTP_UNPROCESSABLE: u16 = 422;
 const HTTP_INTERNAL_ERROR: u16 = 500;
 const HTTP_UNAVAILABLE: u16 = 503;
 
-fn malformed(error: RecordError) -> LandingRoutingError {
+#[doc(hidden)]
+pub fn malformed(error: RecordError) -> LandingRoutingError {
     LandingRoutingError::MalformedBody {
         kind: error.kind,
         position: error.offset,
@@ -862,7 +863,8 @@ fn validate_finality_scope(
     Ok(())
 }
 
-fn response(http_status: u16, body: LandingStatusDto) -> LandingHttpResponse {
+#[doc(hidden)]
+pub fn response(http_status: u16, body: LandingStatusDto) -> LandingHttpResponse {
     LandingHttpResponse {
         http_status,
         media_type: LANDING_STATUS_MEDIA_TYPE,
@@ -1175,6 +1177,3 @@ pub fn map_status_lane_error(error: &DomainError) -> LandingRoutingError {
         LandingRoutingError::StatusLane("domain")
     }
 }
-
-#[cfg(test)]
-mod tests;

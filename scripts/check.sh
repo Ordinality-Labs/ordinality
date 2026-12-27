@@ -992,6 +992,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/manifest_guards" "$python" scripts/check-manifest-guards.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
@@ -1011,19 +1012,12 @@ if [[ -n "$ci_static" ]]; then
     onramp_bash=""
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         record_cargo_json_units_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-        # The default pass above already lints every workspace target (including
-        # pqvcs-hosted-client). Secondary feature passes only lint targets affected
-        # by each feature configuration:
-        # - fault-injection: additive optional feature on pqvcs-cli-core and
-        #   pqvcs-cli (lib hooks and fault_integration).
-        # - --no-default-features: the three mldsa-context-gated crates
-        #   (pqvcs-kernel, pqvcs-sign, pqvcs-keystore), the pqvcs-sign binary, and
-        #   their integration tests (kept in one Cargo invocation so dependency
-        #   features remain unified). The four CLI crates have no mldsa-context cfg
-        #   gates (enforced by scripts/check-cli-mldsa-cfg.py) and are still built
-        #   and tested with --no-default-features in NoDefaultBackend.
-        # Extend these target lists if new fault-injection or mldsa-context-gated
-        # binaries, crates, or integration tests are added.
+        # Secondary feature passes only lint targets affected by each feature:
+        # fault-injection (pqvcs-cli-wc/git/cli), --no-default-features (the
+        # mldsa-context-gated crates pqvcs-kernel/sign/keystore unified in one
+        # Cargo call; CLI crates enforced by check-cli-mldsa-cfg.py),
+        # pqvcs-sign https-transport, and pqvcs-build-firewall provenance.
+        # Extend these target lists if new feature-gated targets are added.
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_fault" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
@@ -1033,13 +1027,13 @@ if [[ -n "$ci_static" ]]; then
         fi
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
-                record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
+                record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
             else
                 printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
             fi
         fi
-        if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
+        if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --lib --bins --tests --examples --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
 
         if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
             sign_bin="${PQVCS_SIGN_BIN:-}"
@@ -1080,6 +1074,7 @@ if [[ -n "$ci_static" ]]; then
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?; fi
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
     flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
+    flush_bg_step "manifest guards" "$static_tmp/manifest_guards" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "python import hygiene check" "$static_tmp/python_imports" || bg_rc=$?
     flush_bg_step "CLI mldsa-context cfg guard" "$static_tmp/cli_mldsa_cfg" || bg_rc=$?
@@ -1205,7 +1200,7 @@ if [[ -n "$ci_lane" ]]; then
                 record_cargo_json_units "record active Cargo units (qualification adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter
             fi
             if [[ "$ci_lane" == "NoDefaultBackend" ]]; then
-                record_cargo_json_units "record active Cargo units (no default features)" cargo test --locked --no-run --message-format=json-render-diagnostics "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration
+                record_cargo_json_units "record active Cargo units (no default features)" cargo test --locked --no-run --message-format=json-render-diagnostics "${interim[@]}" --lib --test integration --test unit --test unit_backend --test backend_integration
             elif [[ "$ci_lane" == "FaultInjection" ]]; then
                 record_cargo_json_units "record active Cargo units (fault injection)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration
             fi
@@ -1397,6 +1392,7 @@ if (( ${#worker_tests[@]} )); then
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/cli_mldsa_cfg" "$python" scripts/check-cli-mldsa-cfg.py ${worker_static_args[@]+"${worker_static_args[@]}"}
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py ${worker_static_args[@]+"${worker_static_args[@]}"}
+                bg_pool_launch "$worker_bg_jobs" "$worker_tmp/manifest_guards" "$python" scripts/check-manifest-guards.py
                 bg_pool_launch "$worker_bg_jobs" "$worker_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py ${worker_static_args[@]+"${worker_static_args[@]}"}
             fi
             if [[ "$worker_run_firewall" -eq 1 ]]; then
@@ -1425,8 +1421,8 @@ if (( ${#worker_tests[@]} )); then
 
     if [[ "$worker_fg_rc" -eq 0 ]]; then
         if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-            step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
-            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
+            step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
+            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration -- -D warnings || worker_fg_rc=$?; }
         else
             printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
         fi
@@ -1444,6 +1440,7 @@ if (( ${#worker_tests[@]} )); then
                 printf '\033[36m==> legacy naming guard (skipped; already verified by pre-push)\033[0m\n'
             fi
             flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_bg_rc=$?
+            flush_bg_step "manifest guards" "$worker_tmp/manifest_guards" || worker_bg_rc=$?
             flush_bg_step "CLI mldsa-context cfg guard" "$worker_tmp/cli_mldsa_cfg" || worker_bg_rc=$?
             flush_bg_step "archive binary allowlist" "$worker_tmp/archive_bin_allowlist" || worker_bg_rc=$?
             flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_bg_rc=$?
@@ -1548,6 +1545,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/archive_bin_allowlist" "$python" scripts/check-archive-bin-allowlist.py
     if [[ -z "$compile_only" ]]; then
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/manifest_guards" "$python" scripts/check-manifest-guards.py
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .
     bg_pool_wait_all
@@ -1564,9 +1562,9 @@ step_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --
 # pqvcs-build-firewall's provenance feature. Extend these target lists if new
 # feature-gated targets are added.
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --lib --bins --tests --examples --features provenance -- -D warnings || local_fg_rc=$?; fi
 
 wait "$local_static_pid" || true
 local_static_pid=""
@@ -1576,6 +1574,7 @@ if [[ -z "$compile_only" ]]; then
     flush_bg_step "cargo fmt --check" "$local_static_tmp/fmt" || local_static_bg_rc=$?
     flush_bg_step "legacy naming guard" "$local_static_tmp/legacy_names" || local_static_bg_rc=$?
     flush_bg_step "no #[path] attributes" "$local_static_tmp/no_path_attrs" || local_static_bg_rc=$?
+    flush_bg_step "manifest guards" "$local_static_tmp/manifest_guards" || local_static_bg_rc=$?
     flush_bg_step "file-size ratchet" "$local_static_tmp/file_size_ratchet" || local_static_bg_rc=$?
     flush_bg_step "visibility ratchet" "$local_static_tmp/visibility_ratchet" || local_static_bg_rc=$?
 fi
@@ -1598,9 +1597,9 @@ if [[ "$local_static_bg_rc" -ne 0 ]]; then exit "$local_static_bg_rc"; fi
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
-        step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
+        step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test unit --test unit_backend --test backend_integration -E 'test(backend_)'
         step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
-        step "cargo nextest run (compile only, pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
+        step "cargo nextest run (compile only, pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --test unit --test integration
         step "cargo nextest run (compile only, pqvcs-build-firewall provenance)" "${nextest[@]}" -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)'
     else
         # Extra caller-selected features are outside the canonical qualification matrix.
@@ -1647,7 +1646,7 @@ if command -v cargo-nextest >/dev/null 2>&1; then
             fi
             step "cargo test --doc" run_doctests
         fi
-        step_tests "cargo nextest run (pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
+        step_tests "cargo nextest run (pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --test unit --test integration
         step_tests "cargo nextest run (pqvcs-build-firewall provenance)" "${nextest[@]}" -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)'
         if [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]]; then
             step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
@@ -1655,16 +1654,16 @@ if command -v cargo-nextest >/dev/null 2>&1; then
     fi
 elif [[ -n "$compile_only" ]]; then
     step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration
+    step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test unit --test unit_backend --test backend_integration
     step "cargo test --no-run (fault-injection)" cargo test --locked --no-run -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration
-    step "cargo test --no-run (pqvcs-sign https-transport)" cargo test --locked --no-run -p pqvcs-sign --features https-transport --lib --test integration
+    step "cargo test --no-run (pqvcs-sign https-transport)" cargo test --locked --no-run -p pqvcs-sign --features https-transport --test unit --test integration
     step "cargo test --no-run (pqvcs-build-firewall provenance)" cargo test --locked --no-run -p pqvcs-build-firewall --features provenance --test integration
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
-    step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration backend_
+    step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test unit --test unit_backend --test backend_integration backend_
     step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
-    step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
+    step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --test unit --test integration
     step_tests "cargo test (pqvcs-build-firewall provenance)" cargo test --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads
 fi
 if [[ -n "$compile_only" ]]; then

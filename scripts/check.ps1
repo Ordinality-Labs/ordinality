@@ -1748,8 +1748,8 @@ try {
             Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
         }
         if ($ciStaticClippyNoDefault) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings }
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration @clippyMessageFormatArgs -- -D warnings }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
@@ -1916,11 +1916,10 @@ try {
                 $prefix = Join-Path $staticTmpDir "no_path_attrs"
                 $workerOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-no-path-attrs.py") + $existingArgs) })
-
+                $prefix = Join-Path $staticTmpDir "manifest_guards"; $workerOrderedSteps.Add(@{ Name = "manifest guards"; Prefix = $prefix; Skipped = $false }); $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = @("scripts/check-manifest-guards.py") })
                 $prefix = Join-Path $staticTmpDir "cli_mldsa_cfg"
                 $workerOrderedSteps.Add(@{ Name = "CLI mldsa-context cfg guard"; Prefix = $prefix; Skipped = $false })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-cli-mldsa-cfg.py") + $existingArgs) })
-
                 $prefix = Join-Path $staticTmpDir "archive_bin_allowlist"
                 $workerOrderedSteps.Add(@{ Name = "archive binary allowlist"; Prefix = $prefix })
                 $workerExecSpecs.Add(@{ Weight = 2; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-archive-bin-allowlist.py") + $existingArgs) })
@@ -2001,9 +2000,9 @@ try {
 
         if ($workerClippyExit -eq 0) {
             if ($workerClippyNoDefault) {
-                Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+                Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
             } else {
                 Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
             }
@@ -2178,6 +2177,7 @@ try {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
             $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
+            $prefix = Join-Path $localPreClippyTmpDir "manifest_guards"; $localPreClippyOrderedSteps.Add(@{ Name = "manifest guards"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-manifest-guards.py") })
         }
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
@@ -2304,15 +2304,15 @@ try {
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
-        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         if ($localClippyExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test unit --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "BuildFirewall")) {
-        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-build-firewall --lib --bins --tests --examples --features provenance @clippyMessageFormatArgs -- -D warnings } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
 
@@ -2604,9 +2604,9 @@ try {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
         } elseif ($CiLane -eq "NoDefaultTests") {
-            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
+            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit --test unit_backend --test backend_integration }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
+                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit --test unit_backend --test backend_integration }
             }
         } elseif ($CiPrCore) {
             Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
@@ -2701,9 +2701,9 @@ try {
                 $workspaceRoot = (Get-Location).Path
                 Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
             } else {
-                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test unit --test unit_backend --test backend_integration -E 'test(backend_)' }
                 if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
+                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit --test unit_backend --test backend_integration }
                 }
             }
         }
@@ -2895,7 +2895,7 @@ try {
                 }
             }
             if (Test-StepEnabled "DocTests") { Step "cargo test --doc" { Invoke-DocTests } }
-            if (-not $Quick) { Step-TestRun "cargo nextest run (pqvcs-sign https-transport)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-sign --features https-transport --lib --test integration } }
+            if (-not $Quick) { Step-TestRun "cargo nextest run (pqvcs-sign https-transport)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-sign --features https-transport --test unit --test integration } }
             Step-TestRun "cargo nextest run (pqvcs-build-firewall provenance)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)' }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) { Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS } }
@@ -2905,9 +2905,9 @@ try {
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
-            Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test unit_backend --test backend_integration backend_ }
+            Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test unit --test unit_backend --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
-            Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --test integration }
+            Step-TestRun "cargo test (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --test unit --test integration }
             Step-TestRun "cargo test (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked -p pqvcs-build-firewall --features provenance --test integration -- at_c20_provenance provenance_bounded_reads }
         }
     }

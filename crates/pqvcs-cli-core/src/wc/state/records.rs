@@ -37,8 +37,11 @@ const COMPACT_MIN_BYTES: usize = 4096;
 
 /// Contiguous path-arena sorted map backing [`WcRecords`] and [`FlatEntries`].
 #[derive(Clone)]
-struct PathArenaMap<V> {
-    path_bytes: Vec<u8>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct PathArenaMap<V> {
+    #[doc(hidden)]
+    pub path_bytes: Vec<u8>,
     entries: Vec<(PathSpan, V)>,
     live_path_bytes: usize,
 }
@@ -412,7 +415,8 @@ impl<V> PathArenaMap<V> {
 #[derive(Debug)]
 struct ArenaIter<'a, V> {
     path_bytes: &'a [u8],
-    inner: std::slice::Iter<'a, (PathSpan, V)>,
+    #[doc(hidden)]
+    pub inner: std::slice::Iter<'a, (PathSpan, V)>,
 }
 
 impl<'a, V> Iterator for ArenaIter<'a, V> {
@@ -442,7 +446,8 @@ impl<V> ExactSizeIterator for ArenaIter<'_, V> {}
 #[derive(Debug)]
 struct ArenaIterMut<'a, V> {
     path_bytes: &'a [u8],
-    inner: std::slice::IterMut<'a, (PathSpan, V)>,
+    #[doc(hidden)]
+    pub inner: std::slice::IterMut<'a, (PathSpan, V)>,
 }
 
 impl<'a, V> Iterator for ArenaIterMut<'a, V> {
@@ -472,7 +477,8 @@ impl<V> ExactSizeIterator for ArenaIterMut<'_, V> {}
 #[derive(Debug)]
 struct ArenaKeys<'a, V> {
     path_bytes: &'a [u8],
-    inner: std::slice::Iter<'a, (PathSpan, V)>,
+    #[doc(hidden)]
+    pub inner: std::slice::Iter<'a, (PathSpan, V)>,
 }
 
 impl<'a, V> Iterator for ArenaKeys<'a, V> {
@@ -503,7 +509,8 @@ impl<V> ExactSizeIterator for ArenaKeys<'_, V> {}
 /// contiguous path byte arena and sorted span vector.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WcRecords {
-    inner: PathArenaMap<WcRecord>,
+    #[doc(hidden)]
+    pub inner: PathArenaMap<WcRecord>,
 }
 
 impl WcRecords {
@@ -946,6 +953,3 @@ impl ExactSizeIterator for ValuesMut<'_> {}
 
 mod flat_entries;
 pub use flat_entries::FlatEntries;
-
-#[cfg(test)]
-mod records_tests;

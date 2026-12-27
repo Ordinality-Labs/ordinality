@@ -17,6 +17,7 @@
 //! and inactive branches therefore remain explicit refusals rather than being
 //! omitted from the manifest.
 
+#![allow(missing_docs, missing_debug_implementations)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
@@ -53,7 +54,7 @@ pub const FD15_INPUTS_SHA256: &str =
 pub const FD15_CORPUS_SHA256: &str =
     "846b735908c98415aa48a48d58ed2de81389b69229f69cc8d13735f9c1deb44f";
 
-const FD15_PRODUCER_ID: &str = "fd15-python-independent";
+pub const FD15_PRODUCER_ID: &str = "fd15-python-independent";
 
 const AUTHORITY_EVENT_SHA256: &str =
     "5daa9aacb41c9fa4d71d73da6fc6e4ca0b553db7bf04d58fe70251fd4b345a10";
@@ -81,7 +82,8 @@ const SEGMENT_STORAGE_SHA256: &str =
     "2d42a13aa4602dd63bbaa6c3612185d1fb089fce813b4fc2b416075fa33fadcd";
 const STRUCTURAL_LAND_SHA256: &str =
     "547e26ca59ec88517aaa0ed3ed9fbd24b3af53878b76b0203babecc91d01da48";
-const TAGS_PREFIX_SHA256: &str = "4250452e01d9013e710cb4223be7fba68f29987b9b97d7fb107fe7236403f36e";
+pub const TAGS_PREFIX_SHA256: &str =
+    "4250452e01d9013e710cb4223be7fba68f29987b9b97d7fb107fe7236403f36e";
 
 /// Registry edition.  Tag version and authority era are separate axes: M4 has
 /// new-format `/v1` tags as well as `/v2` tags.
@@ -306,7 +308,7 @@ pub struct RegistryKey {
 }
 
 impl RegistryKey {
-    const fn new(
+    pub const fn new(
         edition: RegistryEdition,
         record_type: &'static str,
         variant: &'static str,
@@ -1214,6 +1216,3 @@ pub fn m4_conformance_manifest_ref(
 pub fn m4_conformance_manifest() -> Result<ConformanceManifest, ConformanceError> {
     M4_CONFORMANCE_MANIFEST.clone()
 }
-
-#[cfg(test)]
-mod tests;

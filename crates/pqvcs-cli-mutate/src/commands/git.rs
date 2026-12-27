@@ -249,7 +249,8 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(ctx, &out)
 }
 
-fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if !crate::git::colocate::is_colocated(&repo) {
@@ -429,7 +430,8 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(ctx, &output)
 }
 
-fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
             remote,
@@ -646,13 +648,10 @@ fn run_delegated_git_subcommand(
 }
 
 pub(crate) use super::git_notices::format_colocation_interop_notices;
-#[cfg(test)]
-use pqvcs_cli_git::git::remotes::is_excluded_trunk;
 use pqvcs_cli_git::git::remotes::{
     collect_stack_branches, current_attached_branch, resolve_push_remote,
 };
 
-mod format;
+#[doc(hidden)]
+pub mod format;
 mod json_output;
-#[cfg(test)]
-mod tests;

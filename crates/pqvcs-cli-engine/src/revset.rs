@@ -249,7 +249,8 @@ fn resolve_with_aliases_cached(
     }
 }
 
-mod suggest;
+#[doc(hidden)]
+pub mod suggest;
 use suggest::unknown_revision_with_suggestion;
 
 /// Resolves `@`, `tag:<name>`, `remote:<name>`, `refs/remotes/<name>`, or an
@@ -408,7 +409,8 @@ fn revision_digits(hash: HashAlgorithm, expr: &str) -> Option<&str> {
     (is_hex && digits.len() >= MIN_REVISION_PREFIX).then_some(digits)
 }
 
-fn by_revision_prefix(
+#[doc(hidden)]
+pub fn by_revision_prefix(
     idx: &OpIndex,
     view: Option<&View>,
     prefix: &str,
@@ -544,7 +546,8 @@ impl RevsetContext for NoAuthorContext {
     }
 }
 
-mod date;
+#[doc(hidden)]
+pub mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
 
 /// Parses a repository-relative path string for `files(path)` and
@@ -2028,8 +2031,3 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         Ok(entry)
     }
 }
-
-/// Signature-dependent tests: they record signed Operations, so they run in
-/// both builds (the `backend_tests` marker of issue #20).
-#[cfg(test)]
-mod backend_tests;

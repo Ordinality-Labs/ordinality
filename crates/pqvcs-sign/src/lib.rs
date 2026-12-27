@@ -21,27 +21,41 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 #[macro_use]
-pub(crate) mod output;
-pub(crate) mod base64;
-pub(crate) mod cli;
+#[doc(hidden)]
+pub mod output;
+#[doc(hidden)]
+pub mod base64;
+#[doc(hidden)]
+pub mod cli;
 pub mod display;
-pub(crate) mod error;
-pub(crate) mod git_signer;
-pub(crate) mod https;
+#[doc(hidden)]
+pub mod error;
+#[doc(hidden)]
+pub mod git_signer;
+#[doc(hidden)]
+pub mod https;
 pub(crate) mod https_kms;
-pub(crate) mod json;
-pub(crate) mod json_parse;
+#[doc(hidden)]
+pub mod json;
+#[doc(hidden)]
+pub mod json_parse;
 pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;
-mod regular_file;
-pub(crate) mod revocation;
-pub(crate) mod rfc3161;
-pub(crate) mod setup_ci;
+#[doc(hidden)]
+pub mod regular_file;
+#[doc(hidden)]
+pub mod revocation;
+#[doc(hidden)]
+pub mod rfc3161;
+#[doc(hidden)]
+pub mod setup_ci;
 pub mod sign;
-pub(crate) mod sign_plan;
+#[doc(hidden)]
+pub mod sign_plan;
 pub mod tlog;
-pub(crate) mod verify;
+#[doc(hidden)]
+pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod version;
 

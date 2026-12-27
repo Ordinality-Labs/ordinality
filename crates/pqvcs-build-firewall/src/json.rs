@@ -12,7 +12,8 @@ const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum JsonValue {
+#[doc(hidden)]
+pub enum JsonValue {
     Null,
     Bool(bool),
     Number,
@@ -22,28 +23,28 @@ pub(crate) enum JsonValue {
 }
 
 impl JsonValue {
-    pub(crate) fn get(&self, key: &str) -> Option<&JsonValue> {
+    pub fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
             Self::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s),
             _ => None,
         }
     }
 
-    pub(crate) fn as_array(&self) -> Option<&[JsonValue]> {
+    pub fn as_array(&self) -> Option<&[JsonValue]> {
         match self {
             Self::Array(values) => Some(values),
             _ => None,
         }
     }
 
-    pub(crate) fn as_object(&self) -> Option<&[(String, JsonValue)]> {
+    pub fn as_object(&self) -> Option<&[(String, JsonValue)]> {
         match self {
             Self::Object(entries) => Some(entries),
             _ => None,
@@ -51,7 +52,8 @@ impl JsonValue {
     }
 }
 
-pub(crate) fn parse(input: &str) -> Result<JsonValue, FirewallError> {
+#[doc(hidden)]
+pub fn parse(input: &str) -> Result<JsonValue, FirewallError> {
     let mut parser = Parser::new(input)?;
     let value = parser.value(0)?;
     parser.finish()?;
@@ -65,7 +67,7 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(input: &'a str) -> Result<Self, FirewallError> {
+    pub fn new(input: &'a str) -> Result<Self, FirewallError> {
         if input.len() > MAX_INPUT_BYTES {
             return Err(FirewallError::Json {
                 offset: MAX_INPUT_BYTES,
@@ -79,7 +81,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    pub(crate) fn finish(mut self) -> Result<(), FirewallError> {
+    pub fn finish(mut self) -> Result<(), FirewallError> {
         self.whitespace();
         if self.pos != self.bytes.len() {
             return Err(self.error("trailing bytes"));
@@ -140,7 +142,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn peek_byte(&mut self, depth: usize) -> Result<u8, FirewallError> {
+    pub fn peek_byte(&mut self, depth: usize) -> Result<u8, FirewallError> {
         if depth >= MAX_DEPTH {
             return Err(self.error("nesting too deep"));
         }
@@ -149,10 +151,7 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.error("unexpected end of input"))
     }
 
-    pub(crate) fn parse_string_value(
-        &mut self,
-        depth: usize,
-    ) -> Result<Cow<'a, str>, FirewallError> {
+    pub fn parse_string_value(&mut self, depth: usize) -> Result<Cow<'a, str>, FirewallError> {
         if depth >= MAX_DEPTH {
             return Err(self.error("nesting too deep"));
         }
@@ -160,7 +159,7 @@ impl<'a> Parser<'a> {
         self.string_cow()
     }
 
-    pub(crate) fn parse_bool_value(&mut self, depth: usize) -> Result<bool, FirewallError> {
+    pub fn parse_bool_value(&mut self, depth: usize) -> Result<bool, FirewallError> {
         match self.peek_byte(depth)? {
             b't' => {
                 self.expect_literal("true")?;
@@ -174,7 +173,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn parse_null_value(&mut self, depth: usize) -> Result<(), FirewallError> {
+    pub fn parse_null_value(&mut self, depth: usize) -> Result<(), FirewallError> {
         if depth >= MAX_DEPTH {
             return Err(self.error("nesting too deep"));
         }
@@ -182,11 +181,7 @@ impl<'a> Parser<'a> {
         self.expect_literal("null")
     }
 
-    pub(crate) fn visit_array<F>(
-        &mut self,
-        depth: usize,
-        mut on_item: F,
-    ) -> Result<(), FirewallError>
+    pub fn visit_array<F>(&mut self, depth: usize, mut on_item: F) -> Result<(), FirewallError>
     where
         F: FnMut(&mut Self, usize, usize) -> Result<(), FirewallError>,
     {
@@ -217,11 +212,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn visit_object<F>(
-        &mut self,
-        depth: usize,
-        mut on_entry: F,
-    ) -> Result<(), FirewallError>
+    pub fn visit_object<F>(&mut self, depth: usize, mut on_entry: F) -> Result<(), FirewallError>
     where
         F: FnMut(&mut Self, Cow<'a, str>, usize) -> Result<(), FirewallError>,
     {
@@ -254,7 +245,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub(crate) fn skip_value(&mut self, depth: usize) -> Result<(), FirewallError> {
+    pub fn skip_value(&mut self, depth: usize) -> Result<(), FirewallError> {
         if depth >= MAX_DEPTH {
             return Err(self.error("nesting too deep"));
         }

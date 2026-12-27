@@ -9,7 +9,7 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
     record_scan, record_scan_returning_state, scan_revision_with_rules,

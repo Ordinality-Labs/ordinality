@@ -290,7 +290,9 @@ enum ObservedOperationKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ObservedOperation {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ObservedOperation {
     request_id: RealProcessRequestId,
     domain: [u8; 16],
     start_sequence: u64,
@@ -814,7 +816,8 @@ fn search_operations(
     )
 }
 
-fn pending_unknowns(ops: &[ObservedOperation]) -> Vec<RealProcessRequestId> {
+#[doc(hidden)]
+pub fn pending_unknowns(ops: &[ObservedOperation]) -> Vec<RealProcessRequestId> {
     ops.iter()
         .filter(|op| op.pending_unknown())
         .map(|op| op.request_id)
@@ -1298,6 +1301,3 @@ pub fn check_real_process_history(
         operations_checked: operations.len(),
     }))
 }
-
-#[cfg(test)]
-mod tests;

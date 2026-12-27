@@ -16,6 +16,7 @@ use crate::sign::{BatchPlan, Plan, SignArgs, SIGNATURE_SUFFIX};
 /// Lists the signed, uncertain and unsigned inputs on standard error
 /// (Requirement 8.8). An uncertain input's signature file exists but cannot
 /// be reported as either durably signed or safely unpublished.
+#[doc(hidden)]
 pub(crate) fn report_partial(signed: &[&Path], uncertain: &[&Path], not_signed: &[&Path]) {
     let mut text = String::from("signed:");
     if signed.is_empty() {
@@ -39,10 +40,8 @@ pub(crate) fn report_partial(signed: &[&Path], uncertain: &[&Path], not_signed: 
 
 /// Computes every output path and checks them before anything is written
 /// (Requirement 8.4).
-pub(crate) fn plan<'a>(
-    args: &'a SignArgs,
-    input_sizes: &[u64],
-) -> Result<Vec<BatchPlan<'a>>, ToolError> {
+#[doc(hidden)]
+pub fn plan<'a>(args: &'a SignArgs, input_sizes: &[u64]) -> Result<Vec<BatchPlan<'a>>, ToolError> {
     let mut plans = Vec::with_capacity(args.files.len());
     // Canonical forms, so `a` and `./a` are seen as one path.
     let mut seen_outputs: HashSet<PathBuf> = HashSet::with_capacity(args.files.len());
@@ -109,10 +108,12 @@ pub(crate) fn plan<'a>(
 }
 
 /// A file name's bytes, as the artifact name claim and as `verify` expects it.
-pub(crate) fn name_bytes(file_name: &OsStr) -> Vec<u8> {
+#[doc(hidden)]
+pub fn name_bytes(file_name: &OsStr) -> Vec<u8> {
     file_name.as_encoded_bytes().to_vec()
 }
 
+#[doc(hidden)]
 pub(crate) fn build_claims(p: &Plan<'_>, args: &SignArgs) -> Claims {
     let mut claims = Claims::new(SystemClock.now()).with_name(p.name.clone());
     if let Some(v) = &args.repo {
@@ -130,7 +131,8 @@ pub(crate) fn build_claims(p: &Plan<'_>, args: &SignArgs) -> Claims {
     claims
 }
 
-pub(crate) fn verify_options<'a>(
+#[doc(hidden)]
+pub fn verify_options<'a>(
     p: &'a Plan<'a>,
     args: &'a SignArgs,
     pins: &'a [pqvcs_kernel::crypto::KeyId],
@@ -150,6 +152,7 @@ pub(crate) fn verify_options<'a>(
     }
 }
 
+#[doc(hidden)]
 pub(crate) fn io_error(path: &Path, source: io::Error) -> ToolError {
     ToolError::Io {
         path: path.to_path_buf(),
@@ -159,7 +162,8 @@ pub(crate) fn io_error(path: &Path, source: io::Error) -> ToolError {
 
 /// Quotes `s` for a POSIX shell: unchanged if it has only safe characters,
 /// otherwise in single quotes with each `'` written as `'\''`.
-pub(crate) fn shell_quote(s: &str) -> String {
+#[doc(hidden)]
+pub fn shell_quote(s: &str) -> String {
     let safe = !s.is_empty()
         && s.bytes().all(|b| {
             b.is_ascii_alphanumeric()
@@ -172,23 +176,5 @@ pub(crate) fn shell_quote(s: &str) -> String {
         s.to_owned()
     } else {
         format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_quoting() {
-        assert_eq!(shell_quote("v1.0"), "v1.0");
-        assert_eq!(
-            shell_quote("dist/app-1.0.tar.gz.pqsig"),
-            "dist/app-1.0.tar.gz.pqsig"
-        );
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-        assert_eq!(shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
     }
 }

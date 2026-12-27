@@ -33,7 +33,8 @@ mod ops_rebase;
 pub mod prefs;
 pub mod protected_compose;
 pub mod repo;
-mod repo_workspace;
+#[doc(hidden)]
+pub mod repo_workspace;
 pub mod stderr;
 pub mod temp_name;
 pub mod tree_path;
@@ -41,22 +42,23 @@ pub mod wc;
 #[cfg(windows)]
 pub mod windows_file_info;
 #[cfg(windows)]
-mod windows_owner;
+#[doc(hidden)]
+pub mod windows_owner;
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
     pub use crate::env::{apply_to_command, EnvGuard};
 }
-#[cfg(any(test, debug_assertions))]
+#[cfg(debug_assertions)]
 pub mod test_tmp;
 
 pub use error::{CliDiagnostic, CliError};
 
 /// Creates a Unix FIFO at `path` with the given `mkfifo -m` mode for test
 /// fixtures.
-#[cfg(all(unix, any(test, debug_assertions)))]
+#[cfg(all(unix, debug_assertions))]
 #[doc(hidden)]
 #[allow(clippy::expect_used, clippy::panic)]
 pub fn mkfifo_for_test(path: &std::path::Path, mode: &str) {

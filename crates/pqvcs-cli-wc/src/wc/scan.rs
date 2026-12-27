@@ -6,8 +6,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::ChunkerParams;
-#[cfg(test)]
-use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -17,23 +15,19 @@ use pqvcs_kernel::KernelError;
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
-#[cfg(all(test, unix))]
-use crate::wc::state::mtime_ns;
 use crate::wc::state::{reason, Entry, FlatEntries, PathState, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_core::error::CliError;
-#[cfg(all(test, unix))]
-use pqvcs_cli_core::ops::record;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
-#[cfg(all(test, unix))]
-use pqvcs_kernel::record::op_type;
 
-mod helpers;
-mod verify;
+#[doc(hidden)]
+pub mod helpers;
+#[doc(hidden)]
+pub mod verify;
 use helpers::{build_watch_seen, list_dir};
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 pub use helpers::{record_scan, record_scan_returning_state, scan_revision};
 pub use helpers::{scan_revision_with_rules, scan_revision_with_store};
@@ -43,13 +37,12 @@ pub use helpers::{
 };
 pub use helpers::{snapshot, snapshot_preserving_conflicts, snapshot_with};
 pub use helpers::{snapshot_with_rules, snapshot_with_rules_and_options};
-#[cfg(test)]
-use helpers::{ReusableBufReader, SYMLINK_METADATA_LOG};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 pub use verify::verify_wc_matches_state;
 
 #[allow(clippy::too_many_arguments)]
-fn scan_revision_with_store_and_rules_inner(
+#[doc(hidden)]
+pub fn scan_revision_with_store_and_rules_inner(
     repo: &Repo,
     idx: &OpIndex,
     include: &[Vec<u8>],
@@ -273,14 +266,13 @@ fn scan_revision_with_store_and_rules_inner(
     })
 }
 
-mod batch;
-mod paths;
-mod walk;
+#[doc(hidden)]
+pub mod batch;
+#[doc(hidden)]
+pub mod paths;
+#[doc(hidden)]
+pub mod walk;
 use batch::PendingSmallFile;
-#[cfg(test)]
-use batch::SMALL_BATCH_MAX_FILES;
-#[cfg(test)]
-use paths::iter_under;
 use paths::{
     ancestors, folded_path_key, has_key_under, keys_under, os_bytes, resolve_include_path,
     shown_path, under,
@@ -298,59 +290,61 @@ pub(super) enum ScopeMatch {
 }
 
 /// One Snapshot's working state.
-struct Scan<'a> {
-    batch: &'a dyn ObjectStore,
-    alg: HashAlgorithm,
-    params: ChunkerParams,
-    max_new: u64,
-    include: &'a [Vec<u8>],
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct Scan<'a> {
+    pub batch: &'a dyn ObjectStore,
+    pub alg: HashAlgorithm,
+    pub params: ChunkerParams,
+    pub max_new: u64,
+    pub include: &'a [Vec<u8>],
     /// Optional walk scope limiting filesystem traversal to matching paths and
     /// their ancestor directories (empty means walk the entire repository).
     /// Separate from `include` so `max_new_file_size` is never bypassed.
-    path_scope: Vec<Vec<u8>>,
+    pub path_scope: Vec<Vec<u8>>,
     /// Folded keys of `path_scope` when `folding.any()` is true.
-    scope_folded: Vec<Vec<u8>>,
+    pub scope_folded: Vec<Vec<u8>>,
     /// The Working_Copy_Change's Tree, by path.
-    old: &'a FlatEntries,
-    old_state: &'a WcState,
-    started: u64,
-    rules: IgnoreRules,
+    pub old: &'a FlatEntries,
+    pub old_state: &'a WcState,
+    pub started: u64,
+    pub rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
-    symlinks_as_files: bool,
+    pub symlinks_as_files: bool,
     /// How names compare on the working copy's volume.
-    folding: NameFolding,
+    pub folding: NameFolding,
     /// Paths kept from the previous Tree without reading disk (Git sparse
     /// checkout skip-worktree paths and targeted conflict paths preserved for
     /// `ord resolve`).
-    skip_paths: BTreeSet<Vec<u8>>,
+    pub skip_paths: BTreeSet<Vec<u8>>,
     /// Folded keys of `skip_paths` when `folding.any()` is true.
-    skip_folded: BTreeSet<Vec<u8>>,
+    pub skip_folded: BTreeSet<Vec<u8>>,
     /// Tracks which `old` indices remain live in the logical new Tree.
-    visited_old: Vec<bool>,
+    pub visited_old: Vec<bool>,
     /// Added or modified entries relative to `old` during the walk and
     /// `add_back`; missing-path deletions (`None`) are appended in Step 5.
-    entry_delta: BTreeMap<Vec<u8>, Option<Entry>>,
+    pub entry_delta: BTreeMap<Vec<u8>, Option<Entry>>,
     /// Tracks which `old_state.records` indices remain live in the new state.
-    visited_records: Vec<bool>,
+    pub visited_records: Vec<bool>,
     /// Added or modified `WcRecord`s relative to `old_state.records`.
-    upserts: BTreeMap<Vec<u8>, WcRecord>,
+    pub upserts: BTreeMap<Vec<u8>, WcRecord>,
     /// Whether any unchanged record newly satisfies `is_fresh` at `started`.
-    gains_freshness: bool,
+    pub gains_freshness: bool,
     /// Special paths (`opaque` submodules and `Unmaterialized`, `Pending`, or
     /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
     /// queries via `seen`.
-    watch_seen: HashSet<&'a [u8]>,
+    pub watch_seen: HashSet<&'a [u8]>,
     /// Watched paths found on disk.
-    seen: HashSet<&'a [u8]>,
+    pub seen: HashSet<&'a [u8]>,
     /// Paths whose previous entries and records are kept as they were.
-    kept: Vec<Vec<u8>>,
+    pub kept: Vec<Vec<u8>>,
     /// Bounded accumulator of pre-encoded small-file `Blob`s awaiting `put_batch`.
-    small_batch: Vec<PendingSmallFile<'a>>,
+    pub small_batch: Vec<PendingSmallFile<'a>>,
     /// Total encoded bytes currently buffered in `small_batch`.
-    small_batch_bytes: usize,
+    pub small_batch_bytes: usize,
     /// Reusable 256 KiB read buffer for streamed file reads, allocated lazily.
-    read_buf: Vec<u8>,
-    report: SnapshotReport,
+    pub read_buf: Vec<u8>,
+    pub report: SnapshotReport,
 }
 
 impl<'a> Scan<'a> {
@@ -509,7 +503,8 @@ impl<'a> Scan<'a> {
     }
 
     /// Returns the entry currently live at `path` in the logical new Tree.
-    fn logical_get(&self, path: &[u8]) -> Option<&Entry> {
+    #[doc(hidden)]
+    pub fn logical_get(&self, path: &[u8]) -> Option<&Entry> {
         if let Some(Some(entry)) = self.entry_delta.get(path) {
             return Some(entry);
         }
@@ -522,7 +517,8 @@ impl<'a> Scan<'a> {
     }
 
     /// Whether `path` is currently live in the logical new Tree.
-    fn logical_contains(&self, path: &[u8]) -> bool {
+    #[doc(hidden)]
+    pub fn logical_contains(&self, path: &[u8]) -> bool {
         if self.entry_delta.contains_key(path) {
             return true;
         }
@@ -789,6 +785,3 @@ impl<'a> Scan<'a> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

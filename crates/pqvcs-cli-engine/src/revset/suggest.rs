@@ -12,7 +12,8 @@ use crate::error::CliError;
 /// Formats [`CliError::UnknownRevision`] with a closest-match suggestion from
 /// local branches, remote branches, tags, and revset aliases when one is within
 /// edit distance 2.
-pub(super) fn unknown_revision_with_suggestion(
+#[doc(hidden)]
+pub fn unknown_revision_with_suggestion(
     base: &str,
     full_expr: &str,
     view: Option<&View>,

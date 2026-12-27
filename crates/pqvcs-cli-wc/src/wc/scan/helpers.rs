@@ -139,7 +139,7 @@ pub struct RevisionScan {
     /// Loaded `View`, working-copy `Change`, flattened entries, and decoded
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
-    pub(crate) snapshot_tree: Option<SnapshotTreeState>,
+    pub snapshot_tree: Option<SnapshotTreeState>,
 }
 
 impl RevisionScan {
@@ -161,7 +161,7 @@ impl RevisionScan {
     }
 }
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 impl RevisionScan {
     /// Constructs a synthetic [`RevisionScan`] for tests without widening
     /// `save_state` visibility in production builds.
@@ -183,8 +183,10 @@ impl RevisionScan {
 
 /// One entry returned by [`list_dir`], retaining the cached file type (and
 /// cached metadata on Windows, where `FindNextFile` already provides it).
-pub(super) struct DirListingEntry {
-    pub(super) name: Option<Vec<u8>>,
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct DirListingEntry {
+    pub name: Option<Vec<u8>>,
     pub(super) os: OsString,
     pub(super) file_type: Option<fs::FileType>,
     #[cfg(windows)]
@@ -205,7 +207,8 @@ impl DirListingEntry {
 
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
-pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
+#[doc(hidden)]
+pub fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
     let mut entries = Vec::new();
     for e in fs::read_dir(dir)? {
         let e = e?;
@@ -239,14 +242,15 @@ pub(super) fn nested_repository(dir: &Path) -> io::Result<bool> {
 
 pub(super) const READ_BUF_CAPACITY: usize = 256 << 10;
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 thread_local! {
-    pub(super) static SYMLINK_METADATA_LOG: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
+    #[doc(hidden)]
+    pub static SYMLINK_METADATA_LOG: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     SYMLINK_METADATA_LOG.with(|log| {
         if let Some(paths) = log.borrow_mut().as_mut() {
             paths.push(path.to_path_buf());
@@ -255,16 +259,19 @@ pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     fs::symlink_metadata(path)
 }
 
-pub(super) struct ReusableBufReader<'a, R> {
+#[doc(hidden)]
+#[allow(missing_debug_implementations)]
+pub struct ReusableBufReader<'a, R> {
     inner: R,
     buf: &'a mut [u8],
     pos: usize,
     cap: usize,
-    pub(super) read_err: Option<io::Error>,
+    pub read_err: Option<io::Error>,
 }
 
 impl<'a, R> ReusableBufReader<'a, R> {
-    pub(super) fn new(inner: R, buf: &'a mut [u8]) -> Self {
+    #[doc(hidden)]
+    pub fn new(inner: R, buf: &'a mut [u8]) -> Self {
         Self {
             inner,
             buf,
@@ -739,18 +746,18 @@ pub fn scan_revision_with_store_and_rules(
     )
 }
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 std::thread_local! {
     static FILE_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 pub(super) fn note_file_open() {
     FILE_OPEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 /// Resets the test-only regular-file open counter to zero on the current thread.
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 pub fn reset_file_open_count() {
     FILE_OPEN_COUNT.with(|c| c.set(0));
 }
@@ -802,7 +809,7 @@ pub(super) fn load_git_excludes(
 
 /// Returns the number of regular files opened by working-copy scans on the
 /// current thread.
-#[cfg(any(test, debug_assertions))]
+#[cfg(any(debug_assertions, debug_assertions))]
 pub fn file_open_count() -> usize {
     FILE_OPEN_COUNT.with(std::cell::Cell::get)
 }

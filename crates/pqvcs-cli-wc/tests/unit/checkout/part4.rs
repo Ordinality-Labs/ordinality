@@ -1,0 +1,804 @@
+#![allow(unused_imports)]
+use super::helpers::{
+    assert_checkout_differential, canonical_wc_state, case_transition_scenario, content_in,
+    crash_before_changes, current_flat, dir_entries, fixed_wc_records, measure_drop,
+    measure_one_leaf, measure_replacement, measure_subtree_leaves, measure_subtree_root,
+    pending_obstructed_scenario, print_scaling_measurement, resume_left_scenario,
+    run_checkout_once, scaling_records, serialized_records, set_listable, tree_of, with,
+    with_folding, with_reasons, write_byte_path_scenario, LegacyDropGuard, APFS, NTFS,
+};
+use crate::test_support::{
+    assert_no_temp_files, blob, current_tree, file, go, read, record_restore, root, setup,
+    snap_changed as snap, write,
+};
+use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::ops::test_support::Fixture;
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::portable::{NameFolding, Normalization, Problem};
+use pqvcs_cli_core::wc::state::{
+    self, Entry, PathState, WcFingerprint, WcRecord, WcRecords, WcState,
+};
+use pqvcs_cli_core::wc::tree::{build_tree, EmptyDirs, TreeCache};
+use pqvcs_cli_wc::wc::checkout::dir_cache::probe::checkout_probe;
+use pqvcs_cli_wc::wc::checkout::dir_cache::{self, DirCache};
+use pqvcs_cli_wc::wc::checkout::fault::{self, Point};
+use pqvcs_cli_wc::wc::checkout::plan::{name_problem_for_platform, plan_and_diff_trees, Plan};
+use pqvcs_cli_wc::wc::checkout::sync::PendingSync;
+use pqvcs_cli_wc::wc::checkout::sync::{self, SyncPool, SYNC_WORKERS};
+use pqvcs_cli_wc::wc::checkout::{
+    abs_path, checkout, checkout_with_state, clash_losers, conflict_render_probe, drop_probe,
+    drop_records, drop_records_keeping, format_marker, is_real_dir, legacy_drop,
+    listing_has_folded_name, load_flat, marker_path, os_bytes, os_name_for_unix, parse_marker,
+    put_path, reason, rescue_parent, resume_report, retry_pending_report, same_entry, temp_path,
+    Action, CheckoutReport, Ctx, Listing, Marker, MarkerDirty, PreparedWrite, Staged,
+};
+use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Change, EntryKind, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+#[test]
+fn nested_wrong_case_ancestor_rename_replaces_empty_and_protects_non_empty() {
+    // 1) Empty nested wrong-case ancestor chain: `Dir/sub/file.txt` -> `dir/sub/file.txt`.
+    let mut f = with_folding(setup(), NTFS);
+    write(&f, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f));
+
+    let on_disk_aliases = same_entry(&root(&f).join("Dir"), &root(&f).join("dir")).unwrap_or(false);
+
+    let mut map = current_flat(&f);
+    let entry = map.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map.insert(b"dir/sub/file.txt".to_vec(), entry);
+    let to = tree_of(&f, &map);
+    let r = go(&mut f, &to);
+    assert!(r.unmaterialized.is_empty(), "{r:?}");
+    assert_eq!(read(&f, "dir/sub/file.txt").unwrap(), b"v1");
+    let listed: Vec<Vec<u8>> = fs::read_dir(root(&f))
+        .unwrap()
+        .filter_map(|e| os_bytes(&e.unwrap().file_name()))
+        .collect();
+    assert!(
+        listed.iter().any(|n| n.as_slice() == b"dir"),
+        "expected `dir` on disk, got {listed:?}"
+    );
+
+    // 2) Non-empty nested wrong-case ancestor (`Dir/sub/untracked.txt`): must
+    //    not mark `dir` or `dir/sub` verified or write into `Dir/sub`.
+    let mut f2 = with_folding(setup(), NTFS);
+    write(&f2, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f2));
+    write(&f2, "Dir/sub/untracked.txt", b"keep nested");
+
+    let mut map2 = current_flat(&f2);
+    let entry2 = map2.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map2.insert(b"dir/sub/file.txt".to_vec(), entry2);
+    let to2 = tree_of(&f2, &map2);
+    let r2 = go(&mut f2, &to2);
+    assert_eq!(read(&f2, "Dir/sub/untracked.txt").unwrap(), b"keep nested");
+    if on_disk_aliases {
+        assert_eq!(
+            with_reasons(&f2, &r2.unmaterialized),
+            vec![(
+                b"dir/sub/file.txt".to_vec(),
+                reason::PATH_IN_THE_WAY.to_vec()
+            )],
+            "expected PATH_IN_THE_WAY when nested alias dir is non-empty"
+        );
+        assert!(!root(&f2).join("dir/sub/file.txt").exists());
+    } else {
+        assert!(r2.unmaterialized.is_empty(), "{r2:?}");
+        assert_eq!(read(&f2, "dir/sub/file.txt").unwrap(), b"v1");
+    }
+
+    // 3) Outer wrong-case ancestor non-empty (`Dir/keep.txt`) while inner
+    //    `Dir/sub` is empty: `dir` cannot be replaced, so `dir/sub/file.txt`
+    //    must record PATH_IN_THE_WAY rather than writing into `Dir/sub`.
+    let mut f3 = with_folding(setup(), NTFS);
+    write(&f3, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f3));
+    write(&f3, "Dir/keep.txt", b"keep outer");
+
+    let mut map3 = current_flat(&f3);
+    let entry3 = map3.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map3.insert(b"dir/sub/file.txt".to_vec(), entry3);
+    let to3 = tree_of(&f3, &map3);
+    let r3 = go(&mut f3, &to3);
+    assert_eq!(read(&f3, "Dir/keep.txt").unwrap(), b"keep outer");
+    if on_disk_aliases {
+        assert_eq!(
+            with_reasons(&f3, &r3.unmaterialized),
+            vec![(
+                b"dir/sub/file.txt".to_vec(),
+                reason::PATH_IN_THE_WAY.to_vec()
+            )],
+            "expected PATH_IN_THE_WAY when outer alias dir is non-empty"
+        );
+        assert!(!root(&f3).join("dir/sub/file.txt").exists());
+    } else {
+        assert!(r3.unmaterialized.is_empty(), "{r3:?}");
+        assert_eq!(read(&f3, "dir/sub/file.txt").unwrap(), b"v1");
+    }
+}
+
+#[test]
+fn dir_cache_invalidate_evicts_folded_aliases_and_descendants() {
+    let mut cache = DirCache::default();
+    assert!(cache.is_verified(b""));
+    cache.mark_verified(b"");
+
+    // Case-folding (NTFS): invalidating `Dir` evicts `Dir`, `dir`, and folded
+    // descendants while keeping siblings and unrelated prefixes.
+    for d in [
+        b"Dir".as_slice(),
+        b"dir",
+        b"dir/sub",
+        b"DIR/sub/leaf",
+        b"dir2",
+        b"other/dir",
+    ] {
+        cache.mark_verified(d);
+    }
+    cache.invalidate(b"Dir", NTFS);
+    assert!(!cache.is_verified(b"Dir"));
+    assert!(!cache.is_verified(b"dir"));
+    assert!(!cache.is_verified(b"dir/sub"));
+    assert!(!cache.is_verified(b"DIR/sub/leaf"));
+    assert!(cache.is_verified(b"dir2"));
+    assert!(cache.is_verified(b"other/dir"));
+
+    // Normalization-folding (APFS): invalidating NFC evicts NFD alias and
+    // descendants while preserving unrelated siblings.
+    cache.mark_verified("cafe\u{0301}".as_bytes());
+    cache.mark_verified("cafe\u{0301}/sub".as_bytes());
+    cache.mark_verified(b"cafe2");
+    cache.invalidate("Caf\u{00e9}".as_bytes(), APFS);
+    assert!(!cache.is_verified("cafe\u{0301}".as_bytes()));
+    assert!(!cache.is_verified("cafe\u{0301}/sub".as_bytes()));
+    assert!(cache.is_verified(b"cafe2"));
+
+    // Exact-byte mode (no folding): invalidating `Dir` keeps `dir` and `dir/sub`.
+    let exact = NameFolding::default();
+    for d in [b"Dir".as_slice(), b"Dir/sub", b"dir", b"dir/sub"] {
+        cache.mark_verified(d);
+    }
+    cache.invalidate(b"Dir", exact);
+    assert!(!cache.is_verified(b"Dir"));
+    assert!(!cache.is_verified(b"Dir/sub"));
+    assert!(cache.is_verified(b"dir"));
+    assert!(cache.is_verified(b"dir/sub"));
+
+    // Empty path clears the entire cache.
+    cache.invalidate(b"", NTFS);
+    assert!(!cache.is_verified(b"dir"));
+    assert!(!cache.is_verified(b"dir2"));
+    assert!(cache.is_verified(b""));
+}
+
+#[test]
+fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
+    let mut f = setup();
+    write(&f, "dir/PROGRA~1", b"a");
+    write(&f, "dir/ANOTHE~1", b"b");
+    write(&f, "dir/plain", b"c");
+
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.folding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+
+    // Non-short-name paths do not touch the directory listing cache.
+    assert!(!ctx.is_short_alias(b"dir/plain").unwrap());
+    assert_eq!(ctx.listing_reads, 0);
+
+    // Multiple `~[0-9]` probes in the same parent read the directory once.
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert!(!ctx.is_short_alias(b"dir/ANOTHE~1").unwrap());
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
+
+    // When `note_listing` removes the listed name while the path still
+    // answers to `symlink_metadata` (modeling an 8.3 short alias), the
+    // cached listing reports an alias without re-reading the directory.
+    ctx.note_listing(b"dir/PROGRA~1", false);
+    assert!(ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
+
+    // Re-adding via `note_listing` updates the cache in place.
+    ctx.note_listing(b"dir/PROGRA~1", true);
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
+
+    // When `folding` does not match `portable::fold_key` (for example, a
+    // case-sensitive directory or a normalizing volume), `listing_has_folded_name`
+    // still finds case-folded matches in memory without assuming identical keys.
+    let cs_folding = NameFolding {
+        case: false,
+        normalization: Normalization::None,
+    };
+    let mut cs_listing: Listing = HashMap::new();
+    cs_listing.insert(b"PROGRA~1".to_vec(), vec![b"PROGRA~1".to_vec()]);
+    assert!(listing_has_folded_name(
+        &cs_listing,
+        cs_folding,
+        b"progra~1"
+    ));
+    assert!(!listing_has_folded_name(
+        &cs_listing,
+        cs_folding,
+        b"OTHER~1"
+    ));
+
+    let norm_folding = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    let mut norm_listing: Listing = HashMap::new();
+    let key = norm_folding.key(b"PROGRA~1");
+    norm_listing.insert(key, vec![b"PROGRA~1".to_vec()]);
+    assert!(listing_has_folded_name(
+        &norm_listing,
+        norm_folding,
+        b"progra~1"
+    ));
+    assert!(!listing_has_folded_name(
+        &norm_listing,
+        norm_folding,
+        b"OTHER~1"
+    ));
+}
+
+#[test]
+fn link_names_dir_uses_folded_index_when_folding_is_enabled() {
+    let mut f = setup();
+    let map = with(BTreeMap::new(), "d/e/f", Some(file(&f, b"x")));
+    let to = tree_of(&f, &map);
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &to,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.folding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+
+    assert!(ctx.link_names_dir(b"l", b"D/E"));
+    assert!(ctx.link_names_dir(b"x/l", b"../D"));
+    assert!(!ctx.link_names_dir(b"l", b"D/E/F"));
+    assert!(!ctx.link_names_dir(b"l", b"MISSING"));
+}
+
+#[test]
+fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
+    let mut f = setup();
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let sym_a = Entry {
+        kind: EntryKind::Symlink,
+        target: blob(&f, b"target_a"),
+    };
+    let sym_b = Entry {
+        kind: EntryKind::Symlink,
+        target: blob(&f, b"target_b"),
+    };
+
+    let wc_root = root(&f);
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.force_link_fallback = true;
+
+    // `stage_write` returns `PendingSync::File(_)` instead of syncing
+    // synchronously inside `stage_link`.
+    let mut prepared = ctx.stage_write(b"link_a", &sym_a).unwrap();
+    match &prepared {
+        PreparedWrite::Staged {
+            staged:
+                Staged::Temp {
+                    dir_link,
+                    state: PathState::SymlinkAsFile { target },
+                    ..
+                },
+            pending_sync,
+            ..
+        } => {
+            assert!(!dir_link);
+            assert_eq!(target, &sym_a.target);
+            assert!(
+                matches!(pending_sync, PendingSync::File(_)),
+                "fallback link should queue its file handle in pending_sync"
+            );
+        }
+        _ => panic!("expected Staged fallback symlink with pending_sync"),
+    }
+    prepared.cleanup();
+    assert_no_temp_files(&wc_root);
+
+    // `write_same_depth` syncs and commits fallback links alongside the batch.
+    let batch = vec![
+        (b"link_a".to_vec(), sym_a.clone()),
+        (b"link_b".to_vec(), sym_b.clone()),
+    ];
+    let actions = HashMap::from([
+        (b"link_a".to_vec(), Action::Proceed),
+        (b"link_b".to_vec(), Action::Proceed),
+    ]);
+    ctx.write_same_depth(&batch, &actions).unwrap();
+
+    assert!(matches!(
+        ctx.next_record(b"link_a").map(|r| &r.state),
+        Some(PathState::SymlinkAsFile { target }) if target == &sym_a.target
+    ));
+    assert!(matches!(
+        ctx.next_record(b"link_b").map(|r| &r.state),
+        Some(PathState::SymlinkAsFile { target }) if target == &sym_b.target
+    ));
+    drop(ctx);
+
+    assert_no_temp_files(&wc_root);
+    assert_eq!(read(&f, "link_a").unwrap(), b"target_a");
+    assert_eq!(read(&f, "link_b").unwrap(), b"target_b");
+}
+
+#[test]
+fn ancestor_lookups_scale_with_unique_directories() {
+    let mut f = setup();
+    let mut paths = Vec::new();
+    // 40 depth-3 files across 8 unique ancestor directories:
+    // d0, d0/s0, d0/s0/t0, d0/s0/t1, d1, d1/s0, d1/s0/t0, d1/s0/t1.
+    for d in 0..2 {
+        for t in 0..2 {
+            for i in 0..10 {
+                let p = format!("d{d}/s0/t{t}/file_{i}.txt");
+                write(&f, &p, format!("v1-{p}").as_bytes());
+                paths.push(p);
+            }
+        }
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in &paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+
+    assert_eq!(r.written.len(), 40);
+    // Uncached checkout walks 4 * W * d = 4 * 40 * 3 = 480 ancestors.
+    // With DirFdCache / DirCache, each of the 8 unique ancestor directories
+    // is verified once.
+    assert_eq!(
+        counts.ancestor_lookups, 8,
+        "expected 1 lookup per unique ancestor dir (8), got {counts:?}"
+    );
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
+    let mut f = setup();
+    let paths = [
+        "a/b/c/f0.txt",
+        "a/b/c/f1.txt",
+        "a/b/c/f2.txt",
+        "a/b/c/f3.txt",
+    ];
+    for p in paths {
+        write(&f, p, b"v1-data");
+    }
+    assert!(snap(&mut f));
+
+    // Part 1: files just created are inside the racy-clean window, so Step 4
+    // must re-read every file instead of reusing Step 3.
+    let mut map_v2 = current_flat(&f);
+    for p in paths {
+        map_v2 = with(map_v2, p, Some(file(&f, b"v2-data")));
+    }
+    let to_v2 = tree_of(&f, &map_v2);
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v2);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 4);
+    assert_eq!(
+        c1.recheck_hits, 0,
+        "racy files must not skip Step 4 re-read: {c1:?}"
+    );
+    assert_eq!(
+        c1.file_reads, 8,
+        "racy files must be read in both Step 3 and Step 4: {c1:?}"
+    );
+
+    // Part 2: once observed_ns is strictly past ctime + FAST_PATH_MARGIN_NS (2s),
+    // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
+    let _clock = checkout_probe::set_now_ns_offset(
+        pqvcs_cli_wc::wc::state::FAST_PATH_MARGIN_NS + 1_000_000_000,
+    );
+    let mut map_v3 = current_flat(&f);
+    for p in paths {
+        map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
+    }
+    let to_v3 = tree_of(&f, &map_v3);
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to_v3);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 4);
+    assert_eq!(
+        c2.recheck_hits, 4,
+        "non-racy files should reuse Step 3 reads: {c2:?}"
+    );
+    assert_eq!(
+        c2.file_reads, 4,
+        "non-racy files should be read only once (Step 3): {c2:?}"
+    );
+
+    // Part 3: even outside the racy-clean window, a same-size same-mtime
+    // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
+    let mut map_v4 = current_flat(&f);
+    for p in paths {
+        map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
+    }
+    let to_v4 = tree_of(&f, &map_v4);
+    let target = root(&f).join("a/b/c/f1.txt");
+    fault::set(move |p| {
+        use std::os::unix::fs::MetadataExt;
+        if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
+            let before = fs::metadata(&target).unwrap();
+            let time = before.modified().unwrap();
+            let before_ctime = (before.ctime(), before.ctime_nsec());
+            fs::write(&target, b"late-ed").unwrap();
+            let file = File::options().write(true).open(&target).unwrap();
+            file.set_modified(time).unwrap();
+            // On Linux filesystems with coarse kernel timestamp ticks (1–4 ms),
+            // Part 2 and Part 3 can execute in the same tick; re-apply
+            // set_modified until the real filesystem ctime advances.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while std::time::Instant::now() < deadline {
+                let after = fs::metadata(&target).unwrap();
+                if (after.ctime(), after.ctime_nsec()) != before_ctime {
+                    break;
+                }
+                std::thread::yield_now();
+                file.set_modified(time).unwrap();
+            }
+        }
+        false
+    });
+    checkout_probe::reset();
+    let r3 = go(&mut f, &to_v4);
+    fault::clear();
+    let c3 = checkout_probe::counts();
+    assert_eq!(r3.written.len(), 4);
+    assert_eq!(r3.rescues.len(), 1, "late edit must be rescued: {r3:?}");
+    assert_eq!(
+        content_in(&f, &r3.rescues[0].revision, "a/b/c/f1.txt").unwrap(),
+        b"late-ed"
+    );
+    assert_eq!(
+        c3.recheck_hits, 3,
+        "unchanged siblings reuse Step 3 while edited file forces re-read: {c3:?}"
+    );
+    assert_eq!(
+        c3.file_reads, 5,
+        "4 Step 3 reads + 1 forced Step 4 re-read for the edited file: {c3:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection() {
+    struct CapReset;
+    impl Drop for CapReset {
+        fn drop(&mut self) {
+            checkout_probe::set_dir_fd_cache_cap(None);
+        }
+    }
+    let _reset = CapReset;
+    checkout_probe::set_dir_fd_cache_cap(Some(2));
+
+    let mut f = setup();
+    let mut map = BTreeMap::new();
+    for i in 0..6 {
+        let p = format!("a{i}/b{i}/c{i}/file.txt");
+        map = with(map, &p, Some(file(&f, format!("v1-{i}").as_bytes())));
+    }
+    let to_v1 = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v1);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 6);
+    assert!(
+        c1.dir_fd_evictions > 0,
+        "cap=2 across 6 depth-3 trees must trigger LRU evictions: {c1:?}"
+    );
+    for i in 0..6 {
+        assert_eq!(
+            read(&f, &format!("a{i}/b{i}/c{i}/file.txt")).unwrap(),
+            format!("v1-{i}").as_bytes()
+        );
+    }
+
+    // Remove `a0/b0/c0/file.txt` so empty-dir pruning deletes `a0/b0/c0`,
+    // `a0/b0`, and `a0`, invalidating cached FDs for that subtree.
+    let map_removed = with(current_flat(&f), "a0/b0/c0/file.txt", None);
+    let to_removed = tree_of(&f, &map_removed);
+    let r2 = go(&mut f, &to_removed);
+    assert_eq!(r2.removed, vec![b"a0/b0/c0/file.txt".to_vec()]);
+    assert!(!root(&f).join("a0").exists());
+
+    // Plant a symlink at `a0` pointing outside the working copy, then check
+    // out `a0/b0/c0/new.txt`. The symlink must be replaced, never followed.
+    let outside = f._dir.0.join("outside-eviction-target");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root(&f).join("a0")).unwrap();
+
+    let map_recreated = with(
+        current_flat(&f),
+        "a0/b0/c0/new.txt",
+        Some(file(&f, b"safe-inside")),
+    );
+    let to_recreated = tree_of(&f, &map_recreated);
+    let r3 = go(&mut f, &to_recreated);
+    assert_eq!(r3.written, vec![b"a0/b0/c0/new.txt".to_vec()]);
+    assert!(!fs::symlink_metadata(root(&f).join("a0"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&f, "a0/b0/c0/new.txt").unwrap(), b"safe-inside");
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "checkout must never write through a symlinked ancestor"
+    );
+}
+
+#[test]
+fn rescue_batches_prepass_and_step4_objects_durably_before_record() {
+    let mut f = setup();
+    for i in 0..20 {
+        write(
+            &f,
+            &format!("src/d{}/f{i}.txt", i % 4),
+            format!("base-{i}").as_bytes(),
+        );
+    }
+    assert!(snap(&mut f));
+
+    let mut target = BTreeMap::new();
+    for i in 0..20 {
+        let path = format!("src/d{}/f{i}.txt", i % 4);
+        // Dirty every file on disk so Step 3 prepass must rescue all 20.
+        write(&f, &path, format!("dirty-{i}").as_bytes());
+        target = with(
+            target,
+            &path,
+            Some(file(&f, format!("next-{i}").as_bytes())),
+        );
+    }
+    let to = tree_of(&f, &target);
+
+    // Also mutate one file during Step 4 BeforeReplace to exercise Step 4
+    // batched rescue durability.
+    let step4_path = b"src/d0/f0.txt".to_vec();
+    let step4_disk = root(&f).join("src/d0/f0.txt");
+    let mut mutated = false;
+    fault::set(move |p| {
+        if !mutated && matches!(p, Point::BeforeReplace(path) if path == &step4_path) {
+            mutated = true;
+            fs::write(&step4_disk, b"step4-late-edit").unwrap();
+        }
+        false
+    });
+    let report = go(&mut f, &to);
+    fault::clear();
+
+    assert_eq!(report.rescues.len(), 2, "expected Step 3 + Step 4 rescues");
+    let prepass_rev = &report.rescues[0].revision;
+    let step4_rev = &report.rescues[1].revision;
+
+    for i in 0..20 {
+        let path = format!("src/d{}/f{i}.txt", i % 4);
+        assert_eq!(
+            content_in(&f, prepass_rev, &path).unwrap(),
+            format!("dirty-{i}").as_bytes()
+        );
+        assert_eq!(read(&f, &path).unwrap(), format!("next-{i}").as_bytes());
+    }
+    assert_eq!(
+        content_in(&f, step4_rev, "src/d0/f0.txt").unwrap(),
+        b"step4-late-edit"
+    );
+}
+
+#[test]
+fn blob_handoff_reuses_planning_reads_and_respects_budget_and_manifests() {
+    struct BudgetReset;
+    impl Drop for BudgetReset {
+        fn drop(&mut self) {
+            checkout_probe::set_blob_cache_budget(None);
+        }
+    }
+
+    let mut f = setup();
+    write(&f, "a.txt", b"initial-a");
+    write(&f, "b.txt", b"initial-b");
+    assert!(snap(&mut f));
+
+    // Part 1: Multiple changed Blob entries (including duplicate target ObjectId,
+    // an executable, and a symlink on Unix) fit within the default memory cap,
+    // so Step 4 stages every entry from the planning handoff cache without
+    // calling read_file / ObjectStore::get a second time.
+    let shared_blob = blob(&f, b"shared-payload-12345");
+    let unique_blob = blob(&f, b"unique-payload-67890");
+    let exec_blob = blob(&f, b"#!/bin/sh\necho hi\n");
+    let mut map = BTreeMap::new();
+    map.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: shared_blob.clone(),
+        },
+    );
+    map.insert(
+        b"b.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: shared_blob.clone(),
+        },
+    );
+    map.insert(
+        b"c.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: unique_blob.clone(),
+        },
+    );
+    map.insert(
+        b"run.sh".to_vec(),
+        Entry {
+            kind: EntryKind::Executable,
+            target: exec_blob.clone(),
+        },
+    );
+    #[cfg(unix)]
+    let expected_hits = {
+        let sym_blob = blob(&f, b"a.txt");
+        map.insert(
+            b"link".to_vec(),
+            Entry {
+                kind: EntryKind::Symlink,
+                target: sym_blob,
+            },
+        );
+        5u64
+    };
+    #[cfg(not(unix))]
+    let expected_hits = 4u64;
+
+    let to = tree_of(&f, &map);
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+    assert_eq!(r.written.len(), expected_hits as usize);
+    assert_eq!(
+        counts.blob_handoff_hits, expected_hits,
+        "all blobs within budget should stage from handoff cache: {counts:?}"
+    );
+    assert_eq!(
+        counts.blob_handoff_misses, 0,
+        "no blob within budget should re-read from object store in Step 4: {counts:?}"
+    );
+    assert_eq!(read(&f, "a.txt").unwrap(), b"shared-payload-12345");
+    assert_eq!(read(&f, "b.txt").unwrap(), b"shared-payload-12345");
+    assert_eq!(read(&f, "c.txt").unwrap(), b"unique-payload-67890");
+    assert_eq!(read(&f, "run.sh").unwrap(), b"#!/bin/sh\necho hi\n");
+
+    // Part 2: Blobs exceeding the per-object or total cache budget and
+    // FileManifest targets must fall back to read_file / streaming without
+    // exceeding the configured byte budget.
+    let _reset = BudgetReset;
+    checkout_probe::set_blob_cache_budget(Some((16, 10)));
+
+    let small1 = file(&f, b"12345678"); // 8 bytes (fits: 8 <= 10, total 8 <= 16)
+    let small2 = file(&f, b"abcdefgh"); // 8 bytes (fits: 8 <= 10, total 16 <= 16)
+    let over_budget = file(&f, b"overflow"); // 8 bytes (exceeds remaining 0 budget)
+    let over_per_blob = file(&f, b"twelve-bytes"); // 12 bytes (exceeds max_blob_bytes 10)
+    let chunked_payload = vec![b'M'; 1_200_000]; // > 1 MiB -> stored as FileManifest
+    let manifest_id = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        &chunked_payload,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let manifest_entry = Entry {
+        kind: EntryKind::File,
+        target: manifest_id,
+    };
+
+    let mut map2 = BTreeMap::new();
+    map2.insert(b"s1.txt".to_vec(), small1);
+    map2.insert(b"s2.txt".to_vec(), small2);
+    map2.insert(b"over_budget.txt".to_vec(), over_budget);
+    map2.insert(b"over_single.txt".to_vec(), over_per_blob);
+    map2.insert(b"manifest.bin".to_vec(), manifest_entry);
+    let to2 = tree_of(&f, &map2);
+
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to2);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 5);
+    assert!(
+        c2.blob_cache_peak_bytes <= 16,
+        "blob cache must never exceed configured byte budget (16): {c2:?}"
+    );
+    assert_eq!(
+        c2.blob_handoff_hits, 2,
+        "only the two blobs fitting the 16-byte budget should hit: {c2:?}"
+    );
+    assert_eq!(
+        c2.blob_handoff_misses, 3,
+        "over-budget, oversized, and FileManifest targets must fall back: {c2:?}"
+    );
+    assert_eq!(read(&f, "s1.txt").unwrap(), b"12345678");
+    assert_eq!(read(&f, "s2.txt").unwrap(), b"abcdefgh");
+    assert_eq!(read(&f, "over_budget.txt").unwrap(), b"overflow");
+    assert_eq!(read(&f, "over_single.txt").unwrap(), b"twelve-bytes");
+    assert_eq!(read(&f, "manifest.bin").unwrap(), chunked_payload);
+}

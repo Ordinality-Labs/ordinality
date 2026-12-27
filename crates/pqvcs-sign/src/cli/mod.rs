@@ -79,7 +79,8 @@ pub(crate) struct GlobalArgs {
     disable_version_flag = true,
     arg_required_else_help = true
 )]
-pub(crate) struct Cli {
+#[doc(hidden)]
+pub struct Cli {
     /// Print the version, the build kind and the composite algorithm ID.
     #[arg(short = 'V', long)]
     pub(crate) version: bool,
@@ -106,7 +107,8 @@ impl Cli {
 
 /// Top-level `pqvcs-sign` subcommands.
 #[derive(Debug, Subcommand)]
-pub(crate) enum Command {
+#[doc(hidden)]
+pub enum Command {
     /// Sign files: writes <file>.pqsig for each one.
     Sign(SignArgs),
     /// Verify files against Key_IDs the project publishes.
@@ -144,7 +146,8 @@ impl Command {
 const MAX_FAST_PATH_ARGS: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FastPath {
+#[doc(hidden)]
+pub enum FastPath {
     Version(OutputMode),
     Key {
         mode: OutputMode,
@@ -285,7 +288,8 @@ fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
 /// Fast path for bare `--version` / `-V` and plain `key` invocations
 /// (optionally combined with `--json`, `-q`, `--quiet`, `--key-file`, or
 /// `--profile`), bypassing `clap` completely.
-pub(crate) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+#[doc(hidden)]
+pub fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     if args.len() > MAX_FAST_PATH_ARGS {
         return None;
     }
@@ -296,7 +300,8 @@ pub(crate) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TopCommand {
+#[doc(hidden)]
+pub enum TopCommand {
     Sign,
     Verify,
     Inspect,
@@ -307,7 +312,8 @@ enum TopCommand {
 }
 
 impl TopCommand {
-    fn from_name(name: &str) -> Option<Self> {
+    #[doc(hidden)]
+    pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "sign" => Some(Self::Sign),
             "verify" => Some(Self::Verify),
@@ -320,7 +326,8 @@ impl TopCommand {
         }
     }
 
-    fn cli_name(self) -> &'static str {
+    #[doc(hidden)]
+    pub fn cli_name(self) -> &'static str {
         match self {
             Self::Sign => "sign",
             Self::Verify => "verify",
@@ -360,14 +367,16 @@ impl TopCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyChild {
+#[doc(hidden)]
+pub enum KeyChild {
     Rotate,
     Revoke,
     AttestOidc,
 }
 
 impl KeyChild {
-    fn from_name(name: &str) -> Option<Self> {
+    #[doc(hidden)]
+    pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "rotate" => Some(Self::Rotate),
             "revoke" => Some(Self::Revoke),
@@ -406,7 +415,8 @@ impl KeyChild {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyDispatch {
+#[doc(hidden)]
+pub enum KeyDispatch {
     /// `pqvcs-sign key` with no nested lifecycle subcommand.
     BaseOnly,
     /// `pqvcs-sign key <child>` with a single matched lifecycle subcommand.
@@ -414,9 +424,10 @@ enum KeyDispatch {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StageOneMatch {
-    top: TopCommand,
-    key_dispatch: Option<KeyDispatch>,
+#[doc(hidden)]
+pub struct StageOneMatch {
+    pub top: TopCommand,
+    pub key_dispatch: Option<KeyDispatch>,
 }
 
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
@@ -531,7 +542,8 @@ fn scan_key_dispatch(args: &[OsString], start_idx: usize) -> Option<KeyDispatch>
     Some(KeyDispatch::BaseOnly)
 }
 
-fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
+#[doc(hidden)]
+pub fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     if has_help_flag_before_separator(args.get(1..).unwrap_or_default()) {
         return None;
     }
@@ -573,7 +585,8 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
     stage_one.top.apply_about(cmd)
 }
 
-fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
+#[doc(hidden)]
+pub fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
     let root = ClapCommand::new("pqvcs-sign")
         .disable_version_flag(true)
         .arg_required_else_help(true)
@@ -610,7 +623,8 @@ fn extract_top_command(
     Ok(Some(command))
 }
 
-fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
+#[doc(hidden)]
+pub fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
     if cli.global.json && cli.global.quiet {
         return Err(cmd.error(
             ErrorKind::ArgumentConflict,
@@ -638,7 +652,8 @@ fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
 /// Parses `args` (including `argv[0]`) using two-stage lazy `clap` dispatch,
 /// falling back to full [`Cli::command()`] when required, and applies all
 /// post-parse conflict checks.
-pub(crate) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+#[doc(hidden)]
+pub fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let Some(stage_one) = scan_stage_one(args) {
         let mut cmd = build_scoped_command(stage_one);
         let matches = cmd.try_get_matches_from_mut(args)?;
@@ -664,7 +679,8 @@ pub(crate) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
     Ok(cli)
 }
 
-fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
+#[doc(hidden)]
+pub fn run(command: &Command, mode: OutputMode) -> Result<(), ToolError> {
     match command {
         Command::Sign(a) => sign::sign_with_mode(a, mode),
         Command::Verify(a) => verify::verify_with_mode(a, mode),
@@ -741,6 +757,3 @@ pub(crate) fn run_binary() -> ExitCode {
     let is_verify = matches!(parsed.command, Some(Command::Verify(_)));
     finish_exit(result, command_name, mode, is_verify)
 }
-
-#[cfg(test)]
-mod tests;
