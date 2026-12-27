@@ -91,7 +91,7 @@ undid agent run f7a2145894f13b81d18e8ab9a4331381
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets with `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, and `ord-tui-<tag>-<target>` archives for all 6 targets alongside the `ordinality-vscode-<tag>.vsix` VS Code extension package, all covered by `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
 
 - **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
 - **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
@@ -165,11 +165,13 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 - **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
 - **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and hosted controls guide](docs/guides/proofs-and-hosted.md) · [Self-hosted single-tenant governance appliance](deploy/appliance/README.md) · [Kubernetes Helm chart](deploy/helm/ordinality-appliance/README.md) · [Signing CLI user guide](docs/onramp/README.md)
 - **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
-- **GitHub Actions & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
+- **GitHub Actions, visual tools & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Interactive TUI (`ord-tui`)](sidecars/ord-tui/README.md) · [VS Code extension (`ordinality-vscode`)](editors/vscode/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 ## Repository layout
 
 - `crates/` — Cargo workspace crates (`pqvcs-kernel` trust kernel, `pqvcs-cli` / `ord`, `pqvcs-sign`, Git bridge, proof codecs, and internal test/simulation crates). See [`docs/agent-context/architecture.md`](docs/agent-context/architecture.md) for the complete crate inventory.
+- `sidecars/` — Standalone opt-in companion workspaces (`sidecars/ord-tui/` Ratatui TUI and `sidecars/sentry-telemetry/` isolated telemetry wrapper).
+- `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension).
 - `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
 - `actions/` — Source-available composite GitHub Actions (`actions/sign` and `actions/verify-proof`).
