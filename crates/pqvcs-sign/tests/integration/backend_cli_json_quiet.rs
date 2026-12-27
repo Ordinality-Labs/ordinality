@@ -277,6 +277,10 @@ fn version_json_and_quiet() {
     };
     assert_eq!(data.field("build_kind").as_str(), expected_build);
     assert!(!data.field("composite_algorithm").as_str().is_empty());
+    assert_eq!(
+        data.field("https_transport").as_bool(),
+        cfg!(feature = "https-transport")
+    );
 
     // Flag before --version also works.
     let before = tool.run(["--json", "--version"]);
