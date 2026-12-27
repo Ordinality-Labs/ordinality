@@ -163,3 +163,328 @@ jobs:
         run: |
           python3 docs/prototypes/prototype_audit.py --json
           python3 -m unittest docs/prototypes/test_prototype_audit.py
+
+  sign_action_cold:
+    name: nightly (sign action cold runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prepare golden test key and sample fixtures
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r key key_id < <(python3 - <<'PY'
+          from pathlib import Path
+
+          fields = {}
+          for line in Path("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt").read_text(encoding="utf-8").splitlines():
+              line = line.strip()
+              if not line or line.startswith("#") or "=" not in line:
+                  continue
+              k, v = [part.strip() for part in line.split("=", 1)]
+              fields[k] = v
+          key = bytes.fromhex(fields["text"]).decode("ascii")
+          key_id = fields["key_id"]
+          assert key.startswith("pqvcs-secret-key-v1:")
+          assert len(key_id) == 96
+          print(key, key_id)
+          PY
+          )
+          echo "::add-mask::$key"
+          if [[ -z "$key" || -z "$key_id" ]]; then
+            echo "Failed to decode golden test key or Key_ID." >&2
+            exit 1
+          fi
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/sign-cold-smoke.XXXXXX")"
+          printf 'cold-runner binary payload\n' > "$smoke_dir/binary-path.bin"
+          printf 'cold-runner source fallback payload\n' > "$smoke_dir/source-path.bin"
+          fixture_dir="$(basename "$smoke_dir")"
+
+          {
+            echo "key=$key"
+            echo "key-id=$key_id"
+            echo "fixture-dir=$fixture_dir"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/sign (cold runner source-build fallback path)
+        id: sign_source
+        uses: ./actions/sign
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/source-path.bin
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+          build-from-source: "true"
+          cache: "false"
+      - name: Verify cold-runner source-build fallback, package preview archive, and test checksum mismatch fail-closed
+        id: preview_server
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign_source.outputs.key-id }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
+          [[ -x "$pqvcs_sign_bin" ]]
+          "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
+
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/cold-server"
+          rm -rf "$stage" "$server_dir"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$pqvcs_sign_bin" "$stage/pqvcs-sign"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+          rm -rf "$stage" "$RUNNER_TEMP/pqvcs-sign-target"
+
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          # Verify fail-closed behavior on checksum mismatch before signing.
+          bad_dir="$RUNNER_TEMP/cold-server-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
+             bash actions/fetch-preview-binary.sh --binary pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/sign (cold runner prebuilt binary path)
+        id: sign_binary
+        uses: ./actions/sign
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/binary-path.bin
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+          verify-attestation: "false"
+      - name: Verify prebuilt binary path and stop local server
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign_binary.outputs.key-id }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+          SERVER_PID: ${{ steps.preview_server.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$ACTUAL_KEY_ID" == "$EXPECTED_KEY_ID" ]]
+          [[ -x "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" ]]
+          if [[ -e "$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign" || -e "$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi
+          "$RUNNER_TEMP/pqvcs-sign-prebuilt/pqvcs-sign" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/binary-path.bin"
+
+  verify_proof_action_cold:
+    name: nightly (verify-proof action cold runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prepare bootstrap placeholder for cold source-build
+        id: bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-cold-smoke.XXXXXX")"
+          printf 'bootstrap\n' > "$smoke_dir/bootstrap.ocp"
+          mkdir -p "$smoke_dir/bootstrap-signers"
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Build ord via actions/verify-proof (cold runner uncached source-build)
+        id: verify_source_bootstrap
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap.ocp
+          trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-signers
+          cache: "false"
+          build-from-source: "true"
+      - name: Generate proof fixtures and package local preview archive
+        shell: bash
+        env:
+          FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release/ord"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Cold source-build bootstrap did not produce $ord_bin" >&2
+            exit 1
+          fi
+          smoke_home="$RUNNER_TEMP/verify-cold-home"
+          smoke_repo="$RUNNER_TEMP/verify-cold-repo"
+          rm -rf "$smoke_home" "$smoke_repo"
+          mkdir -p "$smoke_home" "$smoke_repo"
+
+          smoke_dir="${GITHUB_WORKSPACE}/${FIXTURE_DIR}"
+          rm -rf "$smoke_dir/bootstrap.ocp" "$smoke_dir/bootstrap-signers"
+          (
+            cd "$smoke_repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-proof smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" proof create -m "smoke test" --output "$smoke_dir/valid.ocp" --json >/dev/null
+          )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_dir/signers"
+          cp "$smoke_dir/valid.ocp" "$smoke_dir/refused.ocp"
+          python3 - "$smoke_dir/refused.ocp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = bytearray(path.read_bytes())
+          data[-1] ^= 0xFF
+          path.write_bytes(data)
+          PY
+
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/cold-verify-server"
+          rm -rf "$stage" "$server_dir"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ord_bin" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+      - name: Run actions/verify-proof (cold runner source-build fallback path)
+        id: verify_source
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.bootstrap.outputs.fixture-dir }}/valid.ocp
+          trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          cache: "false"
+          build-from-source: "true"
+      - name: Verify cold-runner source-build fallback outcome
+        shell: bash
+        env:
+          SOURCE_STATUS: ${{ steps.verify_source.outputs.status }}
+          SOURCE_COUNT: ${{ steps.verify_source.outputs.verified-count }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_STATUS" == "accepted" && "$SOURCE_COUNT" == "1" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-target/release/ord" ]]
+      - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ord-verify-proof-target"
+          server_dir="$RUNNER_TEMP/cold-verify-server"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          # Verify fail-closed behavior on checksum mismatch.
+          bad_dir="$RUNNER_TEMP/cold-verify-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
+             bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-proof (cold runner prebuilt binary path - accepted)
+        id: verify_binary_accept
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.bootstrap.outputs.fixture-dir }}/valid.ocp
+          trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
+      - name: Run actions/verify-proof (cold runner prebuilt binary path - refused)
+        id: verify_binary_refuse
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          files: ${{ steps.bootstrap.outputs.fixture-dir }}/refused.ocp
+          trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          verify-attestation: "false"
+      - name: Verify prebuilt binary outcomes and stop local server
+        shell: bash
+        env:
+          ACCEPT_STATUS: ${{ steps.verify_binary_accept.outputs.status }}
+          ACCEPT_COUNT: ${{ steps.verify_binary_accept.outputs.verified-count }}
+          REFUSE_OUTCOME: ${{ steps.verify_binary_refuse.outcome }}
+          REFUSE_STATUS: ${{ steps.verify_binary_refuse.outputs.status }}
+          SERVER_PID: ${{ steps.prepare.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$ACCEPT_STATUS" == "accepted" && "$ACCEPT_COUNT" == "1" ]]
+          [[ "$REFUSE_OUTCOME" == "failure" && "$REFUSE_STATUS" == "refused" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-proof-prebuilt/ord" ]]
+          if [[ -e "$RUNNER_TEMP/ord-verify-proof-target/release/ord" || -e "$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi

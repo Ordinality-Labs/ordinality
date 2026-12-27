@@ -12,7 +12,7 @@ doctest = false
 [features]
 # Default_Build: composite keys use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context"]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-platform-signers/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-platform-signers/mldsa-context"]
 
 [dependencies]

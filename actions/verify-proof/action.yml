@@ -217,8 +217,8 @@ runs:
           local_bin_hit="true"
         fi
         {
-          echo "build-profile=$build_profile"
           echo "bin-name=$bin_name"
+          echo "build-profile=$build_profile"
           echo "toolchain-dir=$toolchain_dir"
           echo "toolchain-installed=$toolchain_installed"
           echo "toolchain-hash=$toolchain_hash"

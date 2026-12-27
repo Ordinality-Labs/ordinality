@@ -132,13 +132,16 @@ fn two_stage_registry_covers_every_top_and_nested_subcommand() {
                 top.has_subcommands(),
                 "TopCommand::{top:?} ({top_name}) has clap subcommands but has_subcommands() is false"
             );
+            let mut child_names = Vec::new();
             for child_sub in top_sub.get_subcommands() {
                 let child_name = child_sub.get_name();
                 if child_name == "help" {
                     continue;
                 }
+                child_names.push(child_name);
                 let nested = NestedChild::from_group_and_name(top, child_name)
                     .unwrap_or_else(|| panic!("NestedChild missing {top_name} {child_name}"));
+                assert_eq!(nested.cli_name(), child_name);
                 let stage_one = scan_stage_one(&os_args(&["ord", top_name, child_name]))
                     .unwrap_or_else(|| {
                         panic!("scan_stage_one returned None for {top_name} {child_name}")
@@ -153,6 +156,16 @@ fn two_stage_registry_covers_every_top_and_nested_subcommand() {
                     assert_eq!(alias_stage.top(), top);
                     assert_eq!(alias_stage.child(), Some(nested));
                 }
+            }
+            if top.is_group() {
+                let shallow_child_names: Vec<&str> = NestedChild::children_for_group(top)
+                    .iter()
+                    .map(|child| child.cli_name())
+                    .collect();
+                assert_eq!(
+                    shallow_child_names, child_names,
+                    "NestedChild::children_for_group({top:?}) must match enum declaration order"
+                );
             }
         }
     }
