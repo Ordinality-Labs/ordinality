@@ -197,7 +197,7 @@ locally from the repository root with `docker build -t ordinality-eval .`.
 
 For native Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
 (`aarch64-apple-darwin`) evaluation without a local Rust toolchain, download
-the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N`
+the platform archive and `SHA256SUMS` from the latest `v0.1.0-preview.N`
 GitHub Prerelease on
 [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
 and verify the checksum before running `ord` or `pqvcs-sign`. Apple Silicon

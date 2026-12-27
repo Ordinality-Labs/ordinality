@@ -264,7 +264,7 @@ classify_paths() {
                 scripts/__init__.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/stitch_loop_sync.py|scripts/test_preview_release.py|scripts/test_release_distribution.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/verifier-admission-checkpoint.*|\
-                examples/ci/*|actions/compare-repro-records/*|actions/fetch-preview-binary.sh|actions/sign/*|actions/verify-proof/*|deny.toml|supply-chain/*) ;;
+                examples/ci/*|actions/compare-repro-records/*|actions/sign/*|actions/verify-proof/*|deny.toml|supply-chain/*) ;;
                 *)
                     linux_rust=true
                     windows_rust=true
@@ -281,11 +281,11 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            actions/sign/*|actions/fetch-preview-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
+            actions/sign/*|scripts/fetch-release-binary.sh|crates/pqvcs-sign/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) sign_action=true ;;
         esac
         case "$path" in
             crates/pqvcs-cli/tests/*|crates/pqvcs-cli/benches/*|crates/pqvcs-cli/examples/*) ;;
-            actions/verify-proof/*|actions/fetch-preview-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
+            actions/verify-proof/*|scripts/fetch-release-binary.sh|crates/pqvcs-cli/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|actions/setup-rust-toolchain/*) verify_proof_action=true ;;
         esac
         case "$path" in
             sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml)

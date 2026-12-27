@@ -323,6 +323,71 @@ class CheckActionPinsTest(unittest.TestCase):
             self.assertEqual(rc, 0, stdout + stderr)
             self.assertIn("1 external uses directives checked across 1 YAML files", stdout)
 
+    def test_documented_action_pins_verify_tag_resolution(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp_root = Path(temp)
+            subprocess.run(["git", "init", "-q"], cwd=tmp_root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_root, check=True)
+            write_text(tmp_root / "README.md", "hello\n")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp_root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_root, check=True)
+            sha1 = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=tmp_root, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+            write_text(tmp_root / "README.md", "v2\n")
+            subprocess.run(["git", "add", "README.md"], cwd=tmp_root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "second"], cwd=tmp_root, check=True)
+            sha2 = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=tmp_root, capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+            doc_file = tmp_root / "examples" / "ci" / "sign-release.yml"
+            write_text(
+                doc_file,
+                f"uses: Ordinality-Labs/ordinality/actions/sign@{sha1} # v0.1.0-preview.1\n",
+            )
+
+            # With zero tags, valid commit SHA passes default mode, but fails when require_tags=True.
+            self.assertEqual(CAP.check_documented_action_pins(tmp_root), [])
+            errs_req = CAP.check_documented_action_pins(tmp_root, require_tags=True)
+            self.assertEqual(len(errs_req), 1)
+            self.assertIn("does not resolve to any existing git tag", errs_req[0])
+
+            # Once a v* tag exists on sha2, sha1 (untagged) fails even without require_tags=True.
+            subprocess.run(["git", "tag", "v0.1.0-preview.1", sha2], cwd=tmp_root, check=True)
+            errs_untagged = CAP.check_documented_action_pins(tmp_root)
+            self.assertEqual(len(errs_untagged), 1)
+            self.assertIn("does not resolve to any existing git tag", errs_untagged[0])
+
+            # Updating doc pin to tagged sha2 with matching comment passes.
+            write_text(
+                doc_file,
+                f"uses: Ordinality-Labs/ordinality/actions/sign@{sha2} # v0.1.0-preview.1\n",
+            )
+            self.assertEqual(CAP.check_documented_action_pins(tmp_root), [])
+
+            # Mismatched tag comment fails.
+            write_text(
+                doc_file,
+                f"uses: Ordinality-Labs/ordinality/actions/sign@{sha2} # v0.1.0-preview.9\n",
+            )
+            errs_mismatch = CAP.check_documented_action_pins(tmp_root)
+            self.assertEqual(len(errs_mismatch), 1)
+            self.assertIn("is commented as '# v0.1.0-preview.9'", errs_mismatch[0])
+
+            # Non-SHA floating ref fails.
+            write_text(
+                doc_file,
+                "uses: Ordinality-Labs/ordinality/actions/sign@v0.1.0-preview.1\n",
+            )
+            errs_ref = CAP.check_documented_action_pins(tmp_root)
+            self.assertEqual(len(errs_ref), 1)
+            self.assertIn("must be a 40-character lowercase commit SHA", errs_ref[0])
+
 
 if __name__ == "__main__":
     unittest.main()

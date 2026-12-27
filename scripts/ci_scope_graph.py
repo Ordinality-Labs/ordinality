@@ -213,7 +213,6 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_doc_honesty.py",
     "examples/ci/*",
     "actions/compare-repro-records/*",
-    "actions/fetch-preview-binary.sh",
     "actions/sign/*",
     "actions/verify-proof/*",
     "deploy/appliance/*",

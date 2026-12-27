@@ -14,6 +14,7 @@ references pinned by `@sha256:<64-hex>` digest.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,6 +24,17 @@ DEFAULT_DIRS = (
     ROOT / ".github" / "actions",
     ROOT / "actions",
 )
+DOCUMENTED_ACTION_PIN_FILES = (
+    "actions/sign/README.md",
+    "actions/verify-proof/README.md",
+    "examples/ci/sign-release.yml",
+    "examples/ci/verify-proofs.yml",
+    "docs/onramp/README.md",
+)
+DOC_SELF_ACTION_RE = re.compile(
+    r"Ordinality-Labs/ordinality/actions/[A-Za-z0-9_.-]+@([^\s`\"')]+)(?:\s+#\s*(v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.+-]+)?))?"
+)
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 PINNED_ACTION_RE = re.compile(
     r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"
@@ -401,9 +413,99 @@ def check_dependabot_coverage(action_dirs: set[str], dependabot_path: Path) -> l
     return errors
 
 
+def _git_output(repo_root: Path, *args: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return 127, ""
+    return proc.returncode, proc.stdout.strip()
+
+
+def check_documented_action_pins(
+    repo_root: Path,
+    rel_paths: tuple[str, ...] = DOCUMENTED_ACTION_PIN_FILES,
+    *,
+    require_tags: bool = False,
+) -> list[str]:
+    """Verify documented Ordinality-Labs/ordinality/actions/* pins use 40-char
+    commit SHAs and resolve to an existing git tag when release tags exist
+    (or when `require_tags=True`).
+    """
+    existing_files = [repo_root / rel for rel in rel_paths if (repo_root / rel).is_file()]
+    if not existing_files:
+        return []
+
+    errors: list[str] = []
+    rc_git, _ = _git_output(repo_root, "rev-parse", "--git-dir")
+    has_git = rc_git == 0
+    release_tags: list[str] = []
+    if has_git:
+        rc_tags, tags_out = _git_output(repo_root, "tag", "-l", "v*")
+        if rc_tags == 0 and tags_out:
+            release_tags = [t.strip() for t in tags_out.splitlines() if t.strip()]
+
+    enforce_tag_resolution = require_tags or bool(release_tags)
+
+    for path in existing_files:
+        rel = path.relative_to(repo_root).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            for match in DOC_SELF_ACTION_RE.finditer(line):
+                ref = match.group(1)
+                comment_tag = match.group(2)
+                if ref in ("…", "..."):
+                    continue
+                if not FULL_SHA_RE.match(ref):
+                    errors.append(
+                        f"{rel}:{lineno}: documented action pin '@{ref}' must be a 40-character lowercase commit SHA"
+                    )
+                    continue
+                if not has_git:
+                    if require_tags:
+                        errors.append(
+                            f"{rel}:{lineno}: cannot verify tag resolution for '@{ref}' without a git repository"
+                        )
+                    continue
+
+                if enforce_tag_resolution:
+                    rc_pts, pts_out = _git_output(repo_root, "tag", "--points-at", ref)
+                    pointed_tags = [t.strip() for t in pts_out.splitlines() if t.strip()] if rc_pts == 0 else []
+                    if not pointed_tags:
+                        errors.append(
+                            f"{rel}:{lineno}: documented action SHA '{ref}' does not resolve to any existing git tag"
+                        )
+                        continue
+                    if comment_tag and comment_tag not in pointed_tags:
+                        errors.append(
+                            f"{rel}:{lineno}: documented action SHA '{ref}' is commented as '# {comment_tag}', "
+                            f"but points to tags {pointed_tags}"
+                        )
+                else:
+                    rc_obj, _ = _git_output(repo_root, "cat-file", "-e", f"{ref}^{{commit}}")
+                    if rc_obj != 0:
+                        errors.append(
+                            f"{rel}:{lineno}: documented action SHA '{ref}' does not resolve to a commit in this repository"
+                        )
+
+    return errors
+
+
 def main(argv: list[str]) -> int:
-    check_dependabot = not argv
-    targets = [Path(arg) for arg in argv] if argv else list(DEFAULT_DIRS)
+    require_doc_tags = False
+    positional: list[str] = []
+    for arg in argv:
+        if arg == "--require-doc-action-tags":
+            require_doc_tags = True
+        else:
+            positional.append(arg)
+
+    check_dependabot = not positional
+    targets = [Path(arg) for arg in positional] if positional else list(DEFAULT_DIRS)
     files = iter_yaml_files(targets)
 
     total_external = 0
@@ -423,6 +525,9 @@ def main(argv: list[str]) -> int:
         dependabot_path = ROOT / ".github" / "dependabot.yml"
         all_errors.extend(
             check_dependabot_coverage(action_dirs_with_external_uses, dependabot_path)
+        )
+        all_errors.extend(
+            check_documented_action_pins(ROOT, require_tags=require_doc_tags)
         )
 
     if all_errors:

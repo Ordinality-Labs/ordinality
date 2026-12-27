@@ -13,7 +13,7 @@ The byte formats are in [format.md](format.md). The GitHub Action is described i
 
 ## Install
 
-- **Preview binaries (Linux `x86_64`, Windows `x86_64`, and Apple Silicon macOS `aarch64-apple-darwin`):** Download the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS.txt --ignore-missing` (or `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign` and `ord`.
+- **Preview binaries (Linux `x86_64`, Windows `x86_64`, and Apple Silicon macOS `aarch64-apple-darwin`):** Download the platform archive and `SHA256SUMS` from the latest `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign` and `ord`.
 - **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
 - **From source:** `cargo install --locked --path crates/pqvcs-sign`.
 
@@ -51,7 +51,7 @@ Apple Silicon macOS (`aarch64-apple-darwin`) preview binaries are ad-hoc signed 
        steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
          - run: make dist
-         - uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+         - uses: Ordinality-Labs/ordinality/actions/sign@bd4702e2d30622b3d44ef98f9c6130cba6f31547 # v0.1.0-preview.1
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ordinality's ord without overwriting or shadowing an unrelated ord.
 #
-# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
+# Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prerelease] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
 #
 # By default, downloads the matching prebuilt GitHub Release archive, verifies
 # its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
@@ -19,7 +19,7 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
+Usage: scripts/install-ord.sh [--bin PATH | --from-source] [--version TAG] [--prerelease] [--prefix DIR] [--alias-only] [--upgrade] [--with-sign] [--sign-bin PATH]
 
 Options:
   --bin PATH       Install this already-built ord binary instead of downloading.
@@ -27,6 +27,8 @@ Options:
                    local repository instead of downloading a prebuilt GitHub
                    Release archive.
   --version TAG    Release tag to download (default: latest).
+  --prerelease     Resolve the newest non-draft GitHub Release (including
+                   prereleases) when --version is latest/omitted.
   --prefix DIR     Installation directory (default: ~/.local/bin).
   --alias-only     Install only the explicit `ordinality` command, not `ord`.
   --upgrade        Replace existing files only when they positively identify as
@@ -55,6 +57,7 @@ source_sign_bin=""
 with_sign=0
 from_source=0
 release_version="latest"
+include_prerelease=0
 alias_only=0
 upgrade=0
 while [ "$#" -gt 0 ]; do
@@ -80,6 +83,9 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || usage_error "--version needs a release tag"
             release_version="$2"
             shift
+            ;;
+        --prerelease)
+            include_prerelease=1
             ;;
         --prefix)
             [ "$#" -ge 2 ] || usage_error "--prefix needs a directory"
@@ -143,8 +149,125 @@ release_base_url=""
 release_sums_path=""
 downloaded_tool_bin=""
 
+extract_first_non_draft_tag() {
+    local json_file="$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -r 'if type == "array" then ([.[] | select(.draft != true and (.tag_name | type == "string") and (.tag_name | length > 0))][0].tag_name // "") elif type == "object" then (if .draft != true and (.tag_name | type == "string") then .tag_name else "" end) else "" end' "$json_file" 2>/dev/null || true
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$json_file" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if isinstance(data, dict):
+    data = [data]
+if isinstance(data, list):
+    for item in data:
+        if isinstance(item, dict) and not item.get("draft"):
+            tag = item.get("tag_name")
+            if isinstance(tag, str) and tag:
+                print(tag)
+                break
+PY
+        return 0
+    fi
+    awk '
+        /"tag_name"[[:space:]]*:/ {
+            line = $0
+            sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line)
+            sub(/".*/, "", line)
+            tag = line
+        }
+        /"draft"[[:space:]]*:[[:space:]]*true/ { draft = 1 }
+        /"draft"[[:space:]]*:[[:space:]]*false/ { draft = 0 }
+        /\}/ {
+            if (tag != "" && draft == 0) {
+                print tag
+                exit
+            }
+            tag = ""
+            draft = 0
+        }
+    ' "$json_file" 2>/dev/null || true
+}
+
+resolve_newest_non_draft_tag() {
+    local repo="$1"
+    local api_base="${ORD_GITHUB_API_URL:-https://api.github.com}"
+    local url tmp_json http_code tag
+    local -a curl_headers=(-H "Accept: application/vnd.github+json" -H "User-Agent: ordinality-install-ord")
+    api_base="${api_base%/}"
+    if [ -n "${GH_TOKEN-}" ] && [[ "$api_base" == https://api.github.com* ]]; then
+        curl_headers+=(-H "Authorization: Bearer ${GH_TOKEN}")
+    fi
+    url="${api_base}/repos/${repo}/releases?per_page=20"
+    tmp_json="$(mktemp "${TMPDIR:-/tmp}/install-ord-releases.XXXXXX")"
+    http_code="$(curl -sSL --connect-timeout 15 --max-time 30 "${curl_headers[@]}" -o "$tmp_json" -w '%{http_code}' "$url" || echo "000")"
+    if [ "$http_code" != "200" ]; then
+        rm -f "$tmp_json"
+        if [ "$http_code" = "404" ]; then
+            return 1
+        fi
+        fail "could not query GitHub Releases for ${repo} (HTTP ${http_code}); rerun with --from-source or --bin PATH"
+    fi
+    tag="$(extract_first_non_draft_tag "$tmp_json")"
+    rm -f "$tmp_json"
+    if [ -z "$tag" ]; then
+        return 1
+    fi
+    release_tag="$tag"
+    return 0
+}
+
+resolve_release_tag() {
+    local repo="$1"
+    local api_base effective_url tmp_json http_code tag
+    local -a curl_headers=(-H "Accept: application/vnd.github+json" -H "User-Agent: ordinality-install-ord")
+
+    if [ "$include_prerelease" -eq 1 ]; then
+        if resolve_newest_non_draft_tag "$repo"; then
+            return 0
+        fi
+        fail "no published GitHub Release (including prereleases) found for ${repo}; rerun with --from-source or --bin PATH"
+    fi
+
+    if [ -n "${ORD_GITHUB_API_URL-}" ]; then
+        api_base="${ORD_GITHUB_API_URL%/}"
+        tmp_json="$(mktemp "${TMPDIR:-/tmp}/install-ord-latest.XXXXXX")"
+        http_code="$(curl -sSL --connect-timeout 15 --max-time 30 "${curl_headers[@]}" -o "$tmp_json" -w '%{http_code}' "${api_base}/repos/${repo}/releases/latest" || echo "000")"
+        if [ "$http_code" = "200" ]; then
+            tag="$(extract_first_non_draft_tag "$tmp_json")"
+            rm -f "$tmp_json"
+            if [ -n "$tag" ]; then
+                release_tag="$tag"
+                return 0
+            fi
+        else
+            rm -f "$tmp_json"
+            if [ "$http_code" != "404" ]; then
+                fail "could not resolve latest GitHub Release for ${repo} (HTTP ${http_code}); rerun with --from-source or --bin PATH"
+            fi
+        fi
+    else
+        effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" 2>/dev/null || true)"
+        tag="${effective_url##*/}"
+        if [ -n "$tag" ] && [ "$tag" != "releases" ] && [ "$tag" != "latest" ]; then
+            release_tag="$tag"
+            return 0
+        fi
+    fi
+
+    if resolve_newest_non_draft_tag "$repo"; then
+        return 0
+    fi
+    fail "no published GitHub Release found for ${repo}; rerun with --from-source or --bin PATH"
+}
+
 init_release_download_context() {
-    local os arch repo effective_url
+    local os arch repo
 
     if [ -n "$release_sums_path" ]; then
         return 0
@@ -214,18 +337,18 @@ init_release_download_context() {
     repo="${ORD_RELEASE_REPO:-Ordinality-Labs/ordinality}"
     if [ -n "${ORD_RELEASE_BASE_URL-}" ]; then
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
-            fail "ORD_RELEASE_BASE_URL requires an explicit --version TAG"
+            if [ -n "${ORD_GITHUB_API_URL-}" ]; then
+                resolve_release_tag "$repo"
+            else
+                fail "ORD_RELEASE_BASE_URL requires an explicit --version TAG"
+            fi
+        else
+            release_tag="$release_version"
         fi
-        release_tag="$release_version"
         release_base_url="${ORD_RELEASE_BASE_URL%/}"
     else
         if [ -z "$release_version" ] || [ "$release_version" = "latest" ]; then
-            effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" \
-                || fail "could not resolve latest GitHub Release for ${repo}; rerun with --from-source or --bin PATH"
-            release_tag="${effective_url##*/}"
-            if [ -z "$release_tag" ] || [ "$release_tag" = "releases" ] || [ "$release_tag" = "latest" ]; then
-                fail "no published GitHub Release found for ${repo}; rerun with --from-source or --bin PATH"
-            fi
+            resolve_release_tag "$repo"
         else
             release_tag="$release_version"
         fi

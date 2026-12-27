@@ -891,10 +891,11 @@ exit 1
         cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn("publish = false", cargo_toml)
 
-        # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS, and prebuilt pqvcs-sign.
+        # install-ord.ps1 must support all 6 targets, -FromSource, -Version, -Prerelease, SHA256SUMS, and prebuilt pqvcs-sign.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
         self.assertIn("[switch]$FromSource", ps1_text)
         self.assertIn('[string]$Version = "latest"', ps1_text)
+        self.assertIn("[switch]$Prerelease", ps1_text)
         self.assertIn("SHA256SUMS", ps1_text)
         self.assertIn("Get-FileHash", ps1_text)
         self.assertIn("Get-PrebuiltReleaseBinary 'pqvcs-sign'", ps1_text)

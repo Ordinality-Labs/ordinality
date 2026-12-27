@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/fetch-release-binary.sh --tool <ord|pqvcs-sign> --dest <dir> \
-#     [--version <tag|latest>] [--repo <owner/repo>] \
+#     [--version <tag|latest>] [--prerelease] [--repo <owner/repo>] \
 #     [--verify-attestation <true|false>] [--allow-fallback]
 #
 # Security:
@@ -55,6 +55,7 @@ fallback_or_fail() {
 tool=""
 dest=""
 version="latest"
+include_prerelease="false"
 repo="${ORD_RELEASE_REPO:-Ordinality-Labs/ordinality}"
 verify_attestation="true"
 allow_fallback="false"
@@ -75,6 +76,9 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || fail "--version requires a value"
             version="$2"
             shift
+            ;;
+        --prerelease)
+            include_prerelease="true"
             ;;
         --repo)
             [ "$#" -ge 2 ] || fail "--repo requires a value"
@@ -179,24 +183,127 @@ sha256_file() {
     fi
 }
 
-resolve_latest_tag() {
-    local latest_url meta http_code effective_url tag
-    latest_url="https://github.com/${repo}/releases/latest"
-    meta="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}\n%{url_effective}' "$latest_url")" \
-        || fail "could not resolve latest release for ${repo}"
-    http_code="${meta%%$'\n'*}"
-    effective_url="${meta#*$'\n'}"
-    if [ "$http_code" = "404" ]; then
-        fallback_or_fail "no published GitHub Release found for ${repo} (HTTP 404); pass --from-source or build-from-source: true"
+extract_first_non_draft_tag() {
+    local json_file="$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -r 'if type == "array" then ([.[] | select(.draft != true and (.tag_name | type == "string") and (.tag_name | length > 0))][0].tag_name // "") elif type == "object" then (if .draft != true and (.tag_name | type == "string") then .tag_name else "" end) else "" end' "$json_file" 2>/dev/null || true
+        return 0
     fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$json_file" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+if isinstance(data, dict):
+    data = [data]
+if isinstance(data, list):
+    for item in data:
+        if isinstance(item, dict) and not item.get("draft"):
+            tag = item.get("tag_name")
+            if isinstance(tag, str) and tag:
+                print(tag)
+                break
+PY
+        return 0
+    fi
+    awk '
+        /"tag_name"[[:space:]]*:/ {
+            line = $0
+            sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line)
+            sub(/".*/, "", line)
+            tag = line
+        }
+        /"draft"[[:space:]]*:[[:space:]]*true/ { draft = 1 }
+        /"draft"[[:space:]]*:[[:space:]]*false/ { draft = 0 }
+        /\}/ {
+            if (tag != "" && draft == 0) {
+                print tag
+                exit
+            }
+            tag = ""
+            draft = 0
+        }
+    ' "$json_file" 2>/dev/null || true
+}
+
+resolve_newest_non_draft_tag() {
+    local api_base="${ORD_GITHUB_API_URL:-https://api.github.com}"
+    local url tmp_json http_code tag
+    local -a curl_headers=(-H "Accept: application/vnd.github+json" -H "User-Agent: ordinality-fetch-release-binary")
+    api_base="${api_base%/}"
+    if [ -n "${GH_TOKEN-}" ] && [[ "$api_base" == https://api.github.com* ]]; then
+        curl_headers+=(-H "Authorization: Bearer ${GH_TOKEN}")
+    fi
+    url="${api_base}/repos/${repo}/releases?per_page=20"
+    tmp_json="$(mktemp "${TMPDIR:-/tmp}/ordinality-releases.XXXXXX")"
+    http_code="$(curl -sSL --connect-timeout 15 --max-time 30 "${curl_headers[@]}" -o "$tmp_json" -w '%{http_code}' "$url" || echo "000")"
     if [ "$http_code" != "200" ]; then
-        fail "could not resolve latest release for ${repo} (HTTP ${http_code})"
+        rm -f "$tmp_json"
+        if [ "$http_code" = "404" ]; then
+            return 1
+        fi
+        fail "could not query GitHub Releases for ${repo} (HTTP ${http_code})"
     fi
-    tag="${effective_url##*/}"
-    if [ -z "$tag" ] || [ "$tag" = "releases" ] || [ "$tag" = "latest" ]; then
-        fallback_or_fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
+    tag="$(extract_first_non_draft_tag "$tmp_json")"
+    rm -f "$tmp_json"
+    if [ -z "$tag" ]; then
+        return 1
     fi
     resolved_tag="$tag"
+    return 0
+}
+
+resolve_latest_tag() {
+    local latest_url api_base meta http_code effective_url tag tmp_json
+    local -a curl_headers=(-H "Accept: application/vnd.github+json" -H "User-Agent: ordinality-fetch-release-binary")
+
+    if [ "$include_prerelease" = "true" ]; then
+        if resolve_newest_non_draft_tag; then
+            return 0
+        fi
+        fallback_or_fail "no published GitHub Release (including prereleases) found for ${repo}; pass --from-source or build-from-source: true"
+    fi
+
+    if [ -n "${ORD_GITHUB_API_URL-}" ]; then
+        api_base="${ORD_GITHUB_API_URL%/}"
+        tmp_json="$(mktemp "${TMPDIR:-/tmp}/ordinality-latest.XXXXXX")"
+        http_code="$(curl -sSL --connect-timeout 15 --max-time 30 "${curl_headers[@]}" -o "$tmp_json" -w '%{http_code}' "${api_base}/repos/${repo}/releases/latest" || echo "000")"
+        if [ "$http_code" = "200" ]; then
+            tag="$(extract_first_non_draft_tag "$tmp_json")"
+            rm -f "$tmp_json"
+            if [ -n "$tag" ]; then
+                resolved_tag="$tag"
+                return 0
+            fi
+        else
+            rm -f "$tmp_json"
+            if [ "$http_code" != "404" ]; then
+                fail "could not resolve latest release for ${repo} (HTTP ${http_code})"
+            fi
+        fi
+    else
+        latest_url="https://github.com/${repo}/releases/latest"
+        meta="$(curl -sSL --connect-timeout 15 --max-time 30 -o /dev/null -w '%{http_code}\n%{url_effective}' "$latest_url")" \
+            || fail "could not resolve latest release for ${repo}"
+        http_code="${meta%%$'\n'*}"
+        effective_url="${meta#*$'\n'}"
+        if [ "$http_code" = "200" ]; then
+            tag="${effective_url##*/}"
+            if [ -n "$tag" ] && [ "$tag" != "releases" ] && [ "$tag" != "latest" ]; then
+                resolved_tag="$tag"
+                return 0
+            fi
+        elif [ "$http_code" != "404" ]; then
+            fail "could not resolve latest release for ${repo} (HTTP ${http_code})"
+        fi
+    fi
+
+    if resolve_newest_non_draft_tag; then
+        return 0
+    fi
+    fallback_or_fail "no published GitHub Release found for ${repo}; pass --from-source or build-from-source: true"
 }
 
 download_release_file() {
@@ -227,9 +334,16 @@ detect_target
 
 if [ -n "${ORD_RELEASE_BASE_URL-}" ]; then
     if [ -z "$version" ] || [ "$version" = "latest" ]; then
-        fail "ORD_RELEASE_BASE_URL requires an explicit --version tag"
+        if [ -n "${ORD_GITHUB_API_URL-}" ]; then
+            resolved_tag=""
+            resolve_latest_tag
+            tag="$resolved_tag"
+        else
+            fail "ORD_RELEASE_BASE_URL requires an explicit --version tag"
+        fi
+    else
+        tag="$version"
     fi
-    tag="$version"
     base_url="${ORD_RELEASE_BASE_URL%/}"
 else
     if [ -z "$version" ] || [ "$version" = "latest" ]; then

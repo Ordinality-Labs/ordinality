@@ -27,6 +27,10 @@
 .PARAMETER Version
   Release tag to download (default: latest).
 
+.PARAMETER Prerelease
+  Resolve the newest non-draft GitHub Release (including prereleases) when
+  -Version is latest or omitted.
+
 .PARAMETER Prefix
   Installation directory (default: $env:LOCALAPPDATA\Ordinality\bin on Windows,
   or ~/.local/bin on POSIX).
@@ -52,6 +56,7 @@ param(
     [string]$Bin = "",
     [switch]$FromSource,
     [string]$Version = "latest",
+    [switch]$Prerelease,
     [string]$Prefix = "",
     [switch]$AliasOnly,
     [switch]$Upgrade,
@@ -67,13 +72,15 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     @"
-Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-Help]
+Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prerelease] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-Help]
 
 Options:
   -Bin PATH      Install this already-built ord binary instead of downloading.
   -FromSource    Compile pqvcs-cli from the local repository instead of
                  downloading a prebuilt GitHub Release archive.
   -Version TAG   Release tag to download (default: latest).
+  -Prerelease    Resolve the newest non-draft GitHub Release (including
+                 prereleases) when -Version is latest or omitted.
   -Prefix DIR    Installation directory (default: %LOCALAPPDATA%\Ordinality\bin on Windows, ~/.local/bin on POSIX).
   -AliasOnly     Install only the explicit ``ordinality`` command, not ``ord``.
   -Upgrade       Replace existing files only when they positively identify as
@@ -338,14 +345,61 @@ function Get-ReleaseTargetInfo {
     Exit-InstallFailure "unsupported platform; rerun with -FromSource or -Bin PATH"
 }
 
-function Resolve-LatestReleaseTag([string]$Repo) {
+function Resolve-NewestNonDraftReleaseTag([string]$Repo, [string]$ApiBase, [hashtable]$Headers) {
     try {
-        $resp = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'ordinality-install-ord' } -ErrorAction Stop
+        $releases = Invoke-RestMethod -Uri "$ApiBase/repos/$Repo/releases?per_page=20" -Headers $Headers -ErrorAction Stop
+        $match = @($releases) | Where-Object { $_ -and -not $_.draft -and -not [string]::IsNullOrWhiteSpace($_.tag_name) } | Select-Object -First 1
+        if ($match -and -not [string]::IsNullOrWhiteSpace($match.tag_name)) {
+            return $match.tag_name
+        }
+    } catch {
+        $statusCode = $null
+        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+        }
+        if ($statusCode -ne 404) {
+            Exit-InstallFailure "could not query GitHub Releases for ${Repo}: $($_.Exception.Message); rerun with -FromSource or -Bin PATH"
+        }
+    }
+    return $null
+}
+
+function Resolve-LatestReleaseTag([string]$Repo, [bool]$IncludePrerelease = $false) {
+    $apiBase = if (-not [string]::IsNullOrWhiteSpace($env:ORD_GITHUB_API_URL)) { $env:ORD_GITHUB_API_URL.TrimEnd('/') } else { 'https://api.github.com' }
+    $headers = @{
+        'Accept'     = 'application/vnd.github+json'
+        'User-Agent' = 'ordinality-install-ord'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:GH_TOKEN) -and $apiBase.StartsWith('https://api.github.com', [StringComparison]::OrdinalIgnoreCase)) {
+        $headers['Authorization'] = "Bearer $($env:GH_TOKEN)"
+    }
+
+    if ($IncludePrerelease) {
+        $prereleaseTag = Resolve-NewestNonDraftReleaseTag $Repo $apiBase $headers
+        if (-not [string]::IsNullOrWhiteSpace($prereleaseTag)) {
+            return $prereleaseTag
+        }
+        Exit-InstallFailure "no published GitHub Release (including prereleases) found for ${Repo}; rerun with -FromSource or -Bin PATH"
+    }
+
+    try {
+        $resp = Invoke-RestMethod -Uri "$apiBase/repos/$Repo/releases/latest" -Headers $headers -ErrorAction Stop
         if ($resp -and -not [string]::IsNullOrWhiteSpace($resp.tag_name)) {
             return $resp.tag_name
         }
     } catch {
-        Exit-InstallFailure "could not resolve latest GitHub Release for ${Repo}: $($_.Exception.Message); rerun with -FromSource or -Bin PATH"
+        $statusCode = $null
+        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+        }
+        if ($statusCode -ne 404) {
+            Exit-InstallFailure "could not resolve latest GitHub Release for ${Repo}: $($_.Exception.Message); rerun with -FromSource or -Bin PATH"
+        }
+    }
+
+    $fallbackTag = Resolve-NewestNonDraftReleaseTag $Repo $apiBase $headers
+    if (-not [string]::IsNullOrWhiteSpace($fallbackTag)) {
+        return $fallbackTag
     }
     Exit-InstallFailure "no published GitHub Release found for ${Repo}; rerun with -FromSource or -Bin PATH"
 }
@@ -360,13 +414,18 @@ function Initialize-ReleaseDownloadContext([string]$RequestedVersion) {
 
     if (-not [string]::IsNullOrWhiteSpace($env:ORD_RELEASE_BASE_URL)) {
         if ([string]::IsNullOrWhiteSpace($RequestedVersion) -or $RequestedVersion -eq 'latest') {
-            Exit-InstallFailure 'ORD_RELEASE_BASE_URL requires an explicit -Version TAG'
+            if (-not [string]::IsNullOrWhiteSpace($env:ORD_GITHUB_API_URL)) {
+                $tag = Resolve-LatestReleaseTag $repo ([bool]$Prerelease)
+            } else {
+                Exit-InstallFailure 'ORD_RELEASE_BASE_URL requires an explicit -Version TAG'
+            }
+        } else {
+            $tag = $RequestedVersion
         }
-        $tag = $RequestedVersion
         $baseUrl = $env:ORD_RELEASE_BASE_URL.TrimEnd('/')
     } else {
         $tag = if ([string]::IsNullOrWhiteSpace($RequestedVersion) -or $RequestedVersion -eq 'latest') {
-            Resolve-LatestReleaseTag $repo
+            Resolve-LatestReleaseTag $repo ([bool]$Prerelease)
         } else {
             $RequestedVersion
         }

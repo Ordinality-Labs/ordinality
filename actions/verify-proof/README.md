@@ -1,10 +1,10 @@
 # Ordinality `verify-proof` GitHub Action
 
-Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions using `ord proof verify`. By default, it downloads and verifies a prebuilt `ord` binary (`v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard GitHub Release archives verified against `SHA256SUMS` and GitHub build provenance attestation via `gh attestation verify`), and runs verification offline without compiling Rust crates. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this repository's own source (`cargo build --profile release-dist --locked -p pqvcs-cli --bin ord`) on forks or unreleased commits (the standard release download step also supports `--allow-fallback` to a source build when no matching prebuilt binary is available, while checksum or attestation mismatches always fail closed).
+Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions using `ord proof verify`. By default, it downloads and verifies a prebuilt `ord` binary from GitHub Releases (both `v0.1.0-preview.N` prereleases and stable releases, verified against `SHA256SUMS` and GitHub build provenance attestation via `gh attestation verify`), and runs verification offline without compiling Rust crates. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this repository's own source (`cargo build --profile release-dist --locked -p pqvcs-cli --bin ord`) on forks or unreleased commits (the release download step also supports `--allow-fallback` to a source build when no matching prebuilt binary is available, while checksum or attestation mismatches always fail closed).
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no daemon, no multi-user landing service, no numbered stable release, and no GitHub Marketplace listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and Windows binaries, while file formats remain drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
 
-**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-proof@bd4702e2d30622b3d44ef98f9c6130cba6f31547 # v0.1.0-preview.1` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
 
 ## Example pull-request workflow
 
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify .ocp proof bundles
         id: verify
-        uses: Ordinality-Labs/ordinality/actions/verify-proof@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@bd4702e2d30622b3d44ef98f9c6130cba6f31547 # v0.1.0-preview.1
         with:
           files: |
             proofs/**/*.ocp
@@ -67,7 +67,7 @@ The action also writes a Markdown summary table with per-file verification statu
 ## What it does
 
 1. Validates all inputs and required tools (`files`, `repo`, `trust-anchors`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`, `build-from-source`, `verify-attestation`, and `jq` on `PATH`) before downloading or building, failing immediately if any check fails or if neither `trust-anchors` nor `repo` is configured.
-2. By default (`build-from-source: "false"`), downloads the matching `ord` archive from GitHub Releases (supporting `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard release archives verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `ord` without invoking `cargo build`.
+2. By default (`build-from-source: "false"`), downloads the matching `ord` archive from GitHub Releases (both `v0.1.0-preview.N` prereleases and stable releases, verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `ord` without invoking `cargo build`.
 3. Whenever a source build runs—either `build-from-source: "true"` or after a prebuilt download fallback (`--allow-fallback`) when no prebuilt binary is available—restores the compiled `ord` `release-dist` binary (when `cache: "true"`, keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and the `pqvcs-cli` transitive workspace crate source hashes, and restores the pinned Rust toolchain only when the binary cache misses and the toolchain is not already installed) or compiles `ord` (`cargo build --profile release-dist --locked -p pqvcs-cli --bin ord`) and saves the cache.
 4. Runs `ord proof verify --json` offline against every matched `.ocp` file (without network access and without taking a repository write lock), records outputs and the step summary, and fails the step on exit codes `1` (refused/malformed), `2` (incomplete proof or usage error), or `74` (I/O error).
 

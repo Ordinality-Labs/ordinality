@@ -1520,16 +1520,16 @@ jobs:
           [[ -x "$pqvcs_sign_bin" ]]
           "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$FIXTURE_DIR/source-path.bin"
 
-          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
-          stage="$RUNNER_TEMP/$pkg"
+          archive="pqvcs-sign-v0.1.0-preview.0-x86_64-unknown-linux-gnu.tar.gz"
+          stage="$RUNNER_TEMP/cold-sign-stage"
           server_dir="$RUNNER_TEMP/cold-server"
           rm -rf "$stage" "$server_dir"
           mkdir -p "$stage" "$server_dir"
           install -m 0755 "$pqvcs_sign_bin" "$stage/pqvcs-sign"
-          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          tar -C "$stage" -czf "$server_dir/${archive}" pqvcs-sign
           (
             cd "$server_dir"
-            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+            sha256sum "${archive}" > SHA256SUMS
           )
           rm -rf "$stage" "$RUNNER_TEMP/pqvcs-sign-target"
 
@@ -1537,7 +1537,7 @@ jobs:
           python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
           server_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
@@ -1547,21 +1547,20 @@ jobs:
           bad_dir="$RUNNER_TEMP/cold-server-bad"
           rm -rf "$bad_dir"
           cp -r "$server_dir" "$bad_dir"
-          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS"
           bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
           python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
           bad_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
           done
-          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
-             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
-             bash actions/fetch-preview-binary.sh --binary pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist"; then
+          if ORD_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             bash scripts/fetch-release-binary.sh --tool pqvcs-sign --dest "$RUNNER_TEMP/should-not-exist" --version v0.1.0-preview.0 --verify-attestation false --allow-fallback; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
-            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            echo "Expected fetch-release-binary.sh to fail closed on checksum mismatch." >&2
             exit 1
           fi
           kill "$bad_pid" 2>/dev/null || true
@@ -1574,11 +1573,12 @@ jobs:
         id: sign_binary
         uses: ./actions/sign
         env:
-          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
-          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+          ORD_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/binary-path.bin
           key: ${{ steps.prepare.outputs.key }}
+          version: v0.1.0-preview.0
+          verify-attestation: "false"
           upload: none
       - name: Verify prebuilt binary path and stop local server
         shell: bash
@@ -2023,16 +2023,16 @@ jobs:
           path.write_bytes(data)
           PY
 
-          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
-          stage="$RUNNER_TEMP/$pkg"
+          archive="ord-v0.1.0-preview.0-x86_64-unknown-linux-gnu.tar.gz"
+          stage="$RUNNER_TEMP/cold-verify-stage"
           server_dir="$RUNNER_TEMP/cold-verify-server"
           rm -rf "$stage" "$server_dir"
           mkdir -p "$stage" "$server_dir"
           install -m 0755 "$ord_bin" "$stage/ord"
-          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          tar -C "$stage" -czf "$server_dir/${archive}" ord
           (
             cd "$server_dir"
-            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+            sha256sum "${archive}" > SHA256SUMS
           )
       - name: Run actions/verify-proof (cold runner source-build fallback path)
         id: verify_source
@@ -2062,7 +2062,7 @@ jobs:
           python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
           server_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
@@ -2072,21 +2072,20 @@ jobs:
           bad_dir="$RUNNER_TEMP/cold-verify-bad"
           rm -rf "$bad_dir"
           cp -r "$server_dir" "$bad_dir"
-          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS"
           bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
           python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
           bad_pid=$!
           for _ in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS" >/dev/null 2>&1; then
               break
             fi
             sleep 0.2
           done
-          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
-             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
-             bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
+          if ORD_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             bash scripts/fetch-release-binary.sh --tool ord --dest "$RUNNER_TEMP/should-not-exist" --version v0.1.0-preview.0 --verify-attestation false --allow-fallback; then
             kill "$bad_pid" "$server_pid" 2>/dev/null || true
-            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            echo "Expected fetch-release-binary.sh to fail closed on checksum mismatch." >&2
             exit 1
           fi
           kill "$bad_pid" 2>/dev/null || true
@@ -2099,21 +2098,23 @@ jobs:
         id: verify_binary_accept
         uses: ./actions/verify-proof
         env:
-          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
-          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+          ORD_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/valid.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          version: v0.1.0-preview.0
+          verify-attestation: "false"
       - name: Run actions/verify-proof (cold runner prebuilt binary path - refused)
         id: verify_binary_refuse
         continue-on-error: true
         uses: ./actions/verify-proof
         env:
-          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
-          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+          ORD_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
         with:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/refused.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/signers
+          version: v0.1.0-preview.0
+          verify-attestation: "false"
       - name: Verify prebuilt binary outcomes and stop local server
         shell: bash
         env:

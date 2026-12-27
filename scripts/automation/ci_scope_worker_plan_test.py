@@ -143,7 +143,6 @@ class CiScopeWorkerPlanMixin:
             "scripts/fetch-release-binary.sh",
             "scripts/test_preview_release.py",
             "scripts/test_release_distribution.py",
-            "actions/fetch-preview-binary.sh",
         )
         non_rust_lines = self._run_worker_plan("\n".join(non_rust_paths) + "\n")
         self.assertIn("fault=false", non_rust_lines)

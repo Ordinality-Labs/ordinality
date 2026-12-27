@@ -39,7 +39,7 @@ jobs:
       - name: Sign release artifacts with pqvcs-sign
         id: sign
         # Pinned to a full 40-character commit SHA from Ordinality-Labs/ordinality.
-        uses: Ordinality-Labs/ordinality/actions/sign@5d62bb20f79e1684a0ba036e278839660cfcf725 # v0.1.0-preview.1
+        uses: Ordinality-Labs/ordinality/actions/sign@bd4702e2d30622b3d44ef98f9c6130cba6f31547 # v0.1.0-preview.1
         with:
           files: |
             dist/*.tar.gz
