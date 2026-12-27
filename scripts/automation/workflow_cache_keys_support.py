@@ -12,7 +12,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     windows_jobs = {
         "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-        "windows_secondary_fault_build", "windows_secondary_no_default",
+        "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
         "linux_build",
@@ -23,7 +23,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_e5",
         "windows_pr_core_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "macos_build",
         "macos_clippy",
         "macos_secondary",
@@ -94,7 +94,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "        uses: ./actions/setup-ci-tools\n"
     )
     for job_name in (
-        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
+        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build",
     ):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(
@@ -177,7 +177,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "windows_static",
         "windows_e5",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "windows_pr_core_build",
         "macos_build",
         "macos_clippy",
@@ -188,7 +188,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "linux_build",
         "windows_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
     }
 
     found_restore_jobs: set[str] = set()
@@ -513,3 +513,69 @@ def assert_action_deps_cache_contract(
     if check_no_secrets:
         test_case.assertNotIn("INPUT_KEY", save_body)
         test_case.assertNotIn("PQVCS_SIGNING_KEY", save_body)
+
+
+def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
+    test_case: unittest.TestCase,
+    text: str,
+) -> None:
+    """Verify actions/sign hashes the pqvcs-sign crate closure and validates deps/binary caches."""
+    import tomllib
+
+    ws_deps: dict[str, set[str]] = {}
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        pkg_name = parsed["package"]["name"]
+        deps: set[str] = set()
+        for section in ("dependencies", "build-dependencies"):
+            for dep_name, spec in parsed.get(section, {}).items():
+                if isinstance(spec, dict) and ("path" in spec or spec.get("workspace")):
+                    deps.add(dep_name)
+        ws_deps[pkg_name] = deps
+    closure: set[str] = set()
+    stack = ["pqvcs-sign"]
+    while stack:
+        cur = stack.pop()
+        if cur in closure:
+            continue
+        closure.add(cur)
+        for dep in ws_deps.get(cur, ()):
+            if dep in ws_deps:
+                stack.append(dep)
+    test_case.assertEqual(
+        sorted(closure),
+        [
+            "pqvcs-kernel",
+            "pqvcs-keystore",
+            "pqvcs-path-guard",
+            "pqvcs-platform-signers",
+            "pqvcs-sign",
+        ],
+    )
+    test_case.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
+    for crate_name in sorted(closure):
+        test_case.assertIn(f"crates/{crate_name}", text)
+    for token in (
+        "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
+        "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
+        "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+        "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+    ):
+        test_case.assertIn(token, text)
+    restore_step = re.search(
+        r"    - name: Restore pqvcs-sign build cache \(opt-in\)\n(.*?)(?=    - name:|\Z)",
+        text,
+        flags=re.DOTALL,
+    )
+    test_case.assertIsNotNone(restore_step)
+    assert restore_step is not None
+    test_case.assertNotIn("restore-keys:", restore_step.group(1))
+    assert_action_deps_cache_contract(
+        test_case,
+        text,
+        restore_name="Restore pqvcs-sign dependency cache (opt-in)",
+        save_name="Save pqvcs-sign dependency cache (opt-in)",
+        target_dir="pqvcs-sign-target",
+        key_prefix="pqvcs-sign-deps",
+        check_no_secrets=True,
+    )

@@ -48,7 +48,7 @@ mod cache;
 #[cfg(test)]
 use batch::size_hint;
 use batch::{batch_worker_count, verify_batch_with_workers};
-pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey};
+pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey, RekorCheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;

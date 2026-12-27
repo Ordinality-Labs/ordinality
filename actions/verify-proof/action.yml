@@ -279,8 +279,6 @@ runs:
         LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
         BUILD_STAMP: ${{ steps.cache_keys.outputs.build-stamp }}
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
-        TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain_cache.outputs.cache-hit }}
-        TOOLCHAIN_INSTALLED: ${{ steps.cache_keys.outputs.toolchain-installed }}
       run: |
         set -euo pipefail
         build_profile="${INPUT_BUILD_PROFILE:-release}"
@@ -312,7 +310,7 @@ runs:
         fi
         # rust-toolchain.toml in the action's checkout picks the pinned compiler.
         cd "$GITHUB_ACTION_PATH/../.."
-        if [[ "$TOOLCHAIN_INSTALLED" != "true" && "$TOOLCHAIN_CACHE_HIT" != "true" ]] || ! rustup show active-toolchain >/dev/null 2>&1; then
+        if ! rustup show active-toolchain >/dev/null 2>&1; then
           rustup toolchain install
         fi
         rm -f "$stamp_file"

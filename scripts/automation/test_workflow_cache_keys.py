@@ -12,6 +12,7 @@ try:
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
     )
 except ImportError:
@@ -23,6 +24,7 @@ except ImportError:
         assert_mtime_restore_contract,
         assert_release_and_nightly_restore_shared_rust_caches_readonly,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp,
         assert_target_cache_encodes_aws_lc_prefix_state,
     )
 
@@ -450,7 +452,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
         for job_name in (
             "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-            "windows_secondary_fault_build", "windows_secondary_no_default",
+            "windows_secondary_fault_build", "windows_secondary_no_default_build",
         ):
             with self.subTest(job=job_name):
                 job_match = re.search(
@@ -564,7 +566,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
-        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
+        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
             body = job_body(guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
@@ -770,62 +772,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         )
 
     def test_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(self) -> None:
-        import tomllib
-
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         text = by_rel["actions/sign/action.yml"].read_text(encoding="utf-8")
-        ws_deps: dict[str, set[str]] = {}
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
-            pkg_name = parsed["package"]["name"]
-            deps: set[str] = set()
-            for section in ("dependencies", "build-dependencies"):
-                for dep_name, spec in parsed.get(section, {}).items():
-                    if isinstance(spec, dict) and ("path" in spec or spec.get("workspace")):
-                        deps.add(dep_name)
-            ws_deps[pkg_name] = deps
-        closure: set[str] = set()
-        stack = ["pqvcs-sign"]
-        while stack:
-            cur = stack.pop()
-            if cur in closure:
-                continue
-            closure.add(cur)
-            for dep in ws_deps.get(cur, ()):
-                if dep in ws_deps:
-                    stack.append(dep)
-        self.assertEqual(
-            sorted(closure),
-            [
-                "pqvcs-kernel",
-                "pqvcs-keystore",
-                "pqvcs-path-guard",
-                "pqvcs-platform-signers",
-                "pqvcs-sign",
-            ],
-        )
-        self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
-        for crate_name in sorted(closure):
-            self.assertIn(f"crates/{crate_name}", text)
-        for token in (
-            "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
-            "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
-            "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
-            "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
-        ):
-            self.assertIn(token, text)
-        restore_step = re.search(r"    - name: Restore pqvcs-sign build cache \(opt-in\)\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
-        self.assertIsNotNone(restore_step)
-        assert restore_step is not None
-        self.assertNotIn("restore-keys:", restore_step.group(1))
-        assert_action_deps_cache_contract(
-            self, text,
-            restore_name="Restore pqvcs-sign dependency cache (opt-in)",
-            save_name="Save pqvcs-sign dependency cache (opt-in)",
-            target_dir="pqvcs-sign-target",
-            key_prefix="pqvcs-sign-deps",
-            check_no_secrets=True,
-        )
+        assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(self, text)
 
     def test_verify_proof_action_resolves_windows_ord_exe_cache_path(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
@@ -884,7 +833,25 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn('cache: "true"', body)
                 next_step = "- name: Run actions/sign"
             else:
+                self.assertEqual(body.count('cache: "false"'), 3)
+                self.assertIn("needs.scope.outputs.cache_bucket", body)
+                self.assertNotIn("${{ github.sha }}", body)
+                for hook in (
+                    'python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .',
+                    'python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+                    'python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+                ):
+                    self.assertIn(hook, body)
+                save_if = (
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                    " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
+                )
+                self.assertEqual(body.count(save_if), 3)
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
+                self.assertLess(body.index("- name: Restore verify-proof target cache"), body.index("- name: Restore source mtimes from verify-proof target cache"))
+                self.assertLess(body.index("- name: Restore source mtimes from verify-proof target cache"), body.index("- name: Prepare verify-proof target cache pruning"))
+                self.assertLess(body.index("- name: Prepare verify-proof target cache pruning"), body.index(next_step))
+                self.assertLess(body.index("- name: Prune stale verify-proof target artifacts"), body.index("- name: Save verify-proof target cache"))
             self.assertLess(body.index("- name: Activate AWS-LC static prefix"), body.index(next_step))
             self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 
