@@ -1,0 +1,151 @@
+{
+  "name": "ordinality-vscode",
+  "displayName": "Ordinality",
+  "description": "Reference VS Code extension for Ordinality over the ordinality.cli.v1 JSON contract (status, Change IDs, log, diff, blame, evolution log, conflicts, agent run undo, and offline proof verification).",
+  "version": "0.1.0",
+  "publisher": "ordinality-labs",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ordinality-Labs/ordinality.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:.ord/**",
+    "onView:ordinality.status",
+    "onCommand:ordinality.refresh",
+    "onCommand:ordinality.blameActiveFile"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ordinality",
+          "title": "Ordinality",
+          "icon": "media/ordinality-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "ordinality": [
+        {
+          "id": "ordinality.status",
+          "name": "Working Copy & Status"
+        },
+        {
+          "id": "ordinality.log",
+          "name": "Revision Log"
+        },
+        {
+          "id": "ordinality.evolog",
+          "name": "Evolution Log"
+        },
+        {
+          "id": "ordinality.conflicts",
+          "name": "Conflicts"
+        },
+        {
+          "id": "ordinality.agents",
+          "name": "Agent Runs"
+        },
+        {
+          "id": "ordinality.proof",
+          "name": "Proof & Verification"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "ordinality.refresh",
+        "title": "Ordinality: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ordinality.openDiff",
+        "title": "Ordinality: Open File Diff"
+      },
+      {
+        "command": "ordinality.inspectRevision",
+        "title": "Ordinality: Inspect Revision Evolution Log"
+      },
+      {
+        "command": "ordinality.blameActiveFile",
+        "title": "Ordinality: Show File Blame"
+      },
+      {
+        "command": "ordinality.undoAgentRun",
+        "title": "Ordinality: Preview & Undo Agent Run",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "ordinality.verifyRepo",
+        "title": "Ordinality: Verify Repository Offline",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "ordinality.inspectProofBundle",
+        "title": "Ordinality: Inspect Proof Bundle (.ocp)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "ordinality.refresh",
+          "when": "view == ordinality.status",
+          "group": "navigation"
+        },
+        {
+          "command": "ordinality.verifyRepo",
+          "when": "view == ordinality.proof",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ordinality.undoAgentRun",
+          "when": "view == ordinality.agents && viewItem == agentRun",
+          "group": "inline"
+        },
+        {
+          "command": "ordinality.inspectRevision",
+          "when": "view == ordinality.log && viewItem == logRevision",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ordinality",
+      "properties": {
+        "ordinality.executablePath": {
+          "type": "string",
+          "default": "ord",
+          "description": "Path to the Ordinality `ord` CLI executable."
+        },
+        "ordinality.lockTimeout": {
+          "type": "string",
+          "default": "5s",
+          "description": "Repository lock timeout passed to `ord --lock-timeout` (e.g. `500ms`, `5s`)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test test/ordClient.test.mjs",
+    "package": "npm run compile && npx --no-install vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.7.0"
+  }
+}
