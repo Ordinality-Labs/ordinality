@@ -23,8 +23,12 @@ use pqvcs_cli_core::repo::dir_flush_log;
 use pqvcs_cli_core::repo::flush_dir_raw;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::store::fs::run_sync_batch;
+
+/// Minimum number of file and directory barriers on Linux before
+/// `flush_barriers_with_snapshot` switches from targeted per-file/per-dir
+/// syncs to a whole-filesystem `syncfs(2)` barrier.
 #[cfg(target_os = "linux")]
-use pqvcs_kernel::store::fs::SYNC_INLINE_THRESHOLD;
+const LINUX_REF_SYNCFS_THRESHOLD: usize = 8;
 
 #[cfg(debug_assertions)]
 #[doc(hidden)]
@@ -601,7 +605,7 @@ where
     }
 
     #[cfg(target_os = "linux")]
-    if files.len().saturating_add(dirs.len()) > SYNC_INLINE_THRESHOLD {
+    if files.len().saturating_add(dirs.len()) > LINUX_REF_SYNCFS_THRESHOLD {
         match try_syncfs_barriers(git_dir, &dirs)? {
             SyncFsOutcome::Synced => {
                 #[cfg(debug_assertions)]

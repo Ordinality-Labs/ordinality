@@ -536,8 +536,9 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         }
     }
 
-    // Two objects landing in the same existing shard use two-phase syncfs
-    // once LINUX_SYNCFS_THRESHOLD <= 2.
+    // Two objects landing in the same existing shard stay below
+    // LINUX_SYNCFS_THRESHOLD and use targeted sync_data + single shard sync_dir
+    // with zero syncfs calls.
     let same_shard_first = encoded_blob(b"same-shard-seed");
     let seed_id = store.put(&same_shard_first).unwrap();
     let target_shard = store.object_path(&seed_id).parent().unwrap().to_path_buf();
@@ -560,10 +561,54 @@ fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
         batch.put(bytes).unwrap();
     }
     batch.finish().unwrap();
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 2);
+    assert_eq!(synced::take(), vec![target_shard]);
+    assert_no_temp_files(dir.path());
+
+    // finish_with_same_mount_publish below threshold uses targeted sync, does
+    // not invoke publish_extra, and returns Ok(false).
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+    let batch = store.batch();
+    let small_extra_bytes = encoded_blob(b"same-mount-below-threshold");
+    let small_extra_id = batch.put(&small_extra_bytes).unwrap();
+    let mut extra_called = false;
+    let used_syncfs = batch
+        .finish_with_same_mount_publish::<KernelError, _>(true, || {
+            extra_called = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!used_syncfs);
+    assert!(!extra_called);
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 1);
+    assert_eq!(store.get(&small_extra_id).unwrap(), small_extra_bytes);
+
+    // finish_with_same_mount_publish at threshold uses two-phase syncfs and
+    // invokes publish_extra between phases.
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+    let batch = store.batch();
+    for i in 0..LINUX_SYNCFS_THRESHOLD {
+        let bytes = encoded_blob(format!("same-mount-at-threshold-{i}").as_bytes());
+        batch.put(&bytes).unwrap();
+    }
+    let mut extra_called = false;
+    let used_syncfs = batch
+        .finish_with_same_mount_publish::<KernelError, _>(true, || {
+            extra_called = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(used_syncfs);
+    assert!(extra_called);
     assert_eq!(syncfs_hook::take_count(), 2);
     assert_eq!(sync_data_hook::take_count(), 0);
     assert!(synced::take().is_empty());
-    assert_no_temp_files(dir.path());
 
     // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
     // use exactly 2 syncfs barriers and zero sync_dir / sync_data calls.

@@ -786,6 +786,12 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Err(source) => return Err(CliError::io(path, source)),
     }
 
+    #[cfg(target_os = "linux")]
+    if repo.defer_staging_sync {
+        fs::write(&path, &bytes).map_err(|source| CliError::io(path.as_path(), source))?;
+        return Ok(());
+    }
+
     atomic_publish_file(
         &path,
         &bytes,

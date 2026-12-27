@@ -390,6 +390,14 @@ pub struct PreflightGit {
     probed: Option<config::ProbedConfig>,
 }
 
+impl PreflightGit {
+    /// Returns whether `.git` was absent during preflight and will be freshly
+    /// created by colocation.
+    pub fn dot_git_was_absent(&self) -> bool {
+        self.probed.is_none()
+    }
+}
+
 /// Runs the deterministic Git layout and history refusals of [`colocate`]
 /// that need no Repository, so `ord init` can refuse before it publishes
 /// `.ord` and `ord init --no-git` works right after a refusal. An unusable
@@ -565,10 +573,7 @@ pub fn colocate_with_preflight(
     let bridge_dir = repo.dir().join("git");
     let no_hooks = bridge_dir.join("no-hooks");
     fs::create_dir_all(&no_hooks).map_err(|source| CliError::io(no_hooks.as_path(), source))?;
-    git.init(
-        &[OsStr::new("--bare"), OsStr::new("--template=")],
-        &repo.dir().join(".git"),
-    )?;
+    create_bare_marker(&repo.dir().join(".git"))?;
     let resolved_git = resolve_git_dirs(repo.root())?;
     add_exclude(&resolved_git.common_dir)?;
     let bridge = BridgeConfig {
@@ -576,6 +581,28 @@ pub fn colocate_with_preflight(
     };
     write_config(&bridge_dir, &bridge)?;
     Ok((bridge, Some(git), Some(git_config)))
+}
+
+/// Creates the minimal bare-repository sentinel at `.ord/.git` directly in
+/// Rust so `ord init` avoids spawning a redundant `git init --bare` subprocess.
+fn create_bare_marker(marker: &Path) -> Result<(), CliError> {
+    for sub in ["objects", "refs/heads", "refs/tags"] {
+        let dir = marker.join(sub);
+        fs::create_dir_all(&dir).map_err(|source| CliError::io(dir.as_path(), source))?;
+    }
+    for (name, bytes) in [
+        ("HEAD", b"ref: refs/heads/main\n".as_slice()),
+        (
+            "config",
+            b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n".as_slice(),
+        ),
+    ] {
+        let path = marker.join(name);
+        if !path.exists() {
+            fs::write(&path, bytes).map_err(|source| CliError::io(path.as_path(), source))?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds `/.ord/` to the common Git directory's `info/exclude` for `root`

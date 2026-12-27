@@ -38,13 +38,14 @@ pub const BATCH_CHUNK_SIZE: usize = 64;
 /// switches from parallel per-file [`File::sync_data`] + targeted `sync_dir`
 /// to two-phase `syncfs(2)`.
 ///
-/// Single-object batches use per-file `sync_data` + targeted `sync_dir` (2
-/// sync barriers), while batches of 2 or more objects (such as `ord init` and
-/// single-file `ord save`) coalesce into two-phase `syncfs(2)` (2 sync
-/// barriers total) and hold zero open per-object file descriptors.
+/// Small batches (such as `ord init` and single- to small-multi-file `ord save`)
+/// use parallel per-file `sync_data` + targeted `sync_dir` without flushing
+/// unrelated dirty pages across the entire filesystem, while batches of 32 or
+/// more objects drop retained file descriptors and coalesce into two-phase
+/// `syncfs(2)`.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub const LINUX_SYNCFS_THRESHOLD: usize = 2;
+pub const LINUX_SYNCFS_THRESHOLD: usize = 32;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
 #[derive(Debug)]
@@ -138,6 +139,46 @@ impl<'a> FsStoreBatch<'a> {
         (state.staged.len(), state.staged_paths.len())
     }
 
+    /// Returns `true` when the number of staged objects is strictly below
+    /// [`LINUX_SYNCFS_THRESHOLD`], so [`finish`](Self::finish) will use
+    /// targeted per-file `sync_data` and `sync_dir` instead of `syncfs(2)`.
+    #[cfg(target_os = "linux")]
+    pub fn below_syncfs_threshold(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.staged.len() < LINUX_SYNCFS_THRESHOLD
+    }
+
+    /// Publishes staged objects without per-file or per-directory durability
+    /// barriers, for callers (such as `ord init` staging) that flush the
+    /// entire staging directory in one pass before publishing via atomic
+    /// rename.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn finish_without_sync(self) -> Result<(), KernelError> {
+        let staged = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged.is_empty() {
+                return Ok(());
+            }
+            state.staged_paths.clear();
+            state.touched_dirs.clear();
+            state.created_parents.clear();
+            std::mem::take(&mut state.staged)
+        };
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite {
+                temp, target, file, ..
+            } = item;
+            drop(file);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
+                cleanup_staged(iter);
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Flushes any remaining staged objects and makes all renamed entries and
     /// lazily created parent directories durable.
     ///
@@ -218,10 +259,12 @@ impl<'a> FsStoreBatch<'a> {
 
     /// Flushes this batch together with an external same-filesystem staging
     /// publisher (such as Git loose objects on the same mount) using a single
-    /// two-phase `syncfs(2)` barrier pair on Linux.
+    /// two-phase `syncfs(2)` barrier pair on Linux when this batch reaches
+    /// [`LINUX_SYNCFS_THRESHOLD`].
     ///
     /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
-    /// via two-phase `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
+    /// via two-phase `syncfs(2)` (or both were empty), or `Ok(false)` if this
+    /// batch is below [`LINUX_SYNCFS_THRESHOLD`] or `syncfs(2)` is unsupported
     /// (`ENOSYS`/`EPERM`) and only this batch was flushed via targeted
     /// `sync_data` + `sync_dir` (in which case `publish_extra` was not called
     /// and the caller should flush its own writer independently).
@@ -247,6 +290,13 @@ impl<'a> FsStoreBatch<'a> {
                 state.created_parents.drain().collect::<Vec<_>>(),
             )
         };
+
+        if staged.len() < LINUX_SYNCFS_THRESHOLD {
+            if !staged.is_empty() {
+                finish_targeted_linux(staged, touched_dirs, parents)?;
+            }
+            return Ok(false);
+        }
 
         let objects_path = self.store.root.join("objects");
         let sync_dir_handle = File::open(&objects_path).or_else(|_| File::open(&self.store.root));

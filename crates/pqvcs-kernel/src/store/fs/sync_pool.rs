@@ -25,7 +25,7 @@ use super::synced;
 
 /// Maximum number of concurrent sync workers used for per-file `sync_data`
 /// and targeted `sync_dir` calls.
-pub(super) const MAX_SYNC_WORKERS: usize = 8;
+pub(super) const MAX_SYNC_WORKERS: usize = 16;
 
 /// Maximum number of file or directory sync items executed inline on the
 /// calling thread before dispatching to the shared `FsStore` sync worker pool.
@@ -379,7 +379,7 @@ pub(super) fn run_fs_sync_tasks(tasks: Vec<FsSyncTask>) -> io::Result<()> {
 /// `ord-fs-sync-N` worker pool.
 ///
 /// Batches of at most [`SYNC_INLINE_THRESHOLD`] items execute inline on the
-/// calling thread. Larger batches dispatch to up to `MAX_SYNC_WORKERS` (8)
+/// calling thread. Larger batches dispatch to up to `MAX_SYNC_WORKERS` (16)
 /// reusable worker threads, abort remaining queued items on the first failure,
 /// and return the lowest-index error after all in-flight items complete.
 pub fn run_sync_batch<T, E, F>(items: Vec<T>, f: F) -> Result<(), E>

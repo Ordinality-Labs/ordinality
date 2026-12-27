@@ -45,14 +45,15 @@ pub(crate) fn same_filesystem(a: &std::path::Path, b: &std::path::Path) -> bool 
     }
 }
 
-pub(super) fn can_defer_linux_barrier(repo: &Repo, git: &Git) -> bool {
+pub(super) fn can_defer_linux_barrier(repo: &Repo, git: &Git, updates_len: usize) -> bool {
     #[cfg(target_os = "linux")]
     {
-        same_filesystem(repo.dir(), git.common_dir())
+        updates_len >= pqvcs_kernel::store::fs::LINUX_SYNCFS_THRESHOLD
+            && same_filesystem(repo.dir(), git.common_dir())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (repo, git);
+        let _ = (repo, git, updates_len);
         false
     }
 }
@@ -244,6 +245,40 @@ pub(super) fn export_once(
         });
     }
 
+    if report.commits.is_empty()
+        && updates.is_empty()
+        && head.is_none()
+        && !marks_changed
+        && !pending_index_work
+        && !interrupted_export
+        && first_sync
+    {
+        if let Some(writer) = writer {
+            super::super::export::flush_export_batch_and_writer(repo, &git, export_batch, writer)?;
+        } else {
+            export_batch.finish()?;
+        }
+        let summary = ExportSummary {
+            warnings: report.warnings,
+            ..ExportSummary::default()
+        };
+        record_export_operation_with_barrier(
+            repo,
+            idx,
+            signer,
+            cfg.object_format,
+            copy_state(&report.observed),
+            &[],
+            None,
+            false,
+        )?;
+        if let Some(ctx) = ctx {
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+        }
+        return Ok(AttemptOutcome::Written(summary));
+    }
+
     let summary = ExportSummary {
         commits: report.commits.len(),
         updates: summarize_ref_updates(&updates),
@@ -337,7 +372,7 @@ pub(super) fn export_once(
     write_marker(repo, &marker)?;
     fault::hit(fault::Point::MarkerWritten)?;
 
-    let defer_barrier = can_defer_linux_barrier(repo, &git);
+    let defer_barrier = can_defer_linux_barrier(repo, &git, updates.len());
     let head_update = head.map(|new| HeadUpdate {
         new,
         old: report.observed.head.clone(),
@@ -594,7 +629,7 @@ impl StagedSaveExport {
             self.marker.exported = Some(exported);
             write_marker(repo, &self.marker)?;
         } else {
-            remove_marker_coalesced(repo, self.defer_barrier)?;
+            remove_marker_coalesced(repo, self.defer_barrier || cfg!(target_os = "linux"))?;
             super::super::import::ref_state_cache::refresh_after_write(
                 repo,
                 idx,
@@ -769,7 +804,7 @@ pub fn try_stage_save_export(
         exported: None,
         operation_cursor: None,
     };
-    let defer_barrier = can_defer_linux_barrier(repo, &git);
+    let defer_barrier = can_defer_linux_barrier(repo, &git, updates.len());
 
     Ok(StagedSaveExportOutcome::Staged(Box::new(
         StagedSaveExport {

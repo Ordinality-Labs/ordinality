@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
 use pqvcs_cli_git::BridgeContextGitExt;
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -29,8 +28,7 @@ use crate::prefs::{
     local_preferences_path, read_preferences_if_exists, validate_raw_value, write_preferences,
     LayeredPreferences, PrefKey,
 };
-use crate::repo::{flush_dir, LockMode, Repo};
-use crate::temp_name;
+use crate::repo::Repo;
 use crate::term::{Presentation, Style};
 use crate::wc::scan;
 use crate::wc::tree::{flatten, EmptyDirs};
@@ -90,37 +88,19 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let staging = make_staging_dir(&root)?;
-    let (op, signer) = match build_repository(&staging, &verified_key_store, hash, profile, ctx) {
-        Ok(result) => result,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-    };
-    let staged_repo = staging.join(".ord");
-    if let Err(source) = rename_with_retry(&staged_repo, &target) {
-        let error = match exists(&target) {
-            Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => CliError::io(target.as_path(), source),
-        };
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
+    let (repo, (op, signer)) = Repo::init_with_setup(&root, hash, profile, |staged_repo| {
+        build_repository(staged_repo, &verified_key_store, profile, ctx)
+    })?;
 
-    let result = (|| {
-        flush_dir(&root)?;
-        fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(
-            &root,
-            &op,
-            &signer,
-            !args.no_git,
-            preflight,
-            ctx.is_json(),
-            ctx,
-        )
-    })();
+    let result = finish_snapshot(
+        repo,
+        &op,
+        &signer,
+        !args.no_git,
+        preflight,
+        ctx.is_json(),
+        ctx,
+    );
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -149,18 +129,15 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Builds the complete `.ord` inside a temporary root. `Repo::init` owns the
-/// empty-layout dance; closing it here lets the finished `.ord` be renamed to
-/// the real root as one atomic directory entry.
+/// Populates the initial empty tree, root change, view, and `INIT` operation
+/// inside the staged `.ord-init` directory created by [`Repo::init_with_setup`].
 fn build_repository(
-    staging_root: &Path,
+    repo: &Repo,
     key_store: &VerifiedKeyStore<'_>,
-    hash: HashAlgorithm,
     profile: Profile,
     ctx: &RunContext,
 ) -> Result<(ObjectId, Signer), CliError> {
-    let repo = Repo::init(staging_root, hash, profile)?;
-    let mut idx = super::open_index_write(&repo)?;
+    let mut idx = super::open_index_write(repo)?;
     let mut stderr = ctx.stderr_writer();
     let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
 
@@ -181,7 +158,7 @@ fn build_repository(
         Ok::<_, CliError>((revision, view))
     })?;
     let op = record(
-        &repo,
+        repo,
         &mut idx,
         &signer,
         op_type::INIT,
@@ -192,12 +169,13 @@ fn build_repository(
     Ok((op, signer))
 }
 
-/// Opens the renamed repository, colocates with Git unless the user opted
-/// out, runs the first Snapshot and lets `finish` record the first sync.
+/// Colocates the newly published repository with Git unless the user opted out,
+/// runs the first Snapshot when the working directory or Git history is
+/// non-empty, and lets `finish` record the first sync.
 /// When the Git binary cannot run, initialization still succeeds and the one
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
-    cwd: &Path,
+    repo: Repo,
     init_op: &ObjectId,
     signer: &Signer,
     colocate: bool,
@@ -207,27 +185,40 @@ fn finish_snapshot(
 ) -> Result<(), CliError> {
     ctx.invalidate_repo_cache();
     let presentation = ctx.presentation();
-    let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut bridge = super::BridgeContext::default();
+    let fresh_dot_git = preflight
+        .as_ref()
+        .is_some_and(crate::git::colocate::PreflightGit::dot_git_was_absent);
+    let mut colocated_now = false;
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
+            colocated_now = true;
             import_git_identity(&repo, &config, presentation)?;
             ctx.invalidate_repo_cache();
             bridge.set_git(git);
             bridge.set_config(config);
         }
-        crate::git::sync::import_before_snapshot_with_context(
-            &repo,
-            &mut idx,
-            signer,
-            &mut bridge,
-        )?;
+        if !(colocated_now && fresh_dot_git) {
+            crate::git::sync::import_before_snapshot_with_context(
+                &repo,
+                &mut idx,
+                signer,
+                &mut bridge,
+            )?;
+        }
     }
-    let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
-    for warning in &report.warnings {
-        presentation.warn(&warning.to_string());
-    }
+    let skip_empty_snapshot =
+        (!colocate || (colocated_now && fresh_dot_git)) && is_working_dir_empty(repo.root())?;
+    let tracked_files = if skip_empty_snapshot {
+        0
+    } else {
+        let report = scan::snapshot_with_context(&repo, &mut idx, signer, &[], &mut bridge)?;
+        for warning in &report.warnings {
+            presentation.warn(&warning.to_string());
+        }
+        count_tracked_files(&repo, &idx)?
+    };
     let colocated = colocate && crate::git::colocate::is_colocated(&repo);
     let git_status = if !colocate {
         "off (skipped with --no-git)"
@@ -246,9 +237,10 @@ fn finish_snapshot(
     };
     let full_key_id = hex::encode(signer.key().key_id().as_bytes());
     let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
-    let tracked_files = count_tracked_files(&repo, &idx)?;
     if as_json {
-        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        if colocated {
+            super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+        }
         let git_status_code = if !colocate {
             "off_no_git"
         } else if colocated {
@@ -291,7 +283,10 @@ fn finish_snapshot(
         }
         ctx.print_human(&text)?;
     }
-    super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
+    if colocated {
+        super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
+    }
+    Ok(())
 }
 
 /// Imports Git `user.name` and `user.email` into repository-local preferences
@@ -418,9 +413,16 @@ fn colocate_after_init(
     Ok(git.zip(config))
 }
 
-fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
-        .map_err(|(path, source)| CliError::io(path, source))
+fn is_working_dir_empty(root: &Path) -> Result<bool, CliError> {
+    let entries = fs::read_dir(root).map_err(|source| CliError::io(root, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CliError::io(root, source))?;
+        let name = entry.file_name();
+        if name != ".ord" && name != ".git" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {

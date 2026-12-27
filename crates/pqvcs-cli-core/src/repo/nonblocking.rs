@@ -112,6 +112,7 @@ impl Repo {
                 lock_info: None,
                 _lock: lock,
                 oplog_owner_checked: AtomicBool::new(true),
+                defer_staging_sync: false,
             };
             return Ok((repo, probe_status));
         }

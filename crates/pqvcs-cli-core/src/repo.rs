@@ -17,7 +17,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
@@ -76,6 +75,9 @@ pub struct Repo {
     pub(crate) _lock: Option<File>,
     /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
     pub(crate) oplog_owner_checked: AtomicBool,
+    /// Whether this handle points at a temporary `.ord-init` staging directory
+    /// that will be flushed in one pass before atomic rename to `.ord`.
+    pub(crate) defer_staging_sync: bool,
 }
 
 /// Whether opening a repository verifies `.ord/oplog` ownership eagerly.
@@ -110,6 +112,19 @@ impl Repo {
         Self::init_with(root, hash, profile, || ())
     }
 
+    /// Creates a repository in `root`, runs `setup` against the staged
+    /// `<root>/.ord-init-<random>` layout before publishing it, flushes the
+    /// staged layout once, atomically renames it to `<root>/.ord`, and returns
+    /// the opened [`Repo`] together with `setup`'s return value.
+    pub fn init_with_setup<T>(
+        root: &Path,
+        hash: HashAlgorithm,
+        profile: Profile,
+        setup: impl FnOnce(&Self) -> Result<T, CliError>,
+    ) -> Result<(Self, T), CliError> {
+        init_layout::init_with_setup(root, hash, profile, setup)
+    }
+
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
     /// Tests use it to make `.ord` appear in that window.
     fn init_with(
@@ -118,34 +133,7 @@ impl Repo {
         profile: Profile,
         before_rename: impl FnOnce(),
     ) -> Result<Self, CliError> {
-        let target = root.join(REPO_DIR);
-        if exists(&target)? {
-            return Err(CliError::RepositoryExists(target));
-        }
-        let temp = make_init_dir(root)?;
-        let built = build_layout(&temp, hash, profile).and_then(|()| {
-            set_init_metadata_owner(&temp)?;
-            before_rename();
-            validate_repo_owner(&temp)?;
-            claim(&target)?;
-            match rename_with_retry(&temp, &target) {
-                Ok(()) => flush_dir(root),
-                Err(source) => {
-                    unclaim(&target);
-                    if exists(&target)? {
-                        Err(CliError::RepositoryExists(target.clone()))
-                    } else {
-                        Err(CliError::io(target.as_path(), source))
-                    }
-                }
-            }
-        });
-        if let Err(e) = built {
-            // Best effort: the temporary directory is ours and useless now.
-            let _ = fs::remove_dir_all(&temp);
-            return Err(e);
-        }
-        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
+        init_layout::init_with(root, hash, profile, before_rename)
     }
 
     /// Discovers the nearest `.ord` repository directory above `cwd` without
@@ -374,6 +362,11 @@ impl Repo {
         }
         let batch = self.store.batch();
         let value = f(&batch)?;
+        #[cfg(target_os = "linux")]
+        if self.defer_staging_sync {
+            batch.finish_without_sync()?;
+            return Ok(value);
+        }
         batch.finish()?;
         Ok(value)
     }
@@ -977,7 +970,6 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 pub mod dir_flush_log;
 
 mod init_layout;
-use init_layout::build_layout;
 pub use init_layout::{case_probe, normalization_probe};
 pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
 

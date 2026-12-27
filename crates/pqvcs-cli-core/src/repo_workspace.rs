@@ -275,6 +275,7 @@ fn open_secondary_workspace_nonblocking(
         lock_info: None,
         _lock: lock,
         oplog_owner_checked: AtomicBool::new(true),
+        defer_staging_sync: false,
     };
     Ok((repo, probe_status))
 }
@@ -451,6 +452,7 @@ impl Repo {
             lock_info,
             _lock: Some(lock),
             oplog_owner_checked: AtomicBool::new(oplog_owner_checked),
+            defer_staging_sync: false,
         })
     }
 

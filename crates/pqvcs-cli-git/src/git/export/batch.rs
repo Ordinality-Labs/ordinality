@@ -200,6 +200,27 @@ pub(crate) fn flush_export_batch_and_writer(
     {
         if super::super::sync::same_filesystem(repo.dir(), git.common_dir()) {
             let has_git_objects = writer.has_pending_work();
+            if batch.below_syncfs_threshold() {
+                if has_git_objects {
+                    let (batch_res, writer_res) = std::thread::scope(|scope| {
+                        let batch_handle = scope.spawn(move || batch.finish());
+                        let writer_res = writer.flush();
+                        let batch_res = match batch_handle.join() {
+                            Ok(res) => res.map_err(CliError::from),
+                            Err(_) => Err(CliError::Io {
+                                path: repo.dir().join("objects"),
+                                source: std::io::Error::other("object batch sync worker panicked"),
+                            }),
+                        };
+                        (batch_res, writer_res)
+                    });
+                    batch_res?;
+                    writer_res?;
+                } else {
+                    batch.finish()?;
+                }
+                return Ok(());
+            }
             let used_syncfs = batch.finish_with_same_mount_publish(has_git_objects, || {
                 writer.publish_without_sync()
             })?;

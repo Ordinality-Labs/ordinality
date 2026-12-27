@@ -724,7 +724,8 @@ fn reset_with_session(
     };
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
-    let Some(lock) = OwnedIndexLock::acquire_with_sync(git.git_dir(), !defer_barrier)? else {
+    let sync_lock = !defer_barrier && !cfg!(target_os = "linux");
+    let Some(lock) = OwnedIndexLock::acquire_with_sync(git.git_dir(), sync_lock)? else {
         return Ok(ResetOutcome::Pending(PendingReset {
             target: target.clone(),
             sparse,

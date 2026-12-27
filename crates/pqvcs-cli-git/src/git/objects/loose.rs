@@ -32,7 +32,7 @@ const MAX_SYNC_WORKERS: usize = 8;
 /// two-phase `syncfs(2)` on `.git/objects`.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub const LINUX_SYNCFS_THRESHOLD: usize = 2;
+pub const LINUX_SYNCFS_THRESHOLD: usize = 32;
 
 #[derive(Debug)]
 struct StagedObject {
@@ -369,13 +369,63 @@ fn sync_and_publish_staged_linux(
     staged: Vec<StagedObject>,
     touched_dirs: &mut BTreeSet<PathBuf>,
 ) -> Result<(), CliError> {
-    for item in &staged {
-        let sync_res = match item.file.as_ref() {
-            Some(file) => sync_staged_file(file),
-            None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
-        };
-        if let Err(source) = sync_res {
-            let err_path = item.temp.clone();
+    if staged.len() <= 1 {
+        for item in &staged {
+            let sync_res = match item.file.as_ref() {
+                Some(file) => sync_staged_file(file),
+                None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+            };
+            if let Err(source) = sync_res {
+                let err_path = item.temp.clone();
+                cleanup_staged(staged);
+                return Err(CliError::io(&err_path, source));
+            }
+        }
+    } else {
+        #[cfg(debug_assertions)]
+        for item in &staged {
+            if let Err(source) = sync_data_hook::before_call() {
+                let err_path = item.temp.clone();
+                cleanup_staged(staged);
+                return Err(CliError::io(&err_path, source));
+            }
+        }
+        let sync_res: Result<(), (PathBuf, io::Error)> = std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(staged.len());
+            for item in &staged {
+                handles.push(scope.spawn(move || {
+                    let res = match item.file.as_ref() {
+                        Some(file) => file.sync_data(),
+                        None => File::open(&item.temp).and_then(|file| file.sync_data()),
+                    };
+                    res.map_err(|source| (item.temp.clone(), source))
+                }));
+            }
+            let mut first_err: Option<(PathBuf, io::Error)> = None;
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                    Err(_) => {
+                        if first_err.is_none() {
+                            first_err = Some((
+                                PathBuf::new(),
+                                io::Error::other("loose object sync worker panicked"),
+                            ));
+                        }
+                    }
+                }
+            }
+            match first_err {
+                Some(err) => Err(err),
+                None => Ok(()),
+            }
+        });
+        if let Err((err_path, source)) = sync_res {
             cleanup_staged(staged);
             return Err(CliError::io(&err_path, source));
         }

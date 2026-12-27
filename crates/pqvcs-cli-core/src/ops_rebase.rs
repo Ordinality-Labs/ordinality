@@ -258,9 +258,29 @@ pub(crate) fn append_and_sync_oplog_batch(
 ) -> Result<(), CliError> {
     #[cfg(target_os = "linux")]
     {
+        if repo.defer_staging_sync {
+            let mut pre_sync = pre_sync;
+            let mut pre_sync_err: Option<CliError> = None;
+            let append_res = log.append_batch_with_sync(stored_records, |_file| {
+                if any_view_change {
+                    sync_workspace_wc_rev_nosync(repo, store, final_view_id);
+                }
+                if let Some(hook) = pre_sync.as_deref_mut()
+                    && let Err(err) = hook()
+                {
+                    pre_sync_err = Some(err);
+                    return Err(std::io::Error::other("pre-sync hook failed"));
+                }
+                Ok(())
+            });
+            if let Some(err) = pre_sync_err {
+                return Err(err);
+            }
+            append_res?;
+            return Ok(());
+        }
         let mut pre_sync = pre_sync;
-        let use_coalesced_syncfs = any_view_change || pre_sync.is_some() || force_syncfs;
-        if use_coalesced_syncfs {
+        if force_syncfs {
             let mut pre_sync_err: Option<CliError> = None;
             let mut syncfs_unsupported = false;
             let append_res = log.append_batch_with_sync(stored_records, |file| {
@@ -292,6 +312,45 @@ pub(crate) fn append_and_sync_oplog_batch(
             if syncfs_unsupported && any_view_change {
                 sync_workspace_wc_rev(repo, store, final_view_id);
             }
+        } else if any_view_change || pre_sync.is_some() {
+            let ws_rev = if any_view_change {
+                final_view_id
+                    .and_then(|id| store.get(id).ok())
+                    .and_then(|bytes| View::decode(&bytes).ok())
+                    .and_then(|view| repo.workspace_working_copy(&view).ok().cloned())
+            } else {
+                None
+            };
+            let mut pre_sync_err: Option<CliError> = None;
+            let append_res = log.append_batch_with_sync(stored_records, |file| {
+                std::thread::scope(|scope| {
+                    let oplog_handle = scope.spawn(|| file.sync_data());
+                    let wc_rev_handle = ws_rev
+                        .as_ref()
+                        .map(|rev| scope.spawn(move || repo.write_wc_rev(rev)));
+                    if let Some(hook) = pre_sync.as_deref_mut()
+                        && let Err(err) = hook()
+                    {
+                        pre_sync_err = Some(err);
+                    }
+                    if let Some(handle) = wc_rev_handle {
+                        let _ = handle.join();
+                    }
+                    let oplog_res = match oplog_handle.join() {
+                        Ok(res) => res,
+                        Err(_) => Err(std::io::Error::other("oplog sync worker panicked")),
+                    };
+                    oplog_res?;
+                    if pre_sync_err.is_some() {
+                        return Err(std::io::Error::other("pre-sync hook failed"));
+                    }
+                    Ok(())
+                })
+            });
+            if let Some(err) = pre_sync_err {
+                return Err(err);
+            }
+            append_res?;
         } else {
             log.append_batch(stored_records)?;
         }
