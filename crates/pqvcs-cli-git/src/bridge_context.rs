@@ -385,10 +385,11 @@ fn git_wc_rules_inner(
         rules.excludes = Some(Vec::new());
         return Ok(rules);
     }
-    let dot_git = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.validated_dot_git(repo)?,
-        None => colocate::validate_dot_git(repo.root())?,
+    let git_dirs = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.resolved_git_dirs(repo)?,
+        None => colocate::resolve_git_dirs(repo.root())?,
     };
+    let dot_git = &git_dirs.git_dir;
     let cached = match (
         ctx.as_deref_mut().and_then(BridgeContextGitExt::take_git),
         ctx.as_deref_mut()
@@ -396,7 +397,7 @@ fn git_wc_rules_inner(
     ) {
         (git, Some(cfg)) => {
             colocate::validate_supported_layout(&cfg)?;
-            Some((git, cfg))
+            Some((git, cfg, None))
         }
         (Some(git), None) => {
             // Put `git` back so the miss branch below reads config with it.
@@ -405,16 +406,19 @@ fn git_wc_rules_inner(
             }
             None
         }
-        (None, None) => {
-            config::read_cache_valid_after_dot_git_check(repo)?.map(|(git, cfg)| (Some(git), cfg))
+        (None, None) if ctx.is_none() && !write_cache_on_miss => {
+            config::read_cached_config_after_dot_git_check(repo)?
+                .map(|(cfg, hint)| (None, cfg, Some(hint)))
         }
+        (None, None) => config::read_cache_valid_after_dot_git_check(repo, &git_dirs)?
+            .map(|(git, cfg)| (Some(git), cfg, None)),
     };
-    let (git, cfg) = if let Some((cached_git, cfg)) = cached {
+    let (git, cfg) = if let Some((cached_git, cfg, cached_ro)) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
         rules.ignore_case = cfg.ignorecase;
-        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+        rules.excludes = Some(excludes_from_config(dot_git, &cfg));
         let sparse_file = match ctx.as_deref_mut() {
-            Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
+            Some(ctx) => ctx.sparse_checkout_exists(dot_git),
             None => dot_git
                 .join("info")
                 .join("sparse-checkout")
@@ -430,7 +434,9 @@ fn git_wc_rules_inner(
             }
             return Ok(rules);
         }
-        let git = match cached_git {
+        let git = match cached_git
+            .or_else(|| cached_ro.and_then(|cached| cached.into_git(repo.root(), &git_dirs)))
+        {
             Some(git) => git,
             None => match Git::find(repo.root()) {
                 Ok(git) => git,
@@ -472,7 +478,7 @@ fn git_wc_rules_inner(
                         if let Some(cfg) = config::read_cached_config_when_git_unavailable(repo)? {
                             rules.symlinks_as_files |= !cfg.symlinks;
                             rules.ignore_case = cfg.ignorecase;
-                            rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+                            rules.excludes = Some(excludes_from_config(dot_git, &cfg));
                         }
                         return Ok(rules);
                     }
@@ -483,11 +489,11 @@ fn git_wc_rules_inner(
         };
         rules.symlinks_as_files |= !cfg.symlinks;
         rules.ignore_case = cfg.ignorecase;
-        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+        rules.excludes = Some(excludes_from_config(dot_git, &cfg));
         (git, cfg)
     };
     let sparse_file = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
+        Some(ctx) => ctx.sparse_checkout_exists(dot_git),
         None => dot_git
             .join("info")
             .join("sparse-checkout")

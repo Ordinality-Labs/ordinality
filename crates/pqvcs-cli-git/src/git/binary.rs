@@ -181,6 +181,26 @@ impl Git {
         exe: PathBuf,
         version: GitVersion,
     ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, None)
+    }
+
+    /// Like [`Self::from_cached_version`], reusing already-validated Git
+    /// directories instead of re-probing `<root>/.git`.
+    pub(crate) fn from_cached_version_with_dirs(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: &super::colocate::ResolvedGitDirs,
+    ) -> Option<Git> {
+        Self::from_cached_version_inner(root, exe, version, Some(dirs))
+    }
+
+    fn from_cached_version_inner(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+        dirs: Option<&super::colocate::ResolvedGitDirs>,
+    ) -> Option<Git> {
         if version < MINIMUM_VERSION {
             return None;
         }
@@ -189,7 +209,10 @@ impl Git {
         }
         cache_process_version(exe.clone(), version);
         let root = strip_windows_verbatim_prefix(&root).into_owned();
-        let (git_dir, common_dir) = resolve_git_and_common_dir(&root);
+        let (git_dir, common_dir) = match dirs {
+            Some(dirs) => (dirs.git_dir.clone(), dirs.common_dir.clone()),
+            None => resolve_git_and_common_dir(&root),
+        };
         Some(Git {
             exe,
             version,

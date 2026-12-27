@@ -63,17 +63,16 @@ fn scan_revision_with_store_and_rules_inner(
     retain_snapshot_tree: bool,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let store = repo.store();
     let view_id = idx
         .current_view()
         .cloned()
         .ok_or(KernelError::InvalidParams(
             "snapshot needs the init operation first",
         ))?;
-    let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
+    let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
     let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-    let old_rev = Change::decode(&store.get(&ws_rev)?).map_err(KernelError::from)?;
-    let mut tree_cache = TreeCache::new(store);
+    let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
+    let mut tree_cache = TreeCache::new(scan_store);
     let mut old = FlatEntries::new();
     let mut opaque = Vec::new();
     // Empty-directory markers can carry Git foreign-only structure that the

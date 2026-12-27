@@ -158,3 +158,104 @@ fn git_wc_rules_propagates_core_ignorecase_true_and_false() {
         "git_wc_rules_read_only must honor explicit core.ignorecase = false"
     );
 }
+
+#[test]
+fn git_wc_rules_read_only_skips_binary_probe_and_invalidates_on_config_or_sparse_change() {
+    use pqvcs_cli_git::git::config::{read_cache, write_cache};
+
+    let (f, _env, home) = init_colocated();
+
+    // Warm the config-cache.
+    let mut ctx = BridgeContext::default();
+    let initial = git_wc_rules(&f.repo, Some(&mut ctx)).unwrap();
+    assert!(!initial.ignore_case);
+    let cache_path = f.repo.dir().join("git").join("config-cache");
+    let mut cache = read_cache(&cache_path).expect("config-cache should be written");
+
+    // Mutate only the recorded binary metadata to a non-existent path. Because
+    // `git_wc_rules_read_only` skips `stat_key(&cache.binary.path)` when sparse
+    // checkout is off, this still hits the warm cache without rewriting it.
+    cache.binary.path = home.join("nonexistent-git-binary");
+    cache.binary.size = 0;
+    cache.binary.mtime_ns = 0;
+    cache.config.ignorecase = true;
+    write_cache(&cache_path, &cache).unwrap();
+    let mutated_cache_bytes = fs::read(&cache_path).unwrap();
+
+    let ro_warm = git_wc_rules_read_only(&f.repo).unwrap();
+    assert!(
+        ro_warm.ignore_case,
+        "git_wc_rules_read_only should hit warm config cache without statting cached binary path"
+    );
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        mutated_cache_bytes,
+        "git_wc_rules_read_only must not mutate config-cache"
+    );
+
+    // Editing `.git/config` invalidates the warm cache immediately and falls back
+    // to a fresh read without writing `config-cache`.
+    let set_false = real_git(f.repo.root(), &["config", "core.ignorecase", "false"]);
+    assert!(set_false.status.success(), "{set_false:?}");
+    let ro_after_repo_config = git_wc_rules_read_only(&f.repo).unwrap();
+    assert!(
+        !ro_after_repo_config.ignore_case,
+        "editing .git/config must invalidate git_wc_rules_read_only immediately"
+    );
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        mutated_cache_bytes,
+        "read-only fallback must not overwrite config-cache"
+    );
+
+    // Re-warm cache, then create `~/.gitconfig` with a custom excludes file.
+    let _ = git_wc_rules(&f.repo, None).unwrap();
+    let global_excludes = home.join("global-ignore");
+    fs::write(&global_excludes, b"*.bak\n").unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        format!("[core]\n\texcludesFile = {}\n", global_excludes.display()),
+    )
+    .unwrap();
+    let ro_after_global_config = git_wc_rules_read_only(&f.repo).unwrap();
+    assert!(
+        ro_after_global_config
+            .excludes
+            .as_ref()
+            .is_some_and(|list| {
+                list.iter().any(|(src, path)| {
+                    *src == ExcludeSource::ExcludesFile && path == &global_excludes
+                })
+            }),
+        "creating ~/.gitconfig must invalidate git_wc_rules_read_only immediately: {:?}",
+        ro_after_global_config.excludes
+    );
+
+    // Re-warm cache, then enable sparse checkout via `.git/info/sparse-checkout`.
+    let _ = git_wc_rules(&f.repo, None).unwrap();
+    fs::write(f.repo.root().join("kept.txt"), b"keep\n").unwrap();
+    let add_git = real_git(f.repo.root(), &["add", "kept.txt"]);
+    assert!(add_git.status.success(), "{add_git:?}");
+    let skip_git = real_git(
+        f.repo.root(),
+        &["update-index", "--skip-worktree", "kept.txt"],
+    );
+    assert!(skip_git.status.success(), "{skip_git:?}");
+    fs::create_dir_all(f.repo.root().join(".git").join("info")).unwrap();
+    fs::write(
+        f.repo
+            .root()
+            .join(".git")
+            .join("info")
+            .join("sparse-checkout"),
+        b"/*\n!kept.txt\n",
+    )
+    .unwrap();
+
+    let ro_sparse = git_wc_rules_read_only(&f.repo).unwrap();
+    assert!(
+        ro_sparse.sparse.iter().any(|p| p.as_slice() == b"kept.txt"),
+        "creating .git/info/sparse-checkout must trigger sparse path resolution: {:?}",
+        ro_sparse.sparse
+    );
+}
