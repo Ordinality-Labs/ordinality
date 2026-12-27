@@ -191,13 +191,14 @@ fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
         )
         .unwrap()
     };
-    let historical_parked_view = View::new_with_tags(
+    let historical_parked_view = View::new_with_workspaces(
         old_view.working_copy.clone(),
         vec![
             (b"main".to_vec(), base_rev.clone()),
             (b"parked:main:1".to_vec(), base_rev.clone()),
             (b"topic".to_vec(), base_rev.clone()),
         ],
+        Vec::new(),
         Vec::new(),
     )
     .unwrap();
@@ -227,12 +228,13 @@ fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
         },
     )
     .unwrap();
-    let drifted_ord_view = View::new_with_tags(
+    let drifted_ord_view = View::new_with_workspaces(
         ord_wc.clone(),
         vec![
             (b"main".to_vec(), ord_main.clone()),
             (b"topic".to_vec(), ord_topic),
         ],
+        Vec::new(),
         Vec::new(),
     )
     .unwrap();

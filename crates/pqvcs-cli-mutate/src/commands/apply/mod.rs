@@ -221,9 +221,13 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let view =
         load_view(repo.store(), &view_id).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
+    let active_wc = repo
+        .workspace_working_copy(&view)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
+        .clone();
     let hash_alg = repo.config().hash;
     let plan = repo
-        .with_store_batch(|batch| plan_apply(batch, hash_alg, &view, &patches, args.three_way))
+        .with_store_batch(|batch| plan_apply(batch, hash_alg, &active_wc, &patches, args.three_way))
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let old_tree = plan.current.tree.clone();
@@ -252,7 +256,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                     &idx,
                     batch,
                     &view,
-                    &view.working_copy,
+                    &active_wc,
                     &updated_current,
                     &description,
                     save_time,
@@ -383,10 +387,11 @@ fn apply_dry_run(
             }
         }
         let view = state.effective_view()?;
+        let active_wc = state.repo.workspace_working_copy(&view)?;
         let plan = plan_apply(
             state.overlay,
             state.repo.config().hash,
-            &view,
+            active_wc,
             patches,
             args.three_way,
         )?;

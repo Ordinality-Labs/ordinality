@@ -723,10 +723,11 @@ fn gc_retains_tag_only_view_revision_and_passes_verify() {
             let change_id = store.put(&change_bytes).unwrap();
 
             let current = common::current_view(repo, idx);
-            let tagged_view = View::new_with_tags(
+            let tagged_view = View::new_with_workspaces(
                 current.working_copy.clone(),
                 current.branches().to_vec(),
                 vec![(b"release-tag-only".to_vec(), change_id.clone())],
+                Vec::new(),
             )
             .unwrap();
             record(repo, idx, signer, op_type::TAG, &tagged_view, &[], None).unwrap();

@@ -114,6 +114,7 @@ fn split_with_terminal_and_input(
                 Some(view) => view,
                 None => load_current_view(&overlay, &idx)?,
             };
+            let active_wc = repo.workspace_working_copy(&view)?;
             let rev_expr = args.revision.as_deref().unwrap_or("@");
             let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
             let target_change = load_change(&overlay, &target_id)?;
@@ -124,7 +125,7 @@ fn split_with_terminal_and_input(
                 &mut clean_trees,
                 &target_id,
                 &target_change,
-                &view.working_copy,
+                active_wc,
                 "split",
             )?;
             let parent_tree = parents_tree(
@@ -210,7 +211,8 @@ fn compute_split(
     }
 
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
     let target_change = load_change(store, &target_id)?;
@@ -222,7 +224,7 @@ fn compute_split(
         &mut clean_trees,
         &target_id,
         &target_change,
-        &view.working_copy,
+        active_wc,
         "split",
     )?;
 
@@ -236,7 +238,7 @@ fn compute_split(
             &mut clean_trees,
             desc_id,
             &desc_change,
-            &view.working_copy,
+            active_wc,
             "split",
         )?;
     }
@@ -349,20 +351,9 @@ fn compute_split(
         }
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let verb = if dry_run { "would split" } else { "split" };
     let summary = format!(

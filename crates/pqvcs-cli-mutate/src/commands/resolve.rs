@@ -1234,7 +1234,7 @@ fn rewrite_and_replay_in(
     target_tree: ObjectId,
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
-    let old_wc_tree = load_change(store, &view.working_copy)?.tree;
+    let old_wc_tree = load_change(store, repo.workspace_working_copy(view)?)?.tree;
     let children = reachable_children(store, view)?;
     let descendants = descendants_of([target_rev.clone()], &children);
     let desc_order = topo_sort(store, &descendants)?;
@@ -1277,19 +1277,8 @@ fn rewrite_and_replay_in(
         created.push(new_id);
     }
 
-    let remap = |id: &ObjectId| rewritten.get(id).cloned().unwrap_or_else(|| id.clone());
-    let remap_entries = |entries: &[(Vec<u8>, ObjectId)]| {
-        entries
-            .iter()
-            .map(|(n, id)| (n.clone(), remap(id)))
-            .collect()
-    };
-    let next_view = View::new_with_workspaces(
-        remap(&view.working_copy),
-        remap_entries(view.branches()),
-        view.tags().to_vec(),
-        remap_entries(view.workspaces()),
-    )?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
     store.put(&next_view.encode()?)?;
     let new_wc_tree =
         super::integrate::load_change(store, repo.workspace_working_copy(&next_view)?)?.tree;
@@ -1327,11 +1316,12 @@ fn load_target_revision(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
+    let active_wc = repo.workspace_working_copy(&view)?;
     let rev_id = match rev_expr {
-        None => view.working_copy.clone(),
+        None => active_wc.clone(),
         Some(expr) => resolve_single(repo, repo.store(), idx, &view, expr)?,
     };
-    let is_wc = rev_id == view.working_copy;
+    let is_wc = rev_id == *active_wc;
     let change = Change::decode(&repo.store().get(&rev_id)?).map_err(KernelError::from)?;
     let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();
@@ -1357,7 +1347,7 @@ fn load_revision_by_id(
             "resolve needs the init operation first",
         ))?;
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
-    let is_wc = rev_id == &view.working_copy;
+    let is_wc = rev_id == repo.workspace_working_copy(&view)?;
     let change = Change::decode(&repo.store().get(rev_id)?).map_err(KernelError::from)?;
     let root = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
     let mut flat = BTreeMap::new();

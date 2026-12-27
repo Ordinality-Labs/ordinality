@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{ConflictOrigin, EntryKind, View};
+use pqvcs_kernel::history::{ConflictOrigin, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::commands::integrate::load_change;
@@ -48,11 +48,11 @@ fn effective_kind(base: EntryKind, mode_executable: Option<bool>) -> EntryKind {
 pub(super) fn plan_apply(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
-    view: &View,
+    active_wc: &ObjectId,
     patches: &[FilePatch],
     three_way: bool,
 ) -> Result<ApplyPlan, CliError> {
-    let current = load_change(store, &view.working_copy)?;
+    let current = load_change(store, active_wc)?;
     let mut cache = TreeCache::new(store);
     let mut staged: BTreeMap<Vec<u8>, StagedFile> = BTreeMap::new();
     let mut exact_changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();

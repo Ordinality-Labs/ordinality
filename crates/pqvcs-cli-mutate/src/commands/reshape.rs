@@ -105,10 +105,13 @@ where
         out.push('\n');
     }
     if !plan.conflicted_revs.is_empty() {
-        out.push_str(&format_conflict_summary(
-            &plan.conflicted_revs,
-            &plan.next_view.working_copy,
-        ));
+        let next_wc = repo
+            .workspace_working_copy(&plan.next_view)
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+        out.push_str(&format_conflict_summary(&plan.conflicted_revs, next_wc));
     }
 
     ctx.print_human(&out)
