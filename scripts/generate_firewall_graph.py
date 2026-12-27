@@ -80,7 +80,6 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (
             "syn@3.0.10",
             "rustix@1.1.6",
-            "pqvcs-platform-signers",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
         ),
@@ -90,7 +89,6 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (
             "syn@3.0.10",
             "rustix@1.1.6",
-            "pqvcs-platform-signers",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
         ),
@@ -114,14 +112,14 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "pqvcs-keystore": (
         ("-p", "pqvcs-keystore"),
-        ("pqvcs-platform-signers", "pqvcs-kernel"),
+        ("pqvcs-kernel",),
     ),
     "pqvcs-keystore-no-build": (
         ("-p", "pqvcs-keystore", "-e", "no-build"),
         ("libc@0.2.191",),
     ),
     "pqvcs-platform-signers": (
-        ("-p", "pqvcs-platform-signers"),
+        ("-p", "pqvcs-platform-signers", "--features", "pkcs11"),
         ("pqvcs-kernel",),
     ),
     "pqvcs-proof-verifier": (
@@ -130,7 +128,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "pqvcs-cli-inspect": (
         ("-p", "pqvcs-cli-inspect"),
-        ("pqvcs-platform-signers", "clap_builder@4.6.10"),
+        ("clap_builder@4.6.10",),
     ),
     "pqvcs-cli-inspect-no-build": (
         ("-p", "pqvcs-cli-inspect", "-e", "no-build"),
