@@ -45,6 +45,17 @@ use self::exec::{
 pub const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
+/// Directory at the repository root holding tracked native hooks.
+pub const TRACKED_HOOKS_DIR: &str = ".ordhooks";
+
+/// All native lifecycle hook stages in deterministic order.
+pub const NATIVE_HOOK_STAGES: [HookStage; 4] = [
+    HookStage::PreSave,
+    HookStage::CommitMsg,
+    HookStage::PostSave,
+    HookStage::PrePush,
+];
+
 /// Repository-root metadata variable passed to every hook subprocess.
 pub(crate) const HOOK_REPO_ROOT_ENV: &str = "ORD_REPO_ROOT";
 /// Signer kind metadata variable (`"device"` or `"agent"`) passed to hooks.
@@ -81,6 +92,16 @@ impl HookStage {
     /// Repository-relative display label for the native tracked hook file.
     pub const fn native_label(self) -> &'static str {
         match self {
+            Self::PreSave => ".ordhooks/pre-save",
+            Self::CommitMsg => ".ordhooks/commit-msg",
+            Self::PostSave => ".ordhooks/post-save",
+            Self::PrePush => ".ordhooks/pre-push",
+        }
+    }
+
+    /// Repository-relative display label for the deprecated legacy native hook path.
+    pub const fn legacy_native_label(self) -> &'static str {
+        match self {
             Self::PreSave => ".ord/hooks/pre-save",
             Self::CommitMsg => ".ord/hooks/commit-msg",
             Self::PostSave => ".ord/hooks/post-save",
@@ -98,8 +119,13 @@ impl HookStage {
         }
     }
 
-    /// Returns the base path `<repo_root>/.ord/hooks/<stage>`.
+    /// Returns the base path `<repo_root>/.ordhooks/<stage>`.
     pub fn native_base_path(self, repo_root: &Path) -> PathBuf {
+        repo_root.join(TRACKED_HOOKS_DIR).join(self.as_str())
+    }
+
+    /// Returns the deprecated legacy base path `<repo_root>/.ord/hooks/<stage>`.
+    pub fn legacy_native_base_path(self, repo_root: &Path) -> PathBuf {
         repo_root.join(".ord").join("hooks").join(self.as_str())
     }
 
@@ -198,6 +224,73 @@ pub fn has_post_save_hooks(repo_root: &Path, config: &Config) -> Result<bool, Cl
     has_stage_native_or_config(repo_root, config, HookStage::PostSave)
 }
 
+struct ResolvedNativeHook {
+    path: PathBuf,
+    label: &'static str,
+    is_legacy: bool,
+}
+
+fn resolve_native_hook_executable(
+    repo_root: &Path,
+    stage: HookStage,
+) -> Result<Option<ResolvedNativeHook>, CliError> {
+    let tracked_dir = repo_root.join(TRACKED_HOOKS_DIR);
+    match std::fs::symlink_metadata(&tracked_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || pqvcs_cli_core::helpers::is_reparse_point(&meta) {
+                return Err(hook_failed(
+                    stage.as_str(),
+                    stage.native_label(),
+                    format!("refusing symlink at {}", tracked_dir.display()),
+                ));
+            }
+            let native_base = stage.native_base_path(repo_root);
+            if has_any_hook_candidate(&native_base) {
+                return Ok(resolve_hook_executable(
+                    &native_base,
+                    stage.as_str(),
+                    stage.native_label(),
+                    false,
+                )?
+                .map(|path| ResolvedNativeHook {
+                    path,
+                    label: stage.native_label(),
+                    is_legacy: false,
+                }));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(hook_failed(
+                stage.as_str(),
+                stage.native_label(),
+                format!("cannot inspect {}: {err}", tracked_dir.display()),
+            ));
+        }
+    }
+
+    let legacy_base = stage.legacy_native_base_path(repo_root);
+    Ok(resolve_hook_executable(
+        &legacy_base,
+        stage.as_str(),
+        stage.legacy_native_label(),
+        false,
+    )?
+    .map(|path| ResolvedNativeHook {
+        path,
+        label: stage.legacy_native_label(),
+        is_legacy: true,
+    }))
+}
+
+fn warn_deprecated_legacy_hook(stage: HookStage) {
+    pqvcs_cli_core::helpers::write_warning(&format!(
+        "{} is deprecated; move it to {}",
+        stage.legacy_native_label(),
+        stage.native_label(),
+    ));
+}
+
 /// Emits a warning if a tracked native hook file exists for `stage` while
 /// tracked hooks for that stage are disabled in `config`.
 pub fn warn_skipped_tracked_hook(repo_root: &Path, config: &Config, stage: HookStage) {
@@ -205,7 +298,15 @@ pub fn warn_skipped_tracked_hook(repo_root: &Path, config: &Config, stage: HookS
         return;
     }
     let native_base = stage.native_base_path(repo_root);
-    if has_any_hook_candidate(&native_base) {
+    let legacy_base = stage.legacy_native_base_path(repo_root);
+    let label = if has_any_hook_candidate(&native_base) {
+        Some(stage.native_label())
+    } else if has_any_hook_candidate(&legacy_base) {
+        Some(stage.legacy_native_label())
+    } else {
+        None
+    };
+    if let Some(label) = label {
         let enable_key = match stage {
             HookStage::PreSave => "allow_tracked_pre_save_hook",
             HookStage::CommitMsg | HookStage::PostSave | HookStage::PrePush => {
@@ -213,8 +314,7 @@ pub fn warn_skipped_tracked_hook(repo_root: &Path, config: &Config, stage: HookS
             }
         };
         pqvcs_cli_core::helpers::write_warning(&format!(
-            "skipping {} (run `ord config set {enable_key} true` to enable)",
-            stage.native_label()
+            "skipping {label} (run `ord config set {enable_key} true` to enable)",
         ));
     }
 }
@@ -224,13 +324,9 @@ fn has_stage_native_or_config(
     config: &Config,
     stage: HookStage,
 ) -> Result<bool, CliError> {
-    if stage.tracked_allowed(config) {
-        let native_base = stage.native_base_path(repo_root);
-        if resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
-            .is_some()
-        {
-            return Ok(true);
-        }
+    if stage.tracked_allowed(config) && resolve_native_hook_executable(repo_root, stage)?.is_some()
+    {
+        return Ok(true);
     }
     Ok(stage.configured_command(config).is_some())
 }
@@ -244,15 +340,15 @@ fn run_native_stage_hook(
     extra_env: &[(&str, &OsStr)],
 ) -> Result<(), CliError> {
     if stage.tracked_allowed(config) {
-        let native_base = stage.native_base_path(repo_root);
-        if let Some(hook_path) =
-            resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
-        {
+        if let Some(hook) = resolve_native_hook_executable(repo_root, stage)? {
+            if hook.is_legacy {
+                warn_deprecated_legacy_hook(stage);
+            }
             run_hook_file(
                 repo_root,
-                &hook_path,
+                &hook.path,
                 stage.as_str(),
-                stage.native_label(),
+                hook.label,
                 signer_kind,
                 extra_args,
                 extra_env,
@@ -370,8 +466,7 @@ pub fn run_commit_msg(
 ) -> Result<String, CliError> {
     let stage = HookStage::CommitMsg;
     let native_hook = if stage.tracked_allowed(config) {
-        let native_base = stage.native_base_path(repo_root);
-        resolve_hook_executable(&native_base, stage.as_str(), stage.native_label(), false)?
+        resolve_native_hook_executable(repo_root, stage)?
     } else {
         warn_skipped_tracked_hook(repo_root, config, stage);
         None
@@ -386,16 +481,22 @@ pub fn run_commit_msg(
         return Ok(message.to_owned());
     }
 
-    let temp = TempHookMessageFile::write(message, stage.as_str(), stage.native_label())?;
+    let temp_label = native_hook
+        .as_ref()
+        .map_or(stage.native_label(), |h| h.label);
+    let temp = TempHookMessageFile::write(message, stage.as_str(), temp_label)?;
     let extra_args = [temp.path().as_os_str().to_os_string()];
     let extra_env = [(HOOK_COMMIT_MSG_FILE_ENV, temp.path().as_os_str())];
 
-    if let Some(hook_path) = native_hook {
+    if let Some(hook) = native_hook {
+        if hook.is_legacy {
+            warn_deprecated_legacy_hook(stage);
+        }
         run_hook_file(
             repo_root,
-            &hook_path,
+            &hook.path,
             stage.as_str(),
-            stage.native_label(),
+            hook.label,
             signer_kind,
             &extra_args,
             &extra_env,
@@ -430,7 +531,7 @@ pub fn run_commit_msg(
         )?;
     }
 
-    temp.read_back(stage.as_str(), stage.native_label())
+    temp.read_back(stage.as_str(), temp_label)
 }
 
 /// Runs all active `post-save` hooks in deterministic order:
@@ -514,6 +615,34 @@ pub fn validate_git_hook(repo_root: &Path, hook_name: &str) -> Result<(), CliErr
 /// `.git/hooks`).
 pub fn has_git_hook(repo_root: &Path, hook_name: &str) -> bool {
     matches!(resolve_git_hook(repo_root, hook_name), Ok(Some(_)))
+}
+
+/// Best-effort detection of executable regular tracked hooks in
+/// `<repo_root>/.ordhooks/`.
+///
+/// Refuses symlinked `.ordhooks/` directories and never fails initialization
+/// or cloning if a hook directory cannot be read.
+pub fn detect_tracked_hooks(repo_root: &Path) -> Vec<&'static str> {
+    let hooks_dir = repo_root.join(TRACKED_HOOKS_DIR);
+    let Ok(meta) = std::fs::symlink_metadata(&hooks_dir) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink()
+        || pqvcs_cli_core::helpers::is_reparse_point(&meta)
+        || !meta.is_dir()
+    {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for stage in NATIVE_HOOK_STAGES {
+        let candidate = stage.native_base_path(repo_root);
+        if let Ok(Some(_)) =
+            resolve_hook_executable(&candidate, stage.as_str(), stage.native_label(), true)
+        {
+            found.push(stage.as_str());
+        }
+    }
+    found
 }
 
 /// Best-effort detection of executable regular Git hooks in the repository's

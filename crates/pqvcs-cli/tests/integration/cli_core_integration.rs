@@ -32,6 +32,7 @@ mod cli_save;
 mod cli_save_editor;
 mod cli_status;
 mod cli_tag;
+mod cli_tracked_config_and_hooks;
 mod cli_usage;
 mod cli_workspace;
 mod common_tests;

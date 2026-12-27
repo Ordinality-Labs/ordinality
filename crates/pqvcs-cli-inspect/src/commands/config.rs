@@ -20,8 +20,9 @@ use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists,
-    tokenize_alias_value, validate_agent_pref_value, write_preferences, LayeredPreferences,
-    LogTemplate, PrefKey, PrefScope, Preferences,
+    read_tracked_preferences_if_exists, tokenize_alias_value, tracked_preferences_path,
+    validate_agent_pref_value, validate_tracked_key, write_preferences, write_tracked_preferences,
+    LayeredPreferences, LogTemplate, PrefKey, PrefScope, Preferences,
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
@@ -48,13 +49,16 @@ pub enum ConfigCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfigScope {
     Auto,
+    Tracked,
     Global,
     Local,
 }
 
 impl ConfigScope {
-    fn from_flags(global: bool, local: bool) -> Self {
-        if global {
+    fn from_flags(global: bool, local: bool, tracked: bool) -> Self {
+        if tracked {
+            Self::Tracked
+        } else if global {
             Self::Global
         } else if local {
             Self::Local
@@ -68,11 +72,14 @@ impl ConfigScope {
 #[derive(Debug, Args)]
 pub struct ConfigListArgs {
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "tracked"])]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with = "global")]
+    #[arg(long, conflicts_with_all = ["global", "tracked"])]
     pub local: bool,
+    /// Operate on tracked repository preferences (`.ordconfig`).
+    #[arg(long, conflicts_with_all = ["global", "local"])]
+    pub tracked: bool,
 }
 
 /// Arguments of `ord config get`.
@@ -81,11 +88,14 @@ pub struct ConfigGetArgs {
     /// Configuration or preference key to read.
     pub key: String,
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "tracked"])]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with = "global")]
+    #[arg(long, conflicts_with_all = ["global", "tracked"])]
     pub local: bool,
+    /// Operate on tracked repository preferences (`.ordconfig`).
+    #[arg(long, conflicts_with_all = ["global", "local"])]
+    pub tracked: bool,
 }
 
 /// Arguments of `ord config set`.
@@ -97,11 +107,14 @@ pub struct ConfigSetArgs {
     #[arg(allow_hyphen_values = true)]
     pub value: String,
     /// Write to user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "tracked"])]
     pub global: bool,
     /// Write to repository-local configuration or preferences.
-    #[arg(long, conflicts_with = "global")]
+    #[arg(long, conflicts_with_all = ["global", "tracked"])]
     pub local: bool,
+    /// Write to tracked repository preferences (`.ordconfig`).
+    #[arg(long, conflicts_with_all = ["global", "local"])]
+    pub tracked: bool,
 }
 
 /// Arguments of `ord config unset`.
@@ -110,22 +123,28 @@ pub struct ConfigUnsetArgs {
     /// Configuration key to reset or preference key to remove.
     pub key: String,
     /// Remove from user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "tracked"])]
     pub global: bool,
     /// Remove from repository-local configuration or preferences.
-    #[arg(long, conflicts_with = "global")]
+    #[arg(long, conflicts_with_all = ["global", "tracked"])]
     pub local: bool,
+    /// Remove from tracked repository preferences (`.ordconfig`).
+    #[arg(long, conflicts_with_all = ["global", "local"])]
+    pub tracked: bool,
 }
 
 /// Arguments of `ord config path`.
 #[derive(Debug, Args)]
 pub struct ConfigPathArgs {
     /// Print the user-global preferences file path (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
+    #[arg(long, conflicts_with_all = ["local", "tracked"])]
     pub global: bool,
     /// Print the repository-local preferences file path.
-    #[arg(long, conflicts_with = "global")]
+    #[arg(long, conflicts_with_all = ["global", "tracked"])]
     pub local: bool,
+    /// Print the tracked repository preferences file path (`.ordconfig`).
+    #[arg(long, conflicts_with_all = ["global", "local"])]
+    pub tracked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,9 +420,41 @@ fn write_storage_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, cfg: &Config) 
     }
 }
 
+fn discover_tracked_path(ctx: &RunContext) -> Result<std::path::PathBuf, CliError> {
+    let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;
+    let repo_root = repo_dir.parent().ok_or(CliError::NoRepository)?;
+    Ok(tracked_preferences_path(repo_root))
+}
+
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, args.tracked);
     match scope {
+        ConfigScope::Tracked => {
+            let tracked_path = discover_tracked_path(ctx)?;
+            let prefs = read_tracked_preferences_if_exists(&tracked_path)?;
+            if ctx.is_json() {
+                json::print_success_stream(ctx, "config list", |w| {
+                    w.object(|obj| {
+                        obj.field_array("entries", |arr| {
+                            for (k, v) in prefs.iter() {
+                                arr.object(|entry| {
+                                    write_text_entry(
+                                        entry,
+                                        &k.as_key_string(),
+                                        v,
+                                        true,
+                                        PrefScope::Tracked,
+                                    );
+                                });
+                            }
+                        });
+                        obj.field_str("scope", PrefScope::Tracked.as_str());
+                    });
+                })
+            } else {
+                super::log::print(&prefs.render(), ctx)
+            }
+        }
         ConfigScope::Global => {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
@@ -500,12 +551,18 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, args.tracked);
     if let Some(key) = ConfigKey::parse(&args.key) {
         if scope == ConfigScope::Global {
             return Err(bad(
                 key.as_str(),
                 "repository storage config keys are not available in --global scope",
+            ));
+        }
+        if scope == ConfigScope::Tracked {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys are not available in --tracked scope",
             ));
         }
         let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
@@ -528,6 +585,16 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let pref_key = PrefKey::parse(&args.key)?;
     let (value, active_scope) = match scope {
+        ConfigScope::Tracked => {
+            validate_tracked_key(&pref_key)?;
+            let tracked_path = discover_tracked_path(ctx)?;
+            let prefs = read_tracked_preferences_if_exists(&tracked_path)?;
+            let value = prefs
+                .get(&pref_key)
+                .ok_or_else(|| bad(&args.key, "not set"))?
+                .to_owned();
+            (value, PrefScope::Tracked)
+        }
         ConfigScope::Global => {
             let global_path = global_preferences_path()?;
             let prefs = read_preferences_if_exists(&global_path)?;
@@ -632,12 +699,18 @@ fn validate_pref_value(
 }
 
 fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, args.tracked);
     if let Some(key) = ConfigKey::parse(&args.key) {
         if scope == ConfigScope::Global {
             return Err(bad(
                 key.as_str(),
                 "repository storage config keys cannot be set in --global scope",
+            ));
+        }
+        if scope == ConfigScope::Tracked {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys cannot be set in --tracked scope",
             ));
         }
         if let Some(reason) = key.immutability_reason() {
@@ -748,6 +821,16 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let pref_key = PrefKey::parse(&args.key)?;
     let (target_scope, saved_value) = match scope {
+        ConfigScope::Tracked => {
+            validate_tracked_key(&pref_key)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
+            let path = tracked_preferences_path(repo.root());
+            let mut prefs = read_tracked_preferences_if_exists(&path)?;
+            validate_pref_value(&pref_key, &args.value, None)?;
+            prefs.set(pref_key.clone(), args.value.clone())?;
+            write_tracked_preferences(&path, &prefs)?;
+            (PrefScope::Tracked, args.value.clone())
+        }
         ConfigScope::Global => {
             let path = global_preferences_path()?;
             let mut prefs = read_preferences_if_exists(&path)?;
@@ -801,12 +884,18 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, args.tracked);
     if let Some(key) = ConfigKey::parse(&args.key) {
         if scope == ConfigScope::Global {
             return Err(bad(
                 key.as_str(),
                 "repository storage config keys cannot be unset in --global scope",
+            ));
+        }
+        if scope == ConfigScope::Tracked {
+            return Err(bad(
+                key.as_str(),
+                "repository storage config keys cannot be unset in --tracked scope",
             ));
         }
         if let Some(reason) = key.immutability_reason() {
@@ -863,6 +952,16 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let pref_key = PrefKey::parse(&args.key)?;
     let target_scope = match scope {
+        ConfigScope::Tracked => {
+            validate_tracked_key(&pref_key)?;
+            let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
+            let path = tracked_preferences_path(repo.root());
+            let mut prefs = read_tracked_preferences_if_exists(&path)?;
+            if prefs.unset(&pref_key).is_some() {
+                write_tracked_preferences(&path, &prefs)?;
+            }
+            PrefScope::Tracked
+        }
         ConfigScope::Global => {
             let path = global_preferences_path()?;
             let mut prefs: Preferences = read_preferences_if_exists(&path)?;
@@ -898,8 +997,9 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, args.tracked);
     let (target_path, active_scope) = match scope {
+        ConfigScope::Tracked => (discover_tracked_path(ctx)?, PrefScope::Tracked),
         ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
         ConfigScope::Local => {
             let repo_dir = Repo::discover_dir(ctx.repo_dir())?.ok_or(CliError::NoRepository)?;

@@ -286,6 +286,8 @@ fn finish_snapshot(
                 bridge.git().map(|g| g.git_dir()),
                 bridge.config(),
             )?);
+        } else {
+            text.push_str(&super::git_notices::format_tracked_hooks_notice(&repo));
         }
         ctx.print_human(&text)?;
     }

@@ -16,16 +16,32 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::tree::{flatten, EmptyDirs};
 
-/// Inspects a newly initialized or colocated repository for active Git hooks,
-/// submodules, and Git LFS pointers, returning actionable opt-in guidance when
-/// any are detected.
+/// Inspects a repository for tracked hooks in `.ordhooks/` and returns an
+/// actionable opt-in notice when `allow_tracked_hooks` is `false`.
+pub fn format_tracked_hooks_notice(repo: &Repo) -> String {
+    if repo.config().allow_tracked_hooks {
+        return String::new();
+    }
+    let detected = crate::hooks::detect_tracked_hooks(repo.root());
+    if detected.is_empty() {
+        return String::new();
+    }
+    format!(
+        "note: detected tracked hooks in .ordhooks/ ({}); run `ord config set allow_tracked_hooks true` to enable them\n",
+        detected.join(", ")
+    )
+}
+
+/// Inspects a newly initialized or colocated repository for active tracked
+/// `.ordhooks/*` files, Git hooks, submodules, and Git LFS pointers, returning
+/// actionable opt-in guidance when any are detected.
 pub fn format_colocation_interop_notices(
     repo: &Repo,
     idx: &OpIndex,
     git_dir: Option<&Path>,
     git_config: Option<&GitConfig>,
 ) -> Result<String, CliError> {
-    let mut out = String::new();
+    let mut out = format_tracked_hooks_notice(repo);
     if !repo.config().git_hooks {
         let detected_hooks = match (git_dir, git_config) {
             (Some(git_dir), Some(config)) => crate::hooks::detect_git_hooks_in(

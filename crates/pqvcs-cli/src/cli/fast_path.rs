@@ -215,6 +215,7 @@ pub(super) fn run_fast_path(
             &ConfigCommand::List(ConfigListArgs {
                 global: false,
                 local: false,
+                tracked: false,
             }),
             &base
                 .with_presentation(presentation)
@@ -224,6 +225,7 @@ pub(super) fn run_fast_path(
             &ConfigCommand::Path(ConfigPathArgs {
                 global: false,
                 local: false,
+                tracked: false,
             }),
             &base
                 .with_presentation(presentation)

@@ -67,8 +67,10 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PolicySource {
     Default,
+    Tracked,
     Global,
     Local,
+    TrackedProfile(String),
     GlobalProfile(String),
     LocalProfile(String),
     Cli,
@@ -78,8 +80,10 @@ impl PolicySource {
     fn label(&self) -> String {
         match self {
             Self::Default => "default".to_owned(),
+            Self::Tracked => "tracked".to_owned(),
             Self::Global => "global".to_owned(),
             Self::Local => "local".to_owned(),
+            Self::TrackedProfile(name) => format!("profile:{name} (tracked)"),
             Self::GlobalProfile(name) => format!("profile:{name} (global)"),
             Self::LocalProfile(name) => format!("profile:{name} (local)"),
             Self::Cli => "cli".to_owned(),
@@ -136,9 +140,13 @@ pub(super) fn resolve_agent_policy(
         None
     };
 
-    // 1. Resolve name: default < global < local < global profile < local profile < CLI.
+    // 1. Resolve name: default < tracked < global < local < tracked profile < global profile < local profile < CLI.
     let mut name = DEFAULT_AGENT_NAME.to_owned();
     let mut name_source = PolicySource::Default;
+    if let Some(val) = layered.tracked().get(&PrefKey::AgentDefaultName) {
+        name = val.to_owned();
+        name_source = PolicySource::Tracked;
+    }
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
         name = val.to_owned();
         name_source = PolicySource::Global;
@@ -152,6 +160,10 @@ pub(super) fn resolve_agent_policy(
             name: prof_name.clone(),
             field: AgentProfileField::Name,
         };
+        if let Some(val) = layered.tracked().get(&prof_key) {
+            name = val.to_owned();
+            name_source = PolicySource::TrackedProfile(prof_name.clone());
+        }
         if let Some(val) = layered.global().get(&prof_key) {
             name = val.to_owned();
             name_source = PolicySource::GlobalProfile(prof_name.clone());
@@ -166,9 +178,13 @@ pub(super) fn resolve_agent_policy(
         name_source = PolicySource::Cli;
     }
 
-    // 2. Resolve hours: default < global < local < global profile < local profile < CLI.
+    // 2. Resolve hours: default < tracked < global < local < tracked profile < global profile < local profile < CLI.
     let mut hours = DEFAULT_AGENT_HOURS;
     let mut hours_source = PolicySource::Default;
+    if let Some(val) = layered.tracked().get(&PrefKey::AgentDefaultHours) {
+        hours = parse_agent_hours("agent.default_hours", val)?;
+        hours_source = PolicySource::Tracked;
+    }
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultHours) {
         hours = parse_agent_hours("agent.default_hours", val)?;
         hours_source = PolicySource::Global;
@@ -183,6 +199,10 @@ pub(super) fn resolve_agent_policy(
             field: AgentProfileField::Hours,
         };
         let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.tracked().get(&prof_key) {
+            hours = parse_agent_hours(&key_str, val)?;
+            hours_source = PolicySource::TrackedProfile(prof_name.clone());
+        }
         if let Some(val) = layered.global().get(&prof_key) {
             hours = parse_agent_hours(&key_str, val)?;
             hours_source = PolicySource::GlobalProfile(prof_name.clone());
@@ -197,9 +217,13 @@ pub(super) fn resolve_agent_policy(
         hours_source = PolicySource::Cli;
     }
 
-    // 3. Resolve scope: default < global < local < global profile < local profile < CLI.
+    // 3. Resolve scope: default < tracked < global < local < tracked profile < global profile < local profile < CLI.
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
     let mut scope_source = PolicySource::Default;
+    if let Some(val) = layered.tracked().get(&PrefKey::AgentDefaultScope) {
+        scope = parse_agent_pattern_list("agent.default_scope", val)?;
+        scope_source = PolicySource::Tracked;
+    }
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
         scope = parse_agent_pattern_list("agent.default_scope", val)?;
         scope_source = PolicySource::Global;
@@ -214,6 +238,10 @@ pub(super) fn resolve_agent_policy(
             field: AgentProfileField::Scope,
         };
         let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.tracked().get(&prof_key) {
+            scope = parse_agent_pattern_list(&key_str, val)?;
+            scope_source = PolicySource::TrackedProfile(prof_name.clone());
+        }
         if let Some(val) = layered.global().get(&prof_key) {
             scope = parse_agent_pattern_list(&key_str, val)?;
             scope_source = PolicySource::GlobalProfile(prof_name.clone());
@@ -237,8 +265,8 @@ pub(super) fn resolve_agent_policy(
         scope_source = PolicySource::Cli;
     }
 
-    // 4. Resolve deny_paths additively across global, local, profile, and CLI
-    //    unless `--no-default-deny` clears inherited preference rules.
+    // 4. Resolve deny_paths additively across tracked, global, local, profile,
+    //    and CLI unless `--no-default-deny` clears inherited preference rules.
     let mut deny_rules: Vec<ResolvedDenyRule> = Vec::new();
     let mut push_deny = |pattern: String, source: PolicySource| {
         if !deny_rules.iter().any(|r| r.pattern == pattern) {
@@ -247,6 +275,11 @@ pub(super) fn resolve_agent_policy(
     };
 
     if !no_default_deny {
+        if let Some(val) = layered.tracked().get(&PrefKey::AgentDenyPaths) {
+            for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+                push_deny(pat, PolicySource::Tracked);
+            }
+        }
         if let Some(val) = layered.global().get(&PrefKey::AgentDenyPaths) {
             for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
                 push_deny(pat, PolicySource::Global);
@@ -263,6 +296,11 @@ pub(super) fn resolve_agent_policy(
                 field: AgentProfileField::DenyPaths,
             };
             let key_str = prof_key.as_key_string();
+            if let Some(val) = layered.tracked().get(&prof_key) {
+                for pat in parse_agent_pattern_list(&key_str, val)? {
+                    push_deny(pat, PolicySource::TrackedProfile(prof_name.clone()));
+                }
+            }
             if let Some(val) = layered.global().get(&prof_key) {
                 for pat in parse_agent_pattern_list(&key_str, val)? {
                     push_deny(pat, PolicySource::GlobalProfile(prof_name.clone()));

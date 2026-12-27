@@ -6,12 +6,13 @@
 //!
 //! Precedence from lowest to highest:
 //! 1. Built-in defaults
-//! 2. User-global preferences (`$ORD_CONFIG_HOME/preferences`, or
+//! 2. Tracked repository preferences (`<repo_root>/.ordconfig`, safe declarative keys only)
+//! 3. User-global preferences (`$ORD_CONFIG_HOME/preferences`, or
 //!    `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on
 //!    Unix; `%APPDATA%\ord\preferences` on Windows)
-//! 3. Repository-local preferences (`<repo_dir>/preferences`)
-//! 4. Environment variables (for example `ORD_MERGETOOL`)
-//! 5. Explicit CLI flags
+//! 4. Repository-local preferences (`<repo_dir>/preferences`)
+//! 5. Environment variables (for example `ORD_MERGETOOL`)
+//! 6. Explicit CLI flags
 //!
 //! File formats in Ordinality are early preview drafts.
 
@@ -41,6 +42,9 @@ pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
 pub(crate) const MAX_PREFS_LEN: u64 = 64 * 1024;
+
+/// Filename of the tracked repository-wide safe preference file at `<repo_root>/.ordconfig`.
+pub const TRACKED_PREFERENCES_FILE: &str = ".ordconfig";
 
 /// Maximum command alias expansion depth before failing cleanly.
 pub const MAX_COMMAND_ALIAS_DEPTH: usize = 8;
@@ -129,13 +133,15 @@ const RESERVED_REVSET_NAMES: &[&str] = &[
 pub enum PrefScope {
     /// Built-in default value.
     Default,
+    /// Tracked repository preferences file (`<repo_root>/.ordconfig`).
+    Tracked,
     /// User-global preferences file.
     Global,
     /// Repository-local preferences file.
     Local,
     /// Repository storage configuration file (`.ord/config`).
     Repo,
-    /// Combined additively across user-global and repository-local preferences.
+    /// Combined additively across tracked, user-global, and repository-local preferences.
     Merged,
 }
 
@@ -144,6 +150,7 @@ impl PrefScope {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
+            Self::Tracked => "tracked",
             Self::Global => "global",
             Self::Local => "local",
             Self::Repo => "repo",
@@ -300,7 +307,7 @@ impl PrefKey {
         }
     }
 
-    /// Whether this key combines additively across global and local layers.
+    /// Whether this key combines additively across tracked, global, and local layers.
     pub fn is_additive_deny(&self) -> bool {
         matches!(
             self,
@@ -311,6 +318,42 @@ impl PrefKey {
                 }
         )
     }
+
+    /// Whether this key is allowed in the tracked repository `.ordconfig` file.
+    ///
+    /// Only declarative agent guardrails, revset aliases, and log display
+    /// defaults are permitted. Execution-capable and identity keys
+    /// (`core.editor`, `merge.tool`, `merge.tool_cmd`, `user.name`,
+    /// `user.email`, `alias.*`) are rejected.
+    pub fn is_allowed_in_tracked(&self) -> bool {
+        match self {
+            Self::AgentDefaultName
+            | Self::AgentDefaultHours
+            | Self::AgentDefaultScope
+            | Self::AgentDenyPaths
+            | Self::AgentProfile { .. }
+            | Self::RevsetAlias(_)
+            | Self::LogDefaultRevset
+            | Self::LogTemplate => true,
+            Self::CoreEditor
+            | Self::UserName
+            | Self::UserEmail
+            | Self::MergeTool
+            | Self::MergeToolCmd
+            | Self::Alias(_) => false,
+        }
+    }
+}
+
+/// Validates that `key` is permitted in the tracked repository `.ordconfig` file.
+pub fn validate_tracked_key(key: &PrefKey) -> Result<(), CliError> {
+    if key.is_allowed_in_tracked() {
+        return Ok(());
+    }
+    Err(bad(
+        &key.as_key_string(),
+        "key is not allowed in tracked .ordconfig (only declarative agent.*, revset-alias.*, and log.* keys are permitted; set execution-capable or identity keys in --local or --global scope)",
+    ))
 }
 
 /// Validates a command alias name: non-empty ASCII identifier that does not
@@ -469,24 +512,58 @@ impl Preferences {
         }
         Ok(Self { entries })
     }
+
+    /// Strictly parses UTF-8 tracked `.ordconfig` bytes, enforcing the safe-key
+    /// allowlist in addition to all standard preference validation rules.
+    pub fn parse_tracked(bytes: &[u8]) -> Result<Self, CliError> {
+        let prefs = Self::parse(bytes)?;
+        for (key, _) in prefs.iter() {
+            validate_tracked_key(key)?;
+        }
+        Ok(prefs)
+    }
 }
 
-/// Merged view of user-global and repository-local preferences.
+/// Merged view of tracked repository (`.ordconfig`), user-global, and
+/// repository-local preferences.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LayeredPreferences {
+    tracked: Preferences,
     global: Preferences,
     local: Preferences,
 }
 
 impl LayeredPreferences {
-    /// Builds a layered view from preloaded global and local preferences.
+    /// Builds a layered view from preloaded global and local preferences (with
+    /// an empty tracked layer).
     pub fn from_layers(global: Preferences, local: Preferences) -> Self {
-        Self { global, local }
+        Self {
+            tracked: Preferences::new(),
+            global,
+            local,
+        }
     }
 
-    /// Loads global preferences and, if `repo_dir` is `Some`, repository-local
-    /// preferences from `<repo_dir>/preferences`. Missing files load as empty.
+    /// Builds a layered view from preloaded tracked, global, and local preferences.
+    pub fn from_all_layers(tracked: Preferences, global: Preferences, local: Preferences) -> Self {
+        Self {
+            tracked,
+            global,
+            local,
+        }
+    }
+
+    /// Loads global preferences and, if `repo_dir` is `Some`, tracked
+    /// repository preferences from `<repo_root>/.ordconfig` and
+    /// repository-local preferences from `<repo_dir>/preferences`. Missing
+    /// files load as empty.
     pub fn load(repo_dir: Option<&Path>) -> Result<Self, CliError> {
+        let tracked = match repo_dir.and_then(Path::parent) {
+            Some(repo_root) => {
+                read_tracked_preferences_if_exists(&tracked_preferences_path(repo_root))?
+            }
+            None => Preferences::new(),
+        };
         let global = match global_preferences_path() {
             Ok(path) => read_preferences_if_exists(&path)?,
             Err(_) => Preferences::new(),
@@ -495,7 +572,16 @@ impl LayeredPreferences {
             Some(dir) => read_preferences_if_exists(&local_preferences_path(dir))?,
             None => Preferences::new(),
         };
-        Ok(Self { global, local })
+        Ok(Self {
+            tracked,
+            global,
+            local,
+        })
+    }
+
+    /// The tracked repository (`.ordconfig`) layer.
+    pub fn tracked(&self) -> &Preferences {
+        &self.tracked
     }
 
     /// The user-global layer.
@@ -508,21 +594,30 @@ impl LayeredPreferences {
         &self.local
     }
 
-    /// Resolves `key` with precedence: Local > Global > Built-in Default.
+    /// Resolves `key` with precedence: Local > Global > Tracked > Built-in Default.
     ///
     /// Additive deny-path keys (`agent.deny_paths` and
-    /// `agent.profile.<name>.deny_paths`) merge global and local values
-    /// additively with [`PrefScope::Merged`] when both layers define the key.
+    /// `agent.profile.<name>.deny_paths`) merge tracked, global, and local
+    /// values additively with [`PrefScope::Merged`] when multiple layers define
+    /// the key.
     pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
         if key.is_additive_deny() {
-            return match (self.global.get(key), self.local.get(key)) {
-                (Some(global), Some(local)) => {
-                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
+            let mut combined: Option<(String, PrefScope)> = None;
+            for (layer, scope) in [
+                (&self.tracked, PrefScope::Tracked),
+                (&self.global, PrefScope::Global),
+                (&self.local, PrefScope::Local),
+            ] {
+                if let Some(val) = layer.get(key) {
+                    combined = match combined {
+                        None => Some((val.to_owned(), scope)),
+                        Some((existing, _)) => {
+                            Some((merge_additive_deny(key, &existing, val), PrefScope::Merged))
+                        }
+                    };
                 }
-                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
-                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
-                (None, None) => None,
-            };
+            }
+            return combined;
         }
         if let Some(value) = self.local.get(key) {
             return Some((value.to_owned(), PrefScope::Local));
@@ -530,12 +625,15 @@ impl LayeredPreferences {
         if let Some(value) = self.global.get(key) {
             return Some((value.to_owned(), PrefScope::Global));
         }
+        if let Some(value) = self.tracked.get(key) {
+            return Some((value.to_owned(), PrefScope::Tracked));
+        }
         key.builtin_default()
             .map(|default| (default.to_owned(), PrefScope::Default))
     }
 
-    /// Resolves `key` from explicit layers only (Local > Global), ignoring
-    /// built-in defaults.
+    /// Resolves `key` from explicit layers only (Local > Global > Tracked),
+    /// ignoring built-in defaults.
     pub fn configured_get(&self, key: &PrefKey) -> Option<(&str, PrefScope)> {
         if let Some(value) = self.local.get(key) {
             return Some((value, PrefScope::Local));
@@ -543,27 +641,34 @@ impl LayeredPreferences {
         if let Some(value) = self.global.get(key) {
             return Some((value, PrefScope::Global));
         }
+        if let Some(value) = self.tracked.get(key) {
+            return Some((value, PrefScope::Tracked));
+        }
         None
     }
 
     /// Returns all configured effective entries in deterministic sorted order
-    /// with their active source scope (`Local` overrides `Global`, except
-    /// additive deny-path keys which combine into `Merged`).
+    /// with their active source scope (`Local` overrides `Global`, which
+    /// overrides `Tracked`, except additive deny-path keys which combine into
+    /// `Merged`).
     pub fn effective_entries(&self) -> Vec<(String, String, PrefScope)> {
         let mut merged: BTreeMap<String, (String, PrefScope)> = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            merged.insert(key.as_key_string(), (value.to_owned(), PrefScope::Global));
-        }
-        for (key, value) in self.local.iter() {
-            let key_str = key.as_key_string();
-            if key.is_additive_deny()
-                && let Some((global_val, _)) = merged.get(&key_str)
-            {
-                let combined = merge_additive_deny(key, global_val, value);
-                merged.insert(key_str, (combined, PrefScope::Merged));
-                continue;
+        for (layer, scope) in [
+            (&self.tracked, PrefScope::Tracked),
+            (&self.global, PrefScope::Global),
+            (&self.local, PrefScope::Local),
+        ] {
+            for (key, value) in layer.iter() {
+                let key_str = key.as_key_string();
+                if key.is_additive_deny()
+                    && let Some((existing_val, _)) = merged.get(&key_str)
+                {
+                    let combined = merge_additive_deny(key, existing_val, value);
+                    merged.insert(key_str, (combined, PrefScope::Merged));
+                    continue;
+                }
+                merged.insert(key_str, (value.to_owned(), scope));
             }
-            merged.insert(key_str, (value.to_owned(), PrefScope::Local));
         }
         merged
             .into_iter()
@@ -571,11 +676,16 @@ impl LayeredPreferences {
             .collect()
     }
 
-    /// Returns all configured agent profile names in sorted order across both
-    /// global and local layers.
+    /// Returns all configured agent profile names in sorted order across
+    /// tracked, global, and local layers.
     pub fn agent_profile_names(&self) -> Vec<String> {
         let mut names = BTreeSet::new();
-        for (key, _) in self.global.iter().chain(self.local.iter()) {
+        for (key, _) in self
+            .tracked
+            .iter()
+            .chain(self.global.iter())
+            .chain(self.local.iter())
+        {
             if let PrefKey::AgentProfile { name, .. } = key {
                 names.insert(name.clone());
             }
@@ -583,15 +693,17 @@ impl LayeredPreferences {
         names.into_iter().collect()
     }
 
-    /// Whether any `agent.profile.<name>.*` key is configured in either layer.
+    /// Whether any `agent.profile.<name>.*` key is configured in any layer.
     pub fn has_agent_profile(&self, target: &str) -> bool {
-        self.global
+        self.tracked
             .iter()
+            .chain(self.global.iter())
             .chain(self.local.iter())
             .any(|(key, _)| matches!(key, PrefKey::AgentProfile { name, .. } if name == target))
     }
 
     /// Effective command aliases (`name -> value`) with local overriding global.
+    /// Command aliases are forbidden in tracked `.ordconfig`.
     pub fn command_aliases(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for (key, value) in self.global.iter() {
@@ -607,17 +719,15 @@ impl LayeredPreferences {
         out
     }
 
-    /// Effective revset aliases (`name -> value`) with local overriding global.
+    /// Effective revset aliases (`name -> value`) with local overriding global
+    /// and global overriding tracked `.ordconfig`.
     pub fn revset_aliases(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
-        for (key, value) in self.global.iter() {
-            if let PrefKey::RevsetAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
-            }
-        }
-        for (key, value) in self.local.iter() {
-            if let PrefKey::RevsetAlias(name) = key {
-                out.insert(name.clone(), value.to_owned());
+        for layer in [&self.tracked, &self.global, &self.local] {
+            for (key, value) in layer.iter() {
+                if let PrefKey::RevsetAlias(name) = key {
+                    out.insert(name.clone(), value.to_owned());
+                }
             }
         }
         out
@@ -667,6 +777,11 @@ pub fn local_preferences_path(repo_dir: &Path) -> PathBuf {
     repo_dir.join("preferences")
 }
 
+/// Path to the tracked repository preferences file at `<repo_root>/.ordconfig`.
+pub fn tracked_preferences_path(repo_root: &Path) -> PathBuf {
+    repo_root.join(TRACKED_PREFERENCES_FILE)
+}
+
 fn non_empty_env(name: &str) -> Option<OsString> {
     crate::env::var_os(name).filter(|v| !v.is_empty())
 }
@@ -692,6 +807,97 @@ pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> 
         }
     };
     Preferences::parse(&bytes)
+}
+
+/// Reads and parses a tracked `.ordconfig` file if it exists, refusing
+/// symlinks, reparse points, non-regular files, files exceeding
+/// `MAX_PREFS_LEN`, and any key outside the safe-key allowlist.
+pub fn read_tracked_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
+    let bytes = match regular_file::read_bounded(path, MAX_PREFS_LEN) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(Preferences::new()),
+        Ok(BoundedFile::TooLarge) => return Err(bad(TRACKED_PREFERENCES_FILE, "too long")),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "expected a regular non-symlink file",
+                ),
+            });
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    Preferences::parse_tracked(&bytes)
+}
+
+/// Atomically writes tracked `.ordconfig` preferences to `path`, enforcing the
+/// safe-key allowlist and refusing to overwrite symlinks or non-regular files.
+pub fn write_tracked_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliError> {
+    for (key, _) in prefs.iter() {
+        validate_tracked_key(key)?;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink()
+                || crate::helpers::is_reparse_point(&meta)
+                || !meta.is_file()
+            {
+                return Err(CliError::Io {
+                    path: path.to_path_buf(),
+                    source: io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "expected a regular non-symlink file",
+                    ),
+                });
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(CliError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+
+    let rendered = prefs.render();
+    let bytes = rendered.as_bytes();
+    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_PREFS_LEN) {
+        return Err(bad(TRACKED_PREFERENCES_FILE, "too long"));
+    }
+    Preferences::parse_tracked(bytes)?;
+
+    let parent = path.parent().ok_or_else(|| CliError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "tracked preferences path has no parent directory",
+        ),
+    })?;
+    fs::create_dir_all(parent).map_err(|source| CliError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(".ordconfig.tmp")
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: err.path,
+        source: err.source,
+    })?;
+    flush_dir(parent)?;
+    Ok(())
 }
 
 /// Atomically writes `prefs` to `path` using a sibling temporary file,

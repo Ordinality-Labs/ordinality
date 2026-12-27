@@ -469,3 +469,188 @@ fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_
         );
     }
 }
+
+#[test]
+fn tracked_ordconfig_allowlist_and_denylist() {
+    let allowed = concat!(
+        "agent.default_name = ci-bot\n",
+        "agent.default_hours = 4\n",
+        "agent.default_scope = src/**,tests/**\n",
+        "agent.deny_paths = .github/**,Cargo.lock\n",
+        "agent.profile.docs.name = docs-bot\n",
+        "agent.profile.docs.hours = 2\n",
+        "agent.profile.docs.scope = docs/**\n",
+        "agent.profile.docs.deny_paths = docs/private/**\n",
+        "revset-alias.mine = @-\n",
+        "log.default_revset = ancestors(@)\n",
+        "log.template = {change_id_short} {description}\n",
+    );
+    let parsed = Preferences::parse_tracked(allowed.as_bytes()).unwrap();
+    assert_eq!(parsed.get(&PrefKey::AgentDefaultName), Some("ci-bot"));
+    assert_eq!(
+        parsed.get(&PrefKey::RevsetAlias("mine".to_owned())),
+        Some("@-")
+    );
+
+    let dir = TestDir::new("tracked-roundtrip");
+    let path = tracked_preferences_path(&dir.0);
+    write_tracked_preferences(&path, &parsed).unwrap();
+    assert_eq!(read_tracked_preferences_if_exists(&path).unwrap(), parsed);
+
+    for disallowed in [
+        "core.editor = vim\n",
+        "merge.tool = meld\n",
+        "merge.tool_cmd = meld $LOCAL $REMOTE\n",
+        "user.name = Spoofed User\n",
+        "user.email = spoof@example.com\n",
+        "alias.st = status\n",
+    ] {
+        let err = Preferences::parse_tracked(disallowed.as_bytes())
+            .expect_err(&format!("expected tracked parse to reject {disallowed:?}"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains(".ordconfig"),
+            "expected .ordconfig diagnostic for {disallowed:?}, got: {msg}"
+        );
+    }
+
+    let mut bad_prefs = Preferences::new();
+    bad_prefs
+        .set(PrefKey::CoreEditor, "vim".to_owned())
+        .unwrap();
+    let err = write_tracked_preferences(&path, &bad_prefs).unwrap_err();
+    assert!(err.to_string().contains(".ordconfig"), "{err}");
+}
+
+#[test]
+fn tracked_ordconfig_refuses_symlinks_non_regular_and_oversized() {
+    let dir = TestDir::new("tracked-guards");
+    let path = tracked_preferences_path(&dir.0);
+
+    // Directory is refused on read and write.
+    fs::create_dir(&path).unwrap();
+    assert!(read_tracked_preferences_if_exists(&path).is_err());
+    assert!(write_tracked_preferences(&path, &Preferences::new()).is_err());
+    fs::remove_dir(&path).unwrap();
+
+    // Oversized file (> MAX_PREFS_LEN) is refused.
+    let huge = format!("log.template = {}\n", "a".repeat(MAX_PREFS_LEN as usize));
+    fs::write(&path, huge).unwrap();
+    assert!(read_tracked_preferences_if_exists(&path).is_err());
+    fs::remove_file(&path).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let target = dir.0.join("external.ordconfig");
+        fs::write(&target, "agent.default_name = bot\n").unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(read_tracked_preferences_if_exists(&path).is_err());
+        assert!(write_tracked_preferences(&path, &Preferences::new()).is_err());
+    }
+}
+
+#[test]
+fn layered_precedence_with_tracked_and_additive_deny_merge() {
+    let mut tracked = Preferences::new();
+    tracked
+        .set(PrefKey::AgentDefaultName, "team-bot".to_owned())
+        .unwrap();
+    tracked
+        .set(PrefKey::LogDefaultRevset, "heads()".to_owned())
+        .unwrap();
+    tracked
+        .set(PrefKey::AgentDenyPaths, ".github/**,Cargo.lock".to_owned())
+        .unwrap();
+    tracked
+        .set(
+            PrefKey::AgentProfile {
+                name: "ci".to_owned(),
+                field: AgentProfileField::DenyPaths,
+            },
+            "secrets/**".to_owned(),
+        )
+        .unwrap();
+    tracked
+        .set(
+            PrefKey::RevsetAlias("team".to_owned()),
+            "heads()".to_owned(),
+        )
+        .unwrap();
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::AgentDefaultName, "global-bot".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::AgentDenyPaths, "Cargo.lock,.env".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::RevsetAlias("team".to_owned()), "@-".to_owned())
+        .unwrap();
+
+    let mut local = Preferences::new();
+    local
+        .set(PrefKey::AgentDenyPaths, "deploy/**".to_owned())
+        .unwrap();
+
+    let layered = LayeredPreferences::from_all_layers(tracked, global, local);
+
+    // Scalar: Global overrides Tracked; Tracked overrides Built-in Default.
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDefaultName),
+        Some(("global-bot".to_owned(), PrefScope::Global))
+    );
+    assert_eq!(
+        layered.effective_get(&PrefKey::LogDefaultRevset),
+        Some(("heads()".to_owned(), PrefScope::Tracked))
+    );
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDefaultHours),
+        Some((DEFAULT_AGENT_HOURS_STR.to_owned(), PrefScope::Default))
+    );
+
+    // Additive deny_paths merges across tracked, global, and local in order without duplicates.
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDenyPaths),
+        Some((
+            ".github/**,Cargo.lock,.env,deploy/**".to_owned(),
+            PrefScope::Merged
+        ))
+    );
+    // Profile deny_paths only in tracked reports PrefScope::Tracked.
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentProfile {
+            name: "ci".to_owned(),
+            field: AgentProfileField::DenyPaths,
+        }),
+        Some(("secrets/**".to_owned(), PrefScope::Tracked))
+    );
+    assert!(layered.has_agent_profile("ci"));
+    assert_eq!(layered.agent_profile_names(), vec!["ci".to_owned()]);
+    assert_eq!(
+        layered.revset_aliases().get("team").map(String::as_str),
+        Some("@-")
+    );
+
+    // Load from disk picks up <repo_root>/.ordconfig when given <repo_root>/.ord.
+    let dir = TestDir::new("layered-load-tracked");
+    let repo_dir = dir.0.join(".ord");
+    fs::create_dir_all(&repo_dir).unwrap();
+    fs::write(
+        tracked_preferences_path(&dir.0),
+        "agent.default_name = disk-bot\nagent.deny_paths = secrets/**\n",
+    )
+    .unwrap();
+    let mut env = EnvGuard::new();
+    env.set(CONFIG_HOME_ENV, dir.0.join("empty-global"));
+    let loaded = LayeredPreferences::load(Some(&repo_dir)).unwrap();
+    assert_eq!(
+        loaded.effective_get(&PrefKey::AgentDefaultName),
+        Some(("disk-bot".to_owned(), PrefScope::Tracked))
+    );
+    assert_eq!(
+        loaded.effective_get(&PrefKey::AgentDenyPaths),
+        Some(("secrets/**".to_owned(), PrefScope::Tracked))
+    );
+}
