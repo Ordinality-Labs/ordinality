@@ -189,6 +189,7 @@ fn gc_repo_with_key_store(
         p.phase("reading operation log...");
     }
 
+    repo.verify_oplog_owner()?;
     let oplog_path = repo.dir().join("oplog");
     let ops: Vec<LocalOperationRecord> = if args.dry_run {
         let (_log, _report, operations) = OpLogFile::open_read_only_with_operations(&oplog_path)

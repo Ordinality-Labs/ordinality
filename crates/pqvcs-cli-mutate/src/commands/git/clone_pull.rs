@@ -122,7 +122,7 @@ impl PullArgs {
 
 pub(super) fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
     if value.is_empty() || value.starts_with('-') {
-        return Err(KernelError::InvalidParams(label).into());
+        return Err(CliError::InvalidUsage(label.to_owned()));
     }
     Ok(())
 }
@@ -136,10 +136,10 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
         .strip_suffix(".git")
         .unwrap_or_else(|| trimmed.rsplit(['/', '\\', ':']).next().unwrap_or(""));
     if segment.is_empty() || segment == "." || segment == ".." {
-        return Err(KernelError::InvalidParams(
-            "could not derive target directory from clone URL; specify a destination directory",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "could not derive target directory from clone URL; specify a destination directory"
+                .to_owned(),
+        ));
     }
     Ok(segment.to_owned())
 }

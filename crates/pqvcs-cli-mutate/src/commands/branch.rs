@@ -229,9 +229,18 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(view_id) => Some(load_view(repo.store(), view_id)?),
         None => None,
     };
-    let active = match &view {
-        Some(view) => effective_active_branch(&repo, repo.store(), &idx, view)?,
-        None => None,
+    let (active, head_warning) = match &view {
+        Some(view) => match effective_active_branch(&repo, repo.store(), &idx, view) {
+            Ok(active) => (active, None),
+            Err(err @ CliError::CorruptLocalMetadata { .. }) => (
+                None,
+                Some(format!(
+                    "{err}; showing local branches without an active marker (run 'ord doctor' or 'ord verify --repair' to rebuild .ord/head)"
+                )),
+            ),
+            Err(err) => return Err(err),
+        },
+        None => (None, None),
     };
     let upstreams = if args.verbose || ctx.is_json() {
         load_branch_upstreams(&repo)
@@ -275,11 +284,16 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("branch", Json::Null),
             ]),
         };
-        let body = json::success(
-            "branch list",
-            Json::Object(vec![("head", head_json), ("branches", Json::Array(items))]),
-        );
+        let mut fields = vec![("head", head_json), ("branches", Json::Array(items))];
+        if let Some(warning) = head_warning {
+            fields.push(("warning", Json::text(warning)));
+        }
+        let body = json::success("branch list", Json::Object(fields));
         return write_stdout(ctx, &body);
+    }
+
+    if let Some(warning) = head_warning {
+        ctx.write_warning(&warning);
     }
 
     let mut rows = Vec::new();
