@@ -319,6 +319,16 @@ mod tests {
             sub_status.contains(&first[..12]),
             "expected submodule status output to contain recorded commit:\n{sub_status}"
         );
+
+        // No-op delegated sync must remain silent even when `--color=always` is set.
+        let noop_sync = stdout(&ok(ord_command(
+            &ord,
+            &["--color=always", "git", "submodule", "sync"],
+        )));
+        assert!(
+            !noop_sync.contains("nothing changed"),
+            "delegated no-op sync leaked colored summary:\n{noop_sync:?}"
+        );
     }
 
     #[cfg(not(windows))]

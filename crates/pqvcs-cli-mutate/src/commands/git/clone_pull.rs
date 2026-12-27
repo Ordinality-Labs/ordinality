@@ -13,6 +13,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::super::diff::{compute_tree_diffs, DiffDetail, DiffOptions};
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
 use super::super::integrate::load_change;
@@ -22,6 +23,11 @@ use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
+use super::format::{
+    commit_noun, format_pull_ahead, format_pull_dry_run_ahead, format_pull_dry_run_fetch,
+    format_pull_dry_run_merge, format_pull_dry_run_rebase, format_pull_dry_run_up_to_date,
+    format_pull_fast_forward, format_pull_up_to_date,
+};
 use super::{
     current_attached_branch, find_checked_git, json_output, open_write, resolve_push_remote,
 };
@@ -329,6 +335,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         .or_else(|| revset::resolve(&repo, &idx, &upstream_ref).ok())
         .ok_or_else(|| CliError::UnknownRevision(upstream_ref.clone()))?;
 
+    let style = ctx.presentation().style();
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
         if ctx.is_json() {
@@ -344,35 +351,44 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             );
             return super::super::save::write_stdout(ctx, &out);
         }
-        return super::super::save::write_stdout(ctx, "Already up to date.\n");
+        return super::super::save::write_stdout(ctx, &format_pull_up_to_date(style));
     }
 
     let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
+    let local_ancestors = match &local_rev {
+        Some(local) => Some(revset::ancestors_of(&repo, [local.clone()])?),
+        None => None,
+    };
     let can_ff = match &local_rev {
         None => true,
         Some(local) => upstream_ancestors.contains(local),
     };
-    if let Some(local) = &local_rev {
-        let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
-        if local_ancestors.contains(&upstream_rev) {
-            if ctx.is_json() {
-                let rev_str = local.render();
-                let out = json_output::format_pull_json(
-                    json_cmd,
-                    "up_to_date",
-                    false,
-                    &remote,
-                    &current_branch,
-                    &upstream_ref,
-                    Some(&rev_str),
-                );
-                return super::super::save::write_stdout(ctx, &out);
-            }
-            return super::super::save::write_stdout(ctx, "Already up to date.\n");
+    if let (Some(local), Some(local_anc)) = (&local_rev, &local_ancestors)
+        && local_anc.contains(&upstream_rev)
+    {
+        if ctx.is_json() {
+            let rev_str = local.render();
+            let out = json_output::format_pull_json(
+                json_cmd,
+                "up_to_date",
+                false,
+                &remote,
+                &current_branch,
+                &upstream_ref,
+                Some(&rev_str),
+            );
+            return super::super::save::write_stdout(ctx, &out);
         }
+        let ahead = local_anc.difference(&upstream_ancestors).count();
+        let out = format_pull_ahead(&current_branch, &upstream_ref, ahead, style);
+        return super::super::save::write_stdout(ctx, &out);
     }
 
     if can_ff {
+        let ff_commits = match &local_ancestors {
+            Some(local_anc) => upstream_ancestors.difference(local_anc).count(),
+            None => upstream_ancestors.len(),
+        };
         let upstream_change = load_change(repo.store(), &upstream_rev)?;
         let now = SystemClock.now();
         let new_wc_change = Change {
@@ -447,11 +463,28 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 Some(&rev_str),
             )
         } else {
-            format!(
-                "Fast-forwarded {} to {} ({})\n",
-                escape(current_branch.as_bytes()),
-                hex_prefix(upstream_rev.digest(), HEX_PREFIX),
-                escape(upstream_ref.as_bytes()),
+            let diffs = compute_tree_diffs(
+                repo.store(),
+                Some(&current_wc.tree),
+                &upstream_change.tree,
+                &[],
+                repo.config().case_insensitive,
+                DiffOptions {
+                    detail: DiffDetail::StatsOnly,
+                    ..DiffOptions::default()
+                },
+            )
+            .map_err(|source| CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            })?;
+            format_pull_fast_forward(
+                &current_branch,
+                &hex_prefix(upstream_rev.digest(), HEX_PREFIX),
+                &upstream_ref,
+                ff_commits,
+                &diffs,
+                style,
             )
         };
         return super::super::save::write_stdout(ctx, &out)
@@ -542,6 +575,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             resolve_upstream_branch(&git, &current_branch, args.branch.as_deref());
         let upstream_ref = format!("{remote}/{upstream_branch}");
 
+        let style = ctx.presentation().style();
         let view = state.effective_view()?;
         let mapping = crate::git::mapping::load_read_only(state.repo, state.idx)?;
         let Some(upstream_rev) = mapping
@@ -563,12 +597,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             }
             return super::super::save::write_stdout(
                 ctx,
-                &format!(
-                    "Would fetch from {} and integrate {} into {}.\n",
-                    escape(remote.as_bytes()),
-                    escape(upstream_ref.as_bytes()),
-                    escape(current_branch.as_bytes()),
-                ),
+                &format_pull_dry_run_fetch(&remote, &current_branch, &upstream_ref, style),
             );
         };
         let local_rev = view.branch(current_branch.as_bytes()).cloned();
@@ -588,15 +617,36 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             }
             return super::super::save::write_stdout(
                 ctx,
-                &format!(
-                    "Would fetch from {}; {} is currently up to date with {}.\n",
-                    escape(remote.as_bytes()),
-                    escape(current_branch.as_bytes()),
-                    escape(upstream_ref.as_bytes()),
-                ),
+                &format_pull_dry_run_up_to_date(&remote, &current_branch, &upstream_ref, style),
             );
         }
         let upstream_ancestors = revset::ancestors_of_with(state.overlay, [upstream_rev.clone()])?;
+        let local_ancestors = match &local_rev {
+            Some(local) => Some(revset::ancestors_of_with(state.overlay, [local.clone()])?),
+            None => None,
+        };
+        if let (Some(local), Some(local_anc)) = (&local_rev, &local_ancestors)
+            && local_anc.contains(&upstream_rev)
+        {
+            if ctx.is_json() {
+                let rev_str = local.render();
+                let out = json_output::format_pull_json(
+                    json_cmd,
+                    "up_to_date",
+                    true,
+                    &remote,
+                    &current_branch,
+                    &upstream_ref,
+                    Some(&rev_str),
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
+            let ahead = local_anc.difference(&upstream_ancestors).count();
+            return super::super::save::write_stdout(
+                ctx,
+                &format_pull_dry_run_ahead(&remote, &current_branch, &upstream_ref, ahead, style),
+            );
+        }
         let can_ff = match &local_rev {
             None => true,
             Some(local) => upstream_ancestors.contains(local),
@@ -615,20 +665,26 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 );
                 return super::super::save::write_stdout(ctx, &out);
             }
+            let ff_commits = match &local_ancestors {
+                Some(local_anc) => upstream_ancestors.difference(local_anc).count(),
+                None => upstream_ancestors.len(),
+            };
             let current_wc = load_change(state.overlay, &view.working_copy)?;
             let upstream_change = load_change(state.overlay, &upstream_rev)?;
             let header = format!(
-                "would fast-forward {} to {} ({})",
+                "would fast-forward {} to {} ({}, {} {})",
                 escape(current_branch.as_bytes()),
                 hex_prefix(upstream_rev.digest(), HEX_PREFIX),
                 escape(upstream_ref.as_bytes()),
+                ff_commits,
+                commit_noun(ff_commits),
             );
             let out = render_dry_run_preview(
                 state.overlay,
                 &header,
                 &current_wc.tree,
                 &upstream_change.tree,
-                ctx.presentation().style(),
+                style,
             )?;
             super::super::save::write_stdout(ctx, &out)
         } else if args.ff_only {
@@ -653,12 +709,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             }
             super::super::save::write_stdout(
                 ctx,
-                &format!(
-                    "Would fetch from {} and merge {} into {}.\n",
-                    escape(remote.as_bytes()),
-                    escape(upstream_ref.as_bytes()),
-                    escape(current_branch.as_bytes()),
-                ),
+                &format_pull_dry_run_merge(&remote, &current_branch, &upstream_ref, style),
             )
         } else {
             if ctx.is_json() {
@@ -676,12 +727,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             }
             super::super::save::write_stdout(
                 ctx,
-                &format!(
-                    "Would fetch from {} and rebase {} onto {}.\n",
-                    escape(remote.as_bytes()),
-                    escape(current_branch.as_bytes()),
-                    escape(upstream_ref.as_bytes()),
-                ),
+                &format_pull_dry_run_rebase(&remote, &current_branch, &upstream_ref, style),
             )
         }
     })

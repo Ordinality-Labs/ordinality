@@ -270,8 +270,10 @@ fn finish_snapshot(
         return ctx.print_stdout(&out);
     }
     if !presentation.is_quiet() {
+        let next_dir = relative_next_dir(repo.root(), ctx.external_dir());
         let mut text = format_init_summary(
             repo.root(),
+            next_dir.as_deref(),
             git_status,
             colocated,
             profile,
@@ -347,8 +349,40 @@ fn import_git_identity(
     Ok(())
 }
 
+const NEXT_STEPS_BASE: &str =
+    "ord status, ord save -m \"<message>\", ord agent -- <cmd>, ord proof create, ord verify";
+
+fn relative_next_dir(root: &Path, external_dir: &Path) -> Option<PathBuf> {
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_external =
+        fs::canonicalize(external_dir).unwrap_or_else(|_| external_dir.to_path_buf());
+    if canon_root == canon_external {
+        return None;
+    }
+    if let Ok(rel) = canon_root.strip_prefix(&canon_external)
+        && !rel.as_os_str().is_empty()
+    {
+        return Some(rel.to_path_buf());
+    }
+    Some(root.to_path_buf())
+}
+
+fn shell_quote_escaped(escaped: &str) -> String {
+    let safe_unquoted = !escaped.is_empty()
+        && escaped.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '@' | '+' | '=')
+        });
+    if safe_unquoted {
+        escaped.to_owned()
+    } else {
+        format!("'{}'", escaped.replace('\'', "'\\''"))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn format_init_summary(
     root: &Path,
+    next_dir: Option<&Path>,
     git_status: &str,
     colocated: bool,
     profile: &str,
@@ -363,6 +397,16 @@ fn format_init_summary(
         style.warning(git_status)
     } else {
         style.dim(git_status)
+    };
+    let next_steps = match next_dir {
+        Some(dir) => {
+            let escaped_dir = escape(dir.as_os_str().as_encoded_bytes());
+            format!(
+                "cd {} && {NEXT_STEPS_BASE}",
+                shell_quote_escaped(&escaped_dir)
+            )
+        }
+        None => NEXT_STEPS_BASE.to_owned(),
     };
     format!(
         "{} {}\n\
@@ -379,7 +423,7 @@ fn format_init_summary(
         style.revision_id_unique(key_prefix),
         style.header("tracked files:"),
         style.header("next:"),
-        style.dim("ord status, ord save -m \"<message>\", ord agent -- <cmd>, ord proof create, ord verify"),
+        style.dim(&next_steps),
     )
 }
 
@@ -432,11 +476,29 @@ fn exists(path: &Path) -> Result<bool, CliError> {
 mod tests {
     use super::*;
 
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for next in chars.by_ref() {
+                    if next.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     #[test]
     fn format_init_summary_preserves_plain_and_emits_ansi_when_colored() {
         let root = Path::new("/tmp/demo-repo");
         let plain = format_init_summary(
             root,
+            None,
             "active",
             true,
             "default",
@@ -459,6 +521,7 @@ mod tests {
 
         let colored = format_init_summary(
             root,
+            None,
             "active",
             true,
             "default",
@@ -466,6 +529,7 @@ mod tests {
             3,
             Style::colored(),
         );
+        assert_eq!(strip_ansi(&colored), plain);
         assert!(colored.contains("\x1b[1;32minitialized ord repository at\x1b[0m"));
         assert!(colored.contains("\x1b[35m/tmp/demo-repo\x1b[0m"));
         assert!(colored.contains("\x1b[1mgit colocation:\x1b[0m \x1b[1;32mactive\x1b[0m"));
@@ -477,6 +541,7 @@ mod tests {
 
         let off = format_init_summary(
             root,
+            None,
             "off (skipped with --no-git)",
             false,
             "strict",
@@ -485,5 +550,68 @@ mod tests {
             Style::colored(),
         );
         assert!(off.contains("\x1b[2moff (skipped with --no-git)\x1b[0m"));
+    }
+
+    #[test]
+    fn format_init_summary_prepends_cd_hint_when_target_dir_differs() {
+        let root = Path::new("/tmp/work/demo-repo");
+        let plain = format_init_summary(
+            root,
+            Some(Path::new("demo-repo")),
+            "active",
+            true,
+            "default",
+            "000000000001",
+            1,
+            Style::plain(),
+        );
+        assert!(
+            plain.contains("next: cd demo-repo && ord status,"),
+            "{plain}"
+        );
+        assert!(!plain.contains('\x1b'));
+
+        let colored = format_init_summary(
+            root,
+            Some(Path::new("demo-repo")),
+            "active",
+            true,
+            "default",
+            "000000000001",
+            1,
+            Style::colored(),
+        );
+        assert_eq!(strip_ansi(&colored), plain);
+
+        let quoted = format_init_summary(
+            Path::new("/tmp/work/my repo's dir"),
+            Some(Path::new("my repo's dir")),
+            "active",
+            true,
+            "default",
+            "000000000001",
+            1,
+            Style::plain(),
+        );
+        assert!(
+            quoted.contains("next: cd 'my repo'\\''s dir' && ord status,"),
+            "{quoted}"
+        );
+    }
+
+    #[test]
+    fn relative_next_dir_omits_same_dir_and_relativizes_child() {
+        assert_eq!(
+            relative_next_dir(Path::new("/tmp/same"), Path::new("/tmp/same")),
+            None
+        );
+        assert_eq!(
+            relative_next_dir(Path::new("/tmp/work/sub"), Path::new("/tmp/work")),
+            Some(PathBuf::from("sub"))
+        );
+        assert_eq!(
+            relative_next_dir(Path::new("/opt/other"), Path::new("/tmp/work")),
+            Some(PathBuf::from("/opt/other"))
+        );
     }
 }

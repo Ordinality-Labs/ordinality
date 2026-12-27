@@ -420,7 +420,19 @@ fn git_clone_creates_colocated_repo_and_supports_branch_switch_save_verify() {
         stdout(&clone_out),
         stderr(&clone_out)
     );
+    assert!(
+        stdout(&clone_out).contains("next: cd cloned && ord status,"),
+        "expected cd hint in clone summary:\n{}",
+        stdout(&clone_out)
+    );
     disable_git_maintenance_at(&dest);
+
+    let status_in_clone = run_ord_in(&dest, key_dir, &["status"]);
+    assert!(
+        status_in_clone.status.success(),
+        "{}",
+        stderr(&status_in_clone)
+    );
 
     assert!(dest.join(".git").exists());
     assert!(dest.join(".ord").exists());
@@ -488,23 +500,59 @@ fn git_pull_fast_forward_rebase_ff_only_dry_run_and_verify() {
     assert!(stdout(&dry).contains("fast-forward"), "{}", stdout(&dry));
     assert!(!local.join("remote1.txt").exists());
 
-    // Fast-forward pull succeeds with `--ff-only`.
+    // Fast-forward pull succeeds with `--ff-only` and reports commit count + diffstat.
     let ff = run_ord_in(&local, key_dir, &["git", "pull", "--ff-only"]);
     assert!(ff.status.success(), "{}", stderr(&ff));
+    let ff_out = stdout(&ff);
+    assert!(
+        ff_out.contains("Fast-forwarded main to ") && ff_out.contains("origin/main, 1 commit)"),
+        "{ff_out}"
+    );
+    assert!(ff_out.contains("remote1.txt"), "{ff_out}");
+    assert!(
+        ff_out.contains("1 file changed, 1 insertion(+), 0 deletions(-)"),
+        "{ff_out}"
+    );
     assert_eq!(fs::read(local.join("remote1.txt")).unwrap(), b"remote 1\n");
 
     let verify1 = run_ord_in(&local, key_dir, &["verify"]);
     assert!(verify1.status.success(), "{}", stderr(&verify1));
 
-    // Now create divergence: push remote2.txt, and save local.txt locally.
+    // Local-ahead branch reports ahead commit count instead of `Already up to date.`.
+    fs::write(local.join("local.txt"), b"local work\n").unwrap();
+    let save_local = run_ord_in(&local, key_dir, &["save", "-m", "local commit"]);
+    assert!(save_local.status.success(), "{}", stderr(&save_local));
+
+    let dry_ahead = run_ord_in(
+        &local,
+        key_dir,
+        &["--color=always", "git", "pull", "--dry-run"],
+    );
+    assert!(dry_ahead.status.success(), "{}", stderr(&dry_ahead));
+    let dry_ahead_out = stdout(&dry_ahead);
+    assert!(dry_ahead_out.contains('\x1b'), "{dry_ahead_out:?}");
+    assert!(
+        dry_ahead_out.contains("ahead") && dry_ahead_out.contains("1 commit"),
+        "{dry_ahead_out}"
+    );
+
+    let pull_ahead = run_ord_in(&local, key_dir, &["git", "pull"]);
+    assert!(pull_ahead.status.success(), "{}", stderr(&pull_ahead));
+    let pull_ahead_out = stdout(&pull_ahead);
+    assert!(
+        pull_ahead_out.contains("main is ahead of origin/main (1 commit); nothing to pull."),
+        "{pull_ahead_out}"
+    );
+    assert!(
+        !pull_ahead_out.contains("Already up to date."),
+        "{pull_ahead_out}"
+    );
+
+    // Now create divergence: push remote2.txt while local already has local.txt.
     fs::write(seed.join("remote2.txt"), b"remote 2\n").unwrap();
     git_in(&seed, &["add", "remote2.txt"]);
     git_in(&seed, &["commit", "-m", "remote commit 2"]);
     git_in(&seed, &["push", "origin", "main"]);
-
-    fs::write(local.join("local.txt"), b"local work\n").unwrap();
-    let save_local = run_ord_in(&local, key_dir, &["save", "-m", "local commit"]);
-    assert!(save_local.status.success(), "{}", stderr(&save_local));
 
     // `--ff-only` refuses on diverged branch.
     let ff_fail = run_ord_in(&local, key_dir, &["git", "pull", "--ff-only"]);

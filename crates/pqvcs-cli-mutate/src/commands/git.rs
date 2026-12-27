@@ -20,7 +20,10 @@ use crate::CliError;
 mod clone_pull;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
-use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+use format::{
+    format_colocate_already, format_colocate_success, format_fetch_summary, format_push_dry_run,
+    format_push_stack_up_to_date, format_push_summary, format_sync_summary, sync_is_noop,
+};
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
@@ -229,7 +232,10 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
         if ctx.is_json() {
             return super::save::write_stdout(ctx, &json_output::format_colocate_json(true));
         }
-        return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
+        return super::save::write_stdout(
+            ctx,
+            &format_colocate_already(ctx.presentation().style()),
+        );
     }
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
@@ -242,9 +248,7 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let notices =
         format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
-    let mut out = String::from(
-        "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
-    );
+    let mut out = format_colocate_success(ctx.presentation().style());
     out.push_str(&notices);
     super::save::write_stdout(ctx, &out)
 }
@@ -275,7 +279,7 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
         let out = json_output::format_sync_json(&import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
     }
-    let output = format_sync_summary(&import_summary, &export_summary);
+    let output = format_sync_summary(&import_summary, &export_summary, ctx.presentation().style());
     super::save::write_stdout(ctx, &output)
 }
 
@@ -357,7 +361,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         let out = json_output::format_fetch_json(args, &imported);
         return super::save::write_stdout(ctx, &out);
     }
-    let output = format_fetch_summary(&imported);
+    let output = format_fetch_summary(&imported, ctx.presentation().style());
     super::save::write_stdout(ctx, &output)
 }
 
@@ -423,9 +427,17 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         return super::save::write_stdout(ctx, &out);
     }
     if args.stack && plan.push_specs.is_empty() {
-        return super::save::write_stdout(ctx, "Git push: stack is already up to date.\n");
+        return super::save::write_stdout(
+            ctx,
+            &format_push_stack_up_to_date(ctx.presentation().style()),
+        );
     }
-    let output = format_push_dry_run(&plan.remote, &plan.push_specs, plan.use_force_with_lease);
+    let output = format_push_dry_run(
+        &plan.remote,
+        &plan.push_specs,
+        plan.use_force_with_lease,
+        ctx.presentation().style(),
+    );
     super::save::write_stdout(ctx, &output)
 }
 
@@ -487,7 +499,10 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             );
             return super::save::write_stdout(ctx, &out);
         }
-        return super::save::write_stdout(ctx, "Git push: stack is already up to date.\n");
+        return super::save::write_stdout(
+            ctx,
+            &format_push_stack_up_to_date(ctx.presentation().style()),
+        );
     }
 
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("push")];
@@ -563,7 +578,13 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
         return super::save::write_stdout(ctx, &out);
     }
-    let output = format_push_summary(&remote, &push_specs, use_force_with_lease, &export_summary);
+    let output = format_push_summary(
+        &remote,
+        &push_specs,
+        use_force_with_lease,
+        &export_summary,
+        ctx.presentation().style(),
+    );
     super::save::write_stdout(ctx, &output)
 }
 
@@ -637,8 +658,9 @@ fn run_delegated_git_subcommand(
             Some(&mut bridge),
             GitUnavailablePolicy::Fail,
         )?;
-        let summary = format_sync_summary(&import_summary, &export_summary);
-        if summary != "Git sync: nothing changed.\n" {
+        if !sync_is_noop(&import_summary, &export_summary) {
+            let summary =
+                format_sync_summary(&import_summary, &export_summary, ctx.presentation().style());
             super::save::write_stdout(ctx, &summary)?;
         }
     }
