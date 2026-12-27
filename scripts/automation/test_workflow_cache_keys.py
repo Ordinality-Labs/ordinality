@@ -10,6 +10,7 @@ try:
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_target_cache_encodes_aws_lc_prefix_state,
     )
 except ImportError:
     from workflow_cache_keys_support import (
@@ -18,6 +19,7 @@ except ImportError:
         assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
         assert_mtime_restore_contract,
         assert_secondary_jobs_restore_cargo_nextest_cache,
+        assert_target_cache_encodes_aws_lc_prefix_state,
     )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -857,6 +859,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
     def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:
         assert_mtime_restore_contract(self)
+
+    def test_target_cache_keys_and_saves_enforce_aws_lc_prefix_state(self) -> None:
+        assert_target_cache_encodes_aws_lc_prefix_state(self)
 
     def test_sentry_sidecar_jobs_restore_mtimes_cache_registry_src_and_gate_saves_to_main(
         self,

@@ -168,3 +168,177 @@ def assert_macos_job_caches_cargo_nextest_dual_paths_main_only(
     )
     test_case.assertIn(expected_block, body)
     test_case.assertNotIn("- name: Cache cargo-nextest", body)
+
+
+AWS_LC_PREFIX_STATE_SEGMENT = (
+    "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
+)
+AWS_LC_PREFIX_VALID_GUARD = "steps.aws_lc_prefix.outputs.valid == 'true'"
+
+
+def assert_target_cache_encodes_aws_lc_prefix_state(
+    test_case: unittest.TestCase,
+) -> None:
+    """Verify every rust-target-* restore, prune, and save step in check.yml enforces AWS-LC prefix state."""
+    check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
+    jobs_section = check_text.split("\njobs:\n", 1)[1]
+    job_re = re.compile(
+        r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    key_prefix_re = re.compile(
+        r"^rust-target-[^\n]+-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-"
+        + re.escape(AWS_LC_PREFIX_STATE_SEGMENT)
+        + r"-"
+    )
+
+    expected_restore_jobs = {
+        "linux_build",
+        "linux_static",
+        "linux_secondary",
+        "windows_build",
+        "windows_static",
+        "windows_e5",
+        "windows_secondary_fault_build",
+        "windows_secondary_no_default",
+        "windows_pr_core_build",
+        "macos_build",
+        "macos_clippy",
+        "macos_secondary",
+    }
+    expected_save_jobs = expected_restore_jobs - {"windows_pr_core_build"}
+    expected_cache_key_prefix_jobs = {
+        "linux_build",
+        "windows_build",
+        "windows_secondary_fault_build",
+        "windows_secondary_no_default",
+    }
+
+    found_restore_jobs: set[str] = set()
+    found_save_jobs: set[str] = set()
+    found_cache_key_prefix_jobs: set[str] = set()
+
+    for match in job_re.finditer(jobs_section):
+        job_id = match.group(1)
+        body = match.group(2)
+        if "key: rust-target-" not in body:
+            continue
+        found_restore_jobs.add(job_id)
+
+        with test_case.subTest(job=job_id):
+            aws_pos = body.find("id: aws_lc_prefix")
+            restore_pos = body.find("- name: Restore target cache")
+            test_case.assertNotEqual(aws_pos, -1, f"{job_id} missing id: aws_lc_prefix")
+            test_case.assertLess(
+                aws_pos,
+                restore_pos,
+                f"{job_id} must run Activate AWS-LC static prefix before Restore target cache",
+            )
+
+            restore_match = re.search(
+                r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
+                body,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(restore_match, f"{job_id} missing Restore target cache")
+            assert restore_match is not None
+            restore_body = restore_match.group(1)
+
+            primary_match = re.search(r"^\s+key:\s*(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE)
+            test_case.assertIsNotNone(primary_match, f"{job_id} missing rust-target-* primary key")
+            assert primary_match is not None
+            primary_key = primary_match.group(1)
+            test_case.assertRegex(
+                primary_key,
+                key_prefix_re,
+                f"{job_id} primary key must place AWS-LC state right after runner.os-runner.arch-: {primary_key}",
+            )
+
+            restore_keys = re.findall(
+                r"^\s{12}(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE
+            )
+            test_case.assertGreaterEqual(
+                len(restore_keys), 3, f"{job_id} must define rust-target-* restore-keys"
+            )
+            for rk in restore_keys:
+                test_case.assertRegex(
+                    rk,
+                    key_prefix_re,
+                    f"{job_id} restore-key must place AWS-LC state right after runner.os-runner.arch-: {rk}",
+                )
+
+            prefix_match = re.search(
+                r"^\s+CACHE_KEY_PREFIX:\s*(rust-target-.+?)\s*$",
+                body,
+                flags=re.MULTILINE,
+            )
+            if prefix_match is not None:
+                found_cache_key_prefix_jobs.add(job_id)
+                test_case.assertEqual(
+                    prefix_match.group(1),
+                    restore_keys[0],
+                    f"{job_id} CACHE_KEY_PREFIX must match its first restore-key",
+                )
+
+            save_match = re.search(
+                r"^      - name: Save target cache\n(.*?)(?=^      - |\Z)",
+                body,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            if save_match is not None:
+                found_save_jobs.add(job_id)
+                save_if = next(
+                    (
+                        line.strip()
+                        for line in save_match.group(1).splitlines()
+                        if line.strip().startswith("if:")
+                    ),
+                    "",
+                )
+                test_case.assertIn(
+                    AWS_LC_PREFIX_VALID_GUARD,
+                    save_if,
+                    f"{job_id} Save target cache must gate on {AWS_LC_PREFIX_VALID_GUARD}: {save_if}",
+                )
+
+                main_prune_clause = (
+                    f"github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                    f"{AWS_LC_PREFIX_VALID_GUARD} && steps.target_cache.outputs.cache-hit != 'true'"
+                )
+                pr_prune_clause = (
+                    "(github.event_name == 'pull_request' && "
+                    "needs.scope.outputs.cache_pruning == 'true')"
+                )
+                for step_name in (
+                    "Prepare target cache pruning",
+                    "Prune stale target artifacts",
+                ):
+                    step_match = re.search(
+                        rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                        body,
+                        flags=re.MULTILINE | re.DOTALL,
+                    )
+                    test_case.assertIsNotNone(step_match, f"{job_id} missing {step_name}")
+                    assert step_match is not None
+                    step_if = next(
+                        (
+                            line.strip()
+                            for line in step_match.group(1).splitlines()
+                            if line.strip().startswith("if:")
+                        ),
+                        "",
+                    )
+                    test_case.assertIn(
+                        main_prune_clause,
+                        step_if,
+                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD}: {step_if}",
+                    )
+                    test_case.assertIn(
+                        f"|| {pr_prune_clause}",
+                        step_if,
+                        f"{job_id} {step_name} must keep pull_request cache_pruning dry run independent of AWS-LC prefix state: {step_if}",
+                    )
+
+    test_case.assertEqual(found_restore_jobs, expected_restore_jobs)
+    test_case.assertEqual(found_save_jobs, expected_save_jobs)
+    test_case.assertEqual(found_cache_key_prefix_jobs, expected_cache_key_prefix_jobs)
