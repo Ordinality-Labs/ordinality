@@ -834,3 +834,151 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::crypto::jws::{sha256_digest, Ed25519SigningKey};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use crate::base64::encode_standard;
+    use crate::json::Json;
+    use crate::rekor::{
+        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+    };
+
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-rekor-bind-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let signer = KeyPair::generate(Profile::Default).unwrap();
+    let artifact = dir.join("release.bin");
+    let data = b"signed-release-payload";
+    fs::write(&artifact, data).unwrap();
+    let (digest, len) = ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+    let sig_file = SignatureFile::sign(
+        &signer,
+        digest,
+        len,
+        Claims::new(1_700_000_000).with_name(b"release.bin"),
+    )
+    .unwrap();
+    let stmt_id = sig_file.statement_id().unwrap().to_string();
+    let stmt_sha256_hex = hex::encode(sha256_digest(&sig_file.signed.payload));
+    let sig_path = dir.join("release.bin.pqsig");
+    fs::write(&sig_path, sig_file.encode().unwrap()).unwrap();
+
+    let rekor_key = Ed25519SigningKey::generate().unwrap();
+    let rekor_pk = rekor_key.public_key_bytes();
+    let rekor_pk_hex = hex::encode(rekor_pk);
+    let origin = "rekor.sigstore.dev - 1234567890";
+    let rekor_log_id = rekor_log_id_for_public_key(&rekor_pk).unwrap();
+    let pinned_tlog_key = derive_rekor_key_id(&rekor_pk, origin);
+
+    let rekor_body = format!(
+        r#"{{"apiVersion":"0.0.1","kind":"hashedrekord","spec":{{"data":{{"hash":{{"algorithm":"sha256","value":"{stmt_sha256_hex}"}}}}}}}}"#
+    );
+    let body_b64 = encode_standard(rekor_body.as_bytes());
+    let root = rfc6962_leaf_hash(rekor_body.as_bytes());
+    let root_hex = hex::encode(root);
+    let note_body = format!("{origin}\n1\n{}\n", encode_standard(&root));
+
+    let write_proof = |pk_hex: Option<&str>, log_id: &str, sig_raw: &[u8]| {
+        let checkpoint = format!(
+            "{note_body}\n\u{2014} {origin} {}\n",
+            encode_standard(sig_raw)
+        );
+        let mut fields = vec![
+            ("schema", Json::text(REKOR_PROOF_SCHEMA)),
+            ("statement_id", Json::text(&stmt_id)),
+            ("uuid", Json::text("uuid-1")),
+            ("log_id", Json::text(log_id)),
+            ("log_index", Json::Number(0)),
+            ("integrated_time", Json::Number(1_700_000_005)),
+            ("body", Json::text(&body_b64)),
+        ];
+        if let Some(pk) = pk_hex {
+            fields.push(("checkpoint_public_key", Json::text(pk)));
+        }
+        fields.push((
+            "inclusion_proof",
+            Json::Object(vec![
+                ("log_index", Json::Number(0)),
+                ("tree_size", Json::Number(1)),
+                ("root_hash", Json::text(&root_hex)),
+                ("hashes", Json::Array(Vec::new())),
+                ("checkpoint", Json::text(checkpoint)),
+            ]),
+        ));
+        let proof_path = dir.join("release.bin.pqsig.tlog.json");
+        fs::write(&proof_path, Json::Object(fields).render()).unwrap();
+    };
+
+    let make_verify_ctx = || VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(pinned_tlog_key),
+        tlog_root: None,
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+    let args = VerifyArgs {
+        files: vec![artifact.clone()],
+        keys: vec![signer.key_id()],
+        key_files: Vec::new(),
+        oidc_issuer: None,
+        oidc_repo: None,
+        oidc_subject: None,
+        oidc_jwks: None,
+        oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key: Some(pinned_tlog_key),
+        tlog_root: None,
+        tsa_cert: None,
+        revocation_file: None,
+        revocation_authorities: Vec::new(),
+        sig: None,
+        sig_dir: None,
+        digest: None,
+        profile: None,
+        name: None,
+        repo: None,
+        revision: None,
+        tag: None,
+        run: None,
+    };
+
+    // 1. Valid signed checkpoint with matching pinned --tlog-key passes.
+    let mut valid_sig = vec![0x01, 0x02, 0x03, 0x04];
+    valid_sig.extend_from_slice(&rekor_key.sign(note_body.as_bytes()));
+    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &valid_sig);
+    let (_, _, _, tlog) = verify_one(&artifact, &make_verify_ctx(), &args).unwrap();
+    assert_eq!(tlog.unwrap().log_key_id, pinned_tlog_key);
+
+    // 2. Omitting checkpoint_public_key with 5-byte zero signature fails closed.
+    write_proof(None, &rekor_log_id, &[0, 0, 0, 0, 0]);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
+
+    // 3. Invalid signature with checkpoint_public_key present fails closed.
+    write_proof(Some(&rekor_pk_hex), &rekor_log_id, &[0, 0, 0, 0, 0]);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
+
+    // 4. Attacker-controlled keypair copying pinned log_id and origin fails closed.
+    let attacker = Ed25519SigningKey::generate().unwrap();
+    let attacker_pk_hex = hex::encode(attacker.public_key_bytes());
+    let mut attacker_sig = vec![0x01, 0x02, 0x03, 0x04];
+    attacker_sig.extend_from_slice(&attacker.sign(note_body.as_bytes()));
+    write_proof(Some(&attacker_pk_hex), &rekor_log_id, &attacker_sig);
+    let err = verify_one(&artifact, &make_verify_ctx(), &args).unwrap_err();
+    assert_eq!(err.stable_kind(), "tlog_verification_failed");
+
+    fs::remove_dir_all(&dir).unwrap();
+}

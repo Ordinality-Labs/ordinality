@@ -909,13 +909,13 @@ try {
 
     $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
     function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
-        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER; $prevC = Test-Path Env:ORD_BUILD_COMMIT; $origC = $env:ORD_BUILD_COMMIT
         $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
         try {
-            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; if ([string]::IsNullOrWhiteSpace($origC)) { $env:ORD_BUILD_COMMIT = "static-check" }; & $cmd
         } finally {
             if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
-            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }; if ($prevC) { $env:ORD_BUILD_COMMIT = $origC } else { Remove-Item Env:ORD_BUILD_COMMIT -ErrorAction SilentlyContinue }
         }
     }
     function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
