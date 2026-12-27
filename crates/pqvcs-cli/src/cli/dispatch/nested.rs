@@ -27,9 +27,6 @@ use crate::commands::hosted::{
 };
 #[cfg(feature = "hosted-client")]
 use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
-use crate::commands::key::{
-    KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
-};
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::pr::{
     PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
@@ -56,6 +53,10 @@ use crate::commands::workspace::{
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
+};
+use pqvcs_cli_inspect::commands::key::{
+    KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
+    KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,10 @@ pub(in crate::cli) enum NestedChild {
     TagSet,
     TagDelete,
     KeyExport,
+    KeyExportManifest,
+    KeyImport,
+    KeyRotate,
+    KeyRevoke,
     KeyList,
     KeyLabel,
     KeyTrust,
@@ -204,6 +209,10 @@ impl NestedChild {
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
             (TopCommand::Key, "export") => Some(Self::KeyExport),
+            (TopCommand::Key, "export-manifest") => Some(Self::KeyExportManifest),
+            (TopCommand::Key, "import") => Some(Self::KeyImport),
+            (TopCommand::Key, "rotate") => Some(Self::KeyRotate),
+            (TopCommand::Key, "revoke") => Some(Self::KeyRevoke),
             (TopCommand::Key, "list") => Some(Self::KeyList),
             (TopCommand::Key, "label") => Some(Self::KeyLabel),
             (TopCommand::Key, "trust") => Some(Self::KeyTrust),
@@ -303,6 +312,12 @@ impl NestedChild {
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::KeyExport => KeyExportArgs::augment_args(ClapCommand::new("export")),
+            Self::KeyExportManifest => {
+                KeyExportManifestArgs::augment_args(ClapCommand::new("export-manifest"))
+            }
+            Self::KeyImport => KeyImportArgs::augment_args(ClapCommand::new("import")),
+            Self::KeyRotate => KeyRotateArgs::augment_args(ClapCommand::new("rotate")),
+            Self::KeyRevoke => KeyRevokeArgs::augment_args(ClapCommand::new("revoke")),
             Self::KeyList => KeyListArgs::augment_args(ClapCommand::new("list")),
             Self::KeyLabel => KeyLabelArgs::augment_args(ClapCommand::new("label")),
             Self::KeyTrust => KeyTrustArgs::augment_args(ClapCommand::new("trust")),
@@ -465,6 +480,18 @@ impl NestedChild {
                 matches,
             )?)),
             Self::KeyExport => Command::Key(KeyCommand::Export(KeyExportArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::KeyExportManifest => Command::Key(KeyCommand::ExportManifest(
+                KeyExportManifestArgs::from_arg_matches(matches)?,
+            )),
+            Self::KeyImport => Command::Key(KeyCommand::Import(KeyImportArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::KeyRotate => Command::Key(KeyCommand::Rotate(KeyRotateArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::KeyRevoke => Command::Key(KeyCommand::Revoke(KeyRevokeArgs::from_arg_matches(
                 matches,
             )?)),
             Self::KeyList => {

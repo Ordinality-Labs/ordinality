@@ -545,3 +545,113 @@ fn get_batch_over_packed_objects_validates_packs_dir_once() {
     assert!(cache.metadata_stat_count().saturating_sub(stats_before) <= 2);
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
 }
+
+#[test]
+fn pack_first_reads_avoid_loose_probes_and_loose_fallback_avoids_force_rescan() {
+    let dir = TestDir::new("fs-pack-first-reads");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"pack-first-one");
+    let b2 = encoded_blob(b"pack-first-two");
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+    let initial_pack = store.pack_objects(&[id1.clone(), id2.clone()]).unwrap();
+    store
+        .remove_loose_objects(&[id1.clone(), id2.clone()])
+        .unwrap();
+
+    // Warm pack cache.
+    assert_eq!(store.get(&id1).unwrap(), b1);
+
+    // Steady-state packed reads across get, get_batch, get_with_snapshot, contains,
+    // and pack_prepared_objects execute zero loose path probes.
+    let loose_before = store.loose_probe_count();
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert!(store.contains(&id1).unwrap());
+    assert!(store.contains(&id2).unwrap());
+    assert_eq!(
+        store.get_batch(&[&id1, &id2]).unwrap(),
+        vec![b1.clone(), b2.clone()]
+    );
+    let snap = store.pack_cache().read_snapshot().unwrap();
+    assert_eq!(store.get_with_snapshot(&id1, &snap).unwrap(), b1);
+    assert_eq!(store.get_with_snapshot(&id2, &snap).unwrap(), b2);
+    // Pack a strict subset so the new pack has a distinct content-addressed path
+    // and does not attempt to rename over the open cached handle on Windows.
+    let repacked = store
+        .pack_prepared_objects(Vec::new(), std::slice::from_ref(&id1))
+        .unwrap();
+    assert_ne!(repacked.pack_path, initial_pack.pack_path);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 0);
+
+    // Loose-only object in a mixed repository falls back once to loose storage
+    // without triggering an unnecessary forced packs_dir rescan.
+    let loose_bytes = encoded_blob(b"mixed-repo-loose-only");
+    let loose_id = store.put(&loose_bytes).unwrap();
+    // Refresh cache once after repacking above so packs_dir is fresh.
+    assert!(store.contains(&id1).unwrap());
+
+    let cache = store.pack_cache();
+    let rescans_before = cache.dir_rescan_count();
+    let loose_before = store.loose_probe_count();
+    assert_eq!(store.get(&loose_id).unwrap(), loose_bytes);
+    assert!(store.contains(&loose_id).unwrap());
+    assert_eq!(cache.dir_rescan_count().saturating_sub(rescans_before), 0);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 2);
+}
+
+#[test]
+fn corrupt_pack_and_index_do_not_fall_back_to_loose_copies() {
+    // Corrupt .idx returns InvalidData even when a valid loose copy still exists.
+    let dir_idx = TestDir::new("fs-pack-first-corrupt-idx-with-loose");
+    let store_idx = FsStore::new(dir_idx.path(), HashAlgorithm::Sha384);
+    let b1 = encoded_blob(b"corrupt-idx-with-loose-copy");
+    let id1 = store_idx.put(&b1).unwrap();
+    let summary1 = store_idx.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    assert!(store_idx.object_path(&id1).exists());
+
+    let mut idx_bytes = fs::read(&summary1.idx_path).unwrap();
+    idx_bytes[17] ^= 0x01;
+    fs::write(&summary1.idx_path, &idx_bytes).unwrap();
+
+    assert!(matches!(
+        store_idx.get(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store_idx.contains(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store_idx.get_batch(&[&id1, &id1]),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+
+    // Corrupt .pack entry returns Integrity even when a valid loose copy still exists.
+    let dir_pack = TestDir::new("fs-pack-first-corrupt-pack-with-loose");
+    let store_pack = FsStore::new(dir_pack.path(), HashAlgorithm::Sha384);
+    let b2 = encoded_blob(&b"corrupt-pack-with-loose-copy ".repeat(64));
+    let id2 = store_pack.put(&b2).unwrap();
+    let summary2 = store_pack.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    assert!(store_pack.object_path(&id2).exists());
+
+    let mut pack_bytes = fs::read(&summary2.pack_path).unwrap();
+    let mid = pack_bytes.len() / 2;
+    pack_bytes[mid] ^= 0xFF;
+    fs::write(&summary2.pack_path, &pack_bytes).unwrap();
+
+    assert!(matches!(
+        store_pack.get(&id2),
+        Err(KernelError::Integrity(ref got)) if *got == id2
+    ));
+    let snap = store_pack.pack_cache().read_snapshot().unwrap();
+    assert!(matches!(
+        store_pack.get_with_snapshot(&id2, &snap),
+        Err(KernelError::Integrity(ref got)) if *got == id2
+    ));
+    assert!(matches!(
+        store_pack.get_batch(&[&id2, &id2]),
+        Err(KernelError::Integrity(ref got)) if *got == id2
+    ));
+}

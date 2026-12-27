@@ -592,3 +592,49 @@ fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_
         );
     }
 }
+
+#[test]
+fn ui_and_diff_keys_round_trip_with_defaults_and_diff_context_resolution() {
+    for (raw, expected_default) in [
+        ("ui.color", Some("auto")),
+        ("ui.pager", Some("auto")),
+        ("ui.time", Some("auto")),
+        ("diff.context", Some("3")),
+        ("diff.tool", None),
+        ("diff.tool_cmd", None),
+    ] {
+        let key = PrefKey::parse(raw).expect(raw);
+        assert_eq!(key.as_key_string(), raw);
+        assert_eq!(key.builtin_default(), expected_default);
+    }
+
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::DiffContext, "5".to_owned())
+        .expect("global diff.context");
+    let mut local = Preferences::new();
+    local
+        .set(PrefKey::DiffContext, "7".to_owned())
+        .expect("local diff.context");
+
+    let empty = LayeredPreferences::default();
+    assert_eq!(resolve_diff_context(None, &empty).unwrap(), 3);
+    assert_eq!(resolve_diff_context(Some(1), &empty).unwrap(), 1);
+
+    let global_only = LayeredPreferences::from_layers(global.clone(), Preferences::new());
+    assert_eq!(resolve_diff_context(None, &global_only).unwrap(), 5);
+    assert_eq!(resolve_diff_context(Some(0), &global_only).unwrap(), 0);
+
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(resolve_diff_context(None, &layered).unwrap(), 7);
+    assert_eq!(resolve_diff_context(Some(2), &layered).unwrap(), 2);
+
+    assert_eq!(parse_diff_context("0").unwrap(), 0);
+    assert_eq!(parse_diff_context("12").unwrap(), 12);
+    for bad_val in ["", "-1", "+3", " 3", "abc", "3.5"] {
+        assert!(
+            parse_diff_context(bad_val).is_err(),
+            "expected error for {bad_val:?}"
+        );
+    }
+}

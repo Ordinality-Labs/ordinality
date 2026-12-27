@@ -255,6 +255,12 @@ pub enum CliError {
         /// Hex-encoded `Key_ID` values of the untrusted device signers or delegators.
         key_ids: Vec<String>,
     },
+    /// `ord verify --trusted-only` found one or more revoked signers or delegators.
+    #[error("revoked signer key(s): {}", .entries.join(", "))]
+    RevokedSigner {
+        /// Formatted revoked signer entries (`<key_id>` or `<key_id> (<escaped_reason>)`).
+        entries: Vec<String>,
+    },
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
@@ -518,6 +524,7 @@ impl CliError {
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
+            Self::RevokedSigner { .. } => "revoked_signer",
             Self::Rehearse(_) => "rehearse_error",
             Self::Forge(_) => "forge_error",
             Self::Bisect(_) => "bisect_error",
