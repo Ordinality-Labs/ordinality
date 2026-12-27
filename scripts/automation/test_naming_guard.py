@@ -11,8 +11,18 @@ from pathlib import Path
 
 try:
     from scripts.automation.harness_helpers import git, write_text
+    from scripts.automation.naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 except ModuleNotFoundError:
     from harness_helpers import git, write_text
+    from naming_guard_regex_test import (
+        LEGACY_CAMEL_CHANGE,
+        LEGACY_PASCAL_CHANGE,
+        NamingGuardRegexMixin,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"
@@ -43,7 +53,7 @@ def load_module():
     return NG
 
 
-class NamingGuardUnitTest(unittest.TestCase):
+class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
     def test_path_checks_detect_brand_wire_and_legacy_segments(self) -> None:
         bad_cases = (
             (f"docs/{LEGACY_BRAND_A}-spec.md", "ordinality / Ordinality"),
@@ -116,6 +126,7 @@ class NamingGuardUnitTest(unittest.TestCase):
                 "crates: pqvcs-kernel pqvcs-cli pqvcs-sign pqvcs-keystore pqvcs-build-firewall",
                 "post-migration: ord Ordinality .ord refs/ord/ ord-change ORD~1",
                 "english words: sort SortOrder SortKey Source cursor Cursor advisory processor sponsor sensor",
+                "camel english: cursorChange sensorChange cursorDir sensorConfig processorRepo sponsorLink sortOrder",
                 "legal notice: Copyright 2026 Ordinality Labs",
             ]
         )
@@ -332,6 +343,8 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             (LEGACY_DOT_TMP, ".ord"),
             (f"{LEGACY_REFS}main", "refs/ord/"),
             (f"foo{LEGACY_UNDERSCORE_CHANGE}", "ord-change"),
+            (LEGACY_CAMEL_CHANGE, "ord-change"),
+            (LEGACY_PASCAL_CHANGE, "ord-change"),
             (f"foo{LEGACY_ALIAS}1", "ORD~"),
         )
         for token, expected_hint in wire_cases:
