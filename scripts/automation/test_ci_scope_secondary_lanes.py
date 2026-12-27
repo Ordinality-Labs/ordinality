@@ -28,6 +28,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
 
         scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
         for expected in (
+            "binary_replay: ${{ steps.scope.outputs.binary_replay }}",
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
@@ -44,10 +45,19 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         self.assertIn("lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}", linux_secondary)
 
         linux_e5 = self._extract_check_workflow_job_body(workflow_text, "linux_e5")
-        for expected in ("needs: [scope, linux_build]", "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'", "name: linux-nextest-archive", "name: linux-e5-test-adapter", 'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"'):
+        for expected in (
+            "needs: [scope, linux_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))\"",
+            "name: linux-nextest-archive",
+            "name: linux-e5-test-adapter",
+            'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"',
+            "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'",
+            "uses: ./actions/setup-rust-toolchain",
+            "cargo build --locked -q -p pqvcs-cli --bin ord",
+            'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
+        ):
             self.assertIn(expected, linux_e5)
-        for forbidden in ("rust-target-", "uses: ./actions/setup-rust-toolchain"):
-            self.assertNotIn(forbidden, linux_e5)
+        self.assertNotIn("rust-target-", linux_e5)
 
         self.assertIn(
             "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
@@ -125,7 +135,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for expected in (
             "name: check (windows E5)",
             "needs: [scope]",
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'",
+            "if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')",
             "python scripts/ci-scope-graph.py --repo-root . --lane-cache-hash E5",
             "key: rust-target-E5-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks\n"
@@ -384,6 +394,93 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "binary_replay_only_with_linux_e5_success_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_BINARY_REPLAY": "true",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_E5_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "binary_replay_only_with_linux_e5_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_BINARY_REPLAY": "true",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_E5_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "binary_replay_only_with_linux_e5_failure_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_BINARY_REPLAY": "true",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "skipped",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
+                    "LINUX_E5_RESULT": "failure",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },

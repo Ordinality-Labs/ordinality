@@ -40,6 +40,7 @@ jobs:
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
       docs_static: ${{ steps.scope.outputs.docs_static }}
       prototype_browser: ${{ steps.scope.outputs.prototype_browser }}
+      binary_replay: ${{ steps.scope.outputs.binary_replay }}
       actions: ${{ steps.scope.outputs.actions }}
       automation: ${{ steps.scope.outputs.automation }}
       m8_lab: ${{ steps.scope.outputs.m8_lab }}
@@ -882,21 +883,25 @@ jobs:
   linux_e5:
     name: check (linux E5)
     needs: [scope, linux_build]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.e5 == 'true'
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))"
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
       - name: Download Linux nextest archive
+        if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-nextest-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
+        if: needs.scope.outputs.linux_rust == 'true'
         run: |
           mkdir -p "${RUNNER_TEMP}/ci-bin"
           cp "${RUNNER_TEMP}/cargo-nextest" "${RUNNER_TEMP}/ci-bin/cargo-nextest"
@@ -904,16 +909,26 @@ jobs:
           echo "${RUNNER_TEMP}/ci-bin" >> "$GITHUB_PATH"
           "${RUNNER_TEMP}/ci-bin/cargo-nextest" nextest --version
       - name: Download Linux E5 test adapter
+        if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-e5-test-adapter
           path: ${{ runner.temp }}/adapter
       - name: Run scripts/check.sh (--ci-lane E5)
+        if: needs.scope.outputs.linux_rust == 'true'
         env:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-e5-test-adapter
         run: |
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
           scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+      - name: Setup pinned Rust toolchain (standalone binary replay)
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Run Linux E5 binary replay (standalone)
+        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
+        run: |
+          cargo build --locked -q -p pqvcs-cli --bin ord
+          ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py
 
   linux_cli_smoke:
     name: check (linux cli smoke)
@@ -1844,6 +1859,7 @@ jobs:
           SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}
           SCOPE_DOCS_STATIC: ${{ needs.scope.outputs.docs_static }}
           SCOPE_PROTOTYPE_BROWSER: ${{ needs.scope.outputs.prototype_browser }}
+          SCOPE_BINARY_REPLAY: ${{ needs.scope.outputs.binary_replay }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
           SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}
           SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}
@@ -1881,7 +1897,7 @@ jobs:
           FULL_CI="${FULL_CI:-false}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, pulumi=$SCOPE_PULUMI, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -2150,6 +2166,16 @@ jobs:
                 linux_docs_static_ok=true
               fi
             fi
+            linux_e5_ok=false
+            if [[ "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
+              if [[ "$LINUX_E5_RESULT" == "success" ]]; then
+                linux_e5_ok=true
+              fi
+            else
+              if [[ "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ]]; then
+                linux_e5_ok=true
+              fi
+            fi
             if [[ "$linux_automation_ok" == "true" &&
                   "$linux_conformance_static_ok" == "true" &&
                   "$linux_docs_static_ok" == "true" &&
@@ -2161,7 +2187,7 @@ jobs:
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   ( "$LINUX_REFUSALS_RESULT" == "skipped" || "$LINUX_REFUSALS_RESULT" == "success" ) &&
-                  ( "$LINUX_E5_RESULT" == "skipped" || "$LINUX_E5_RESULT" == "success" ) &&
+                  "$linux_e5_ok" == "true" &&
                   ( "$LINUX_CLI_SMOKE_RESULT" == "skipped" || "$LINUX_CLI_SMOKE_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
@@ -2169,6 +2195,9 @@ jobs:
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            if [[ "$linux_e5_ok" != "true" ]]; then
+              echo "linux_e5 failed, was cancelled, or was unexpectedly skipped (result=$LINUX_E5_RESULT, binary_replay=${SCOPE_BINARY_REPLAY:-})."
             fi
             if [[ "$linux_automation_ok" != "true" ]]; then
               echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT, required=$need_linux_automation)."
@@ -2275,7 +2304,7 @@ jobs:
               failed=1
             fi
           fi
-          if [[ "$SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_E5" == "true" || "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
             if [[ "$LINUX_E5_RESULT" != "success" ]]; then
               echo "linux_e5 failed, was cancelled, or was unexpectedly skipped (result=$LINUX_E5_RESULT)."
               failed=1
@@ -2690,7 +2719,7 @@ jobs:
   windows_e5:
     name: check (windows E5)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
+    if: needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3710,6 +3739,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_BINARY_REPLAY: ${{ needs.scope.outputs.binary_replay }}
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
@@ -3741,7 +3771,7 @@ jobs:
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
           WINDOWS_SENTRY_SIDECAR_RESULT: ${{ needs.windows_sentry_sidecar.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, binary_replay=$SCOPE_BINARY_REPLAY, static_scripts=$SCOPE_STATIC_SCRIPTS, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_e5 result: $WINDOWS_E5_RESULT"
@@ -3868,9 +3898,19 @@ jobs:
             echo "Draft pull request had unexpected Windows job result."
             exit 1
           elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+            windows_e5_ok=false
+            if [[ "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
+              if [[ "$WINDOWS_E5_RESULT" == "success" ]]; then
+                windows_e5_ok=true
+              fi
+            else
+              if [[ "$WINDOWS_E5_RESULT" == "skipped" || "$WINDOWS_E5_RESULT" == "success" ]]; then
+                windows_e5_ok=true
+              fi
+            fi
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
-                  ( "$WINDOWS_E5_RESULT" == "skipped" || "$WINDOWS_E5_RESULT" == "success" ) &&
+                  "$windows_e5_ok" == "true" &&
                   ( "$WINDOWS_PR_CORE_BUILD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_PR_CORE_SHARD_RESULT" == "skipped" || "$WINDOWS_PR_CORE_SHARD_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" == "success" ) &&
@@ -3880,6 +3920,9 @@ jobs:
                   "$sentry_sidecar_ok" == "true" ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
+            fi
+            if [[ "$windows_e5_ok" != "true" ]]; then
+              echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT, binary_replay=${SCOPE_BINARY_REPLAY:-})."
             fi
             if [[ "$sentry_sidecar_ok" != "true" ]]; then
               echo "windows_sentry_sidecar failed, was cancelled, or did not complete (result=$WINDOWS_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
@@ -3900,7 +3943,7 @@ jobs:
             fi
           done
           failed=0
-          if [[ "$SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_E5" == "true" || "${SCOPE_BINARY_REPLAY:-}" == "true" ]]; then
             if [[ "$WINDOWS_E5_RESULT" != "success" ]]; then
               echo "windows_e5 failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_E5_RESULT)."
               failed=1
