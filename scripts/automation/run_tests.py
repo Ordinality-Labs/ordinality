@@ -188,6 +188,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check_action_pins.py": ("test_check_action_pins", "test_githooks_guards"),
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
+    "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -207,6 +208,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/check_wildcard_reexports.py": ("test_check_rust_static_guards",),
+    "scripts/rust_lexer.py": (
+        "test_check_cli_mldsa_cfg",
+        "test_check_rust_static_guards",
+        "test_rust_lexer",
+        "test_visibility_ratchet",
+    ),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy_guard.py": ("test_privacy_guard", "test_githooks_guards"),
@@ -271,6 +278,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/ci_scope_secondary_windows_test.py": ("test_ci_scope_secondary_lanes",),
     "scripts/automation/ci_scope_toolchain_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_worker_plan_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_macos_contracts_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/ci_scope_workflow_actions_test.py": ("test_ci_scope_workflow_contracts",),
     "scripts/automation/githooks_binary_replay_test.py": (
         "test_githooks_pre_commit",

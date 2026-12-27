@@ -162,6 +162,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 assert "ord git park" not in cmd, f"Fabricated subcommand logged: {cmd}"
                 assert not cmd.startswith("$ ord git sync ord-change-"), f"Fabricated arg logged: {cmd}"
 
+            # 6b. Colocated ord clone and ord pull preview actions
+            page.locator("#preview-clone-btn").click()
+            assert "ord clone https://github.com/my-team/app-repo.git" in (page.locator("#dry-run-cmd").text_content() or "")
+            assert "Planned colocated clone" in (page.locator("#dry-run-output").text_content() or "")
+            assert "$ ord clone https://github.com/my-team/app-repo.git" in get_cli_commands(page)
+
+            page.locator("#preview-pull-btn").click()
+            assert "ord pull --dry-run" in (page.locator("#dry-run-cmd").text_content() or "")
+            assert "Dry-run pull from origin/main" in (page.locator("#dry-run-output").text_content() or "")
+            assert "$ ord pull --dry-run" in get_cli_commands(page)
+
             # 7. Keyboard navigation reaches all interactive controls with visible focus rings
             # Reset fixtures first so all controls are in default state
             page.locator("#toggle-settings-btn").click()
