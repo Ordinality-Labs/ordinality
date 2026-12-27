@@ -820,13 +820,22 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertIn("error[E0001]: simulated clippy diagnostic", proc_fail.stderr)
 
         # 5. --ci-lane NoDefaultBackend, FaultInjection, and E5 (plus decoupled --ci-doctests stdout split).
-        for lane, extra, expected_json_count in (("NoDefaultBackend", ["--evidence-dir", str(root / "ev1")], 2), ("FaultInjection", ["--evidence-dir", str(root / "ev2")], 2), ("E5", [], 3)):
+        for lane, extra, expected_json_count in (("NoDefaultBackend", ["--evidence-dir", str(root / "ev1")], 3), ("FaultInjection", ["--evidence-dir", str(root / "ev2")], 2), ("E5", [], 3)):
             with self.subTest(lane=lane):
                 units_lane = root / f"units-{lane}.jsonl"
                 proc_l, calls_l = run_sh(["--ci-lane", lane, *extra, "--active-units-file", str(units_lane)])
                 self.assertEqual(proc_l.returncode, 0, proc_l.stdout + proc_l.stderr)
                 l_json = [c for c in calls_l if "--message-format=json-render-diagnostics" in c]
                 self.assertEqual(len(l_json), expected_json_count, l_json)
+                if lane == "NoDefaultBackend":
+                    no_default_calls = [c for c in l_json if "--no-default-features" in c]
+                    self.assertEqual(len(no_default_calls), 2, no_default_calls)
+                    self.assertIn("--lib", no_default_calls[0])
+                    self.assertNotIn("--test", no_default_calls[0])
+                    self.assertNotIn("pqvcs-kernel", no_default_calls[0])
+                    self.assertNotIn("--lib", no_default_calls[1])
+                    for target in ("integration", "unit_backend", "backend_integration"):
+                        self.assertIn(target, no_default_calls[1])
                 recorded = [json.loads(l) for l in units_lane.read_text(encoding="utf-8").splitlines() if l.strip()]
                 self.assertEqual(len(recorded), expected_json_count)
         units_doc = root / "units-doctests.jsonl"
@@ -916,6 +925,59 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(recorded_ord_bin, f"{extract_dir}/target/debug/ord")
         self.assertIn("docs/m8/test_qualification_cases.py", recorded_py_args)
         self.assertFalse(Path(extract_dir).exists(), f"extract_dir not cleaned up: {extract_dir}")
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_check_sh_ci_static_bypasses_rustc_wrapper_for_clippy_only(self) -> None:
+        repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
+        cargo_log = self.tmp_root / "clippy-wrapper-cargo.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import json, os, sys
+            from pathlib import Path
+            args = sys.argv[1:]
+            Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8").write(json.dumps({
+                "args": args,
+                "rustc_wrapper": os.environ.get("RUSTC_WRAPPER"),
+                "cargo_build_rustc_wrapper": os.environ.get("CARGO_BUILD_RUSTC_WRAPPER"),
+            }) + "\\n")
+            debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            for pkg, bin_name in (("pqvcs-build-firewall", "pqvcs-build-firewall"), ("pqvcs-sign", "pqvcs-sign")):
+                if args[:1] == ["build"] and pkg in args:
+                    p = debug_dir / bin_name
+                    p.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                    p.chmod(0o755)
+            if args[:1] == ["test"]:
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+            raise SystemExit(0)
+            """
+        )
+        _write_python_stub_binary(bin_dir, "cargo", cargo_stub)
+        env = os.environ.copy()
+        env.update({
+            "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+            "CARGO_TARGET_DIR": str(target_dir),
+            "STUB_PYTHON_LOG": str(py_log),
+            "STUB_CARGO_LOG": str(cargo_log),
+            "RUSTC_WRAPPER": "sccache",
+            "CARGO_BUILD_RUSTC_WRAPPER": "sccache",
+        })
+        proc = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static"],
+            cwd=repo, env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        records = [json.loads(line) for line in cargo_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        clippy_calls = [r for r in records if r["args"][:1] == ["clippy"]]
+        build_calls = [r for r in records if r["args"][:1] == ["build"]]
+        self.assertGreaterEqual(len(clippy_calls), 4, records)
+        self.assertGreaterEqual(len(build_calls), 2, records)
+        for rec in clippy_calls:
+            self.assertEqual(rec["rustc_wrapper"], "", rec)
+            self.assertEqual(rec["cargo_build_rustc_wrapper"], "", rec)
+        for rec in build_calls:
+            self.assertEqual(rec["rustc_wrapper"], "sccache", rec)
+            self.assertEqual(rec["cargo_build_rustc_wrapper"], "sccache", rec)
 
 
 if __name__ == "__main__":

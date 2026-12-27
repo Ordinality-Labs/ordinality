@@ -19,7 +19,7 @@ class RegistryTest(unittest.TestCase):
         source = (repo_root / REGISTRY).read_text(encoding="utf-8")
         _, modules, _ = parse(source)
         self.assertEqual(modules["change_proof"], "pub mod change_proof;\n")
-        self.assertEqual(modules["proof_composition"], "pub mod proof_composition;\n")
+        self.assertEqual(modules["offline_bundle"], "pub mod offline_bundle;\n")
         self.assertNotIn("m8_wire", modules)
 
     def test_parses_existing_cfg_test_module(self):
