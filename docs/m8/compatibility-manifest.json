@@ -39,8 +39,8 @@
       "path": "docs/m8/design.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 19966,
-      "sha384": "sha384:3ec2c60a4407bedbd8e50232d9e96354aef928cd71a26d43d073abe79ff9c2a4f2efcbad707afcf89cd0ce0414b81417",
+      "bytes": 20023,
+      "sha384": "sha384:b2cf27fb76b866ecda64f1b4da694a9e1e12845eadffa39241612ce7ebf06d006bb72ecb700f917a49c10f81e416ebf8",
       "notes": "M8 design governing the compatibility inventory"
     },
     {
@@ -48,8 +48,8 @@
       "path": "docs/m8/tasks.md",
       "role": "m8-contract",
       "required": true,
-      "bytes": 29963,
-      "sha384": "sha384:1ad3768146ba3234930b453728316b86d11e014177612f06eee8fd2a2c39fccd599fd2d2dbef73244ae2df1ad0ac781f",
+      "bytes": 29959,
+      "sha384": "sha384:2a9848ffeda064ee9e1a638f7bdd2d4c8554d89fb83a10e0ea8253fd46e37c0be1c4e97a7c69c1096494f1ffb6954cc9",
       "notes": "M8 task and verification-label contract"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 57388,
-      "sha384": "sha384:a511a1aa34804036cd8910ef33dec9e54ce004e85c6c1dd07eb426f12a023e30c6e52b68d8dc94fe41324a380adf6ddc",
+      "bytes": 57404,
+      "sha384": "sha384:2ea71f6eb7c5c26174114ebc786f1b3603d7dbc34aef62e7a136ee7b4c094eaac6399832064c0dc7a142ab758b7588e8",
       "notes": "M3 Git bridge formats"
     },
     {

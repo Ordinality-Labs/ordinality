@@ -438,6 +438,30 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["nav_error_count"], 0)
         self.assertEqual(report["disclosure_error_count"], 0)
 
+    def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        walkthrough_links = [
+            line for line in home_html.splitlines()
+            if '<a class="ord-walkthrough-link' in line
+        ]
+        self.assertEqual(len(walkthrough_links), 8)
+        self.assertIn(
+            'class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality" '
+            'aria-label="GitHub repository: Ordinality-Labs/ordinality">GitHub</a>',
+            home_html,
+        )
+
+        for name in ("HowItWorks.html", "TryIt.html"):
+            with self.subTest(page=name):
+                html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+                self.assertNotIn("ord-walkthrough-nav", html)
+                self.assertIn('data-prototype-disclosure="static-preview"', html)
+                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
+                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
+
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".ord-preview-banner:last-child", chrome_css)
+
     def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
