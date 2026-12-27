@@ -36,7 +36,10 @@ pub use agent::{
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
     DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
-pub use template::ALL_LOG_PLACEHOLDER_NAMES;
+pub use template::{
+    LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
+    ALL_LOG_PLACEHOLDER_NAMES,
+};
 
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
@@ -248,6 +251,10 @@ pub enum PrefKey {
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Custom revset expression for `trunk()` (`revset.trunk`).
+    RevsetTrunk,
+    /// Custom revset expression for `immutable()` heads (`revset.immutable_heads`).
+    RevsetImmutableHeads,
     /// Default agent workload name (`agent.default_name`).
     AgentDefaultName,
     /// Default agent delegation duration in hours (`agent.default_hours`).
@@ -291,6 +298,11 @@ impl PrefKey {
             "log.template",
             "preference: default row template for ord log",
         ),
+        ("revset.trunk", "preference: revset expression for trunk()"),
+        (
+            "revset.immutable_heads",
+            "preference: revset expression for immutable() heads",
+        ),
         (
             "agent.default_name",
             "preference: default agent workload name",
@@ -325,6 +337,8 @@ impl PrefKey {
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "revset.trunk" => Ok(Self::RevsetTrunk),
+            "revset.immutable_heads" => Ok(Self::RevsetImmutableHeads),
             "agent.default_name" => Ok(Self::AgentDefaultName),
             "agent.default_hours" => Ok(Self::AgentDefaultHours),
             "agent.default_ttl" => Ok(Self::AgentDefaultTtl),
@@ -374,6 +388,8 @@ impl PrefKey {
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::RevsetTrunk => "revset.trunk".to_owned(),
+            Self::RevsetImmutableHeads => "revset.immutable_heads".to_owned(),
             Self::AgentDefaultName => "agent.default_name".to_owned(),
             Self::AgentDefaultHours => "agent.default_hours".to_owned(),
             Self::AgentDefaultTtl => "agent.default_ttl".to_owned(),
@@ -756,6 +772,17 @@ impl LayeredPreferences {
         }
         out
     }
+
+    /// Configured `revset.trunk` override (Local > Global), if any.
+    pub fn revset_trunk(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::RevsetTrunk).map(|(v, _)| v)
+    }
+
+    /// Configured `revset.immutable_heads` override (Local > Global), if any.
+    pub fn revset_immutable_heads(&self) -> Option<&str> {
+        self.configured_get(&PrefKey::RevsetImmutableHeads)
+            .map(|(v, _)| v)
+    }
 }
 
 /// Resolves the user-global preferences file path using `crate::env::var_os`.
@@ -880,109 +907,6 @@ pub fn expand_command_alias(
     aliases: &BTreeMap<String, String>,
 ) -> Result<Option<Vec<String>>, CliError> {
     alias::expand_command_alias_impl(name, aliases)
-}
-
-/// Supported placeholders in an `ord log` formatting template.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogPlaceholder {
-    /// Full Change_ID (`{change_id}`).
-    ChangeId,
-    /// Short 8-character Change_ID prefix (`{change_id_short}`, `{change}`).
-    ChangeIdShort,
-    /// Full Revision hex digest (`{revision}`, `{commit_id}`).
-    Revision,
-    /// Short 12-character Revision hex prefix (`{revision_short}`, `{rev}`).
-    RevisionShort,
-    /// UTC timestamp (`{time}`).
-    Time,
-    /// Signer label (`{signer}`).
-    Signer,
-    /// Escaped revision description (`{description}`, `{desc}`).
-    Description,
-    /// Comma-separated escaped branch names (`{branches}`).
-    Branches,
-    /// Comma-separated escaped tag names (`{tags}`).
-    Tags,
-    /// Mapped short Git commit hex, if colocated (`{git}`).
-    Git,
-    /// Escaped observed Git author, if any (`{git_author}`).
-    GitAuthor,
-    /// Escaped observed Git committer, if any (`{git_committer}`).
-    GitCommitter,
-    /// Operation tag (`rescue` / `run closed`), if any (`{op_tag}`).
-    OpTag,
-    /// `@` for the working-copy revision, empty otherwise (`{working_copy}`).
-    WorkingCopy,
-}
-
-impl LogPlaceholder {
-    fn parse(name: &str) -> Option<Self> {
-        match name {
-            "change_id" => Some(Self::ChangeId),
-            "change_id_short" | "change" => Some(Self::ChangeIdShort),
-            "revision" | "commit_id" => Some(Self::Revision),
-            "revision_short" | "rev" => Some(Self::RevisionShort),
-            "time" => Some(Self::Time),
-            "signer" => Some(Self::Signer),
-            "description" | "desc" => Some(Self::Description),
-            "branches" => Some(Self::Branches),
-            "tags" => Some(Self::Tags),
-            "git" => Some(Self::Git),
-            "git_author" => Some(Self::GitAuthor),
-            "git_committer" => Some(Self::GitCommitter),
-            "op_tag" => Some(Self::OpTag),
-            "working_copy" => Some(Self::WorkingCopy),
-            _ => None,
-        }
-    }
-}
-
-/// One segment of a parsed [`LogTemplate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TemplateSegment {
-    /// Literal text.
-    Literal(String),
-    /// A revision field placeholder.
-    Placeholder(LogPlaceholder),
-}
-
-/// Parsed, validated `ord log` formatting template.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogTemplate {
-    segments: Vec<TemplateSegment>,
-}
-
-impl LogTemplate {
-    /// Parses and validates a `log.template` preference value without panicking.
-    ///
-    /// Returns [`CliError::Config`] with key `"log.template"` (preserving
-    /// `stable_kind() == "invalid_config"`), safe escaping via
-    /// [`crate::display::escape`], caret underlines, typo hints, and the full
-    /// untruncated placeholder list.
-    pub fn parse(input: &str) -> Result<Self, CliError> {
-        template::parse_template_segments(input)
-            .map(|segments| Self { segments })
-            .map_err(|diag| CliError::Config {
-                key: "log.template".to_owned(),
-                value: diag,
-            })
-    }
-
-    /// Parses and validates a CLI `-T` / `--template` argument without panicking.
-    ///
-    /// Decoupled from `log.template` config errors so CLI diagnostics report
-    /// CLI template context with caret underlines, typo hints, and the full
-    /// untruncated placeholder list.
-    pub fn parse_cli(input: &str) -> Result<Self, CliError> {
-        template::parse_template_segments(input)
-            .map(|segments| Self { segments })
-            .map_err(CliError::InvalidTemplate)
-    }
-
-    /// Returns the parsed template segments.
-    pub fn segments(&self) -> &[TemplateSegment] {
-        &self.segments
-    }
 }
 
 #[cfg(test)]
