@@ -958,7 +958,10 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
             .sync_dir(&hwm_path.parent())
             .map_err(GroupInstallError::Storage)?;
 
-        self.validate_installed_group(input, true)?;
+        let journal_path = self.paths.journal().clone();
+        if self.probe_byte(&journal_path, descriptor.new.end)? {
+            return Err(GroupInstallError::TrailingAfterNewMark);
+        }
         Ok(GroupInstallOutcome::Installed(GroupInstallReport {
             descriptor_created,
             tail_aborted,
@@ -1339,8 +1342,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         bytes: &[u8],
     ) -> Result<PublishReceipt, GroupInstallError> {
         match self.storage.create_exclusive(path, bytes) {
-            Ok(()) => {}
-            Err(StorageFailure::AlreadyExists) => self.verify_exact_object(path, bytes)?,
+            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
             Err(error) => return Err(GroupInstallError::Storage(error)),
         }
         self.verify_exact_object(path, bytes)?;
@@ -1361,8 +1363,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
         bytes: &[u8],
     ) -> Result<(), GroupInstallError> {
         match self.storage.create_exclusive(path, bytes) {
-            Ok(()) => {}
-            Err(StorageFailure::AlreadyExists) => self.verify_exact_object(path, bytes)?,
+            Ok(()) | Err(StorageFailure::AlreadyExists) => {}
             Err(error) => return Err(GroupInstallError::Storage(error)),
         }
         self.verify_exact_object(path, bytes)?;
@@ -1427,10 +1428,7 @@ impl<S: GroupStorageFs, V: JournalRootVerifier> GroupInstaller<S, V> {
     ) -> Result<bool, GroupInstallError> {
         let created = match self.storage.create_exclusive(path, bytes) {
             Ok(()) => true,
-            Err(StorageFailure::AlreadyExists) => {
-                self.verify_exact_object(path, bytes)?;
-                false
-            }
+            Err(StorageFailure::AlreadyExists) => false,
             Err(error) => return Err(GroupInstallError::Storage(error)),
         };
         self.verify_exact_object(path, bytes)?;
@@ -2176,7 +2174,8 @@ fn read_exact_range(
     if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(len));
+    let chunk_bytes = len.min(storage.max_read_bytes()).max(1);
+    let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
     options.start_offset = start_offset;
     options.clamp_to_adapter_max = true;
     options.stop_at_limit = true;
@@ -2245,7 +2244,8 @@ fn read_exact_len(
     if len > storage.max_object_bytes() || storage.max_read_bytes() == 0 {
         return Err(StorageFailure::BoundsExceeded);
     }
-    let mut options = BoundedReadOptions::new(TAIL_READ_CHUNK_BYTES, Some(len));
+    let chunk_bytes = len.min(storage.max_read_bytes()).max(1);
+    let mut options = BoundedReadOptions::new(chunk_bytes, Some(len));
     options.clamp_to_adapter_max = true;
     options.stop_at_limit = true;
     match read_bounded_object(storage, path, options) {
