@@ -14,7 +14,7 @@
   <header class="ord-header">
     <div class="ord-container ord-header-inner">
       <div class="ord-header-left">
-        <a class="ord-brand-link" href="Home.html">
+        <a class="ord-brand-link" href="index.html#working-copy">
           <span class="ord-brand-wordmark">
             <span class="sr-only">Ordinality</span>
             <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
@@ -26,7 +26,7 @@
           <span class="ord-brand-domain">ordinality.dev</span>
         </a>
         <nav aria-label="Primary Navigation" class="ord-header-nav">
-          <a href="Home.html">Home</a>
+          <a href="index.html#working-copy">Home</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="index.html">Unified Shell</a>
           <a href="index.html#action-log">Action Log</a>
@@ -52,7 +52,7 @@
     </div>
     <div id="mobile-menu" class="hidden ord-mobile-menu">
       <nav aria-label="Mobile Navigation">
-        <a href="Home.html">Home</a>
+        <a href="index.html#working-copy">Home</a>
         <a href="HowItWorks.html">How It Works</a>
         <a href="index.html">Unified Shell</a>
         <a href="index.html#action-log">Action Log Inspector</a>
@@ -61,18 +61,6 @@
       </nav>
     </div>
   </header>
-
-  <!-- Static Prototype Disclosure Bar -->
-  <div class="ord-walkthrough-bar">
-    <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
-      <div class="ord-preview-banner-inner">
-        <span class="ord-preview-pill">Static Prototype</span>
-        <p class="ord-preview-copy">
-          <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
-        </p>
-      </div>
-    </div>
-  </div>
 
   <main id="main-content" tabindex="-1" class="ord-main">
     <!-- Hero + Flat Hairline Command Deck -->
@@ -291,7 +279,7 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
     </div>
   </main>
 
-  <footer class="ord-footer">
+  <footer class="ord-footer" data-prototype-disclosure="static-preview">
     <div class="ord-container ord-footer-inner">
       <div class="ord-row-wrap">
         <span class="ord-brand-wordmark" style="font-size:18px;">
@@ -302,10 +290,11 @@ scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinali
           </svg>
           <span aria-hidden="true">rdinality</span>
         </span>
-        <span class="ord-body-sm">Apache 2.0 Open Source · Early Developer Preview · Static Walkthrough.</span>
+        <span class="ord-preview-pill">Static Prototype</span>
+        <span class="ord-body-sm">Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected. Apache 2.0 Open Source · Early Developer Preview.</span>
       </div>
       <nav aria-label="Footer Navigation" class="ord-footer-nav">
-        <a href="Home.html">Home</a>
+        <a href="index.html#working-copy">Home</a>
         <a href="HowItWorks.html">How It Works</a>
         <a href="index.html">Unified Shell</a>
         <a href="index.html#action-log">Action Log</a>
