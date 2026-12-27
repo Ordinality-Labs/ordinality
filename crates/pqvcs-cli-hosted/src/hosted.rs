@@ -1,7 +1,7 @@
 //! `ord hosted`: explicit local enrollment pins, the client sync gate, and
 //! opt-in TLS appliance sync (`--features hosted-client`).
 //!
-//! In default offline builds, these commands never contact a host. `preview`
+//! In default builds, these commands stay offline and never contact a host. `preview`
 //! renders the exact scope, grants, transfer choices, evidence classes, and
 //! retention terms. `enroll` installs a canonical local pin only after
 //! `--approve-digest` repeats the preview digest. `disable-sync` changes only
@@ -95,14 +95,14 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
 
 #[cfg(not(feature = "hosted-client"))]
 const HOSTED_COMMAND_ABOUT: &str =
-    "Local-only enrollment pin, signed policy, and sync-gate management (offline build)";
+    "Local-only enrollment pin, signed policy, and sync-gate management (offline build by default)";
 
 #[cfg(feature = "hosted-client")]
 const HOSTED_COMMAND_ABOUT: &str =
     "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management";
 
 #[cfg(not(feature = "hosted-client"))]
-const HOSTED_COMMAND_LONG_ABOUT: &str = "Local-only enrollment pin, signed policy, and sync-gate management (offline build).\n\nIn default offline builds, these subcommands manage local pins and policy state and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
+const HOSTED_COMMAND_LONG_ABOUT: &str = "Local-only enrollment pin, signed policy, and sync-gate management (offline build by default).\n\nIn default builds, these subcommands manage local pins and policy state offline and never contact a remote host. Build with `--features hosted-client` for opt-in TLS appliance sync.";
 
 #[cfg(feature = "hosted-client")]
 const HOSTED_COMMAND_LONG_ABOUT: &str = "Enrollment pin, signed policy, sync-gate, and opt-in TLS appliance sync management.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";

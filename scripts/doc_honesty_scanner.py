@@ -14,12 +14,14 @@ import re
 from pathlib import Path
 
 try:
+    from scripts import doc_honesty_appliance as _appliance
     from scripts.doc_honesty_spec_paths import (
         iter_spec_markdown_files,
         scan_spec_paths,
         scan_spec_paths_in_text,
     )
 except ModuleNotFoundError:
+    import doc_honesty_appliance as _appliance
     from doc_honesty_spec_paths import (
         iter_spec_markdown_files,
         scan_spec_paths,
@@ -853,15 +855,18 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
                 )
 
-        if (
-            BLANKET_HOSTED_OFFLINE_RE.search(joined)
-            and not HOSTED_OFFLINE_QUALIFICATION_RE.search(joined)
-            and not in_non_goal_section
-        ):
-            lineno = _first_matching_line(block, BLANKET_HOSTED_OFFLINE_RE)
-            violations.append(
-                f"{rel_path}:{lineno}: unqualified claim that `ord hosted` never contacts a remote server or host; qualify default offline builds vs opt-in `--features hosted-client`"
-            )
+        if not in_non_goal_section:
+            appliance_hosted = _appliance.check_hosted_markdown_block(rel_path, block, joined)
+            if appliance_hosted:
+                violations.extend(appliance_hosted)
+            elif (
+                BLANKET_HOSTED_OFFLINE_RE.search(joined)
+                and not HOSTED_OFFLINE_QUALIFICATION_RE.search(joined)
+            ):
+                lineno = _first_matching_line(block, BLANKET_HOSTED_OFFLINE_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified claim that `ord hosted` never contacts a remote server or host; qualify default offline builds vs opt-in `--features hosted-client`"
+                )
 
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
@@ -949,4 +954,5 @@ def scan_repository(repo_root: Path) -> list[str]:
     for rel in iter_rust_cli_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), content))
+    violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
     return violations

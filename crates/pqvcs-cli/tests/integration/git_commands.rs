@@ -15,7 +15,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::git_ok;
 #[cfg(unix)]
-use crate::cli_git_colocate::ord_command;
+use crate::cli_git_colocate::{ord_command, GitProbe};
 use pqvcs_cli_test_support::git::{append_git_config, init_git, isolate_git, RepoTemplate};
 use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, ok_ord_in_process};
 use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
@@ -951,11 +951,6 @@ fn write_unix_git_wrapper(path: &std::path::Path, script: &str) {
 }
 
 #[cfg(unix)]
-fn shell_quote_path(path: &std::path::Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
-}
-
-#[cfg(unix)]
 #[test]
 fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
     use std::process::Stdio;
@@ -969,58 +964,32 @@ fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
     git_in(&peer, &ord, &["commit", "-q", "-m", "slow upstream commit"]);
     git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
 
-    let real_git = pqvcs_cli::git::binary::find_on_path().expect("git binary on PATH");
-    let wrapper = ord.work().parent().unwrap().join("slow-git-wrapper.sh");
-    let script = format!(
-        "#!/bin/sh\n\
-         subcmd=\"\"\n\
-         skip_next=0\n\
-         for arg in \"$@\"; do\n\
-           if [ \"$skip_next\" -eq 1 ]; then\n\
-             skip_next=0\n\
-             continue\n\
-           fi\n\
-           case \"$arg\" in\n\
-             -c) skip_next=1 ;;\n\
-             --git-dir=*|--work-tree=*|-*) ;;\n\
-             *)\n\
-               subcmd=\"$arg\"\n\
-               break\n\
-               ;;\n\
-           esac\n\
-         done\n\
-         if [ \"$subcmd\" = \"fetch\" ] || [ \"$subcmd\" = \"push\" ]; then\n\
-           : > \"$ORD_TEST_STARTED\"\n\
-           i=0\n\
-           while [ ! -f \"$ORD_TEST_RELEASE\" ] && [ \"$i\" -lt 300 ]; do\n\
-             sleep 0.05\n\
-             i=$((i + 1))\n\
-           done\n\
-         fi\n\
-         exec {} \"$@\"\n",
-        shell_quote_path(&real_git)
-    );
-    write_unix_git_wrapper(&wrapper, &script);
+    let probe = GitProbe::new(&ord);
 
     // 1. Slow `ord git fetch`: concurrent `ord status` and `ord log` complete within 1s.
     let fetch_started = ord.work().parent().unwrap().join("fetch.started");
     let fetch_release = ord.work().parent().unwrap().join("fetch.release");
-    let mut fetch_cmd = ord_command(&ord, &["git", "fetch"]);
+    let mut fetch_cmd = probe.command(&ord, &["git", "fetch"]);
     fetch_cmd
-        .env("ORD_GIT", &wrapper)
-        .env("ORD_TEST_STARTED", &fetch_started)
-        .env("ORD_TEST_RELEASE", &fetch_release)
+        .env("TEST_GIT_MODE", "pause")
+        .env("TEST_GIT_READY", &fetch_started)
+        .env("TEST_GIT_RELEASE", &fetch_release)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let fetch_child = fetch_cmd.spawn().unwrap();
+    let mut fetch_child = fetch_cmd.spawn().unwrap();
 
     let wait_deadline = Instant::now() + Duration::from_secs(10);
     while !fetch_started.exists() {
         assert!(
+            fetch_child.try_wait().unwrap().is_none(),
+            "ord git fetch exited before reaching paused fetch: {:?}",
+            fetch_child.wait_with_output().unwrap()
+        );
+        assert!(
             Instant::now() < wait_deadline,
             "timed out waiting for slow git fetch subprocess to start"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
 
     let status_start = Instant::now();
@@ -1057,22 +1026,27 @@ fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
 
     let push_started = ord.work().parent().unwrap().join("push.started");
     let push_release = ord.work().parent().unwrap().join("push.release");
-    let mut push_cmd = ord_command(&ord, &["git", "push", "-u", "origin", "feat-slow"]);
+    let mut push_cmd = probe.command(&ord, &["git", "push", "-u", "origin", "feat-slow"]);
     push_cmd
-        .env("ORD_GIT", &wrapper)
-        .env("ORD_TEST_STARTED", &push_started)
-        .env("ORD_TEST_RELEASE", &push_release)
+        .env("TEST_GIT_MODE", "pause")
+        .env("TEST_GIT_READY", &push_started)
+        .env("TEST_GIT_RELEASE", &push_release)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let push_child = push_cmd.spawn().unwrap();
+    let mut push_child = push_cmd.spawn().unwrap();
 
     let wait_deadline = Instant::now() + Duration::from_secs(10);
     while !push_started.exists() {
         assert!(
+            push_child.try_wait().unwrap().is_none(),
+            "ord git push exited before reaching paused push: {:?}",
+            push_child.wait_with_output().unwrap()
+        );
+        assert!(
             Instant::now() < wait_deadline,
             "timed out waiting for slow git push subprocess to start"
         );
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
 
     let status_start = Instant::now();
@@ -1137,7 +1111,7 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
            printf 'remote: Create a pull request for feat-banner:\\nremote:   https://example.invalid/org/repo/pull/new/feat-banner\\n' >&2\n\
          fi\n\
          exec {} \"$@\"\n",
-        shell_quote_path(&real_git)
+        pqvcs_cli_test_support::lib_fixture::shell_quote(&real_git)
     );
     write_unix_git_wrapper(&wrapper, &script);
 

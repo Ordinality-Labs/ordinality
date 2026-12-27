@@ -9,7 +9,7 @@ Zero-clutter 1280px HTML prototypes for Ordinality, standardized on the flat Ord
 
 ## Home File-Diff Workbench & Onboarding Screens
 
-- `Home.html` (`home-fixtures.js`, `home-workbench.js`): Coupled 1280px direct-manipulation workspace with Top Command Bar (`$ ord status --json`), 300px auto-snapshot Working Copy (no Git staging index), 940px inline unified diff with per-hunk `Revert Hunk` / `Restore Hunk` actions and live `ord` verb toolbar, and a clickable/scrubbable 1280px Action Graph & Timeline.
+- `Home.html`: Minimal zero-delay redirect to `index.html#working-copy` (which hosts the coupled 1280px Working Copy direct-manipulation workspace via `home-fixtures.js` and `home-workbench.js`).
 - `HowItWorks.html`, `TryIt.html`: Static 1280px zero-clutter screens for architecture walkthrough and quickstart commands.
 
 ## Unified 1280px Offline Shell (`index.html`) — Covered Core Views (12/12)

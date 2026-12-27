@@ -229,6 +229,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "coding-agent attribution",
         "offline proof verification",
         "daemon",
+        "--features hosted-client",
     ] {
         assert!(
             top_stdout.contains(needle),
@@ -255,16 +256,23 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     #[cfg(not(feature = "hosted-client"))]
     for needle in [
-        "local-only",
-        "local pins",
+        "offline build by default",
         "never contact a remote host",
-        "no remote server",
+        "--features hosted-client",
+        "disable-sync",
+        "enable-sync",
     ] {
         assert!(
             hosted_stdout.contains(needle),
             "expected {needle:?} in default `ord hosted --help`:\n{hosted_stdout}"
         );
     }
+    assert!(
+        !hosted_stdout.contains(
+            "These subcommands manage local pins and policy state and never contact a remote host"
+        ),
+        "ord hosted --help must not make an unqualified never-contact claim:\n{hosted_stdout}"
+    );
     #[cfg(feature = "hosted-client")]
     {
         for needle in ["policy-pull", "proof-push", "sync-status"] {
@@ -278,6 +286,26 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
                 && !hosted_stdout.contains("no remote server"),
             "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_stdout}"
         );
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_eq!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to succeed with hosted-client feature:\n{}",
+                String::from_utf8_lossy(&sub_help.stderr)
+            );
+        }
+    }
+    #[cfg(not(feature = "hosted-client"))]
+    {
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_ne!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to be unavailable in default offline build"
+            );
+        }
     }
 
     for sub in ["preview", "enroll"] {
@@ -314,12 +342,15 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     #[cfg(not(feature = "hosted-client"))]
     assert!(
-        top_text.contains("local-only") && top_text.contains("no remote server"),
-        "default ord --help must state local-only hosted scope:\n{top_text}"
+        top_text.contains("local-only")
+            && top_text.contains("no remote server")
+            && top_text.contains("--features hosted-client"),
+        "default ord --help must state local-only hosted scope and opt-in hosted-client:\n{top_text}"
     );
     #[cfg(feature = "hosted-client")]
     assert!(
-        top_text.contains("opt-in TLS appliance sync"),
+        top_text.contains("opt-in TLS appliance sync")
+            && top_text.contains("--features hosted-client"),
         "hosted-client ord --help must state opt-in TLS appliance sync:\n{top_text}"
     );
     assert!(
@@ -332,7 +363,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
         hosted_text.contains("without contacting a host"),
-        "ord hosted --help must state no host contact:\n{hosted_text}"
+        "ord hosted --help must state no host contact for offline transfer gate controls:\n{hosted_text}"
     );
     assert!(
         hosted_text.contains("Disable the offline local transfer gate"),
@@ -391,10 +422,25 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         !top_text.contains("runs entirely locally"),
         "ord --help must not claim it runs entirely locally:\n{top_text}"
     );
+    assert!(
+        !top_text.contains("ord rehearse --github"),
+        "ord --help must not advertise invalid `ord rehearse --github` syntax:\n{top_text}"
+    );
     for needle in [
-        "ord git fetch",
-        "ord git push",
-        "ord rehearse --github",
+        "ord clone",
+        "ord pull",
+        "ord pr",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
         "commit mappings",
     ] {
         assert!(
