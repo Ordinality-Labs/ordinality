@@ -57,6 +57,8 @@ pub struct StagedWrite {
     /// Final object path after rename.
     pub target: PathBuf,
     pub(super) dir: PathBuf,
+    /// Encoded payload size in bytes, tracked to avoid re-statting on publish.
+    pub(super) len: u64,
     /// Retained open file handle for small batches.
     pub file: Option<File>,
 }
@@ -72,6 +74,10 @@ pub struct BatchState {
     touched_dirs: HashSet<PathBuf>,
     created_parents: HashSet<PathBuf>,
     pack_snapshot: Option<PackIndexSnapshot>,
+    #[cfg(not(target_os = "linux"))]
+    published_loose_count: u64,
+    #[cfg(not(target_os = "linux"))]
+    published_loose_bytes: u64,
 }
 
 /// A batched writer for [`FsStore`] that defers durability barriers until
@@ -159,7 +165,11 @@ impl<'a> FsStoreBatch<'a> {
         };
 
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
-            return finish_targeted_linux(staged, touched_dirs, parents);
+            let (published_count, published_bytes) =
+                finish_targeted_linux(staged, touched_dirs, parents)?;
+            self.store
+                .record_loose_objects_added(published_count, published_bytes);
+            return Ok(());
         }
 
         let objects_dir = match File::open(self.store.root.join("objects")) {
@@ -175,7 +185,11 @@ impl<'a> FsStoreBatch<'a> {
         match syncfs_dir(&objects_dir) {
             Ok(()) => {}
             Err(e) if is_syncfs_unsupported(&e) => {
-                return finish_targeted_linux(staged, touched_dirs, parents);
+                let (published_count, published_bytes) =
+                    finish_targeted_linux(staged, touched_dirs, parents)?;
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                return Ok(());
             }
             Err(e) => {
                 cleanup_staged(staged);
@@ -185,12 +199,15 @@ impl<'a> FsStoreBatch<'a> {
 
         // Phase 2: publish all staged files and make all renamed entries and
         // lazily created parent directories durable in a second syncfs barrier.
+        let mut published_count: u64 = 0;
+        let mut published_bytes: u64 = 0;
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
             let StagedWrite {
                 temp,
                 target,
                 dir,
+                len,
                 file,
             } = item;
             drop(file);
@@ -198,11 +215,17 @@ impl<'a> FsStoreBatch<'a> {
                 cleanup_staged(iter);
                 return Err(e.into());
             }
+            published_count = published_count.saturating_add(1);
+            published_bytes = published_bytes.saturating_add(len);
             touched_dirs.insert(dir);
         }
 
         match syncfs_dir(&objects_dir) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(())
+            }
             Err(e) if is_syncfs_unsupported(&e) => {
                 let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
                 sync_dirs(dirs)?;
@@ -210,6 +233,8 @@ impl<'a> FsStoreBatch<'a> {
                 for parent in &parents {
                     sync_dir(parent)?;
                 }
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
                 Ok(())
             }
             Err(e) => Err(e.into()),
@@ -264,7 +289,10 @@ impl<'a> FsStoreBatch<'a> {
             Ok(()) => {}
             Err(e) if is_syncfs_unsupported(&e) => {
                 if !staged.is_empty() {
-                    finish_targeted_linux(staged, touched_dirs, parents)?;
+                    let (published_count, published_bytes) =
+                        finish_targeted_linux(staged, touched_dirs, parents)?;
+                    self.store
+                        .record_loose_objects_added(published_count, published_bytes);
                 }
                 return Ok(false);
             }
@@ -276,12 +304,15 @@ impl<'a> FsStoreBatch<'a> {
 
         // Phase 2: publish all staged native objects and external same-mount
         // objects, then issue one final syncfs barrier.
+        let mut published_count: u64 = 0;
+        let mut published_bytes: u64 = 0;
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
             let StagedWrite {
                 temp,
                 target,
                 dir,
+                len,
                 file,
             } = item;
             drop(file);
@@ -289,6 +320,8 @@ impl<'a> FsStoreBatch<'a> {
                 cleanup_staged(iter);
                 return Err(KernelError::from(e).into());
             }
+            published_count = published_count.saturating_add(1);
+            published_bytes = published_bytes.saturating_add(len);
             touched_dirs.insert(dir);
         }
 
@@ -297,7 +330,11 @@ impl<'a> FsStoreBatch<'a> {
         }
 
         match syncfs_dir(&objects_dir) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
+                Ok(true)
+            }
             Err(e) if is_syncfs_unsupported(&e) => {
                 let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
                 sync_dirs(dirs).map_err(KernelError::from)?;
@@ -305,6 +342,8 @@ impl<'a> FsStoreBatch<'a> {
                 for parent in &parents {
                     sync_dir(parent).map_err(KernelError::from)?;
                 }
+                self.store
+                    .record_loose_objects_added(published_count, published_bytes);
                 Ok(false)
             }
             Err(e) => Err(KernelError::from(e).into()),
@@ -320,11 +359,13 @@ impl<'a> FsStoreBatch<'a> {
     #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
         self.flush_staged()?;
-        let (dirs, mut parents) = {
+        let (dirs, mut parents, published_count, published_bytes) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             (
                 state.touched_dirs.drain().collect::<Vec<_>>(),
                 state.created_parents.drain().collect::<Vec<_>>(),
+                state.published_loose_count,
+                state.published_loose_bytes,
             )
         };
 
@@ -335,6 +376,8 @@ impl<'a> FsStoreBatch<'a> {
         for parent in &parents {
             sync_dir(parent)?;
         }
+        self.store
+            .record_loose_objects_added(published_count, published_bytes);
         Ok(())
     }
 
@@ -398,6 +441,7 @@ impl<'a> FsStoreBatch<'a> {
             return Err(e.into());
         }
 
+        let encoded_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
         #[cfg(target_os = "linux")]
         {
             let mut files_to_drop = Vec::new();
@@ -432,6 +476,7 @@ impl<'a> FsStoreBatch<'a> {
                         temp,
                         target,
                         dir,
+                        len: encoded_len,
                         file: retained_file,
                     });
                 }
@@ -461,6 +506,7 @@ impl<'a> FsStoreBatch<'a> {
                         temp,
                         target,
                         dir,
+                        len: encoded_len,
                         file: Some(file),
                     });
                     state.staged.len() >= BATCH_CHUNK_SIZE
@@ -510,6 +556,8 @@ impl<'a> FsStoreBatch<'a> {
 
         let mut touched_dirs = Vec::with_capacity(staged.len());
         let mut flushed_keys = Vec::with_capacity(staged.len());
+        let mut published_count: u64 = 0;
+        let mut published_bytes: u64 = 0;
         let mut iter = staged.into_iter();
         while let Some(item) = iter.next() {
             let StagedWrite {
@@ -517,6 +565,7 @@ impl<'a> FsStoreBatch<'a> {
                 temp,
                 target,
                 dir,
+                len,
                 file,
             } = item;
             drop(file);
@@ -530,6 +579,10 @@ impl<'a> FsStoreBatch<'a> {
                 {
                     let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                     state.touched_dirs.extend(touched_dirs);
+                    state.published_loose_count =
+                        state.published_loose_count.saturating_add(published_count);
+                    state.published_loose_bytes =
+                        state.published_loose_bytes.saturating_add(published_bytes);
                     for (flushed_id, flushed_temp) in &flushed_keys {
                         if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
                             state.staged_paths.remove(flushed_id);
@@ -542,12 +595,16 @@ impl<'a> FsStoreBatch<'a> {
                 }
                 return Err(e);
             }
+            published_count = published_count.saturating_add(1);
+            published_bytes = published_bytes.saturating_add(len);
             flushed_keys.push((id, temp));
             touched_dirs.push(dir);
         }
 
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.touched_dirs.extend(touched_dirs);
+        state.published_loose_count = state.published_loose_count.saturating_add(published_count);
+        state.published_loose_bytes = state.published_loose_bytes.saturating_add(published_bytes);
         for (flushed_id, flushed_temp) in &flushed_keys {
             if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
                 state.staged_paths.remove(flushed_id);
@@ -734,7 +791,7 @@ fn finish_targeted_linux(
     mut staged: Vec<StagedWrite>,
     mut touched_dirs: HashSet<PathBuf>,
     mut parents: Vec<PathBuf>,
-) -> Result<(), KernelError> {
+) -> Result<(u64, u64), KernelError> {
     // Phase 1: make all staged file payloads durable in parallel before
     // publishing any content-addressed entry via rename.
     let sync_tasks: Vec<FsSyncTask> = staged
@@ -753,12 +810,15 @@ fn finish_targeted_linux(
     // Phase 2: publish all staged files, then sync each unique touched
     // shard directory in parallel and any newly created parent
     // directories deepest-first.
+    let mut published_count: u64 = 0;
+    let mut published_bytes: u64 = 0;
     let mut iter = staged.into_iter();
     while let Some(item) = iter.next() {
         let StagedWrite {
             temp,
             target,
             dir,
+            len,
             file,
         } = item;
         drop(file);
@@ -766,6 +826,8 @@ fn finish_targeted_linux(
             cleanup_staged(iter);
             return Err(e.into());
         }
+        published_count = published_count.saturating_add(1);
+        published_bytes = published_bytes.saturating_add(len);
         touched_dirs.insert(dir);
     }
     let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
@@ -775,7 +837,7 @@ fn finish_targeted_linux(
     for parent in &parents {
         sync_dir(parent)?;
     }
-    Ok(())
+    Ok((published_count, published_bytes))
 }
 
 #[cfg(target_os = "linux")]
