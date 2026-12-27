@@ -492,7 +492,7 @@ pub fn current_signer_with_notice(
 /// Resolves the signer using explicit `credentials` when provided, falling back
 /// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
 /// is `None`.
-pub fn signer_with_credentials(
+pub(crate) fn signer_with_credentials(
     repo: &Repo,
     store: &KeyStore,
     now: u64,
