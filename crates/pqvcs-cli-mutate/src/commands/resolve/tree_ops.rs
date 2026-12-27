@@ -185,7 +185,7 @@ pub(super) fn patch_for_conflict_side(
             kind,
             target: target.clone(),
         })),
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+        _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
 

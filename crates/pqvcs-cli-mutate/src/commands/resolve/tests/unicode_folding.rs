@@ -35,7 +35,7 @@ fn resolve_conflict_path_handles_unicode_normalization_and_ambiguity() {
         assert_eq!(resolve_conflict_path(&single, nfd_upper, ci).unwrap(), nfc);
     }
 
-    // Colliding NFC/NFD siblings: exact wins, non-exact equivalent returns InvalidParams.
+    // Colliding NFC/NFD siblings: exact wins, non-exact equivalent returns AmbiguousPath.
     let nfc_a = "\u{00c5}.txt".as_bytes();
     let nfd_a = "A\u{030a}.txt".as_bytes();
     let angstrom = "\u{212b}.txt".as_bytes();
@@ -61,7 +61,7 @@ fn resolve_conflict_path_handles_unicode_normalization_and_ambiguity() {
     );
     assert!(matches!(
         resolve_conflict_path(&colliding, angstrom, canon_cs),
-        Err(CliError::Kernel(KernelError::InvalidParams(_)))
+        Err(CliError::AmbiguousPath(_))
     ));
     assert!(matches!(
         resolve_conflict_path(&colliding, angstrom, hfs_ci),
@@ -69,6 +69,6 @@ fn resolve_conflict_path_handles_unicode_normalization_and_ambiguity() {
     ));
     assert!(matches!(
         resolve_conflict_path(&colliding, "a\u{030a}.txt".as_bytes(), hfs_ci),
-        Err(CliError::Kernel(KernelError::InvalidParams(_)))
+        Err(CliError::AmbiguousPath(_))
     ));
 }

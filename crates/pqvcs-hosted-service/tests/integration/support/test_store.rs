@@ -8,9 +8,13 @@ use pqvcs_hosted_store::{
 };
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
-use pqvcs_server_hosted::hosted_archive::{preview_proof_set, HostedArchiveStore, ProofSetInput};
-use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedRequestId, HostedScopeService};
-use pqvcs_server_proofs::change_proof::{decode, sha384, RecordKind};
+use pqvcs_server_hosted_runtime::hosted_archive::{
+    preview_proof_set, HostedArchiveStore, ProofSetInput,
+};
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::{decode, sha384, RecordKind};
 use pqvcs_server_sim::SimArchiveStore;
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
