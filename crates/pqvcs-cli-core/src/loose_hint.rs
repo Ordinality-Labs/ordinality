@@ -88,7 +88,7 @@ fn parse_loose_hint(bytes: &[u8]) -> Option<LooseObjectHint> {
 
 /// Overwrites `.ord/loose-hint` in place (best-effort) without following
 /// symlinks or leaving temporary files behind.
-pub fn write_loose_hint(repo_dir: &Path, hint: LooseObjectHint) {
+fn write_loose_hint(repo_dir: &Path, hint: LooseObjectHint) {
     let hint_path = repo_dir.join(LOOSE_HINT_FILE);
     let payload = format!("v1\nobjects = {}\nbytes = {}\n", hint.objects, hint.bytes);
     let Ok(len) = u64::try_from(payload.len()) else {
