@@ -31,12 +31,13 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
+use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
+use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -781,53 +782,52 @@ fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
-fn write_cli_error(ctx: &RunContext, e: &CliError) {
-    let rendered = e.diagnostic().render_terminal();
-    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-}
-
-fn finish_exit_code(
-    result: Result<(), CliError>,
-    json_cmd: Option<&'static str>,
-    is_proof_verify: bool,
-    ctx: &RunContext,
-) -> u8 {
-    match result {
-        Ok(()) => 0,
-        Err(e) => {
-            if let CliError::ProofCreate {
-                output,
-                exit_code,
-                to_stderr,
+fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
+    if fast.command == FastPathCommand::Version
+        && fast.change_dir.is_empty()
+        && fast.repository.is_none()
+    {
+        let presentation = Presentation {
+            verbosity: fast.verbosity(),
+            ..if fast.is_json() {
+                Presentation::json()
+            } else {
+                Presentation::plain()
             }
-            | CliError::ProofVerify {
-                output,
-                exit_code,
-                to_stderr,
-            } = &e
-            {
-                if *to_stderr {
-                    ctx.write_stderr(output);
-                } else {
-                    let _ = ctx.print_stdout(output);
-                }
-                return *exit_code;
-            }
-            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
-                return *exit_code;
-            }
-            if let Some(command) = json_cmd {
-                crate::json::eprint_error_stream(ctx, command, &e);
-                return 1;
-            }
-            if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                write_cli_error(ctx, &e);
-                return 74;
-            }
-            write_cli_error(ctx, &e);
-            1
-        }
+        };
+        presentation.verbose("running command: version");
+        let ctx = RunContext::without_directory(presentation);
+        let result = version::version(&VersionArgs {}, &ctx);
+        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
     }
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+    );
+    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    if result.is_ok() {
+        return ExitCode::SUCCESS;
+    }
+    let ctx = match RunContext::current() {
+        Ok(ctx) => ctx.with_presentation(presentation),
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+            return ExitCode::FAILURE;
+        }
+    };
+    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
 }
 
 /// Parse command-line arguments and execute the requested `ord` subcommand,
@@ -849,17 +849,7 @@ pub fn run_binary() -> ExitCode {
             || std::io::IsTerminal::is_terminal(&std::io::stdout()),
             || std::io::IsTerminal::is_terminal(&std::io::stderr()),
         ) {
-            match top_help.stream {
-                help::TopLevelHelpStream::Stdout => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stdout(), top_help.text.as_bytes());
-                }
-                help::TopLevelHelpStream::Stderr => {
-                    let _ =
-                        std::io::Write::write_all(&mut std::io::stderr(), top_help.text.as_bytes());
-                }
-            }
-            return ExitCode::from(top_help.exit_code);
+            return top_help.write_and_exit_code();
         }
         if let Some(fast) = match_fast_path(rest) {
             return execute_fast_path_binary(&fast);
