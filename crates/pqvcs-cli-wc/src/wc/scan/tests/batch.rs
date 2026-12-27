@@ -317,8 +317,14 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
 
     // Create a tiny file to borrow a `< CHUNK_THRESHOLD` Metadata snapshot.
     write(&f, "tiny.txt", b"small");
-    let small_meta = fs::symlink_metadata(root(&f).join("tiny.txt")).unwrap();
+    let small_meta = meta::EntryMeta::Std(fs::symlink_metadata(root(&f).join("tiny.txt")).unwrap());
     assert!(small_meta.len() < CHUNK_THRESHOLD);
+    let empty_lookup = input::EntryLookup {
+        old_idx: None,
+        old_entry: None,
+        rec_idx: None,
+        old_rec: None,
+    };
 
     // 1. File grows past CHUNK_THRESHOLD between symlink_metadata and read.
     let grown_bytes: Vec<u8> = (0..(CHUNK_THRESHOLD as usize + 4_096))
@@ -350,6 +356,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
             skip_paths: BTreeSet::new(),
             skip_folded: BTreeSet::new(),
             watch_seen: HashSet::new(),
+            lookup_binary_searches: std::sync::atomic::AtomicUsize::new(0),
         },
         rules: IgnoreRules::new(),
         visited_old: Vec::new(),
@@ -367,12 +374,12 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
 
     // Simulate growth race.
     scan.seen.insert(b"grown.bin");
+    let grown_path = root(&f).join("grown.bin");
     scan.file(
-        &root(&f).join("grown.bin"),
-        b"grown.bin".to_vec(),
+        meta::LazyPath::Full(&grown_path),
+        b"grown.bin",
         &small_meta,
-        None,
-        None,
+        empty_lookup,
     )
     .unwrap();
     scan.flush_small_batch().unwrap();
@@ -389,11 +396,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     // Simulate vanish race.
     scan.seen.insert(b"vanished.txt");
     scan.file(
-        &vanished_path,
-        b"vanished.txt".to_vec(),
+        meta::LazyPath::Full(&vanished_path),
+        b"vanished.txt",
         &small_meta,
-        None,
-        None,
+        empty_lookup,
     )
     .unwrap();
     assert!(!scan.seen.contains(b"vanished.txt".as_slice()));
@@ -409,11 +415,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         symlink(root(&f).join("tiny.txt"), &link_path).unwrap();
         scan.seen.insert(b"replaced_by_symlink");
         scan.file(
-            &link_path,
-            b"replaced_by_symlink".to_vec(),
+            meta::LazyPath::Full(&link_path),
+            b"replaced_by_symlink",
             &small_meta,
-            None,
-            None,
+            empty_lookup,
         )
         .unwrap();
         assert!(!scan.logical_contains(b"replaced_by_symlink"));
@@ -430,11 +435,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         if status.is_ok_and(|s| s.success()) {
             scan.seen.insert(b"replaced_by_fifo");
             scan.file(
-                &fifo_path,
-                b"replaced_by_fifo".to_vec(),
+                meta::LazyPath::Full(&fifo_path),
+                b"replaced_by_fifo",
                 &small_meta,
-                None,
-                None,
+                empty_lookup,
             )
             .unwrap();
             assert!(!scan.logical_contains(b"replaced_by_fifo"));

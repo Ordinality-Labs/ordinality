@@ -3,12 +3,27 @@
 //! working-copy scanning.
 
 use std::collections::{BTreeSet, HashSet};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::EntryKind;
 
 use crate::wc::portable::NameFolding;
-use crate::wc::state::{PathState, WcState};
+use crate::wc::state::{PathState, WcRecord, WcState};
 
 use super::old_tree::OldTree;
 use super::paths::{folded_path_key, under};
+
+/// Result of looking up a single path across `ScanInput::old` and
+/// `ScanInput::old_state.records`.
+#[derive(Clone, Copy)]
+pub(super) struct EntryLookup<'a> {
+    pub(super) old_idx: Option<usize>,
+    pub(super) old_entry: Option<(EntryKind, &'a ObjectId)>,
+    pub(super) rec_idx: Option<usize>,
+    pub(super) old_rec: Option<&'a WcRecord>,
+}
 
 /// Relationship of a candidate path to [`ScanInput::path_scope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +65,8 @@ pub(super) struct ScanInput<'a> {
     /// unwritten `ConflictWritten` records) whose on-disk presence `add_back`
     /// queries via `seen`.
     pub(super) watch_seen: HashSet<&'a [u8]>,
+    #[cfg(test)]
+    pub(super) lookup_binary_searches: AtomicUsize,
 }
 
 impl<'a> ScanInput<'a> {
@@ -128,5 +145,42 @@ impl<'a> ScanInput<'a> {
     /// Whether `path` is watched for `seen` tracking.
     pub(super) fn is_watched(&self, path: &[u8]) -> bool {
         !self.watch_seen.is_empty() && self.watch_seen.contains(path)
+    }
+
+    /// Looks up `path` in both `self.old` and `self.old_state.records`.
+    ///
+    /// When `self.old` is [`OldTree::State`] pointing to `self.old_state.records`,
+    /// performs a single binary search over `records` and derives all four fields
+    /// together. Falls back to separate lookups when `self.old` is
+    /// [`OldTree::Flattened`].
+    pub(super) fn lookup_entry(&self, path: &[u8]) -> EntryLookup<'a> {
+        if let OldTree::State(records) = self.old
+            && std::ptr::eq(records, &self.old_state.records)
+        {
+            #[cfg(test)]
+            self.lookup_binary_searches.fetch_add(1, Ordering::Relaxed);
+            let rec_idx = records.index_of(path);
+            let old_rec = rec_idx.and_then(|i| records.get_index(i).map(|(_, r)| r));
+            let old_entry = old_rec.and_then(|r| r.state.entry_ref());
+            let old_idx = old_entry.and(rec_idx);
+            return EntryLookup {
+                old_idx,
+                old_entry,
+                rec_idx,
+                old_rec,
+            };
+        }
+        #[cfg(test)]
+        self.lookup_binary_searches.fetch_add(2, Ordering::Relaxed);
+        let old_idx = self.old.index_of(path);
+        let old_entry = old_idx.and_then(|i| self.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
+        let rec_idx = self.old_state.records.index_of(path);
+        let old_rec = rec_idx.and_then(|i| self.old_state.records.get_index(i).map(|(_, r)| r));
+        EntryLookup {
+            old_idx,
+            old_entry,
+            rec_idx,
+            old_rec,
+        }
     }
 }

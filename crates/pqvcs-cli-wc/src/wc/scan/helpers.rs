@@ -1,6 +1,8 @@
 //! Warning/report types and directory helpers for working-copy snapshot scanning.
 
 use std::collections::{BTreeMap, HashSet};
+#[cfg(all(test, unix))]
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -24,7 +26,8 @@ use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
-use super::{os_bytes, scan_revision_with_store_and_rules_inner};
+use super::meta::{list_dir_std, DirEntryKind};
+use super::scan_revision_with_store_and_rules_inner;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,7 +194,7 @@ impl RevisionScan {
 pub(super) struct DirListingEntry {
     pub(super) name: Option<Vec<u8>>,
     pub(super) os: OsString,
-    pub(super) file_type: Option<fs::FileType>,
+    pub(super) file_type: Option<DirEntryKind>,
     #[cfg(windows)]
     pub(super) metadata: Option<fs::Metadata>,
 }
@@ -211,23 +214,7 @@ impl DirListingEntry {
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
 pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
-    let mut entries = Vec::new();
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let os = e.file_name();
-        let file_type = e.file_type().ok();
-        #[cfg(windows)]
-        let metadata = e.metadata().ok();
-        entries.push(DirListingEntry {
-            name: os_bytes(&os),
-            os,
-            file_type,
-            #[cfg(windows)]
-            metadata,
-        });
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.os.cmp(&b.os)));
-    Ok(entries)
+    list_dir_std(dir)
 }
 
 /// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
@@ -267,6 +254,15 @@ pub(super) fn append_symlink_metadata_log(paths: Vec<std::path::PathBuf>) {
     SYMLINK_METADATA_LOG.with(|log| {
         if let Some(existing) = log.borrow_mut().as_mut() {
             existing.extend(paths);
+        }
+    });
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn log_symlink_metadata_entry(dir_abs: &Path, name_os: &OsStr) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(paths) = log.borrow_mut().as_mut() {
+            paths.push(dir_abs.join(name_os));
         }
     });
 }

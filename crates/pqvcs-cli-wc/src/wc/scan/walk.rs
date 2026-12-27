@@ -1,29 +1,30 @@
 //! Directory traversal and per-entry scanning for [`Scan`].
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io;
+#[cfg(unix)]
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
-use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
 
-use crate::wc::file_kind;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{
-    fingerprint_of_metadata, mtime_ns, Entry, PathState, WcFingerprint, WcRecord,
-};
+use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
 use crate::wc::tree::join;
 
-use super::batch::{file_fingerprint, FileOutcome, Read};
-use super::helpers::{
-    has_nested_repository, list_dir, nested_repository, symlink_metadata, Warning,
+use super::batch::{FileOutcome, Read};
+use super::helpers::{has_nested_repository, nested_repository, symlink_metadata, Warning};
+use super::input::EntryLookup;
+use super::meta::{
+    list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
 };
 use super::paths::{os_bytes, store_blob, under};
 use super::{Scan, ScopeMatch};
@@ -39,8 +40,12 @@ impl<'a> Scan<'a> {
         ignored: bool,
         in_scope: bool,
     ) -> Result<(), CliError> {
-        let names = match list_dir(abs) {
-            Ok(n) => n,
+        let DirListing {
+            entries: names,
+            #[cfg(unix)]
+            dir_fd,
+        } = match list_dir_with_handle(abs) {
+            Ok(listing) => listing,
             Err(e) if !rel.is_empty() && e.kind() == io::ErrorKind::NotFound => {
                 self.unmark_seen(rel);
                 return Ok(());
@@ -116,8 +121,16 @@ impl<'a> Scan<'a> {
             }
         }
         let mut result = Ok(());
+        let mut path_buf = Vec::with_capacity(rel.len().saturating_add(64));
+        path_buf.extend_from_slice(rel);
+        if !rel.is_empty() {
+            path_buf.push(b'/');
+        }
+        let prefix_len = path_buf.len();
+        #[cfg(unix)]
+        let borrowed_fd = dir_fd.as_deref().map(AsFd::as_fd);
         for mut dir_entry in names {
-            let Some(name) = dir_entry.name.take() else {
+            let Some(name) = dir_entry.name.as_deref() else {
                 if in_scope {
                     let lossy = dir_entry.os.to_string_lossy().into_owned().into_bytes();
                     self.warn(Warning::BadName {
@@ -132,29 +145,36 @@ impl<'a> Scan<'a> {
             {
                 continue;
             }
-            let path = join(rel, &name);
+            path_buf.truncate(prefix_len);
+            path_buf.extend_from_slice(name);
+            let path = path_buf.as_slice();
             let entry_scope = if in_scope {
                 ScopeMatch::InScope
             } else {
-                self.scope_match(&path)
+                self.scope_match(path)
             };
             if entry_scope == ScopeMatch::Outside {
                 continue;
             }
-            let hfs_alias = is_hfs_repository_alias(&name);
-            if check_entry_name(&name).is_err() || hfs_alias {
-                if hfs_alias && self.tracked_under(&path) {
-                    self.kept.push(path.clone());
+            let hfs_alias = is_hfs_repository_alias(name);
+            if check_entry_name(name).is_err() || hfs_alias {
+                if hfs_alias && self.tracked_under(path) {
+                    self.kept.push(path.to_vec());
                 }
-                self.warn(Warning::BadName { path });
+                self.warn(Warning::BadName {
+                    path: path.to_vec(),
+                });
                 continue;
             }
-            let basename_start = path.len().saturating_sub(name.len());
+            let basename_start = prefix_len;
             let cached_ft = dir_entry.file_type;
             let cached_meta = dir_entry.take_metadata();
             let entry_res = if entry_scope == ScopeMatch::AncestorOnly {
                 self.descend_ancestor_dir(
-                    &abs.join(&dir_entry.os),
+                    abs,
+                    #[cfg(unix)]
+                    borrowed_fd,
+                    &dir_entry.os,
                     path,
                     basename_start,
                     ignored,
@@ -163,7 +183,10 @@ impl<'a> Scan<'a> {
                 )
             } else {
                 self.entry(
-                    &abs.join(&dir_entry.os),
+                    abs,
+                    #[cfg(unix)]
+                    borrowed_fd,
+                    &dir_entry.os,
                     path,
                     basename_start,
                     ignored,
@@ -176,6 +199,8 @@ impl<'a> Scan<'a> {
                 break;
             }
         }
+        #[cfg(unix)]
+        drop(dir_fd);
         if pushed_scope {
             self.rules.pop_scope();
         }
@@ -184,43 +209,53 @@ impl<'a> Scan<'a> {
 
     /// Descends into a proper ancestor directory of [`Scan::path_scope`]
     /// without scanning non-directory entries at the ancestor path itself.
+    #[allow(clippy::too_many_arguments)]
     fn descend_ancestor_dir(
         &mut self,
-        abs: &Path,
-        path: Vec<u8>,
+        dir_abs: &Path,
+        #[cfg(unix)] dir_fd: Option<BorrowedFd<'_>>,
+        name_os: &OsStr,
+        path: &[u8],
         basename_start: usize,
         ignored: bool,
-        cached_ft: Option<fs::FileType>,
+        cached_ft: Option<DirEntryKind>,
         cached_meta: Option<Metadata>,
     ) -> Result<(), CliError> {
-        if self.is_skipped(&path) {
+        if self.is_skipped(path) {
             return Ok(());
         }
         #[cfg(unix)]
         if let Some(ft) = cached_ft {
-            if ft.is_dir() && !ft.is_symlink() {
-                self.mark_seen(&path);
-                return self.entry_dir(abs, path, basename_start, ignored, false);
+            if ft == DirEntryKind::Dir {
+                self.mark_seen(path);
+                let child_abs = dir_abs.join(name_os);
+                return self.entry_dir(&child_abs, path, basename_start, ignored, false);
             }
             return Ok(());
         }
         #[cfg(not(unix))]
         let _ = cached_ft;
         let meta = match cached_meta {
-            Some(m) => m,
-            None => match symlink_metadata(abs) {
+            Some(m) => EntryMeta::Std(m),
+            None => match probe_entry_meta(
+                dir_abs,
+                #[cfg(unix)]
+                dir_fd,
+                name_os,
+            ) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
-                    self.mark_seen(&path);
-                    self.unreadable(&path, &e);
+                    self.mark_seen(path);
+                    self.unreadable(path, &e);
                     return Ok(());
                 }
             },
         };
-        if classify_metadata(&meta) == FsEntryKind::RealDir {
-            self.mark_seen(&path);
-            return self.entry_dir(abs, path, basename_start, ignored, false);
+        if meta.classify_without_path() == FsEntryKind::RealDir {
+            self.mark_seen(path);
+            let child_abs = dir_abs.join(name_os);
+            return self.entry_dir(&child_abs, path, basename_start, ignored, false);
         }
         Ok(())
     }
@@ -236,7 +271,7 @@ impl<'a> Scan<'a> {
     fn entry_dir(
         &mut self,
         abs: &Path,
-        path: Vec<u8>,
+        path: &[u8],
         basename_start: usize,
         ignored: bool,
         in_scope: bool,
@@ -249,77 +284,83 @@ impl<'a> Scan<'a> {
         if self
             .input
             .old
-            .get_ref(&path)
+            .get_ref(path)
             .is_some_and(|(kind, _)| kind == EntryKind::Submodule)
         {
             match nested_repository(abs) {
                 Ok(false) => {}
                 Ok(true) => {
-                    if self.tracked_under(&path) {
-                        self.kept.push(path.clone());
-                        self.warn(Warning::NestedRepository { path });
+                    if self.tracked_under(path) {
+                        let owned = path.to_vec();
+                        self.kept.push(owned.clone());
+                        self.warn(Warning::NestedRepository { path: owned });
                     }
                 }
-                Err(e) => self.unreadable(&path, &e),
+                Err(e) => self.unreadable(path, &e),
             }
             return Ok(());
         }
-        let basename = path.get(basename_start..).unwrap_or(&path);
+        let basename = path.get(basename_start..).unwrap_or(path);
         let ignored = ignored
             || self
                 .rules
-                .is_ignored_in_scope_with_basename(&path, basename, true);
-        if ignored && !self.tracked_under(&path) {
+                .is_ignored_in_scope_with_basename(path, basename, true);
+        if ignored && !self.tracked_under(path) {
             return Ok(());
         }
-        self.walk(abs, &path, ignored, in_scope)
+        self.walk(abs, path, ignored, in_scope)
     }
 
     /// Step 3 for one directory entry.
+    #[allow(clippy::too_many_arguments)]
     fn entry(
         &mut self,
-        abs: &Path,
-        path: Vec<u8>,
+        dir_abs: &Path,
+        #[cfg(unix)] dir_fd: Option<BorrowedFd<'_>>,
+        name_os: &OsStr,
+        path: &[u8],
         basename_start: usize,
         ignored: bool,
-        cached_ft: Option<fs::FileType>,
+        cached_ft: Option<DirEntryKind>,
         cached_meta: Option<Metadata>,
     ) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
-        if self.is_skipped(&path) {
+        if self.is_skipped(path) {
             return Ok(());
         }
         #[cfg(unix)]
         let prechecked = if let Some(ft) = cached_ft {
-            if ft.is_dir() && !ft.is_symlink() {
-                self.mark_seen(&path);
-                return self.entry_dir(abs, path, basename_start, ignored, true);
+            if ft == DirEntryKind::Dir {
+                self.mark_seen(path);
+                let child_abs = dir_abs.join(name_os);
+                return self.entry_dir(&child_abs, path, basename_start, ignored, true);
             }
-            if ft.is_file() || ft.is_symlink() {
+            if matches!(ft, DirEntryKind::File | DirEntryKind::Symlink) {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.input.old.get_ref(&path);
-                let old_rec = self.input.old_state.records.get(&path);
+                let lookup = self.input.lookup_entry(path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
-                let has_nondirectory_entry =
-                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
-                let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                let basename = path.get(basename_start..).unwrap_or(&path);
+                let has_nondirectory_entry = lookup
+                    .old_entry
+                    .is_some_and(|(kind, _)| kind != EntryKind::Directory);
+                let checkout_record = lookup
+                    .old_rec
+                    .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                let basename = path.get(basename_start..).unwrap_or(path);
                 if !has_nondirectory_entry
                     && !checkout_record
                     && (ignored
                         || self
                             .rules
-                            .is_ignored_in_scope_with_basename(&path, basename, false))
+                            .is_ignored_in_scope_with_basename(path, basename, false))
                 {
                     return Ok(());
                 }
-                Some((old_entry, old_rec))
+                Some(lookup)
             } else {
                 None
             }
@@ -332,66 +373,78 @@ impl<'a> Scan<'a> {
             None
         };
         let meta = match cached_meta {
-            Some(m) => m,
-            None => match symlink_metadata(abs) {
+            Some(m) => EntryMeta::Std(m),
+            None => match probe_entry_meta(
+                dir_abs,
+                #[cfg(unix)]
+                dir_fd,
+                name_os,
+            ) {
                 Ok(m) => m,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
-                    self.mark_seen(&path);
-                    self.unreadable(&path, &e);
+                    self.mark_seen(path);
+                    self.unreadable(path, &e);
                     return Ok(());
                 }
             },
         };
-        self.mark_seen(&path);
-        let kind = classify_metadata_at(abs, &meta);
+        self.mark_seen(path);
+        let lazy_abs = LazyPath::Child {
+            dir: dir_abs,
+            name: name_os,
+        };
+        let kind = meta.classify_at(&lazy_abs);
         if kind == FsEntryKind::RealDir {
-            return self.entry_dir(abs, path, basename_start, ignored, true);
+            let child_abs = dir_abs.join(name_os);
+            return self.entry_dir(&child_abs, path, basename_start, ignored, true);
         }
-        let (old_entry, old_rec) = match prechecked {
-            Some(pair) => pair,
+        let lookup = match prechecked {
+            Some(l) => l,
             None => {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.input.old.get_ref(&path);
-                let old_rec = self.input.old_state.records.get(&path);
+                let lookup = self.input.lookup_entry(path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
-                let has_nondirectory_entry =
-                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
-                let checkout_record =
-                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-                let basename = path.get(basename_start..).unwrap_or(&path);
+                let has_nondirectory_entry = lookup
+                    .old_entry
+                    .is_some_and(|(kind, _)| kind != EntryKind::Directory);
+                let checkout_record = lookup
+                    .old_rec
+                    .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                let basename = path.get(basename_start..).unwrap_or(path);
                 if !has_nondirectory_entry
                     && !checkout_record
                     && (ignored
                         || self
                             .rules
-                            .is_ignored_in_scope_with_basename(&path, basename, false))
+                            .is_ignored_in_scope_with_basename(path, basename, false))
                 {
                     return Ok(());
                 }
-                (old_entry, old_rec)
+                lookup
             }
         };
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
         if matches!(
-            old_rec.map(|r| &r.state),
+            lookup.old_rec.map(|r| &r.state),
             Some(PathState::Unmaterialized { .. })
         ) {
             return Ok(());
         }
         match kind {
-            FsEntryKind::Symlink => self.symlink(abs, path, &meta, old_rec),
-            FsEntryKind::RealFile => self.file(abs, path, &meta, old_entry, old_rec),
+            FsEntryKind::Symlink => self.symlink(lazy_abs, path, &meta, lookup),
+            FsEntryKind::RealFile => self.file(lazy_abs, path, &meta, lookup),
             FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
                 // A socket, device, FIFO, or Windows reparse point (such as an
                 // NTFS junction): nothing to read, so the previous entry stays
                 // rather than reading as deleted.
-                self.kept.push(path.clone());
-                self.warn(Warning::OtherKind { path });
+                let owned = path.to_vec();
+                self.kept.push(owned.clone());
+                self.warn(Warning::OtherKind { path: owned });
                 Ok(())
             }
         }
@@ -399,21 +452,37 @@ impl<'a> Scan<'a> {
 
     pub(super) fn symlink(
         &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        meta: &Metadata,
-        old_rec: Option<&WcRecord>,
+        abs: LazyPath<'_>,
+        path: &[u8],
+        meta: &EntryMeta,
+        lookup: EntryLookup<'a>,
     ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        let fp = fingerprint_of_metadata(meta);
-        if let Some(rec) = old_rec
+        let mtime = meta.mtime_ns();
+        let fp = meta.fingerprint();
+        if let Some(rec) = lookup.old_rec
             && let PathState::Normal(entry) = &rec.state
             && entry.kind == EntryKind::Symlink
             && self.input.old_state.is_fresh(rec, meta.len(), mtime, fp)
         {
+            if let (Some(oi), Some((ok, ot)), Some(ri)) =
+                (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
+                && ok == entry.kind
+                && *ot == entry.target
+                && rec.size == meta.len()
+                && rec.mtime_ns == mtime
+                && rec.fingerprint.is_none()
+            {
+                if let Some(slot) = self.visited_old.get_mut(oi) {
+                    *slot = true;
+                }
+                if let Some(slot) = self.visited_records.get_mut(ri) {
+                    *slot = true;
+                }
+                return Ok(());
+            }
             let entry = entry.clone();
             self.record(
-                path,
+                path.to_vec(),
                 PathState::Normal(entry.clone()),
                 entry,
                 meta.len(),
@@ -422,19 +491,20 @@ impl<'a> Scan<'a> {
             );
             return Ok(());
         }
-        let target = match fs::read_link(abs) {
+        let abs_path = abs.to_cow();
+        let target = match fs::read_link(abs_path.as_ref()) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.unmark_seen(&path);
+                self.unmark_seen(path);
                 return Ok(());
             }
             Err(e) => {
-                self.unreadable(&path, &e);
+                self.unreadable(path, &e);
                 return Ok(());
             }
         };
         let Some(bytes) = os_bytes(target.as_os_str()) else {
-            self.unreadable(&path, &"the link target isn't valid Unicode");
+            self.unreadable(path, &"the link target isn't valid Unicode");
             return Ok(());
         };
         let target = store_blob(self.batch, &bytes)?;
@@ -443,7 +513,7 @@ impl<'a> Scan<'a> {
             target,
         };
         self.record(
-            path,
+            path.to_vec(),
             PathState::Normal(entry.clone()),
             entry,
             meta.len(),
@@ -476,20 +546,20 @@ impl<'a> Scan<'a> {
 
     pub(super) fn file(
         &mut self,
-        abs: &Path,
-        path: Vec<u8>,
-        meta: &Metadata,
-        old_entry: Option<(EntryKind, &'a ObjectId)>,
-        old_rec: Option<&'a WcRecord>,
+        abs: LazyPath<'_>,
+        path: &[u8],
+        meta: &EntryMeta,
+        lookup: EntryLookup<'a>,
     ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        let rec = old_rec;
+        let mtime = meta.mtime_ns();
+        let rec = lookup.old_rec;
         let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|(k, _)| k));
+        let kind = meta.classify_regular_file(lookup.old_entry.map(|(k, _)| k));
         let git_link_target = if self.input.symlinks_as_files
             && !matches!(state, Some(PathState::SymlinkAsFile { .. }))
         {
-            old_entry
+            lookup
+                .old_entry
                 .filter(|(k, _)| *k == EntryKind::Symlink)
                 .map(|(_, target)| target.clone())
         } else {
@@ -504,28 +574,48 @@ impl<'a> Scan<'a> {
         };
         // Pending_Paths, conflicts and links written as files are Checkout's
         // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
+        let has_nondirectory_entry = lookup
+            .old_entry
+            .is_some_and(|(k, _)| k != EntryKind::Directory);
         if matches!(state, None | Some(PathState::Normal(_)))
             && !has_nondirectory_entry
             && self.input.max_new != 0
             && meta.len() > self.input.max_new
-            && !self.input.include.iter().any(|p| under(&path, p))
+            && !self.input.include.iter().any(|p| under(path, p))
         {
-            self.report.too_large.push((path, meta.len()));
+            self.report.too_large.push((path.to_vec(), meta.len()));
             return Ok(());
         }
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
-            let current_fp = fingerprint_of_metadata(meta);
+            let current_fp = meta.fingerprint();
             if self
                 .input
                 .old_state
                 .is_fresh(rec, meta.len(), mtime, current_fp)
             {
-                let fp = file_fingerprint(abs, meta, meta.len(), mtime);
+                let fp = meta.file_fingerprint(&abs, meta.len(), mtime);
+                if git_link_target.is_none()
+                    && let (Some(oi), Some((ok, ot)), Some(ri)) =
+                        (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
+                    && let PathState::Normal(entry) = &rec.state
+                    && ok == entry.kind
+                    && *ot == entry.target
+                    && rec.size == meta.len()
+                    && rec.mtime_ns == mtime
+                    && rec.fingerprint == fp
+                {
+                    if let Some(slot) = self.visited_old.get_mut(oi) {
+                        *slot = true;
+                    }
+                    if let Some(slot) = self.visited_records.get_mut(ri) {
+                        *slot = true;
+                    }
+                    return Ok(());
+                }
                 self.apply_file_outcome(
                     FileOutcome {
-                        path,
+                        path: path.to_vec(),
                         size: meta.len(),
                         mtime,
                         fingerprint: fp,
@@ -540,14 +630,16 @@ impl<'a> Scan<'a> {
         }
         #[cfg(any(test, debug_assertions))]
         super::helpers::note_file_open();
-        let mut file = match open_read_only(abs) {
+        let abs_path = abs.to_cow();
+        let abs_full = LazyPath::Full(abs_path.as_ref());
+        let mut file = match open_read_only(abs_path.as_ref()) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.unmark_seen(&path);
+                self.unmark_seen(path);
                 return Ok(());
             }
             Err(e) => {
-                self.unreadable(&path, &e);
+                self.unreadable(path, &e);
                 return Ok(());
             }
         };
@@ -557,20 +649,20 @@ impl<'a> Scan<'a> {
             let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
                 Ok(pair) => pair,
                 Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    self.unmark_seen(&path);
+                    self.unmark_seen(path);
                     return Ok(());
                 }
                 Err(KernelError::Io(e)) => {
-                    self.unreadable(&path, &e);
+                    self.unreadable(path, &e);
                     return Ok(());
                 }
                 Err(err) => return Err(err.into()),
             };
-            let fp = file_fingerprint(abs, meta, size, mtime);
+            let fp = meta.file_fingerprint(&abs_full, size, mtime);
             return self.enqueue_small_file(
                 encoded,
                 FileOutcome {
-                    path,
+                    path: path.to_vec(),
                     size,
                     mtime,
                     fingerprint: fp,
@@ -583,11 +675,11 @@ impl<'a> Scan<'a> {
         if meta.len() < CHUNK_THRESHOLD {
             match read_small_file_blob(&mut file, meta.len()) {
                 Ok(SmallFileBlob::Blob { encoded, len: size }) => {
-                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    let fp = meta.file_fingerprint(&abs_full, size, mtime);
                     return self.enqueue_small_file(
                         encoded,
                         FileOutcome {
-                            path,
+                            path: path.to_vec(),
                             size,
                             mtime,
                             fingerprint: fp,
@@ -598,14 +690,14 @@ impl<'a> Scan<'a> {
                     );
                 }
                 Ok(SmallFileBlob::ReachedThreshold { prefix }) => {
-                    let (id, size) = match self.store_streamed_file(&path, Some(prefix), file)? {
+                    let (id, size) = match self.store_streamed_file(path, Some(prefix), file)? {
                         Read::Stored(id, size) => (id, size),
                         Read::Gone | Read::Failed => return Ok(()),
                     };
-                    let fp = file_fingerprint(abs, meta, size, mtime);
+                    let fp = meta.file_fingerprint(&abs_full, size, mtime);
                     self.apply_file_outcome(
                         FileOutcome {
-                            path,
+                            path: path.to_vec(),
                             size,
                             mtime,
                             fingerprint: fp,
@@ -618,23 +710,23 @@ impl<'a> Scan<'a> {
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.unmark_seen(&path);
+                    self.unmark_seen(path);
                     return Ok(());
                 }
                 Err(e) => {
-                    self.unreadable(&path, &e);
+                    self.unreadable(path, &e);
                     return Ok(());
                 }
             }
         }
-        let (id, size) = match self.store_streamed_file(&path, None, file)? {
+        let (id, size) = match self.store_streamed_file(path, None, file)? {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
-        let fp = file_fingerprint(abs, meta, size, mtime);
+        let fp = meta.file_fingerprint(&abs_full, size, mtime);
         self.apply_file_outcome(
             FileOutcome {
-                path,
+                path: path.to_vec(),
                 size,
                 mtime,
                 fingerprint: fp,
