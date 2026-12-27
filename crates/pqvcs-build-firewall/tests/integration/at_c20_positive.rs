@@ -206,7 +206,7 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     #[cfg(unix)]
     assert_eq!(
         workspace_rustix,
-        vec!["alloc,fs,process,std"],
+        vec!["alloc,event,fs,pipe,process,std"],
         "unexpected workspace rustix@1.1.6 feature set on Unix: {workspace_rustix:?}"
     );
     for (scope_name, scope_args) in [
