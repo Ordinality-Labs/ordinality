@@ -501,7 +501,7 @@ pub(crate) fn signer_with_credentials(
     signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
 }
 
-/// Like [`signer_with_credentials`], writing any one-time device key creation
+/// Like `signer_with_credentials`, writing any one-time device key creation
 /// notice to `notice` instead of process `stderr`.
 pub fn signer_with_credentials_and_notice(
     repo: &Repo,
