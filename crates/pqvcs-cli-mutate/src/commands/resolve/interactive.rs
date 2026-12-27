@@ -16,11 +16,11 @@ use super::{
     checkout, commit_tool_resolution, conflict, conflict_entries, escape, format_conflict_entry,
     id_prefix, is_conflict_modified_on_disk, json, load_conflict, load_target_revision,
     load_working_copy, mergetool, not_conflicted_error, op_type, paths_for_repo, prepare_tool_file,
-    print_snapshot_warnings, record, render_conflict_list, render_resolved,
-    resolve_configured_tool, resolve_conflict_path, scan, select_side,
-    write_conflict_summary_fields, write_stdout, Change, CheckoutReport, CliError, ConflictOrigin,
-    ConflictSideArg, Entry, EntryKind, LazySigner, LockMode, ObjectId, ResolutionMode, RunContext,
-    SystemClock, View, WcState, PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
+    print_snapshot_warnings, render_conflict_list, render_resolved, resolve_configured_tool,
+    resolve_conflict_path, scan, select_side, write_conflict_summary_fields, write_stdout, Change,
+    CheckoutReport, CliError, ConflictOrigin, ConflictSideArg, Entry, EntryKind, LazySigner,
+    LockMode, ObjectId, PendingOp, ResolutionMode, RunContext, SystemClock, View, WcState,
+    PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
 };
 
 pub(super) fn resolve_interactive(
@@ -483,34 +483,41 @@ fn commit_wizard_resolution(
         Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
     };
 
-    checkout::begin(&repo, &current.tree, &target_tree)
-        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let op = record(
-        &repo,
-        &mut idx,
-        resolved_signer,
-        op_type::RESTORE,
-        &next_view,
-        std::slice::from_ref(&resolved_id),
-        None,
-    )
-    .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let (checkout_report, wc_state) = checkout::checkout_with_state(
+    let batch = repo.store().batch();
+    batch
+        .put(&next_view.encode()?)
+        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err.into()))?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
         &signer,
-        &current.tree,
-        &target_tree,
-        bridge.take_wc_state(),
+        checkout::CheckoutTx {
+            from: &current.tree,
+            to: &target_tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &next_view,
+                created: std::slice::from_ref(&resolved_id),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: false,
+        },
     )
-    .map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        source: Box::new(source),
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
+        }
     })?;
-    bridge.set_wc_state(wc_state);
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    let checkout_report = tx_result.report;
     crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
         |source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
