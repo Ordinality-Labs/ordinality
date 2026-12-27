@@ -356,11 +356,21 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
+        env:
+          WRITE_BUILDKIT_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
-          docker build \
+          cache_args=(--cache-from "type=gha,scope=appliance-container")
+          if [[ "${WRITE_BUILDKIT_CACHE}" == "true" ]]; then
+            cache_args+=(--cache-to "type=gha,mode=max,scope=appliance-container")
+          fi
+          docker buildx build \
+            --load \
             --file deploy/appliance/Dockerfile \
+            "${cache_args[@]}" \
             --tag ordinality-appliance:ci-smoke \
             .
       - name: Smoke-test compiled appliance binaries
