@@ -794,6 +794,6 @@ fn patch_mode_aborts_on_concurrent_working_copy_or_oplog_modification() {
         err2.to_string().contains("please retry"),
         "expected retry error on concurrent oplog change, got: {err2}"
     );
-    assert!(stdout(&ok(ord.run(["stash", "list"]))).trim().is_empty());
+    assert_eq!(stdout(&ok(ord.run(["stash", "list"]))).trim(), "no stashes");
     ok(ord.run(["verify"]));
 }

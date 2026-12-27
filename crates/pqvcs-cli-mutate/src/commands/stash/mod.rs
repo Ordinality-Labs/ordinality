@@ -1,6 +1,8 @@
-//! `ord stash {push, pop, list, drop}`: store stashed working-copy trees as
+//! `ord stash {push, pop, list, show, drop}`: store stashed working-copy trees as
 //! signed `Change` objects tracked in the signed operation log so `ord undo`
 //! and `ord verify` cover stashes.
+
+mod render;
 
 use std::fmt::Write as _;
 use std::io::{self, BufRead, IsTerminal};
@@ -16,11 +18,17 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::diff::{
+    compute_tree_diffs, render_patches_styled_with_options, render_stat_entries_styled,
+    render_stat_summary_styled, write_diff_files, write_diff_summary, DiffDetail, DiffOptions,
+    PatchRenderMode,
+};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::file_diff::hunk_select::{materialize_remaining_tree, materialize_selected_tree};
 use super::file_diff::wc_patch::{
     select_working_copy_hunks, validate_patch_mode, WorkingCopyPatchSpec,
 };
+use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::restore::{apply_restore_paths, resolve_restore_path};
@@ -37,6 +45,11 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
+
+use self::render::{
+    render_stash_drop, render_stash_list, render_stash_pop, render_stash_pop_dry_run_conflicts,
+    render_stash_push, render_stash_show_header, StashListRow, StashShowHeader,
+};
 
 /// Top-level arguments of `ord stash`.
 #[derive(Debug, Args)]
@@ -55,6 +68,8 @@ pub enum StashCommand {
     Pop(StashPopArgs),
     /// List active stashes, newest first.
     List(StashListArgs),
+    /// Show metadata and diff stored in an active stash without mutating the repository.
+    Show(StashShowArgs),
     /// Remove a stashed entry from the active stash stack without applying it.
     Drop(StashDropArgs),
 }
@@ -99,6 +114,25 @@ pub struct StashPopArgs {
 #[derive(Debug, Args)]
 pub struct StashListArgs {}
 
+/// Arguments of `ord stash show`.
+#[derive(Debug, Args)]
+pub struct StashShowArgs {
+    /// Stash index (`0`, `stash@{0}`) or operation ID prefix (defaults to `0`, the latest stash).
+    #[arg(value_name = "STASH")]
+    pub stash: Option<String>,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Number of unchanged context lines around each unified diff hunk.
+    #[arg(
+        short = 'U',
+        long = "context",
+        value_name = "N",
+        default_value_t = DEFAULT_CONTEXT_LINES
+    )]
+    pub context: usize,
+}
+
 /// Arguments of `ord stash drop`.
 #[derive(Debug, Args)]
 pub struct StashDropArgs {
@@ -123,6 +157,7 @@ pub fn stash(args: &StashArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(StashCommand::Push(a)) => push(a, ctx),
         Some(StashCommand::Pop(a)) => pop(a, ctx),
         Some(StashCommand::List(a)) => list(a, ctx),
+        Some(StashCommand::Show(a)) => show(a, ctx),
         Some(StashCommand::Drop(a)) => drop_stash(a, ctx),
     }
 }
@@ -416,18 +451,14 @@ fn push_with_terminal_and_input(
     })?;
     bridge.set_wc_state(wc_state);
 
-    let mut out = format!(
-        "stashed {} {}",
+    let out = render_stash_push(
         prefix(&stashed_change.id.render(), CHANGE_PREFIX),
-        hex_prefix(stashed_rev.digest(), HEX_PREFIX),
+        &hex_prefix(stashed_rev.digest(), HEX_PREFIX),
+        &description,
+        ctx.presentation().style(),
     );
-    if !description.is_empty() {
-        out.push_str(": ");
-        out.push_str(&escape(&description));
-    }
-    out.push('\n');
 
-    write_stdout(ctx, &out)
+    ctx.print_human(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -574,31 +605,16 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
         bridge.set_wc_state(wc_state);
     }
 
-    let mut out = format!(
-        "popped stash@{{{}}} ({} {})",
+    let out = render_stash_pop(
         plan.index,
         prefix(&plan.stashed_change.id.render(), CHANGE_PREFIX),
-        hex_prefix(plan.entry.revision.digest(), HEX_PREFIX),
+        &hex_prefix(plan.entry.revision.digest(), HEX_PREFIX),
+        &plan.stashed_change.description,
+        plan.conflicts.len(),
+        ctx.presentation().style(),
     );
-    if !plan.stashed_change.description.is_empty() {
-        out.push_str(": ");
-        out.push_str(&escape(&plan.stashed_change.description));
-    }
-    out.push('\n');
-    if !plan.conflicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "{} conflicted {}; run 'ord resolve --list' to inspect",
-            plan.conflicts.len(),
-            if plan.conflicts.len() == 1 {
-                "path"
-            } else {
-                "paths"
-            },
-        );
-    }
 
-    write_stdout(ctx, &out)
+    ctx.print_human(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -626,31 +642,24 @@ fn pop_dry_run(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
             header.push_str(": ");
             header.push_str(&escape(&plan.stashed_change.description));
         }
+        let style = ctx.presentation().style();
         let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current_wc.tree,
             &plan.merged_tree,
-            ctx.presentation().style(),
+            style,
         )?;
-        if !plan.conflicts.is_empty() {
-            let _ = writeln!(
-                out,
-                "would create {} {}",
-                plan.conflicts.len(),
-                if plan.conflicts.len() == 1 {
-                    "conflict"
-                } else {
-                    "conflicts"
-                },
-            );
-        }
-        write_stdout(ctx, &out)
+        out.push_str(&render_stash_pop_dry_run_conflicts(
+            plan.conflicts.len(),
+            style,
+        ));
+        ctx.print_human(&out)
     })
 }
 
 fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let stashes = active_stashes(&idx);
 
@@ -675,22 +684,119 @@ fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
         return write_stdout(ctx, &body);
     }
 
-    let mut out = String::new();
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
+    let mut cache = TreeCache::new(repo.store());
+    let mut rows = Vec::with_capacity(stashes.len());
     for (i, entry) in stashes.iter().enumerate() {
         let change = load_change(repo.store(), &entry.revision)?;
-        let _ = write!(
-            out,
-            "stash@{{{i}}}  {} {}",
-            prefix(&change.id.render(), CHANGE_PREFIX),
-            hex_prefix(entry.revision.digest(), HEX_PREFIX),
-        );
-        if !change.description.is_empty() {
-            out.push_str("  ");
-            out.push_str(&escape(&change.description));
-        }
-        out.push('\n');
+        let parent_tree = match change.parents.first() {
+            Some(parent) => load_change(repo.store(), parent)?.tree,
+            None => empty_tree.clone(),
+        };
+        let file_count = cache.diff_trees(&parent_tree, &change.tree)?.len();
+        rows.push(StashListRow {
+            index: i,
+            change_id_full: change.id.render(),
+            rev_hex_full: hex::encode(entry.revision.digest()),
+            time_ms: change.time,
+            file_count,
+            description: change.description,
+        });
     }
-    write_stdout(ctx, &out)
+    let out = render_stash_list(&rows, style, presentation.time, now_ms);
+    ctx.print_paged(&out)
+}
+
+fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    let stashes = active_stashes(&idx);
+    let (index, entry) = resolve_stash(&stashes, args.stash.as_deref())?;
+    let stashed_change = load_change(repo.store(), &entry.revision)?;
+    let parent_tree = match stashed_change.parents.first() {
+        Some(parent) => Some(load_change(repo.store(), parent)?.tree),
+        None => None,
+    };
+
+    let include_patch = !args.stat;
+    let options = DiffOptions {
+        context: args.context,
+        detail: if include_patch {
+            DiffDetail::FullPatch
+        } else {
+            DiffDetail::StatsOnly
+        },
+        word_diff: false,
+        find_renames: None,
+        find_copies: None,
+    };
+    let diffs = compute_tree_diffs(
+        repo.store(),
+        parent_tree.as_ref(),
+        &stashed_change.tree,
+        &[],
+        repo.config().case_insensitive,
+        options,
+    )?;
+
+    let change_id_full = stashed_change.id.render();
+    let rev_full = entry.revision.render();
+    let op_id_full = entry.op_id.render();
+    let stash_name = format!("stash@{{{index}}}");
+
+    if ctx.is_json() {
+        let message_escaped = escape(&stashed_change.description);
+        return json::print_success_stream(ctx, "stash show", |w| {
+            w.object(|obj| {
+                obj.field_u64("index", index as u64);
+                obj.field_str("name", &stash_name);
+                obj.field_str("op_id", &op_id_full);
+                obj.field_str("revision", &rev_full);
+                obj.field_str("change_id", &change_id_full);
+                obj.field_str("message", &message_escaped);
+                obj.field_u64("time", stashed_change.time);
+                obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
+                obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+            });
+        });
+    }
+
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let rev_hex_full = hex::encode(entry.revision.digest());
+    let header = StashShowHeader {
+        index,
+        change_id_full: &change_id_full,
+        rev_hex_full: &rev_hex_full,
+        rev_full: &rev_full,
+        time_ms: stashed_change.time,
+        description: &stashed_change.description,
+    };
+    let mut out = String::new();
+    render_stash_show_header(&mut out, &header, style, presentation.time, now_ms);
+
+    if args.stat {
+        if diffs.is_empty() {
+            let _ = writeln!(out, "{}", style.dim("no changes"));
+        } else {
+            render_stat_entries_styled(&mut out, &diffs, "", style);
+            render_stat_summary_styled(&mut out, &diffs, style);
+        }
+    } else {
+        render_patches_styled_with_options(
+            &mut out,
+            &diffs,
+            style,
+            false,
+            PatchRenderMode::from_context(ctx),
+        );
+    }
+
+    ctx.print_paged(&out)
 }
 
 fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -732,11 +838,12 @@ fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-    let text = format!(
-        "dropped stash@{{{index}}} ({})\n",
-        hex_prefix(entry.revision.digest(), HEX_PREFIX),
+    let text = render_stash_drop(
+        index,
+        &hex_prefix(entry.revision.digest(), HEX_PREFIX),
+        ctx.presentation().style(),
     );
-    write_stdout(ctx, &text)
+    ctx.print_human(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),

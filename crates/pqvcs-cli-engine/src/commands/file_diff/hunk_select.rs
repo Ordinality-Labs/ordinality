@@ -318,7 +318,7 @@ pub fn build_candidates(
 /// Returns `None` if the hunk cannot be split (fewer than two separate change
 /// runs). Each internal context line is assigned to at most one sub-hunk so
 /// that any subset of sub-hunks applies cleanly via [`apply_hunks_exact`].
-pub fn split_hunk(hunk: &Hunk) -> Option<Vec<Hunk>> {
+pub(crate) fn split_hunk(hunk: &Hunk) -> Option<Vec<Hunk>> {
     #[derive(Debug, Clone, Copy)]
     enum Run {
         Context(usize, usize),

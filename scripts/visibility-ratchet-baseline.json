@@ -10,8 +10,8 @@
       "own_test_only_pub": 27
     },
     "pqvcs-cli": {
-      "unreferenced_pub": 19,
-      "own_test_only_pub": 21
+      "unreferenced_pub": 17,
+      "own_test_only_pub": 23
     },
     "pqvcs-cli-agent": {
       "unreferenced_pub": 12,
@@ -22,16 +22,16 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-core": {
-      "unreferenced_pub": 78,
+      "unreferenced_pub": 74,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
-      "unreferenced_pub": 140,
+      "unreferenced_pub": 136,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
       "unreferenced_pub": 63,
-      "own_test_only_pub": 353
+      "own_test_only_pub": 359
     },
     "pqvcs-cli-hosted": {
       "unreferenced_pub": 10,
@@ -42,7 +42,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {
-      "unreferenced_pub": 39,
+      "unreferenced_pub": 12,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-proof": {
@@ -95,7 +95,7 @@
     },
     "pqvcs-kernel": {
       "unreferenced_pub": 89,
-      "own_test_only_pub": 194
+      "own_test_only_pub": 193
     },
     "pqvcs-keystore": {
       "unreferenced_pub": 3,
