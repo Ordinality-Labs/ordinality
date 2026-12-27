@@ -19,6 +19,9 @@ mod fast_path;
 mod fast_path_tests;
 mod help;
 mod in_process;
+mod json_scope;
+#[cfg(test)]
+mod json_scope_tests;
 #[cfg(test)]
 mod shallow_help_tests;
 #[cfg(test)]
@@ -32,6 +35,10 @@ use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
 use fast_path::{match_fast_path, run_fast_path, FastPathCommand};
+use json_scope::{
+    apply_scoped_json_args, apply_scoped_json_args_to_subcommand, finalize_cli_from_matches,
+    is_json_mode, json_command, supports_json,
+};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
@@ -48,7 +55,7 @@ use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::gc::{self, GcArgs};
-use crate::commands::git::{self, CloneArgs, GitCommand, LfsCommand, PullArgs, SubmoduleCommand};
+use crate::commands::git::{self, CloneArgs, GitCommand, PullArgs};
 use crate::commands::hosted::{self, HostedCommand};
 use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
@@ -57,7 +64,7 @@ use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::pr::{self, PrCommand};
 use crate::commands::proof_show::{self, ProofCommand};
-use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::provenance::{self, ProvenanceArgs};
 use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
@@ -335,135 +342,9 @@ enum Command {
     Bugreport(BugreportArgs),
 }
 
-fn json_arg() -> clap::Arg {
-    clap::Arg::new("json")
-        .long("json")
-        .action(ArgAction::SetTrue)
-        .help("Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose")
-        .help_heading("Global Options")
-}
-
-fn attach_json_recursive(cmd: ClapCommand) -> ClapCommand {
-    cmd.arg(json_arg()).mut_subcommands(attach_json_recursive)
-}
-
-/// Attaches `--json` to a single top-level subcommand (or its JSON-supporting
-/// children) so raw-stream and interactive passthrough commands never advertise
-/// or accept `--json`.
-fn apply_scoped_json_args_to_subcommand(sub: ClapCommand) -> ClapCommand {
-    match sub.get_name() {
-        "completions" => sub,
-        "file" => sub.mut_subcommands(|child| match child.get_name() {
-            "annotate" | "list" | "search" => child.arg(json_arg()),
-            _ => child,
-        }),
-        "agent" => sub.mut_subcommands(|child| match child.get_name() {
-            "list" | "show" | "diff" | "policy" | "close" => child.arg(json_arg()),
-            _ => child,
-        }),
-        "git" => sub.mut_subcommands(|child| match child.get_name() {
-            "colocate" | "sync" | "clone" | "fetch" | "pull" | "push" | "mapping" => {
-                child.arg(json_arg())
-            }
-            _ => child,
-        }),
-        "op" | "config" | "proof" | "hosted" | "pr" | "tag" | "key" | "rehearse" | "bisect"
-        | "workspace" | "shelve" | "branch" | "stash" => attach_json_recursive(sub),
-        _ => sub.arg(json_arg()),
-    }
-}
-
-fn apply_scoped_json_args(cmd: ClapCommand) -> ClapCommand {
-    cmd.mut_subcommands(apply_scoped_json_args_to_subcommand)
-}
-
-fn count_nested_json_flags(matches: &clap::ArgMatches) -> usize {
-    let mut count = 0usize;
-    let mut current = matches.subcommand().map(|(_, m)| m);
-    while let Some(sub) = current {
-        if sub.try_get_one::<bool>("json").ok().flatten().copied() == Some(true) {
-            count = count.saturating_add(1);
-        }
-        current = sub.subcommand().map(|(_, m)| m);
-    }
-    count
-}
-
-fn leaf_arg_explicit(matches: &clap::ArgMatches, arg_id: &str) -> bool {
-    let mut current = matches;
-    while let Some((_, sub)) = current.subcommand() {
-        current = sub;
-    }
-    current.value_source(arg_id) == Some(clap::parser::ValueSource::CommandLine)
-}
-
-/// Reconciles `--json` from root and nested `ArgMatches`, rejecting duplicate
-/// flags, root-vs-subcommand conflicts, and `--json` on unsupported commands at
-/// argument parse time (exit code 2).
-fn finalize_cli_from_matches(
-    cmd: &mut ClapCommand,
-    matches: &clap::ArgMatches,
-    mut cli: Cli,
-) -> Result<Cli, clap::Error> {
-    let root_json = cli.global.json;
-    let nested_count = count_nested_json_flags(matches);
-    let total_json = usize::from(root_json).saturating_add(nested_count);
-    if total_json > 1 {
-        return Err(cmd.error(
-            ErrorKind::ArgumentConflict,
-            "the argument '--json' cannot be used multiple times",
-        ));
-    }
-    cli.global.json = total_json == 1;
-    if root_json {
-        let conflicting_arg: Option<(&str, &str)> = match &cli.command {
-            Command::Provenance(_)
-            | Command::Evolog(_)
-            | Command::Rehearse(RehearseCommand::Pairs(_)) => Some(("format", "--format <FORMAT>")),
-            Command::Diff(_) | Command::Resolve(_) => Some(("tool", "--tool <TOOL>")),
-            Command::Log(_) => {
-                if leaf_arg_explicit(matches, "graph_style") {
-                    Some(("graph_style", "--graph-style <STYLE>"))
-                } else if leaf_arg_explicit(matches, "template") {
-                    Some(("template", "--template <TEMPLATE>"))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some((arg_id, display)) = conflicting_arg
-            && leaf_arg_explicit(matches, arg_id)
-        {
-            return Err(cmd.error(
-                ErrorKind::ArgumentConflict,
-                format!("the argument '--json' cannot be used with '{display}'"),
-            ));
-        }
-    }
-    if cli.global.json && !supports_json(&cli.command) {
-        return Err(cmd.error(
-            ErrorKind::UnknownArgument,
-            format!(
-                "unexpected argument '--json' found: 'ord {}' does not support '--json'",
-                command_name(&cli.command)
-            ),
-        ));
-    }
-    Ok(cli)
-}
-
 /// Builds the full top-level `clap::Command` definition for `ord`.
 pub(crate) fn build_cli_command() -> ClapCommand {
     help::with_categorized_help(apply_scoped_json_args(Cli::command()))
-}
-
-fn is_json_mode(cli: &Cli) -> bool {
-    cli.global.json
-        || matches!(
-            &cli.command,
-            Command::Provenance(args) if args.format == ProvenanceFormat::Json
-        )
 }
 
 fn command_name(command: &Command) -> &'static str {
@@ -622,178 +503,6 @@ fn command_name(command: &Command) -> &'static str {
         },
         Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
-    }
-}
-
-fn supports_json(command: &Command) -> bool {
-    match command {
-        Command::Init(_)
-        | Command::Clone(_)
-        | Command::Pull(_)
-        | Command::Status(_)
-        | Command::Diff(_)
-        | Command::Show(_)
-        | Command::RangeDiff(_)
-        | Command::Save(_)
-        | Command::Switch(_)
-        | Command::Describe(_)
-        | Command::Squash(_)
-        | Command::Split(_)
-        | Command::Abandon(_)
-        | Command::Rebase(_)
-        | Command::Merge(_)
-        | Command::Duplicate(_)
-        | Command::Resolve(_)
-        | Command::Restore(_)
-        | Command::Apply(_)
-        | Command::Undo(_)
-        | Command::Redo(_)
-        | Command::Log(_)
-        | Command::Evolog(_)
-        | Command::Who(_)
-        | Command::Verify(_)
-        | Command::Provenance(_)
-        | Command::Gc(_)
-        | Command::Doctor(_)
-        | Command::Version(_)
-        | Command::Blame(_)
-        | Command::Bugreport(_) => true,
-        Command::Completions(_) => false,
-        Command::Branch(args) => match &args.subcommand {
-            None
-            | Some(
-                BranchCommand::List(_)
-                | BranchCommand::Create(_)
-                | BranchCommand::Set(_)
-                | BranchCommand::Delete(_),
-            ) => true,
-        },
-        Command::Stash(args) => match &args.subcommand {
-            None
-            | Some(
-                StashCommand::List(_)
-                | StashCommand::Push(_)
-                | StashCommand::Pop(_)
-                | StashCommand::Drop(_),
-            ) => true,
-        },
-        Command::Shelve(cmd) => match cmd {
-            ShelveCommand::Push(_)
-            | ShelveCommand::List(_)
-            | ShelveCommand::Show(_)
-            | ShelveCommand::Apply(_)
-            | ShelveCommand::Pop(_)
-            | ShelveCommand::Drop(_) => true,
-        },
-        Command::Op(cmd) => match cmd {
-            OpCommand::Log(_) | OpCommand::Show(_) | OpCommand::Diff(_) | OpCommand::Restore(_) => {
-                true
-            }
-        },
-        Command::Config(cmd) => match cmd {
-            ConfigCommand::List(_)
-            | ConfigCommand::Get(_)
-            | ConfigCommand::Set(_)
-            | ConfigCommand::Unset(_)
-            | ConfigCommand::Path(_) => true,
-        },
-        Command::Proof(cmd) => match cmd {
-            ProofCommand::Create(_)
-            | ProofCommand::Warrant(_)
-            | ProofCommand::Verify(_)
-            | ProofCommand::Protect(_)
-            | ProofCommand::Show(_) => true,
-        },
-        Command::Agent(args) => match &args.subcommand {
-            None => false,
-            Some(
-                AgentCommand::List(_)
-                | AgentCommand::Show(_)
-                | AgentCommand::Diff(_)
-                | AgentCommand::Policy(_)
-                | AgentCommand::Close(_),
-            ) => true,
-        },
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_)
-            | HostedCommand::Enroll(_)
-            | HostedCommand::Unenroll(_)
-            | HostedCommand::Status(_)
-            | HostedCommand::TrustPublisher(_)
-            | HostedCommand::PolicyImport(_)
-            | HostedCommand::DisableSync
-            | HostedCommand::EnableSync => true,
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
-            | HostedCommand::ProofPush(_)
-            | HostedCommand::SyncStatus(_) => true,
-        },
-        Command::Git(cmd) => match cmd {
-            GitCommand::Colocate(_)
-            | GitCommand::Sync(_)
-            | GitCommand::Clone(_)
-            | GitCommand::Fetch(_)
-            | GitCommand::Pull(_)
-            | GitCommand::Push(_)
-            | GitCommand::Mapping(_) => true,
-            GitCommand::Lfs(lfs) => match &lfs.command {
-                LfsCommand::Pull(_)
-                | LfsCommand::Fetch(_)
-                | LfsCommand::Push(_)
-                | LfsCommand::Checkout(_)
-                | LfsCommand::Status(_) => false,
-            },
-            GitCommand::Submodule(sub) => match &sub.command {
-                SubmoduleCommand::Init(_)
-                | SubmoduleCommand::Update(_)
-                | SubmoduleCommand::Sync(_)
-                | SubmoduleCommand::Status(_)
-                | SubmoduleCommand::Add(_) => false,
-            },
-        },
-        Command::Pr(cmd) => match cmd {
-            PrCommand::List(_)
-            | PrCommand::View(_)
-            | PrCommand::Create(_)
-            | PrCommand::Review(_)
-            | PrCommand::Merge(_) => true,
-        },
-        Command::File(cmd) => match cmd {
-            FileCommand::Annotate(_) | FileCommand::List(_) | FileCommand::Search(_) => true,
-            FileCommand::Show(_) => false,
-        },
-        Command::Tag(cmd) => match cmd {
-            TagCommand::List(_) | TagCommand::Set(_) | TagCommand::Delete(_) => true,
-        },
-        Command::Key(cmd) => match cmd {
-            KeyCommand::Export(_)
-            | KeyCommand::List(_)
-            | KeyCommand::Label(_)
-            | KeyCommand::Trust(_)
-            | KeyCommand::Untrust(_) => true,
-        },
-        Command::Rehearse(cmd) => match cmd {
-            RehearseCommand::Inventory(_)
-            | RehearseCommand::Pairs(_)
-            | RehearseCommand::Plan(_)
-            | RehearseCommand::Package(_)
-            | RehearseCommand::Pr(_) => true,
-        },
-        Command::Bisect(cmd) => match cmd {
-            BisectCommand::Start(_)
-            | BisectCommand::Good(_)
-            | BisectCommand::Bad(_)
-            | BisectCommand::Skip(_)
-            | BisectCommand::Run(_)
-            | BisectCommand::Status(_)
-            | BisectCommand::Reset(_) => true,
-        },
-        Command::Workspace(cmd) => match cmd {
-            WorkspaceCommand::Add(_)
-            | WorkspaceCommand::List(_)
-            | WorkspaceCommand::Forget(_)
-            | WorkspaceCommand::UpdateStale(_) => true,
-        },
     }
 }
 
@@ -973,10 +682,6 @@ fn command_label(command: &Command) -> &'static str {
         Command::Completions(_) => "completions",
         Command::Bugreport(_) => "bugreport",
     }
-}
-
-fn json_command(cli: &Cli) -> Option<&'static str> {
-    is_json_mode(cli).then(|| command_name(&cli.command))
 }
 
 fn write_cli_error(ctx: &RunContext, e: &CliError) {

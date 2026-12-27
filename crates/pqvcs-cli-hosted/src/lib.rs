@@ -21,6 +21,7 @@ pub mod hosted;
 pub(crate) mod hosted_bundle;
 #[cfg(feature = "hosted-client")]
 pub(crate) mod hosted_online;
+pub(crate) mod hosted_render;
 
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::keys;
