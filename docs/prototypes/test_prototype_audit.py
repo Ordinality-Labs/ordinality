@@ -46,6 +46,7 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_js_prohibited_generic_aria,
 )
 from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
+from docs.prototypes.test_pr_workbench_and_cli_coverage import TestPrWorkbenchAndCliCoverage  # noqa: F401
 
 
 class PrototypeAuditTest(unittest.TestCase):
@@ -69,11 +70,12 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_core_workflow_prototype_suite_passes_audit(self) -> None:
         report = audit()
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 11)
-        self.assertEqual(report["core_view_prototype_coverage"]["total"], 11)
+        self.assertEqual(report["core_view_prototype_coverage"]["covered"], 12)
+        self.assertEqual(report["core_view_prototype_coverage"]["total"], 12)
         self.assertEqual(report["core_view_prototype_coverage"]["percent"], 100.0)
         for expected_view in (
             "working-copy",
+            "pr-workbench",
             "rehearsal-matrix",
             "agent-guardrails",
             "op-diff-evolog",
@@ -441,6 +443,23 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertNotIn("ord-walkthrough-bar", (PROTOTYPES_DIR / p).read_text(encoding="utf-8"))
         self.assertIn("index.html#working-copy", (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8"))
         self.assertIn('id="mobile-nav-drawer"', (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8"))
+
+    def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        self.assertIn('url=index.html#working-copy', home_html)
+        self.assertNotIn("ord-walkthrough-nav", home_html)
+
+        for name in ("HowItWorks.html", "TryIt.html"):
+            with self.subTest(page=name):
+                html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+                self.assertNotIn("ord-walkthrough-nav", html)
+                self.assertNotIn("ord-walkthrough-bar", html)
+                self.assertIn('data-prototype-disclosure="static-preview"', html)
+                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
+                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
+
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".ord-preview-banner:last-child", chrome_css)
 
     def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

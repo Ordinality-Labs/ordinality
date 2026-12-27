@@ -471,6 +471,21 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#hunk-status-badge").text_content() == "MODIFIED"
             assert page.locator("#wc-change-counter").text_content() == "2 modified"
 
+            # 3b. Interactive hunk selection checkboxes and partial patch commands (-p)
+            assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            page.locator(".hunk-select-checkbox").first.uncheck()
+            assert "1/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord save -p']").click()
+            patch_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Saved 1 selected hunk via ord save -p (1 unselected hunk remains modified)" in patch_out or "Saved 1 selected hunk via ord save -p (1 unselected hunk remain modified)" in patch_out
+            assert "src/auth/token.rs" in patch_out
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord split -p']").click()
+            assert "ord split -p" in (page.locator("#command-output-pre").text_content() or "")
+            page.locator(".btn-patch-cmd[data-patch-cmd='ord squash -p']").click()
+            assert "ord squash -p" in (page.locator("#command-output-pre").text_content() or "")
+            page.locator(".hunk-select-checkbox").first.check()
+            assert "2/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+
             # 4. Clicking DAG nodes and scrubbing timeline synchronizes revision, file tree, and diff
             page.locator(".dag-node[data-id='#4092']").click()
             assert "#4092 Human Checkpoint" in (page.locator("#selected-revision-summary").text_content() or "")
