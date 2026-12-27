@@ -25,7 +25,9 @@ use super::integrate::{
     load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
 };
 use super::rebase::replay_revision;
-use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{
+    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+};
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
 use super::undo::refuse_git_in_progress;
@@ -717,13 +719,12 @@ fn compute_squash(
     let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
     let new_wc_change = load_change(store, &next_wc)?;
 
-    let verb = if dry_run { "would squash" } else { "squashed" };
-    let summary = format!(
-        "{verb} {} into {} ({})",
-        change_prefix(&source_change.id),
-        change_prefix(&dest_change.id),
-        rev_prefix(&new_dest_id),
-    );
+    let summary = ReshapeSummary::Squash {
+        dry_run,
+        source_change_prefix: change_prefix(&source_change.id),
+        dest_change_prefix: change_prefix(&dest_change.id),
+        new_dest_rev_prefix: rev_prefix(&new_dest_id),
+    };
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

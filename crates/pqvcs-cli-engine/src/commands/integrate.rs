@@ -17,6 +17,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::revset;
+use crate::term::Style;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 
@@ -187,10 +188,11 @@ pub fn ensure_no_existing_conflicts(
 }
 
 /// Formats the conflict list and revision-targeted `ord resolve` hint for
-/// `ord rebase`, `ord merge`, and `ord duplicate`.
+/// `ord rebase`, `ord merge`, `ord duplicate`, and commit-reshaping commands.
 pub fn format_conflict_summary(
     conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
     working_copy: &ObjectId,
+    style: Style,
 ) -> String {
     if conflicted_revs.is_empty() {
         return String::new();
@@ -200,38 +202,45 @@ pub fn format_conflict_summary(
         .find(|(rev, _)| rev != working_copy)
         .map(|(rev, _)| rev);
 
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     if first_non_wc.is_some() {
         for (rev, paths) in conflicted_revs {
-            let prefix = rev_prefix(rev);
+            let prefix = style.revision_id_unique(&rev_prefix(rev));
             for path in paths {
-                out.push_str(&format!("  {} (in {prefix})\n", escape(path)));
+                out.push_str(&format!("  {} (in {prefix})\n", style.path(&escape(path))));
             }
         }
     } else {
         for (_, paths) in conflicted_revs {
             for path in paths {
-                out.push_str(&format!("  {}\n", escape(path)));
+                out.push_str(&format!("  {}\n", style.path(&escape(path))));
             }
         }
     }
 
     if let Some(rev) = first_non_wc {
         let prefix = rev_prefix(rev);
-        out.push_str(&format!(
-            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve\n"
-        ));
-    } else {
-        out.push_str(
-            "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve\n",
+        let hint = format!(
+            "hint: run 'ord resolve -r {prefix} --list' to inspect or 'ord resolve -r {prefix} --take <side> <path>' to resolve"
         );
+        out.push_str(&format!("{}\n", style.dim(&hint)));
+    } else {
+        out.push_str(&format!(
+            "{}\n",
+            style.dim(
+                "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
+            )
+        ));
     }
     out
 }
 
 /// Formats deduplicated conflicted paths for `--dry-run` previews without
 /// referencing simulated revision IDs that were never persisted.
-pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) -> String {
+pub fn format_dry_run_conflicts(
+    conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)],
+    style: Style,
+) -> String {
     let mut paths: Vec<&[u8]> = conflicted_revs
         .iter()
         .flat_map(|(_, rev_paths)| rev_paths.iter().map(Vec::as_slice))
@@ -241,9 +250,9 @@ pub fn format_dry_run_conflicts(conflicted_revs: &[(ObjectId, Vec<Vec<u8>>)]) ->
     if paths.is_empty() {
         return String::new();
     }
-    let mut out = String::from("conflicts:\n");
+    let mut out = format!("{}\n", style.conflict("conflicts:"));
     for path in paths {
-        out.push_str(&format!("  {}\n", escape(path)));
+        out.push_str(&format!("  {}\n", style.path(&escape(path))));
     }
     out
 }
@@ -578,5 +587,79 @@ mod tests {
 
         let err = topo_sort_with(&revs, |id| Ok(parents[id].clone())).unwrap_err();
         assert!(err.to_string().contains("cycle"));
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn format_conflict_summary_preserves_plain_and_colored_parity() {
+        let wc = oid(1);
+        let other = oid(2);
+        let other_prefix = rev_prefix(&other);
+
+        assert_eq!(format_conflict_summary(&[], &wc, Style::plain()), "");
+        assert_eq!(format_conflict_summary(&[], &wc, Style::colored()), "");
+
+        // Working-copy-only conflicts.
+        let wc_only = vec![(
+            wc.clone(),
+            vec![b"src/lib.rs".to_vec(), b"bad\x1bpath".to_vec()],
+        )];
+        let plain_wc = format_conflict_summary(&wc_only, &wc, Style::plain());
+        let colored_wc = format_conflict_summary(&wc_only, &wc, Style::colored());
+        assert!(!plain_wc.contains('\x1b'));
+        assert!(colored_wc.contains("\x1b["));
+        assert_eq!(strip_ansi(&colored_wc), plain_wc);
+        assert!(plain_wc.contains("bad\\x1bpath"));
+        assert!(plain_wc.contains("ord resolve --list"));
+
+        // Non-working-copy conflicts include revision prefixes and `-r <prefix>` hint.
+        let non_wc = vec![
+            (wc.clone(), vec![b"a.txt".to_vec()]),
+            (other.clone(), vec![b"b.txt".to_vec()]),
+        ];
+        let plain_non_wc = format_conflict_summary(&non_wc, &wc, Style::plain());
+        let colored_non_wc = format_conflict_summary(&non_wc, &wc, Style::colored());
+        assert!(!plain_non_wc.contains('\x1b'));
+        assert!(colored_non_wc.contains("\x1b["));
+        assert_eq!(strip_ansi(&colored_non_wc), plain_non_wc);
+        assert!(plain_non_wc.contains(&format!("(in {other_prefix})")));
+        assert!(plain_non_wc.contains(&format!("ord resolve -r {other_prefix} --list")));
+    }
+
+    #[test]
+    fn format_dry_run_conflicts_deduplicates_and_preserves_parity() {
+        let a = oid(1);
+        let b = oid(2);
+
+        assert_eq!(format_dry_run_conflicts(&[], Style::plain()), "");
+        assert_eq!(format_dry_run_conflicts(&[], Style::colored()), "");
+
+        let conflicts = vec![
+            (a, vec![b"z.txt".to_vec(), b"a\nfile.txt".to_vec()]),
+            (b, vec![b"z.txt".to_vec()]),
+        ];
+        let plain = format_dry_run_conflicts(&conflicts, Style::plain());
+        let colored = format_dry_run_conflicts(&conflicts, Style::colored());
+        assert!(!plain.contains('\x1b'));
+        assert!(colored.contains("\x1b["));
+        assert_eq!(strip_ansi(&colored), plain);
+        assert_eq!(plain, "conflicts:\n  a\\x0afile.txt\n  z.txt\n");
     }
 }
