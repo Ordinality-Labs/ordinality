@@ -75,9 +75,21 @@ postgres:
   database: ordinality
   username: ordinality
   # Set via --set postgres.password=... or reference postgres.existingSecret.
-  password: "change-me-in-production"
+  password: ""
   existingSecret: ""
   port: 5432
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
   persistence:
     size: 20Gi
     storageClass: ""

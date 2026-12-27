@@ -47,6 +47,13 @@ spec:
               fi
               {{- if .Values.oidc.enabled }}
               if [ -s /etc/ordinality/oidc/jwks.json ]; then
+                count=$#
+                while [ "$count" -gt 0 ]; do
+                  binding=$1
+                  shift
+                  set -- ${1+"$@"} --group-binding "$binding"
+                  count=$((count - 1))
+                done
                 /usr/local/bin/pqvcs-appliance oidc-configure \
                   --appliance-dir /var/lib/ordinality \
                   --issuer "$OIDC_ISSUER" \
@@ -54,12 +61,17 @@ spec:
                   --groups-claim "$OIDC_GROUPS_CLAIM" \
                   --cert-ttl-secs "$OIDC_CERT_TTL_SECS" \
                   --jwks-file /etc/ordinality/oidc/jwks.json \
-                  {{- range .Values.oidc.groupBindings }}
-                  --group-binding {{ . | quote }} \
-                  {{- end }}
+                  ${1+"$@"} \
                   || true
               fi
               {{- end }}
+          {{- if .Values.oidc.enabled }}
+          args:
+            - "--"
+            {{- range .Values.oidc.groupBindings }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "ordinality-appliance.fullname" . }}-config
