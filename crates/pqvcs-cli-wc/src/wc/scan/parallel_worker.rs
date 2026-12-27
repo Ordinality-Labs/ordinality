@@ -1,25 +1,29 @@
 //! Worker-thread directory listing, ignore filtering, metadata probing, and
 //! freshness classification for parallel working-copy walks.
 
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::io;
+#[cfg(unix)]
+use std::os::fd::{AsFd, BorrowedFd};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 
-use crate::wc::file_kind;
 use crate::wc::ignore::IgnoreRules;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::state::{fingerprint_of_metadata, mtime_ns, PathState, WcRecord};
+use crate::wc::state::PathState;
 use crate::wc::tree::join;
 
-use super::batch::file_fingerprint;
 use super::helpers::{
-    has_nested_repository, list_dir, nested_repository, symlink_metadata, DirListingEntry, Warning,
+    has_nested_repository, nested_repository, symlink_metadata, DirListingEntry, Warning,
+};
+use super::input::EntryLookup;
+use super::meta::{
+    list_dir_with_handle, probe_entry_meta, DirEntryKind, DirListing, EntryMeta, LazyPath,
 };
 use super::parallel::{
     DirResult, WalkEvent, WorkItem, WorkQueue, FILE_CHUNK_MIN_ENTRIES, FILE_CHUNK_SIZE,
@@ -84,6 +88,8 @@ fn run_work_item(
         }
         WorkItem::Chunk {
             abs,
+            #[cfg(unix)]
+            dir_fd,
             rel,
             ignored,
             in_scope,
@@ -94,6 +100,8 @@ fn run_work_item(
             let mut events = Vec::with_capacity(entries.len());
             process_entries(
                 &abs,
+                #[cfg(unix)]
+                dir_fd.as_deref().map(AsFd::as_fd),
                 &rel,
                 ignored,
                 in_scope,
@@ -103,6 +111,8 @@ fn run_work_item(
                 queue,
                 &mut events,
             );
+            #[cfg(unix)]
+            drop(dir_fd);
             #[cfg(test)]
             let metadata_log = if log_metadata {
                 super::helpers::take_symlink_metadata_log_state().unwrap_or_default()
@@ -133,8 +143,12 @@ pub(super) fn walk_dir_task(
     queue: &WorkQueue,
 ) -> DirResult {
     let mut events = Vec::new();
-    let names = match list_dir(abs) {
-        Ok(n) => n,
+    let DirListing {
+        entries: names,
+        #[cfg(unix)]
+        dir_fd,
+    } = match list_dir_with_handle(abs) {
+        Ok(listing) => listing,
         Err(e) if !rel.is_empty() && e.kind() == io::ErrorKind::NotFound => {
             if input.is_watched(rel) {
                 events.push(WalkEvent::UnmarkSeen(rel.to_vec()));
@@ -246,6 +260,8 @@ pub(super) fn walk_dir_task(
             events.push(WalkEvent::Subtree(Arc::clone(&slot)));
             chunks.push(WorkItem::Chunk {
                 abs: Arc::clone(&abs_arc),
+                #[cfg(unix)]
+                dir_fd: dir_fd.as_ref().map(Arc::clone),
                 rel: Arc::clone(&rel_arc),
                 ignored,
                 in_scope,
@@ -254,11 +270,15 @@ pub(super) fn walk_dir_task(
                 slot,
             });
         }
+        #[cfg(unix)]
+        drop(dir_fd);
         queue.push_many(chunks);
     } else {
         events.reserve(names.len());
         process_entries(
             abs,
+            #[cfg(unix)]
+            dir_fd.as_deref().map(AsFd::as_fd),
             rel,
             ignored,
             in_scope,
@@ -268,6 +288,8 @@ pub(super) fn walk_dir_task(
             queue,
             &mut events,
         );
+        #[cfg(unix)]
+        drop(dir_fd);
     }
 
     DirResult {
@@ -280,6 +302,7 @@ pub(super) fn walk_dir_task(
 #[allow(clippy::too_many_arguments)]
 fn process_entries(
     abs: &Path,
+    #[cfg(unix)] dir_fd: Option<BorrowedFd<'_>>,
     rel: &[u8],
     ignored: bool,
     in_scope: bool,
@@ -289,8 +312,15 @@ fn process_entries(
     queue: &WorkQueue,
     events: &mut Vec<WalkEvent>,
 ) {
+    let mut path_buf = Vec::with_capacity(rel.len().saturating_add(64));
+    path_buf.extend_from_slice(rel);
+    if !rel.is_empty() {
+        path_buf.push(b'/');
+    }
+    let prefix_len = path_buf.len();
+
     for mut dir_entry in entries {
-        let Some(name) = dir_entry.name.take() else {
+        let Some(name) = dir_entry.name.as_deref() else {
             if in_scope {
                 let lossy = dir_entry.os.to_string_lossy().into_owned().into_bytes();
                 events.push(WalkEvent::Warning(Warning::BadName {
@@ -303,30 +333,36 @@ fn process_entries(
         {
             continue;
         }
-        let path = join(rel, &name);
+        path_buf.truncate(prefix_len);
+        path_buf.extend_from_slice(name);
+        let path = path_buf.as_slice();
         let entry_scope = if in_scope {
             ScopeMatch::InScope
         } else {
-            input.scope_match(&path)
+            input.scope_match(path)
         };
         if entry_scope == ScopeMatch::Outside {
             continue;
         }
-        let hfs_alias = is_hfs_repository_alias(&name);
-        if check_entry_name(&name).is_err() || hfs_alias {
-            if hfs_alias && input.tracked_under(&path) {
-                events.push(WalkEvent::Kept(path.clone()));
+        let hfs_alias = is_hfs_repository_alias(name);
+        if check_entry_name(name).is_err() || hfs_alias {
+            if hfs_alias && input.tracked_under(path) {
+                events.push(WalkEvent::Kept(path.to_vec()));
             }
-            events.push(WalkEvent::Warning(Warning::BadName { path }));
+            events.push(WalkEvent::Warning(Warning::BadName {
+                path: path.to_vec(),
+            }));
             continue;
         }
-        let basename_start = path.len().saturating_sub(name.len());
+        let basename_start = prefix_len;
         let cached_ft = dir_entry.file_type;
         let cached_meta = dir_entry.take_metadata();
-        let child_abs = abs.join(&dir_entry.os);
         if entry_scope == ScopeMatch::AncestorOnly {
             process_ancestor_dir(
-                child_abs,
+                abs,
+                #[cfg(unix)]
+                dir_fd,
+                &dir_entry.os,
                 path,
                 basename_start,
                 ignored,
@@ -339,7 +375,10 @@ fn process_entries(
             );
         } else {
             process_entry(
-                child_abs,
+                abs,
+                #[cfg(unix)]
+                dir_fd,
+                &dir_entry.os,
                 path,
                 basename_start,
                 ignored,
@@ -356,29 +395,31 @@ fn process_entries(
 
 #[allow(clippy::too_many_arguments)]
 fn process_ancestor_dir(
-    abs: PathBuf,
-    path: Vec<u8>,
+    dir_abs: &Path,
+    #[cfg(unix)] dir_fd: Option<BorrowedFd<'_>>,
+    name_os: &OsStr,
+    path: &[u8],
     basename_start: usize,
     ignored: bool,
-    cached_ft: Option<fs::FileType>,
+    cached_ft: Option<DirEntryKind>,
     cached_meta: Option<Metadata>,
     rules: &Arc<IgnoreRules>,
     input: &ScanInput<'_>,
     queue: &WorkQueue,
     events: &mut Vec<WalkEvent>,
 ) {
-    if input.is_skipped(&path) {
+    if input.is_skipped(path) {
         return;
     }
     #[cfg(unix)]
     if let Some(ft) = cached_ft {
-        if ft.is_dir() && !ft.is_symlink() {
-            if input.is_watched(&path) {
-                events.push(WalkEvent::MarkSeen(path.clone()));
+        if ft == DirEntryKind::Dir {
+            if input.is_watched(path) {
+                events.push(WalkEvent::MarkSeen(path.to_vec()));
             }
             process_entry_dir(
-                abs,
-                path,
+                dir_abs.join(name_os),
+                path.to_vec(),
                 basename_start,
                 ignored,
                 false,
@@ -393,26 +434,31 @@ fn process_ancestor_dir(
     #[cfg(not(unix))]
     let _ = cached_ft;
     let meta = match cached_meta {
-        Some(m) => m,
-        None => match symlink_metadata(&abs) {
+        Some(m) => EntryMeta::Std(m),
+        None => match probe_entry_meta(
+            dir_abs,
+            #[cfg(unix)]
+            dir_fd,
+            name_os,
+        ) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(e) => {
-                if input.is_watched(&path) {
-                    events.push(WalkEvent::MarkSeen(path.clone()));
+                if input.is_watched(path) {
+                    events.push(WalkEvent::MarkSeen(path.to_vec()));
                 }
-                emit_unreadable(events, path, e.to_string());
+                emit_unreadable(events, path.to_vec(), e.to_string());
                 return;
             }
         },
     };
-    if classify_metadata(&meta) == FsEntryKind::RealDir {
-        if input.is_watched(&path) {
-            events.push(WalkEvent::MarkSeen(path.clone()));
+    if meta.classify_without_path() == FsEntryKind::RealDir {
+        if input.is_watched(path) {
+            events.push(WalkEvent::MarkSeen(path.to_vec()));
         }
         process_entry_dir(
-            abs,
-            path,
+            dir_abs.join(name_os),
+            path.to_vec(),
             basename_start,
             ignored,
             false,
@@ -472,29 +518,31 @@ fn process_entry_dir(
 
 #[allow(clippy::too_many_arguments)]
 fn process_entry(
-    abs: PathBuf,
-    path: Vec<u8>,
+    dir_abs: &Path,
+    #[cfg(unix)] dir_fd: Option<BorrowedFd<'_>>,
+    name_os: &OsStr,
+    path: &[u8],
     basename_start: usize,
     ignored: bool,
-    cached_ft: Option<fs::FileType>,
+    cached_ft: Option<DirEntryKind>,
     cached_meta: Option<Metadata>,
     rules: &Arc<IgnoreRules>,
     input: &ScanInput<'_>,
     queue: &WorkQueue,
     events: &mut Vec<WalkEvent>,
 ) {
-    if input.is_skipped(&path) {
+    if input.is_skipped(path) {
         return;
     }
     #[cfg(unix)]
     let prechecked = if let Some(ft) = cached_ft {
-        if ft.is_dir() && !ft.is_symlink() {
-            if input.is_watched(&path) {
-                events.push(WalkEvent::MarkSeen(path.clone()));
+        if ft == DirEntryKind::Dir {
+            if input.is_watched(path) {
+                events.push(WalkEvent::MarkSeen(path.to_vec()));
             }
             process_entry_dir(
-                abs,
-                path,
+                dir_abs.join(name_os),
+                path.to_vec(),
                 basename_start,
                 ignored,
                 true,
@@ -505,23 +553,22 @@ fn process_entry(
             );
             return;
         }
-        if ft.is_file() || ft.is_symlink() {
-            let old_idx = input.old.index_of(&path);
-            let old_entry =
-                old_idx.and_then(|i| input.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
-            let rec_idx = input.old_state.records.index_of(&path);
-            let old_rec =
-                rec_idx.and_then(|i| input.old_state.records.get_index(i).map(|(_, r)| r));
-            let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
-            let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-            let basename = path.get(basename_start..).unwrap_or(&path);
+        if matches!(ft, DirEntryKind::File | DirEntryKind::Symlink) {
+            let lookup = input.lookup_entry(path);
+            let has_nondirectory_entry = lookup
+                .old_entry
+                .is_some_and(|(k, _)| k != EntryKind::Directory);
+            let checkout_record = lookup
+                .old_rec
+                .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+            let basename = path.get(basename_start..).unwrap_or(path);
             if !has_nondirectory_entry
                 && !checkout_record
-                && (ignored || rules.is_ignored_in_scope_with_basename(&path, basename, false))
+                && (ignored || rules.is_ignored_in_scope_with_basename(path, basename, false))
             {
                 return;
             }
-            Some((old_idx, old_entry, rec_idx, old_rec))
+            Some(lookup)
         } else {
             None
         }
@@ -534,27 +581,36 @@ fn process_entry(
         None
     };
     let meta = match cached_meta {
-        Some(m) => m,
-        None => match symlink_metadata(&abs) {
+        Some(m) => EntryMeta::Std(m),
+        None => match probe_entry_meta(
+            dir_abs,
+            #[cfg(unix)]
+            dir_fd,
+            name_os,
+        ) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(e) => {
-                if input.is_watched(&path) {
-                    events.push(WalkEvent::MarkSeen(path.clone()));
+                if input.is_watched(path) {
+                    events.push(WalkEvent::MarkSeen(path.to_vec()));
                 }
-                emit_unreadable(events, path, e.to_string());
+                emit_unreadable(events, path.to_vec(), e.to_string());
                 return;
             }
         },
     };
-    if input.is_watched(&path) {
-        events.push(WalkEvent::MarkSeen(path.clone()));
+    if input.is_watched(path) {
+        events.push(WalkEvent::MarkSeen(path.to_vec()));
     }
-    let kind = classify_metadata_at(&abs, &meta);
+    let lazy_abs = LazyPath::Child {
+        dir: dir_abs,
+        name: name_os,
+    };
+    let kind = meta.classify_at(&lazy_abs);
     if kind == FsEntryKind::RealDir {
         process_entry_dir(
-            abs,
-            path,
+            dir_abs.join(name_os),
+            path.to_vec(),
             basename_start,
             ignored,
             true,
@@ -565,67 +621,64 @@ fn process_entry(
         );
         return;
     }
-    let (old_idx, old_entry, rec_idx, old_rec) = match prechecked {
-        Some(quad) => quad,
+    let lookup = match prechecked {
+        Some(l) => l,
         None => {
-            let old_idx = input.old.index_of(&path);
-            let old_entry =
-                old_idx.and_then(|i| input.old.get_index_ref(i).map(|(_, k, t)| (k, t)));
-            let rec_idx = input.old_state.records.index_of(&path);
-            let old_rec =
-                rec_idx.and_then(|i| input.old_state.records.get_index(i).map(|(_, r)| r));
-            let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
-            let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-            let basename = path.get(basename_start..).unwrap_or(&path);
+            let lookup = input.lookup_entry(path);
+            let has_nondirectory_entry = lookup
+                .old_entry
+                .is_some_and(|(k, _)| k != EntryKind::Directory);
+            let checkout_record = lookup
+                .old_rec
+                .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+            let basename = path.get(basename_start..).unwrap_or(path);
             if !has_nondirectory_entry
                 && !checkout_record
-                && (ignored || rules.is_ignored_in_scope_with_basename(&path, basename, false))
+                && (ignored || rules.is_ignored_in_scope_with_basename(path, basename, false))
             {
                 return;
             }
-            (old_idx, old_entry, rec_idx, old_rec)
+            lookup
         }
     };
     if matches!(
-        old_rec.map(|r| &r.state),
+        lookup.old_rec.map(|r| &r.state),
         Some(PathState::Unmaterialized { .. })
     ) {
         return;
     }
     match kind {
-        FsEntryKind::Symlink => classify_symlink(
-            abs, path, meta, old_idx, old_entry, rec_idx, old_rec, input, events,
-        ),
-        FsEntryKind::RealFile => classify_file(
-            abs, path, meta, old_idx, old_entry, rec_idx, old_rec, input, events,
-        ),
+        FsEntryKind::Symlink => {
+            classify_symlink(dir_abs, name_os, path, meta, lookup, input, events)
+        }
+        FsEntryKind::RealFile => classify_file(dir_abs, name_os, path, meta, lookup, input, events),
         FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
-            events.push(WalkEvent::Kept(path.clone()));
-            events.push(WalkEvent::Warning(Warning::OtherKind { path }));
+            let owned = path.to_vec();
+            events.push(WalkEvent::Kept(owned.clone()));
+            events.push(WalkEvent::Warning(Warning::OtherKind { path: owned }));
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn classify_symlink(
-    abs: PathBuf,
-    path: Vec<u8>,
-    meta: Metadata,
-    old_idx: Option<usize>,
-    old_entry: Option<(EntryKind, &ObjectId)>,
-    rec_idx: Option<usize>,
-    old_rec: Option<&WcRecord>,
+    dir_abs: &Path,
+    name_os: &OsStr,
+    path: &[u8],
+    meta: EntryMeta,
+    lookup: EntryLookup<'_>,
     input: &ScanInput<'_>,
     events: &mut Vec<WalkEvent>,
 ) {
-    let mtime = mtime_ns(&meta);
-    let fp = fingerprint_of_metadata(&meta);
-    if let Some(rec) = old_rec
+    let mtime = meta.mtime_ns();
+    let fp = meta.fingerprint();
+    if let Some(rec) = lookup.old_rec
         && let PathState::Normal(entry) = &rec.state
         && entry.kind == EntryKind::Symlink
         && input.old_state.is_fresh(rec, meta.len(), mtime, fp)
     {
-        if let (Some(oi), Some((ok, ot)), Some(ri)) = (old_idx, old_entry, rec_idx)
+        if let (Some(oi), Some((ok, ot)), Some(ri)) =
+            (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
             && ok == entry.kind
             && *ot == entry.target
             && rec.size == meta.len()
@@ -638,7 +691,7 @@ fn classify_symlink(
             });
         } else {
             events.push(WalkEvent::FreshSymlink {
-                path,
+                path: path.to_vec(),
                 entry: entry.clone(),
                 size: meta.len(),
                 mtime,
@@ -646,55 +699,65 @@ fn classify_symlink(
         }
         return;
     }
-    events.push(WalkEvent::DirtySymlink { abs, path, meta });
+    events.push(WalkEvent::DirtySymlink {
+        abs: dir_abs.join(name_os),
+        path: path.to_vec(),
+        meta,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
 fn classify_file(
-    abs: PathBuf,
-    path: Vec<u8>,
-    meta: Metadata,
-    old_idx: Option<usize>,
-    old_entry: Option<(EntryKind, &ObjectId)>,
-    rec_idx: Option<usize>,
-    old_rec: Option<&WcRecord>,
+    dir_abs: &Path,
+    name_os: &OsStr,
+    path: &[u8],
+    meta: EntryMeta,
+    lookup: EntryLookup<'_>,
     input: &ScanInput<'_>,
     events: &mut Vec<WalkEvent>,
 ) {
-    let mtime = mtime_ns(&meta);
-    let state = old_rec.map(|r| &r.state);
-    let kind = file_kind::classify_regular_file(&meta, old_entry.map(|(k, _)| k));
+    let mtime = meta.mtime_ns();
+    let state = lookup.old_rec.map(|r| &r.state);
+    let kind = meta.classify_regular_file(lookup.old_entry.map(|(k, _)| k));
     let git_link_target =
         if input.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
-            old_entry
+            lookup
+                .old_entry
                 .filter(|(k, _)| *k == EntryKind::Symlink)
                 .map(|(_, target)| target.clone())
         } else {
             None
         };
-    let known = match (old_rec, state) {
+    let known = match (lookup.old_rec, state) {
         (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
         (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
             s.disk_content().map(|id| (r, id))
         }
         _ => None,
     };
-    let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
+    let has_nondirectory_entry = lookup
+        .old_entry
+        .is_some_and(|(k, _)| k != EntryKind::Directory);
     if matches!(state, None | Some(PathState::Normal(_)))
         && !has_nondirectory_entry
         && input.max_new != 0
         && meta.len() > input.max_new
-        && !input.include.iter().any(|p| under(&path, p))
+        && !input.include.iter().any(|p| under(path, p))
     {
-        events.push(WalkEvent::TooLarge(path, meta.len()));
+        events.push(WalkEvent::TooLarge(path.to_vec(), meta.len()));
         return;
     }
     if let Some((rec, id)) = known {
-        let current_fp = fingerprint_of_metadata(&meta);
+        let current_fp = meta.fingerprint();
         if input.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
-            let fp = file_fingerprint(&abs, &meta, meta.len(), mtime);
+            let lazy_abs = LazyPath::Child {
+                dir: dir_abs,
+                name: name_os,
+            };
+            let fp = meta.file_fingerprint(&lazy_abs, meta.len(), mtime);
             if git_link_target.is_none()
-                && let (Some(oi), Some((ok, ot)), Some(ri)) = (old_idx, old_entry, rec_idx)
+                && let (Some(oi), Some((ok, ot)), Some(ri)) =
+                    (lookup.old_idx, lookup.old_entry, lookup.rec_idx)
                 && let PathState::Normal(entry) = &rec.state
                 && ok == entry.kind
                 && *ot == entry.target
@@ -708,18 +771,22 @@ fn classify_file(
                 });
             } else {
                 events.push(WalkEvent::FreshFile {
-                    path,
+                    path: path.to_vec(),
                     size: meta.len(),
                     mtime,
                     fingerprint: fp,
                     kind,
                     git_link_target,
                     id: id.clone(),
-                    rec_idx,
+                    rec_idx: lookup.rec_idx,
                 });
             }
             return;
         }
     }
-    events.push(WalkEvent::DirtyFile { abs, path, meta });
+    events.push(WalkEvent::DirtyFile {
+        abs: dir_abs.join(name_os),
+        path: path.to_vec(),
+        meta,
+    });
 }
