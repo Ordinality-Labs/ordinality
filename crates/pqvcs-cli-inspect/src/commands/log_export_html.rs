@@ -4,10 +4,10 @@
 //! stylesheets, or fonts) so the exported file works completely offline and
 //! under strict Content Security Policy rules.
 //!
-//! All untrusted text fields (`description`, `branches`, `tags`, `remotes`,
-//! `run_id`) must already be passed through [`crate::display::escape`] before
-//! reaching this module; this module additionally applies strict HTML/SVG and
-//! script-safe JSON escaping.
+//! All untrusted text fields (`description`, `signer`, `branches`, `tags`,
+//! `remotes`, `run_id`) must already be passed through [`crate::display::escape`]
+//! before reaching this module; this module additionally applies strict HTML/SVG
+//! and script-safe JSON escaping.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -254,6 +254,8 @@ fn build_json_payload(
     node_ids: &HashMap<ObjectId, String>,
     index_by_id: &HashMap<&ObjectId, usize>,
     clusters: &[RunCluster],
+    lanes: &[usize],
+    card_x: usize,
 ) -> String {
     let mut out = String::from("{\"nodes\":[");
     for (idx, node) in nodes.iter().enumerate() {
@@ -261,9 +263,13 @@ fn build_json_payload(
             out.push(',');
         }
         let dom_id = node_ids.get(&node.id).map_or("", String::as_str);
+        let col = lanes.get(idx).copied().unwrap_or(0);
+        let cx = node_center_x(col);
+        let cy = node_center_y(idx);
+        let center_x = cx.saturating_add(card_x.saturating_add(CARD_WIDTH)) / 2;
         let _ = write!(
             out,
-            "{{\"idx\":{idx},\"id\":\"{}\",\"change\":\"{}\",\"rev\":\"{}\",\"kind\":\"{}\",\"kindClass\":\"{}\",\"hasConflict\":{},\"description\":\"{}\",\"runId\":",
+            "{{\"idx\":{idx},\"id\":\"{}\",\"x\":{center_x},\"y\":{cy},\"change\":\"{}\",\"rev\":\"{}\",\"kind\":\"{}\",\"kindClass\":\"{}\",\"hasConflict\":{},\"description\":\"{}\",\"signer\":\"{}\",\"timestamp\":\"{}\",\"runId\":",
             escape_json_string(dom_id),
             escape_json_string(&node.change_prefix),
             escape_json_string(&node.rev_prefix),
@@ -271,6 +277,8 @@ fn build_json_payload(
             escape_json_string(kind_class(node.kind, node.has_conflict)),
             node.has_conflict,
             escape_json_string(&node.description),
+            escape_json_string(&node.signer),
+            escape_json_string(&node.timestamp),
         );
         match &node.run_id {
             Some(run_id) => {
@@ -329,11 +337,9 @@ fn render_svg(
     node_ids: &HashMap<ObjectId, String>,
     index_by_id: &HashMap<&ObjectId, usize>,
     clusters: &[RunCluster],
+    lanes: &[usize],
+    card_x: usize,
 ) -> String {
-    let (lanes, num_lanes) = assign_lanes(nodes);
-    let card_x = PAD_X
-        .saturating_add(num_lanes.saturating_mul(LANE_WIDTH))
-        .saturating_add(16);
     let svg_width = card_x.saturating_add(CARD_WIDTH).saturating_add(44);
     let svg_height = PAD_Y
         .saturating_add(nodes.len().saturating_mul(ROW_HEIGHT))
@@ -472,7 +478,7 @@ fn render_svg(
         let stub_start = cx.saturating_add(13);
         let _ = writeln!(
             svg,
-            "    <line class=\"card-link\" x1=\"{stub_start}\" y1=\"{cy}\" x2=\"{card_x}\" y2=\"{cy}\" stroke=\"#cbd5e1\" stroke-width=\"1.2\" stroke-dasharray=\"3 3\"/>"
+            "    <line class=\"card-link\" x1=\"{stub_start}\" y1=\"{cy}\" x2=\"{card_x}\" y2=\"{cy}\" stroke-width=\"1.2\" stroke-dasharray=\"3 3\"/>"
         );
 
         // Semantic node glyph.
@@ -480,33 +486,33 @@ fn render_svg(
             NodeKind::WorkingCopy if node.has_conflict => {
                 let _ = writeln!(
                     svg,
-                    "    <circle class=\"node-glyph\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" fill=\"#fee2e2\" stroke=\"#dc2626\" stroke-width=\"2.5\"/>"
+                    "    <circle class=\"node-glyph glyph-conflict\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" stroke-width=\"2.5\"/>"
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" fill=\"#b91c1c\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
+                    "    <text class=\"glyph-text glyph-text-conflict\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
                     cy.saturating_add(4)
                 );
             }
             NodeKind::WorkingCopy => {
                 let _ = writeln!(
                     svg,
-                    "    <circle class=\"node-glyph\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" fill=\"#dcfce7\" stroke=\"#16a34a\" stroke-width=\"2.5\"/>"
+                    "    <circle class=\"node-glyph glyph-wc\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" stroke-width=\"2.5\"/>"
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" fill=\"#15803d\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
+                    "    <text class=\"glyph-text glyph-text-wc\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">@</text>",
                     cy.saturating_add(4)
                 );
             }
             NodeKind::Conflicted => {
                 let _ = writeln!(
                     svg,
-                    "    <circle class=\"node-glyph\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" fill=\"#fee2e2\" stroke=\"#dc2626\" stroke-width=\"2.5\"/>"
+                    "    <circle class=\"node-glyph glyph-conflict\" cx=\"{cx}\" cy=\"{cy}\" r=\"12\" stroke-width=\"2.5\"/>"
                 );
                 let _ = writeln!(
                     svg,
-                    "    <text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" fill=\"#b91c1c\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">!</text>",
+                    "    <text class=\"glyph-text glyph-text-conflict\" x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-size=\"14\" font-weight=\"700\" font-family=\"ui-monospace, monospace\">!</text>",
                     cy.saturating_add(5)
                 );
             }
@@ -517,7 +523,7 @@ fn render_svg(
                 let right = cx.saturating_add(13);
                 let _ = writeln!(
                     svg,
-                    "    <polygon class=\"node-glyph\" points=\"{cx},{top} {right},{cy} {cx},{bottom} {left},{cy}\" fill=\"#f3e8ff\" stroke=\"{accent}\" stroke-width=\"2.3\"/>"
+                    "    <polygon class=\"node-glyph glyph-agent\" points=\"{cx},{top} {right},{cy} {cx},{bottom} {left},{cy}\" stroke=\"{accent}\" stroke-width=\"2.3\"/>"
                 );
                 let _ = writeln!(
                     svg,
@@ -527,7 +533,7 @@ fn render_svg(
             NodeKind::Regular => {
                 let _ = writeln!(
                     svg,
-                    "    <circle class=\"node-glyph\" cx=\"{cx}\" cy=\"{cy}\" r=\"9.5\" fill=\"#ffffff\" stroke=\"{accent}\" stroke-width=\"2.5\"/>"
+                    "    <circle class=\"node-glyph glyph-regular\" cx=\"{cx}\" cy=\"{cy}\" r=\"9.5\" stroke=\"{accent}\" stroke-width=\"2.5\"/>"
                 );
                 let _ = writeln!(
                     svg,
@@ -538,16 +544,9 @@ fn render_svg(
 
         // Revision card.
         let card_y = cy.saturating_sub(CARD_HEIGHT / 2);
-        let card_stroke = match node.kind {
-            NodeKind::WorkingCopy if node.has_conflict => "#fca5a5",
-            NodeKind::WorkingCopy => "#86efac",
-            NodeKind::Conflicted => "#fca5a5",
-            NodeKind::Agent => "#d8b4fe",
-            NodeKind::Regular => "#cbd5e1",
-        };
         let _ = writeln!(
             svg,
-            "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"8\" fill=\"#ffffff\" stroke=\"{card_stroke}\" stroke-width=\"1.4\"/>"
+            "    <rect class=\"node-card\" x=\"{card_x}\" y=\"{card_y}\" width=\"{CARD_WIDTH}\" height=\"{CARD_HEIGHT}\" rx=\"8\" stroke-width=\"1.4\"/>"
         );
 
         let refs_summary = truncate_chars(&format_refs_summary(node), MAX_SVG_REFS_CHARS);
@@ -561,40 +560,47 @@ fn render_svg(
         );
         let _ = write!(
             svg,
-            "<tspan fill=\"#0f172a\" font-weight=\"700\">{}</tspan> ",
+            "<tspan class=\"card-change\" font-weight=\"700\">{}</tspan> ",
             escape_html(&node.change_prefix)
         );
         let _ = write!(
             svg,
-            "<tspan fill=\"#64748b\">{}</tspan>",
+            "<tspan class=\"card-rev\">{}</tspan>",
             escape_html(&node.rev_prefix)
         );
         if !refs_summary.is_empty() {
-            let ref_fill = if node.has_conflict {
-                "#dc2626"
+            if node.has_conflict {
+                let _ = write!(
+                    svg,
+                    " <tspan class=\"card-refs card-refs-conflict\" font-weight=\"600\">{}</tspan>",
+                    escape_html(&refs_summary)
+                );
             } else if node.run_id.is_some() {
-                accent
+                let _ = write!(
+                    svg,
+                    " <tspan class=\"card-refs\" fill=\"{accent}\" font-weight=\"600\">{}</tspan>",
+                    escape_html(&refs_summary)
+                );
             } else {
-                "#0369a1"
-            };
-            let _ = write!(
-                svg,
-                " <tspan fill=\"{ref_fill}\" font-weight=\"600\">{}</tspan>",
-                escape_html(&refs_summary)
-            );
+                let _ = write!(
+                    svg,
+                    " <tspan class=\"card-refs card-refs-default\" font-weight=\"600\">{}</tspan>",
+                    escape_html(&refs_summary)
+                );
+            }
         }
         svg.push_str("</text>\n");
 
         if node.description.is_empty() {
             let _ = writeln!(
                 svg,
-                "    <text x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12\" font-style=\"italic\" fill=\"#94a3b8\" font-family=\"system-ui, -apple-system, sans-serif\">(no description)</text>"
+                "    <text class=\"card-desc-empty\" x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12\" font-style=\"italic\" font-family=\"system-ui, -apple-system, sans-serif\">(no description)</text>"
             );
         } else {
             let desc = truncate_chars(&node.description, MAX_SVG_DESC_CHARS);
             let _ = writeln!(
                 svg,
-                "    <text x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12.5\" fill=\"#334155\" font-family=\"system-ui, -apple-system, sans-serif\">{}</text>",
+                "    <text class=\"card-desc\" x=\"{text_x}\" y=\"{line2_y}\" font-size=\"12.5\" font-family=\"system-ui, -apple-system, sans-serif\">{}</text>",
                 escape_html(&desc)
             );
         }
@@ -674,12 +680,19 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
     }
     out.push_str("    </select>\n");
     out.push_str(
-        "    <input id=\"search-input\" type=\"search\" placeholder=\"Search rev, ref, description...\" aria-label=\"Search revisions\">\n",
+        "    <input id=\"search-input\" type=\"search\" placeholder=\"Search rev, ref, signer, description...\" title=\"Press / to focus search\" aria-label=\"Search revisions\">\n",
     );
-    out.push_str("    <button id=\"zoom-out\" type=\"button\" title=\"Zoom out\">-</button>\n");
-    out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom\"><span id=\"zoom-label\">100%</span></button>\n");
-    out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in\">+</button>\n");
-    out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport\">Fit</button>\n");
+    let _ = writeln!(
+        out,
+        "    <span id=\"match-count\" class=\"match-count\" aria-live=\"polite\">{} / {} shown</span>",
+        nodes.len(),
+        nodes.len()
+    );
+    out.push_str("    <button id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\">-</button>\n");
+    out.push_str("    <button id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\"><span id=\"zoom-label\">100%</span></button>\n");
+    out.push_str("    <button id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\">+</button>\n");
+    out.push_str("    <button id=\"zoom-fit\" type=\"button\" title=\"Fit graph to viewport (f)\">Fit</button>\n");
+    out.push_str("    <button id=\"theme-toggle\" type=\"button\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: Auto\">Theme: Auto</button>\n");
     out.push_str("  </div>\n");
     out.push_str("</header>\n");
 
@@ -689,8 +702,12 @@ pub(crate) fn render_html(nodes: &[ExportNode]) -> String {
         .enumerate()
         .map(|(idx, n)| (&n.id, idx))
         .collect();
-    let svg = render_svg(nodes, &node_ids, &index_by_id, &clusters);
-    let json = build_json_payload(nodes, &node_ids, &index_by_id, &clusters);
+    let (lanes, num_lanes) = assign_lanes(nodes);
+    let card_x = PAD_X
+        .saturating_add(num_lanes.saturating_mul(LANE_WIDTH))
+        .saturating_add(16);
+    let svg = render_svg(nodes, &node_ids, &index_by_id, &clusters, &lanes, card_x);
+    let json = build_json_payload(nodes, &node_ids, &index_by_id, &clusters, &lanes, card_x);
 
     out.push_str("<main class=\"workspace\">\n");
     out.push_str("  <section id=\"dag-viewport\" class=\"viewport\">\n");
