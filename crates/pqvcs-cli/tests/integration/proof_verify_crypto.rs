@@ -681,7 +681,7 @@ fn verify_proof_action_script_reports_io_error_as_error() {
 
     // An existing directory without `.ord/` passes run.sh's `[ -d "$repo_path" ]`
     // input validation, then causes `ord proof verify --json --repo=...` to fail
-    // with CliError::Io (exit 1, empty stdout, ordinality.cli.v1 error on stderr).
+    // with CliError::Io (exit 74, empty stdout, I/O diagnostic on stderr).
     let empty_repo = ord.dir().join("empty-repo");
     fs::create_dir(&empty_repo).unwrap();
 
@@ -711,8 +711,8 @@ fn verify_proof_action_script_reports_io_error_as_error() {
         .expect("run verify-proof action on I/O error");
     assert_eq!(
         io_err_run.status.code(),
-        Some(1),
-        "action must exit 1 on --json I/O error: stdout={} stderr={}",
+        Some(74),
+        "action must exit 74 on --json I/O error: stdout={} stderr={}",
         String::from_utf8_lossy(&io_err_run.stdout),
         String::from_utf8_lossy(&io_err_run.stderr)
     );
@@ -729,7 +729,7 @@ fn verify_proof_action_script_reports_io_error_as_error() {
     let jq_check = Command::new("jq")
         .args([
             "-e",
-            "length == 1 and .[0].status == \"error\" and .[0].exit_code == 1 and .[0].result == null and (.[0].error | length > 0)",
+            "length == 1 and .[0].status == \"error\" and .[0].exit_code == 74 and .[0].result == null and (.[0].error | length > 0)",
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -747,13 +747,13 @@ fn verify_proof_action_script_reports_io_error_as_error() {
         .expect("validate results-json with jq");
     assert!(
         jq_check.status.success(),
-        "results-json must record status=error, exit_code=1, result=null: {results_json} (stderr={})",
+        "results-json must record status=error, exit_code=74, result=null: {results_json} (stderr={})",
         String::from_utf8_lossy(&jq_check.stderr)
     );
 
     let summary = fs::read_to_string(&gh_summary).unwrap();
     assert!(summary.contains("- **Status:** `error`"), "{summary}");
-    assert!(summary.contains("| **error** | `1` |"), "{summary}");
+    assert!(summary.contains("| **error** | `74` |"), "{summary}");
 }
 
 #[test]
