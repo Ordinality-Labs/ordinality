@@ -5241,10 +5241,10 @@ jobs:
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign --features pqvcs-sign/https-transport --lib --bin pqvcs-sign --test integration --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"
           else
             cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings
-            cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
+            cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign --features pqvcs-sign/https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
           fi
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))

@@ -1034,12 +1034,12 @@ if [[ -n "$ci_static" ]]; then
         if [[ "$fg_rc" -eq 0 ]]; then
             if [[ "$ci_static_scope_no_default" != "false" ]]; then
                 record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
-                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
+                [[ "$fg_rc" -eq 0 ]] && { record_cargo_json_units_rc "cargo clippy (pqvcs-sign https-transport, pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-build-firewall --features pqvcs-sign/https-transport,pqvcs-build-firewall/provenance --lib --bins --tests ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; }
             else
                 printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+                record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --lib --bins --tests --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
             fi
         fi
-        if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
 
         if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
             sign_bin="${PQVCS_SIGN_BIN:-}"
@@ -1426,7 +1426,7 @@ if (( ${#worker_tests[@]} )); then
     if [[ "$worker_fg_rc" -eq 0 ]]; then
         if [[ "$worker_clippy_no_default" -eq 1 ]]; then
             step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || worker_fg_rc=$?
-            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
+            [[ "$worker_fg_rc" -eq 0 ]] && { step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign --features pqvcs-sign/https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || worker_fg_rc=$?; }
         else
             printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
         fi
@@ -1560,13 +1560,13 @@ step_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --
 # Scope secondary feature passes to feature-affected targets: fault-injection
 # (pqvcs-cli-wc/git/cli), --no-default-features (mldsa-context-gated crates
 # pqvcs-kernel/sign/keystore unified in one Cargo call; CLI crates enforced by
-# check-cli-mldsa-cfg.py), pqvcs-sign's opt-in https-transport feature, and
-# pqvcs-build-firewall's provenance feature. Extend these target lists if new
-# feature-gated targets are added.
+# check-cli-mldsa-cfg.py), and merged pqvcs-sign (https-transport) +
+# pqvcs-build-firewall (provenance) with pqvcs-kernel for libc feature parity.
+# Extend these target lists if new feature-gated targets are added.
+# Keep --lib --bins --tests so bin test harnesses with test = false are skipped.
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || local_fg_rc=$?; fi
 if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport)" cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings || local_fg_rc=$?; fi
-if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings || local_fg_rc=$?; fi
+if [[ "$local_fg_rc" -eq 0 ]]; then step_rc "cargo clippy (pqvcs-sign https-transport, pqvcs-build-firewall provenance)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-build-firewall --features pqvcs-sign/https-transport,pqvcs-build-firewall/provenance --lib --bins --tests -- -D warnings || local_fg_rc=$?; fi
 
 wait "$local_static_pid" || true
 local_static_pid=""

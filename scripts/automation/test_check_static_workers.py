@@ -795,24 +795,60 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 5 clippy passes (including https-transport and provenance), sign, adapter crates, and firewall provenance tests.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 4 clippy passes (merging https-transport and provenance with pqvcs-kernel feature parity), sign, adapter crates, and firewall provenance tests.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 9, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 9)
+        self.assertEqual(len(st_json), 8, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 8)
         fw_build_calls = [c for c in calls_st if c[:1] == ["build"] and "pqvcs-build-firewall" in c]
         self.assertEqual(len(fw_build_calls), 1, fw_build_calls)
         self.assertNotIn("--no-default-features", fw_build_calls[0])
-        self.assertTrue(
-            any(c[:1] == ["clippy"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c for c in calls_st),
-            calls_st,
-        )
+        merged_clippy_calls = [
+            c
+            for c in calls_st
+            if c[:1] == ["clippy"]
+            and "pqvcs-kernel" in c
+            and "pqvcs-sign" in c
+            and "pqvcs-build-firewall" in c
+            and "--features" in c
+            and "pqvcs-sign/https-transport,pqvcs-build-firewall/provenance" in c
+        ]
+        self.assertEqual(len(merged_clippy_calls), 1, calls_st)
+        self.assertIn("--lib", merged_clippy_calls[0])
+        self.assertIn("--bins", merged_clippy_calls[0])
+        self.assertIn("--tests", merged_clippy_calls[0])
+        self.assertNotIn("--all-targets", merged_clippy_calls[0])
         self.assertTrue(
             any(c[:1] == ["test"] and "pqvcs-build-firewall" in c and "--features" in c and "provenance" in c and "at_c20_provenance" in c for c in calls_st),
             calls_st,
         )
+
+        # 3b. --ci-static with --scope-no-default false falls back to standalone pqvcs-build-firewall provenance clippy without --all-targets.
+        units_static_scoped = root / "units-static-scoped.jsonl"
+        proc_st_scoped, calls_st_scoped = run_sh(
+            ["--ci-static", "--scope-no-default", "false"],
+            {"CARGO_ACTIVE_UNITS_FILE": str(units_static_scoped)},
+        )
+        self.assertEqual(proc_st_scoped.returncode, 0, proc_st_scoped.stdout + proc_st_scoped.stderr)
+        st_scoped_json = [c for c in calls_st_scoped if "--message-format=json-render-diagnostics" in c]
+        self.assertEqual(len(st_scoped_json), 7, st_scoped_json)
+        self.assertEqual(len(units_static_scoped.read_text(encoding="utf-8").splitlines()), 7)
+        standalone_fw_clippy = [
+            c
+            for c in calls_st_scoped
+            if c[:1] == ["clippy"]
+            and "pqvcs-build-firewall" in c
+            and "--features" in c
+            and "provenance" in c
+        ]
+        self.assertEqual(len(standalone_fw_clippy), 1, calls_st_scoped)
+        self.assertNotIn("pqvcs-sign", standalone_fw_clippy[0])
+        self.assertNotIn("--all-targets", standalone_fw_clippy[0])
+        self.assertIn("--lib", standalone_fw_clippy[0])
+        self.assertIn("--bins", standalone_fw_clippy[0])
+        self.assertIn("--tests", standalone_fw_clippy[0])
 
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
