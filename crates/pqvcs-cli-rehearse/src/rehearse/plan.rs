@@ -23,7 +23,8 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::tree_merge::merge_trees;
+use crate::wc::tree::TreeCache;
+use crate::wc::tree_merge::merge_trees_with_cache;
 
 /// Parameters for a full-stage `ord rehearse plan` run.
 #[derive(Debug, Clone)]
@@ -51,22 +52,26 @@ pub(super) fn rehearse_with(
     let hash = repo.config().hash;
     let backing = ScanOverlayStore::new(repo.store(), hash);
     let store = CappedStore::new(&backing, request.pairs.cap_bytes);
+    let mut cache = TreeCache::new(&store);
 
-    let session = pairs::run_pairs_in_session(repo, idx, git, &store, &request.pairs)?;
+    let session = pairs::run_pairs_in_session(repo, idx, git, &store, &mut cache, &request.pairs)?;
     let mut rehearsal = session.rehearsal;
     let pairs_stopped = matches!(rehearsal.completion, Completion::Incomplete(_));
 
-    let group_outcome = groups::simulate(&groups::GroupSimInput {
-        store: &store,
-        hash,
-        base_tree: &session.base_tree,
-        candidates: &rehearsal.candidates,
-        ready: &session.ready,
-        pairs: &rehearsal.pairs,
-        budget: &request.group_budget,
-        cap_bytes: request.pairs.cap_bytes,
-        already_stopped: pairs_stopped,
-    })?;
+    let group_outcome = groups::simulate(
+        &mut cache,
+        &groups::GroupSimInput {
+            store: &store,
+            hash,
+            base_tree: &session.base_tree,
+            candidates: &rehearsal.candidates,
+            ready: &session.ready,
+            pairs: &rehearsal.pairs,
+            budget: &request.group_budget,
+            cap_bytes: request.pairs.cap_bytes,
+            already_stopped: pairs_stopped,
+        },
+    )?;
 
     if !pairs_stopped && let Some(reason) = group_outcome.incomplete_reason {
         rehearsal.completion = Completion::Incomplete(reason);
@@ -82,6 +87,7 @@ pub(super) fn rehearse_with(
     if !store.cap_reached()
         && let Some(cap_reason) = verify_and_split_waves(
             &store,
+            &mut cache,
             hash,
             &session.base_tree,
             &rehearsal.candidates,
@@ -104,8 +110,10 @@ pub(super) fn rehearse_with(
 /// Any wave that fails as a group is split into its clean prefix and a new
 /// wave holding the failing member (and any remaining members), recording a
 /// `WaveSplit` entry with the reason and conflicted paths.
+#[allow(clippy::too_many_arguments)]
 fn verify_and_split_waves(
     store: &CappedStore<'_>,
+    cache: &mut TreeCache<'_>,
     hash: HashAlgorithm,
     base_tree: &ObjectId,
     candidates: &[super::pairs_types::CandidateRow],
@@ -163,8 +171,8 @@ fn verify_and_split_waves(
                 ));
                 break;
             };
-            match merge_trees(
-                store,
+            match merge_trees_with_cache(
+                cache,
                 hash,
                 base_tree,
                 &acc,

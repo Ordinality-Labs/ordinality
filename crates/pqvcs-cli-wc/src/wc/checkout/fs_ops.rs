@@ -3,15 +3,13 @@
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs::{self, File};
-#[cfg(any(unix, windows))]
-use std::io::Read;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::read_file_to_writer;
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 use pqvcs_kernel::chunk::store_file;
 #[cfg(unix)]
 use pqvcs_kernel::chunk::ChunkerParams;
@@ -34,7 +32,7 @@ use super::dir_cache::{
 use super::dir_cache::{FileFingerprint, PrepassFile};
 use super::{
     abs_path, fault, is_busy, remove_entry, set_exec, state, wait_for_retry, CliError, Ctx, Disk,
-    Entry, ObjectId, ObjectStore, Point, BACKOFF_MS, MAX_PREALLOC_FILE_BYTES,
+    Entry, ObjectId, ObjectStore, Point, BACKOFF_MS,
 };
 #[cfg(not(target_os = "linux"))]
 use super::{ancestors, is_dir_link, is_real_dir, Stat};
@@ -100,10 +98,11 @@ impl<'a> Ctx<'a> {
                 return Ok(Disk::Alias);
             }
             match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs) {
-                Ok(Some((mut file, info))) => {
+                Ok(Some((file, info))) => {
                     if allow_settled
                         && let Some(disk) = Self::try_settled_prepass_windows(
                             self.repo,
+                            self.prepass_pack_snapshot.as_ref(),
                             &self.old,
                             self.observed_ns,
                             &mut self.prepass_files,
@@ -120,22 +119,17 @@ impl<'a> Ctx<'a> {
                         readonly: info.is_readonly(),
                     };
                     let fp = FileFingerprint::from_windows_info(&info);
-                    let cap = usize::try_from(info.size)
-                        .unwrap_or(0)
-                        .min(MAX_PREALLOC_FILE_BYTES);
-                    let mut buf = Vec::with_capacity(cap);
                     note_file_read();
-                    let content = match file.read_to_end(&mut buf) {
-                        Ok(_) => Some(store_file(
-                            store,
-                            self.repo.config().hash,
-                            &buf,
-                            &self.params,
-                        )?),
-                        Err(_) => {
-                            Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
-                        }
-                    };
+                    let content = Self::store_regular_file_reader(
+                        store,
+                        self.repo.config().hash,
+                        &self.params,
+                        &self.old,
+                        path,
+                        stat.len,
+                        stat.mtime,
+                        file,
+                    )?;
                     let disk = Disk::File {
                         stat,
                         content,
@@ -329,6 +323,7 @@ impl<'a> Ctx<'a> {
             if allow_settled
                 && let Some(disk) = Self::try_settled_prepass(
                     repo,
+                    self.prepass_pack_snapshot.as_ref(),
                     &self.old,
                     self.observed_ns,
                     &mut self.prepass_files,
@@ -358,20 +353,18 @@ impl<'a> Ctx<'a> {
                         let stat = stat_of_unix(&st);
                         let exec = stat_exec_bit(&st);
                         let fp = FileFingerprint::from_stat(&st);
-                        let cap = usize::try_from(st.st_size)
-                            .unwrap_or(0)
-                            .min(MAX_PREALLOC_FILE_BYTES);
-                        let mut buf = Vec::with_capacity(cap);
-                        let mut file = File::from(fd);
+                        let file = File::from(fd);
                         note_file_read();
-                        let content = match file.read_to_end(&mut buf) {
-                            Ok(_) => {
-                                Some(store_file(store, repo.config().hash, &buf, &self.params)?)
-                            }
-                            Err(_) => Self::recorded_content_in(
-                                &self.old, path, stat.len, stat.mtime, false,
-                            ),
-                        };
+                        let content = Self::store_regular_file_reader(
+                            store,
+                            repo.config().hash,
+                            &self.params,
+                            &self.old,
+                            path,
+                            stat.len,
+                            stat.mtime,
+                            file,
+                        )?;
                         let disk = Disk::File {
                             stat,
                             content,

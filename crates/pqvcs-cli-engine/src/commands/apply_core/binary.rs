@@ -9,7 +9,7 @@ use crate::error::CliError;
 
 /// Maximum decoded byte size accepted for a single binary patch payload or
 /// reconstructed target file (64 MiB).
-pub const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum Huffman code bit length permitted by RFC 1951.
 const MAX_BITS: usize = 15;
@@ -58,7 +58,7 @@ impl BinaryPatch {
 
 /// Decodes one Git base85-encoded zlib block and verifies its declared
 /// uncompressed length.
-pub fn decode_git_binary_block(
+pub(super) fn decode_git_binary_block(
     kind: BinaryBlockKind,
     expected_len: usize,
     encoded_lines: &[&[u8]],
@@ -93,7 +93,7 @@ pub fn apply_binary_block(block: &BinaryBlock, source: Option<&[u8]>) -> Result<
 }
 
 /// Decodes Git's base85 line format into raw compressed bytes.
-fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
+pub(crate) fn decode_base85_lines(lines: &[&[u8]]) -> Result<Vec<u8>, CliError> {
     let mut out = Vec::new();
     for &line in lines {
         let Some(&len_char) = line.first() else {
@@ -293,7 +293,7 @@ fn read_delta_varint(delta: &[u8], pos: &mut usize) -> Result<usize, CliError> {
 
 /// Decompresses an RFC 1950 zlib stream, verifying its header and Adler-32
 /// checksum while enforcing `max_output_len`.
-fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
+pub fn inflate_zlib(input: &[u8], max_output_len: usize) -> Result<Vec<u8>, CliError> {
     if input.len() < 6 {
         return Err(CliError::Apply(
             "zlib stream in binary patch is too short".to_owned(),
