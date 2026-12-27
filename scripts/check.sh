@@ -1160,7 +1160,7 @@ if [[ -n "$ci_lane" ]]; then
                 if [[ -z "${PQVCS_E5_TEST_ADAPTER_BIN:-}" ]]; then
                     record_cargo_json_units "record active Cargo units (E5 adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter
                 fi
-                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
+                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted-lifecycle -p pqvcs-server-hosted-ops -p pqvcs-server-hosted-runtime -p pqvcs-server-identity -p pqvcs-server-ops-core -p pqvcs-server-ops-workflows -p pqvcs-server-proofs-aux -p pqvcs-server-proofs-change -p pqvcs-server-proofs-core -p pqvcs-server-proofs-custody -p pqvcs-server-proofs-witness -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
             fi
             run_binary_conformance_suites
         fi
@@ -1472,7 +1472,7 @@ if (( ${#worker_tests[@]} )); then
     if [[ -n "$review" ]]; then
         printf '%s\n' "$review"
         step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test unit --test integration \
+            -p pqvcs-server-proofs-core -p pqvcs-server-sim --lib --test unit --test integration \
             -E 'test(/^proof_composition::(tests::)?(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
     fi
     printf 'Worker checks passed (targeted tests only; full CI still required).\n'
@@ -1614,10 +1614,10 @@ if command -v cargo-nextest >/dev/null 2>&1; then
                 --exclude pqvcs-server-concealment
                 --exclude pqvcs-server-foundation
                 --exclude pqvcs-server-governance
-                --exclude pqvcs-server-hosted
+                --exclude pqvcs-server-hosted --exclude pqvcs-server-hosted-lifecycle --exclude pqvcs-server-hosted-ops --exclude pqvcs-server-hosted-runtime
                 --exclude pqvcs-server-identity
-                --exclude pqvcs-server-ops
-                --exclude pqvcs-server-proofs
+                --exclude pqvcs-server-ops --exclude pqvcs-server-ops-core --exclude pqvcs-server-ops-workflows
+                --exclude pqvcs-server-proofs --exclude pqvcs-server-proofs-aux --exclude pqvcs-server-proofs-change --exclude pqvcs-server-proofs-core --exclude pqvcs-server-proofs-custody --exclude pqvcs-server-proofs-witness
                 --exclude pqvcs-server-qualification
             )
             step_tests "cargo nextest run (extra features)" "${nextest[@]}" --workspace "${e5_exclude[@]}" ${feature_args[@]+"${feature_args[@]}"}

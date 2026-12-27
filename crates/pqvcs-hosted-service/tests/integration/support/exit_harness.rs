@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use pqvcs_hosted_service::LifecycleWorker;
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_archive::{ArchiveReceipt, ExportArtifact, ProofSetInput};
-use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
-use pqvcs_server_ops::hosted_terms::{
+use pqvcs_server_hosted_ops::hosted_terms::{
     evaluate_external_admission, ExternalAdmissionContext, ExternalApprovalV1, ExternalTermsV1,
     G1Signature, G2Disposition, RolloutAuthority, TenantConsent,
 };
+use pqvcs_server_hosted_runtime::hosted_archive::{ArchiveReceipt, ExportArtifact, ProofSetInput};
+use pqvcs_server_hosted_runtime::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
     TransferKind,
