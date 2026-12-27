@@ -129,7 +129,7 @@ fn squash_with_terminal_and_input(
     }
 
     let interactive = if args.patch {
-        let (candidates, expected_source_tree) = {
+        let (candidates, expected_source_tree, editor) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             super::bisect::refuse_bisect_in_progress(&repo)?;
             refuse_git_in_progress(&repo, args.force)?;
@@ -177,7 +177,8 @@ fn squash_with_terminal_and_input(
                     "no changes to squash in the source revision".to_owned(),
                 ));
             }
-            (candidates, source_change.tree)
+            let editor = editor::resolve_editor_for_repo(&repo);
+            (candidates, source_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -187,6 +188,7 @@ fn squash_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            &editor,
         )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(

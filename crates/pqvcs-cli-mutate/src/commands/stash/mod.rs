@@ -19,6 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
+use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -257,7 +258,7 @@ fn push_with_terminal_and_input(
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {
-        let (candidates, expected_wc_tree) = {
+        let (candidates, expected_wc_tree, editor) = {
             let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
             let idx = super::open_index_read_only(&repo)?;
@@ -305,7 +306,8 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            (candidates, current.tree)
+            let editor = resolve_editor_for_repo(&repo);
+            (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
@@ -315,6 +317,7 @@ fn push_with_terminal_and_input(
             input,
             &mut out_writer,
             ctx.presentation().style(),
+            &editor,
         )?;
         if !selection.has_accepted() {
             return Err(CliError::Stash("no hunks selected to stash".to_owned()));
