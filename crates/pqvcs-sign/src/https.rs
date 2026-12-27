@@ -68,8 +68,21 @@ const MAX_IDLE_PER_ORIGIN: usize = 8;
 #[cfg(feature = "https-transport")]
 const MAX_POOL_ORIGINS: usize = 32;
 
+/// Formats a command-specific error message when `pqvcs-sign` is built without
+/// `--features https-transport`.
 #[cfg(not(feature = "https-transport"))]
-const HTTPS_TRANSPORT_DISABLED_MSG: &str = "online HTTPS transport requires building pqvcs-sign with --features https-transport (for offline verification, pass --oidc-jwks or --offline)";
+pub(crate) fn https_transport_disabled_error(feature_name: &str, guidance: Option<&str>) -> String {
+    match guidance {
+        Some(hint) => format!(
+            "{feature_name} requires HTTPS transport, which is disabled in this pqvcs-sign build; \
+             use an official release binary or rebuild with --features https-transport ({hint})"
+        ),
+        None => format!(
+            "{feature_name} requires HTTPS transport, which is disabled in this pqvcs-sign build; \
+             use an official release binary or rebuild with --features https-transport"
+        ),
+    }
+}
 
 /// Parsed HTTPS URL (`https://<host>[:<port>][<path>]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,7 +509,10 @@ pub fn https_get_utf8(
     _ca_bundle: Option<&Path>,
     _bearer_token: Option<&str>,
 ) -> Result<String, String> {
-    Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
+    Err(https_transport_disabled_error(
+        "online HTTPS transport",
+        None,
+    ))
 }
 
 /// Performs a bounded HTTPS `POST` request with a JSON body and returns the
@@ -529,7 +545,10 @@ pub fn https_post_json_utf8(
     _ca_bundle: Option<&Path>,
     _bearer_token: Option<&str>,
 ) -> Result<String, String> {
-    Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
+    Err(https_transport_disabled_error(
+        "online HTTPS transport",
+        None,
+    ))
 }
 
 #[cfg(feature = "https-transport")]

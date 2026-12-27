@@ -18,9 +18,10 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo
 COPY crates ./crates
 
-RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
-    cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign \
+RUN export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
+    && export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" \
+    && cargo build --locked --profile release-dist -p pqvcs-cli --bin ord \
+    && cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign --features https-transport \
     && for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
         dyn="$(readelf -d "$bin")"; \
         printf '%s\n' "$dyn" | grep -Fq '(RELR)' || { echo "Missing DT_RELR (RELR) in $bin" >&2; printf '%s\n' "$dyn" >&2; exit 1; }; \

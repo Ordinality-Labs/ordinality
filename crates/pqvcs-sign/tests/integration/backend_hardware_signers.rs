@@ -247,6 +247,8 @@ fn cloud_kms_https_signer_fails_closed_without_https_transport_feature() {
         "{stderr}"
     );
     assert!(stderr.contains("--features https-transport"), "{stderr}");
+    assert!(!stderr.contains("--oidc-jwks"), "{stderr}");
+    assert!(!stderr.contains("--offline"), "{stderr}");
 }
 
 // ---------------------------------------------------------------------------

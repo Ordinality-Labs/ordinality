@@ -13,10 +13,10 @@ The byte formats are in [format.md](format.md). The GitHub Action is described i
 
 ## Install
 
-- **Prebuilt binaries (Linux `x86_64`/`aarch64`, macOS Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, Windows `x86_64`/`aarch64`):** Download `pqvcs-sign-<tag>-<target>.tar.gz` (or `.zip` on Windows) and `SHA256SUMS` from the latest tagged release or `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign`.
+- **Prebuilt binaries (Linux `x86_64`/`aarch64`, macOS Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, Windows `x86_64`/`aarch64`):** Download `pqvcs-sign-<tag>-<target>.tar.gz` (or `.zip` on Windows) and `SHA256SUMS` from the latest tagged release or `v0.1.0-preview.N` GitHub Prerelease on [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases), verify the archive checksum with `sha256sum -c SHA256SUMS --ignore-missing` (or `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS, or `Get-FileHash` on Windows), and extract `pqvcs-sign`. Official prebuilt binaries (GitHub Releases, preview releases, Homebrew, the GHCR evaluation container, and `actions/sign`) are built with `--features https-transport`.
 - **Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64):** Run `brew tap Ordinality-Labs/tap && brew install ordinality` (installs `ord`, `ordinality`, and `pqvcs-sign`).
 - **Evaluation container (GHCR):** Run `docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview` (no repository clone or local Rust toolchain required).
-- **From source:** `cargo install --locked --path crates/pqvcs-sign`.
+- **From source:** `cargo install --locked --path crates/pqvcs-sign` builds a strictly zero-network binary by default. To enable HTTPS transport (`--tlog-url`, `PQVCS_KMS_ENDPOINT`, and online OIDC JWKS discovery) in a source build, pass `--features https-transport`: `cargo install --locked --path crates/pqvcs-sign --features https-transport`. Run `pqvcs-sign --version` (or `pqvcs-sign --version --json`) to check whether a binary has `https-transport` enabled.
 
 macOS prebuilt binaries (`aarch64-apple-darwin` and `x86_64-apple-darwin`) are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security.
 
@@ -133,7 +133,7 @@ For a CI key, `pqvcs-sign setup-ci --repo owner/name --replace` creates a new ke
 | `--json` | Global. Write one minified JSON envelope (`ordinality.sign.v1`) to standard output on success, or to standard error on runtime failures (exit `1`). Conflicts with `-q`/`--quiet` and `setup-ci --print-secret`. |
 | `-q`, `--quiet` | Global. Suppress standard output on success. Conflicts with `--json` and `setup-ci --print-secret`. |
 | `--color <WHEN>` | Global. When to emit ANSI color in human-readable output: `auto` (default, interactive terminals unless disabled by environment), `always` (still forced off for `--json`), or `never`. |
-| `-V`, `--version` | Top-level only. Print the version, the build kind, and the composite algorithm ID. Cannot be combined with a subcommand. |
+| `-V`, `--version` | Top-level only. Print the version, the build kind, the composite algorithm ID, and `https-transport` status. Cannot be combined with a subcommand. |
 | `-h`, `--help` | Print help (`-h` for a summary, `--help` for full descriptions). |
 
 ### Subcommands and flags
@@ -297,9 +297,9 @@ Violating any of these rules exits with status `2`:
 - `verify --sig` cannot be combined with `--sig-dir`.
 - `sign --name`, `verify --name`, `verify --sig`, `verify --digest`, and `verify --tlog-proof` accept only a single input file.
 
-## Default builds and interim builds
+## Default builds, interim builds, and HTTPS transport
 
-Source builds with default features (including `cargo install --locked --path crates/pqvcs-sign`) are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`. `pqvcs-sign --version` says `default build`.
+Source builds with default features (including `cargo install --locked --path crates/pqvcs-sign` and `cargo build -p pqvcs-sign`) are strictly zero-network **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`, and `pqvcs-sign --version` reports `default build` with `https-transport: disabled`. Official prebuilt binaries (GitHub Releases, preview releases, Homebrew, the GHCR evaluation container, and `actions/sign`) are compiled with `--features https-transport` and report `https-transport: enabled` (and `"https_transport":true` under `--version --json`). To enable `--tlog-url`, `PQVCS_KMS_ENDPOINT`, and online OIDC discovery in a source build, pass `--features https-transport`.
 
 Building from source with `--no-default-features` gives an **Interim_Build**, which lacks the ML-DSA context-string support RFC 10073 needs. Its default-profile keys and signatures use the interim ID `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`. Default_Builds verify interim signatures. An Interim_Build can't load RFC-bound keys or verify RFC 10073 signatures, and says "unsupported in this build" instead of reporting a bad signature. Interim keys and RFC keys are different keys with different Key_IDs: moving from one to the other means a new key and a new published Key_ID.
 

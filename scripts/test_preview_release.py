@@ -627,6 +627,21 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -d", dockerfile_text)
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
+        self.assertIn("-p pqvcs-sign --bin pqvcs-sign --features https-transport", dockerfile_text)
+
+        release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("-p pqvcs-sign --bin pqvcs-sign --features https-transport", release_text)
+        self.assertNotIn("-p pqvcs-cli --bin ord -p pqvcs-sign", release_text)
+        self.assertIn("-p pqvcs-sign --bin pqvcs-sign --features https-transport", text)
+        self.assertNotIn("-p pqvcs-cli --bin ord -p pqvcs-sign", text)
+
+        repro_text = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
+        self.assertIn("-p pqvcs-sign --bin pqvcs-sign --features https-transport", repro_text)
+        self.assertNotIn("-p pqvcs-cli --bin ord -p pqvcs-sign", repro_text)
+
+        sign_action_text = SIGN_ACTION.read_text(encoding="utf-8")
+        self.assertIn("-p pqvcs-sign --features https-transport", sign_action_text)
+        self.assertIn("release-dist-https-transport-", sign_action_text)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
