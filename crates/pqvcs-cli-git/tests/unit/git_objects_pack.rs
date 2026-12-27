@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_git::git::binary::Git;
+use pqvcs_cli_git::git::objects::pack::PackReadStats;
 use pqvcs_cli_git::git::objects::pack::{apply_delta, take_pack_read_stats, PackIndex, PackStore};
 use pqvcs_cli_git::git::objects::zlib::take_loose_object_opens;
 use pqvcs_cli_git::git::objects::{read_cat_file_response, take_cat_file_starts, CatFile};
@@ -682,7 +683,7 @@ fn pack_delta_cache_avoids_reinflating_shared_ofs_and_ref_delta_bases() {
             for id in &blob_ids {
                 expected_bodies.push(uncached.read_object(id).unwrap());
             }
-            let uncached_stats = take_pack_read_stats();
+            let uncached_stats: PackReadStats = take_pack_read_stats();
             assert_eq!(uncached_stats.delta_cache_hits, 0);
             assert!(
                 uncached_stats.entry_inflations > blob_ids.len(),
