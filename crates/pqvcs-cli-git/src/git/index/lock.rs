@@ -147,7 +147,8 @@ impl Drop for OwnedIndexLock {
 /// Whether `path` is a lock written by this implementation. Only the stable
 /// prefix is tested: even a torn fallback write that preserves the prefix is
 /// Bridge-owned, while a Git index temp file starts with `DIRC`.
-pub(super) fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Ok(false),
