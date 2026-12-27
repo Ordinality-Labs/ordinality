@@ -356,13 +356,17 @@ jobs:
           fetch-depth: 1
       - name: Validate appliance Compose configuration
         run: docker compose -f deploy/appliance/docker-compose.yml config --quiet
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build appliance container image
-        run: |
-          set -euo pipefail
-          docker build \
-            --file deploy/appliance/Dockerfile \
-            --tag ordinality-appliance:ci-smoke \
-            .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/appliance/Dockerfile
+          load: true
+          tags: ordinality-appliance:ci-smoke
+          cache-from: type=gha,scope=appliance-container
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=appliance-container' || '' }}
       - name: Smoke-test compiled appliance binaries
         run: |
           set -euo pipefail
@@ -601,6 +605,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2757,6 +2762,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -3098,7 +3104,7 @@ jobs:
   windows_secondary_fault_build:
     name: check (windows FaultTests build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -3410,7 +3416,7 @@ jobs:
   windows_secondary_no_default:
     name: check (windows NoDefaultTests)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -4261,7 +4267,7 @@ jobs:
             fi
           fi
           if [[ "$SCOPE_FAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "skipped" && "$WINDOWS_SECONDARY_FAULT_BUILD_RESULT" != "success" ]]; then
                 echo "windows_secondary_fault_build failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_FAULT_BUILD_RESULT)."
                 failed=1
@@ -4292,7 +4298,7 @@ jobs:
             done
           fi
           if [[ "$SCOPE_NO_DEFAULT" == "true" ]]; then
-            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
               if [[ "$WINDOWS_SECONDARY_NO_DEFAULT_RESULT" != "skipped" && "$WINDOWS_SECONDARY_NO_DEFAULT_RESULT" != "success" ]]; then
                 echo "windows_secondary_no_default failed, was cancelled, or did not complete (result=$WINDOWS_SECONDARY_NO_DEFAULT_RESULT)."
                 failed=1
@@ -4360,7 +4366,7 @@ jobs:
   macos_build:
     name: check (macos build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true' || needs.scope.outputs.macos_specific == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -4544,6 +4550,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
@@ -5337,18 +5344,6 @@ jobs:
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_MACOS_SPECIFIC" != "true" ]]; then
-            if [[ "$SCOPE_CACHE_PRUNING" == "true" ]]; then
-              if [[ "$MACOS_BUILD_RESULT" == "success" &&
-                    "$MACOS_CLIPPY_RESULT" == "success" &&
-                    ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
-                    ( "$MACOS_EXTRA_CHECKS_RESULT" == "skipped" || "$MACOS_EXTRA_CHECKS_RESULT" == "success" ) &&
-                    ( "$MACOS_SECONDARY_RESULT" == "skipped" || "$MACOS_SECONDARY_RESULT" == "success" ) ]]; then
-                echo "macOS cache-pruning dry-run and clippy passed; shard, extra_checks, and secondary lanes skipped on non-full-ci pull request."
-                exit 0
-              fi
-              echo "macOS cache-pruning dry-run or clippy failed or had unexpected downstream job result."
-              exit 1
-            fi
             if [[ ( "$MACOS_BUILD_RESULT" == "skipped" || "$MACOS_BUILD_RESULT" == "success" ) &&
                   "$MACOS_CLIPPY_RESULT" == "success" &&
                   ( "$MACOS_SHARD_RESULT" == "skipped" || "$MACOS_SHARD_RESULT" == "success" ) &&
@@ -5398,7 +5393,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default, macos_build, macos_clippy, macos_secondary]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default, macos_build, macos_clippy, macos_secondary]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5

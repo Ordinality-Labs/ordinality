@@ -25,7 +25,7 @@ name = "ord-fault"
 path = "tests/bin/ord_fault.rs"
 test = false
 bench = false
-required-features = ["fault-injection"]
+required-features = ["fault-injection-bin"]
 
 [[test]]
 name = "cli_core_integration"
@@ -103,6 +103,10 @@ fault-injection = [
     "pqvcs-cli-inspect/fault-injection",
     "pqvcs-cli-mutate/fault-injection",
 ]
+# Dedicated feature for the standalone `ord-fault` binary used by Experiment 2
+# export fault rows so `fault_integration` test builds do not link `ord-fault`.
+# Off by default; never in a release build.
+fault-injection-bin = ["fault-injection"]
 # Opt-in hosted client transport for `ord hosted` online sync (`policy-pull`,
 # `proof-push`, `sync-status`, and HTTPS enrollment bundle fetch). Off by
 # default so offline `ord` builds remain strictly zero-network.
