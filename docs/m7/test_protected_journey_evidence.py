@@ -6,16 +6,22 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 
-from docs.m7 import m7_wire as wire, protected_journey_evidence as evidence_helper
+from docs.m7 import (
+    m7_mldsa_boundary as mldsa_boundary,
+    m7_wire as wire,
+    protected_journey_evidence as evidence_helper,
+)
 
 HELPER = HERE / "protected_journey_evidence.py"
 V1_PROOF = ROOT / "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp"
@@ -219,6 +225,129 @@ class ProtectedJourneyEvidenceTests(unittest.TestCase):
         result = run_helper("--help")
         self.assertEqual(0, result.returncode)
         self.assertIn(b"--v1-proof", result.stdout)
+
+
+class MLDSA87BackendParityAndFallbackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.addCleanup(self._restore_backend_state)
+
+    @staticmethod
+    def _restore_backend_state() -> None:
+        mldsa_boundary.set_native_enabled(True)
+        mldsa_boundary.reset_boundary()
+        evidence_helper._MLDSA_KEY_CACHE.clear()
+
+    def _verify_with_boundary(self, public_key: bytes, payload: bytes, signature: bytes) -> bool:
+        boundary_cmd = mldsa_boundary._resolve_prebuilt_boundary(ROOT)
+        self.assertIsNotNone(boundary_cmd)
+        assert boundary_cmd is not None
+        typed_key = evidence_helper.typed_pk(evidence_helper.ALG, public_key)
+        line = (
+            f"verify {evidence_helper.ALG.hex()} {typed_key.hex()} "
+            f"{payload.hex()} {signature.hex()}\nquit\n"
+        ).encode("ascii")
+        proc = subprocess.run(
+            boundary_cmd,
+            input=line,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        lines = proc.stdout.decode("ascii").splitlines()
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertEqual("ready aws-lc-primitive-boundary-v1", lines[0])
+        return lines[1] == "ok verify true"
+
+    def test_native_and_pure_python_public_keys_match_and_signatures_verify(self) -> None:
+        if not mldsa_boundary.is_prebuilt_available():
+            self.skipTest("prebuilt aws_lc_primitive_boundary binary not available")
+        mldsa_boundary.set_native_enabled(True)
+        mldsa_boundary.reset_boundary()
+        payload = b"m7-mldsa87-backend-parity-payload"
+        for label in ("policy-publisher", "op1-strict-v0"):
+            seed = evidence_helper.seed32(label)
+            native_key = evidence_helper.MLDSA87PrivateKey(seed, allow_native=True)
+            py_key = evidence_helper.MLDSA87PrivateKey(seed, allow_native=False)
+            self.assertIsNotNone(native_key._native_key_id)
+            self.assertIsNone(py_key._native_key_id)
+            self.assertEqual(2592, len(native_key.public_bytes_raw()))
+            self.assertEqual(py_key.public_bytes_raw(), native_key.public_bytes_raw())
+            self.assertEqual(
+                evidence_helper.component_key_id(evidence_helper.ALG, py_key.public_bytes_raw()),
+                evidence_helper.component_key_id(evidence_helper.ALG, native_key.public_bytes_raw()),
+            )
+            native_sig = native_key.sign(payload)
+            py_sig = py_key.sign(payload)
+            self.assertEqual(4627, len(native_sig))
+            self.assertEqual(4627, len(py_sig))
+            self.assertTrue(self._verify_with_boundary(native_key.public_bytes_raw(), payload, native_sig))
+            self.assertTrue(self._verify_with_boundary(py_key.public_bytes_raw(), payload, py_sig))
+
+    def test_forced_pure_python_fallback_matches_native_trust_anchors_and_closure(self) -> None:
+        native_anchors: bytes | None = None
+        native_roster_digest: bytes | None = None
+        native_request: bytes | None = None
+        if mldsa_boundary.is_prebuilt_available():
+            mldsa_boundary.set_native_enabled(True)
+            mldsa_boundary.reset_boundary()
+            evidence_helper._MLDSA_KEY_CACHE.clear()
+            with tempfile.TemporaryDirectory() as temp:
+                native_base = make_epoch(Path(temp), "base", 0, 1, in_process=True)
+                native_anchors = (native_base / "trust-anchors.bin").read_bytes()
+                native_request = (native_base / "request.bin").read_bytes()
+                native_desc = wire.decode_evidence_descriptor((native_base / "descriptor.bin").read_bytes())
+                native_roster_digest = bytes(native_desc["rosterDigest"])
+
+        mldsa_boundary.set_native_enabled(False)
+        evidence_helper._MLDSA_KEY_CACHE.clear()
+        with tempfile.TemporaryDirectory() as temp:
+            py_base = make_epoch(Path(temp), "base", 0, 1, in_process=True)
+            metadata = json.loads((py_base / "metadata.json").read_text())
+            descriptor = wire.decode_evidence_descriptor((py_base / "descriptor.bin").read_bytes())
+            request = wire.decode_witness_request((py_base / "request.bin").read_bytes())
+            receipt = wire.decode_witness_receipt((py_base / "receipt.bin").read_bytes())
+            self.assertEqual(0, descriptor["epoch"])
+            self.assertEqual(0, request["roster"]["epoch"])
+            self.assertEqual(request["digest"].hex(), metadata["requestDigest"])
+            self.assertEqual(receipt["digest"].hex(), metadata["receiptDigest"])
+            self.assertEqual(request["digest"], receipt["requestDigest"])
+            self.assertTrue((py_base / "proof.ocp").read_bytes())
+            self.assertGreater(len(evidence_helper._MLDSA_KEY_CACHE), 0)
+            for key, _pk in evidence_helper._MLDSA_KEY_CACHE.values():
+                self.assertIsNone(key._native_key_id)
+            if native_anchors is not None:
+                self.assertEqual(native_anchors, (py_base / "trust-anchors.bin").read_bytes())
+                self.assertEqual(native_request, (py_base / "request.bin").read_bytes())
+                self.assertEqual(native_roster_digest, bytes(descriptor["rosterDigest"]))
+
+    def test_missing_boundary_binary_falls_back_to_pure_python(self) -> None:
+        seed = evidence_helper.seed32("missing-boundary-test")
+        with mock.patch.dict(os.environ, {"PQVCS_PRIMITIVE_BOUNDARY": "/nonexistent/aws_lc_primitive_boundary"}):
+            mldsa_boundary.set_native_enabled(True)
+            mldsa_boundary.reset_boundary()
+            key = evidence_helper.MLDSA87PrivateKey.from_seed_bytes(seed)
+            self.assertIsNone(key._native_key_id)
+            self.assertEqual(2592, len(key.public_bytes_raw()))
+            sig = key.sign(b"fallback-payload")
+            self.assertEqual(4627, len(sig))
+
+    def test_unexpected_boundary_exit_falls_back_to_pure_python_on_sign(self) -> None:
+        if not mldsa_boundary.is_prebuilt_available():
+            self.skipTest("prebuilt aws_lc_primitive_boundary binary not available")
+        mldsa_boundary.set_native_enabled(True)
+        mldsa_boundary.reset_boundary()
+        seed = evidence_helper.seed32("crash-fallback-test")
+        key = evidence_helper.MLDSA87PrivateKey.from_seed_bytes(seed)
+        self.assertIsNotNone(key._native_key_id)
+        proc = mldsa_boundary._CLIENT._proc
+        self.assertIsNotNone(proc)
+        assert proc is not None
+        proc.kill()
+        proc.wait(timeout=2)
+        sig = key.sign(b"after-boundary-crash")
+        self.assertIsNone(key._native_key_id)
+        self.assertEqual(4627, len(sig))
+        self.assertTrue(self._verify_with_boundary(key.public_bytes_raw(), b"after-boundary-crash", sig))
 
 
 if __name__ == "__main__":
