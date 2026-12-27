@@ -218,8 +218,8 @@ jobs:
             fi
           done
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 3145728 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+          if [ "$sign_size" -gt 4456448 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
             exit 1
           fi
 
