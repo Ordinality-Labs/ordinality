@@ -27,7 +27,7 @@ const DEV_SHM: &str = "/dev/shm";
 static SHM_WRITABLE: LazyLock<bool> = LazyLock::new(|| is_writable_dir(Path::new(DEV_SHM)));
 
 #[cfg(target_os = "linux")]
-static SHM_EXECUTABLE: OnceLock<bool> = OnceLock::new();
+static SHM_EXECUTABLE: LazyLock<bool> = LazyLock::new(|| is_executable_dir(Path::new(DEV_SHM)));
 
 #[cfg(any(target_os = "linux", test))]
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -57,9 +57,7 @@ pub fn disk_tmp_requested() -> bool {
 pub fn executable_root() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
-        if !disk_tmp_requested()
-            && *SHM_EXECUTABLE.get_or_init(|| is_executable_dir(Path::new(DEV_SHM)))
-        {
+        if !disk_tmp_requested() && *SHM_EXECUTABLE {
             return PathBuf::from(DEV_SHM);
         }
     }
