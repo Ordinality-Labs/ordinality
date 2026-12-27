@@ -818,5 +818,4 @@ fn short_hex(hex_str: &str) -> &str {
 }
 
 #[cfg(test)]
-#[path = "repair_tests.rs"]
 mod tests;

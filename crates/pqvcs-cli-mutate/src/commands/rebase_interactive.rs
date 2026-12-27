@@ -907,5 +907,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "rebase_interactive_tests.rs"]
 mod non_interactive_tests;

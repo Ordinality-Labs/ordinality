@@ -395,5 +395,4 @@ fn confirm_key_import_in(
 }
 
 #[cfg(test)]
-#[path = "manifest_tests.rs"]
 mod tests;
