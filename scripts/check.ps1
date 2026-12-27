@@ -196,14 +196,14 @@ $hadM7OfflineProbeNonce = Test-Path Env:ORD_M7_OFFLINE_PROBE_NONCE
 $originalM7OfflineProbeNonce = $env:ORD_M7_OFFLINE_PROBE_NONCE
 $hadPrecomputedFirewallGraph = Test-Path Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
 $originalPrecomputedFirewallGraph = $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
-$hadPythonDontWriteBytecode = Test-Path Env:PYTHONDONTWRITEBYTECODE
-$originalPythonDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
-$hadOrdCargoMetadataPath = Test-Path Env:ORD_CARGO_METADATA_PATH
-$originalOrdCargoMetadataPath = $env:ORD_CARGO_METADATA_PATH
-$hadOrdFmtParityReceipt = Test-Path Env:ORD_FMT_PARITY_RECEIPT
-$originalOrdFmtParityReceipt = $env:ORD_FMT_PARITY_RECEIPT
-$hadOrdFmtParityRcPath = Test-Path Env:ORD_FMT_PARITY_RC_PATH
-$originalOrdFmtParityRcPath = $env:ORD_FMT_PARITY_RC_PATH
+$hadPythonDontWriteBytecode = Test-Path Env:PYTHONDONTWRITEBYTECODE; $originalPythonDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
+$hadOrdCargoMetadataPath = Test-Path Env:ORD_CARGO_METADATA_PATH; $originalOrdCargoMetadataPath = $env:ORD_CARGO_METADATA_PATH
+$hadOrdFmtParityReceipt = Test-Path Env:ORD_FMT_PARITY_RECEIPT; $originalOrdFmtParityReceipt = $env:ORD_FMT_PARITY_RECEIPT
+$hadOrdFmtParityRcPath = Test-Path Env:ORD_FMT_PARITY_RC_PATH; $originalOrdFmtParityRcPath = $env:ORD_FMT_PARITY_RC_PATH
+$hadOrdWildcardReexportsReceipt = Test-Path Env:ORD_WILDCARD_REEXPORTS_RECEIPT; $originalOrdWildcardReexportsReceipt = $env:ORD_WILDCARD_REEXPORTS_RECEIPT
+$hadOrdWildcardReexportsRcPath = Test-Path Env:ORD_WILDCARD_REEXPORTS_RC_PATH; $originalOrdWildcardReexportsRcPath = $env:ORD_WILDCARD_REEXPORTS_RC_PATH
+$hadOrdPythonImportsReceipt = Test-Path Env:ORD_PYTHON_IMPORTS_RECEIPT; $originalOrdPythonImportsReceipt = $env:ORD_PYTHON_IMPORTS_RECEIPT
+$hadOrdPythonImportsRcPath = Test-Path Env:ORD_PYTHON_IMPORTS_RC_PATH; $originalOrdPythonImportsRcPath = $env:ORD_PYTHON_IMPORTS_RC_PATH
 $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticTmpDir = $null
@@ -615,6 +615,7 @@ try {
         SnapshotDrift = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
+        StaticGuardTests = "static"
         DocHonesty = "static"
         PrototypeAudit = "static"
         PrototypeAuditTests = "static"
@@ -632,7 +633,7 @@ try {
             return ($name -in @("Format", "NoPathAttrs", "CliMldsaCfg", "ArchiveBinAllowlist", "FileSizeRatchet", "VisibilityRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests" -or $name -eq "StaticGuardTests")) {
                 return $false
             }
             return $true
@@ -2082,8 +2083,7 @@ try {
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
-    $localStaticMetadataPath = $null
-    $localStaticFmtReceiptPath = $null
+    $localStaticMetadataPath = $null; $localStaticFmtReceiptPath = $null; $localStaticWildcardReceiptPath = $null; $localStaticPythonImportsReceiptPath = $null
     $localMetadataOverlapped = $false
     if ($hasLocalPreClippyBgSteps) {
         $localPreClippyTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -2181,14 +2181,14 @@ try {
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
         }
         if ($runWildcardReexports) {
-            $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
+            $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"; $localStaticWildcardReceiptPath = Join-Path $localPreClippyTmpDir "wildcard-reexports.json"
             $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath) })
         }
         if ($runPythonImports) {
-            $prefix = Join-Path $localPreClippyTmpDir "python_imports"
+            $prefix = Join-Path $localPreClippyTmpDir "python_imports"; $localStaticPythonImportsReceiptPath = Join-Path $localPreClippyTmpDir "python-imports.json"
             $localPreClippyOrderedSteps.Add(@{ Name = "python import hygiene check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath) })
         }
         if ($runCliMldsaCfg) {
             $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"
@@ -2429,24 +2429,23 @@ try {
         $localStaticSteps.Add(@{ Name = "M9 corpus, schema and byte-identical tests"; Key = "m9_corpus"; Weight = 10; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "SnapshotTests") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the snapshot contract unit tests" }
-        $localStaticSteps.Add(@{ Name = "snapshot contract unit tests"; Key = "snapshot_tests"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the automation and snapshot contract tests" }; $automationJobs = [string](Get-BoundedBgJobLimit)
+        $localStaticSteps.Add(@{ Name = "automation and snapshot contract tests"; Key = "automation_tests"; Weight = 12; Args = @("scripts/automation/run_tests.py", "-j", $automationJobs) })
     }
     if (Test-StepEnabled "SnapshotDrift") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the context doc and snapshot drift check" }
-        $localStaticSteps.Add(@{ Name = "context doc and snapshot drift check"; Key = "snapshot_drift"; Weight = 1; Args = @("scripts/automation/stitch_snapshot.py", "check") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the context doc and snapshot drift check" }; $localStaticSteps.Add(@{ Name = "context doc and snapshot drift check"; Key = "snapshot_drift"; Weight = 1; Args = @("scripts/automation/stitch_snapshot.py", "check") })
     }
     if (Test-StepEnabled "ArtifactSchemas") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the artifact JSON Schema validation tests" }
-        $localStaticSteps.Add(@{ Name = "artifact JSON Schema validation"; Key = "artifact_schemas"; Weight = 6; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py", "scripts/test_artifact_schemas_batch.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the artifact JSON Schema validation tests" }; $localStaticSteps.Add(@{ Name = "artifact JSON Schema validation"; Key = "artifact_schemas"; Weight = 6; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py", "scripts/test_artifact_schemas_batch.py") })
     }
     if (Test-StepEnabled "CheckFmtTests") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }
-        $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }; $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
+    }
+    if (Test-StepEnabled "StaticGuardTests") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the static guardrail unit tests" }; $localStaticSteps.Add(@{ Name = "static guardrail unit tests"; Key = "static_guard_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
-        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }
-        $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
     }
     if (Test-StepEnabled "PrototypeAudit") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
@@ -2477,10 +2476,10 @@ try {
             if ($localStaticMetadataPath -and (Test-Path -LiteralPath $localStaticMetadataPath -PathType Leaf)) {
                 $env:ORD_CARGO_METADATA_PATH = $localStaticMetadataPath
             }
-            if ($localStaticFmtReceiptPath -and (Test-Path -LiteralPath $localStaticFmtReceiptPath -PathType Leaf)) {
-                $env:ORD_FMT_PARITY_RECEIPT = $localStaticFmtReceiptPath
-                Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue
-            }
+            if ($localStaticFmtReceiptPath -and (Test-Path -LiteralPath $localStaticFmtReceiptPath -PathType Leaf)) { $env:ORD_FMT_PARITY_RECEIPT = $localStaticFmtReceiptPath; Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue }
+            if ($localStaticWildcardReceiptPath -and (Test-Path -LiteralPath $localStaticWildcardReceiptPath -PathType Leaf)) { $env:ORD_WILDCARD_REEXPORTS_RECEIPT = $localStaticWildcardReceiptPath; Remove-Item Env:ORD_WILDCARD_REEXPORTS_RC_PATH -ErrorAction SilentlyContinue }
+            if ($localStaticPythonImportsReceiptPath -and (Test-Path -LiteralPath $localStaticPythonImportsReceiptPath -PathType Leaf)) { $env:ORD_PYTHON_IMPORTS_RECEIPT = $localStaticPythonImportsReceiptPath; Remove-Item Env:ORD_PYTHON_IMPORTS_RC_PATH -ErrorAction SilentlyContinue }
+            $env:PYTHONDONTWRITEBYTECODE = "1"
             if ($localPrimitiveBoundary) { $env:PQVCS_PRIMITIVE_BOUNDARY = $localPrimitiveBoundary }
             Invoke-ParallelBgSteps (Get-Location).Path $scheduledSpecs (Get-BoundedBgJobLimit)
             $localStaticExit = 0
@@ -2963,6 +2962,7 @@ try {
     if ($hadPrecomputedFirewallGraph) { $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH = $originalPrecomputedFirewallGraph } else { Remove-Item Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH -ErrorAction SilentlyContinue }
     if ($hadPythonDontWriteBytecode) { $env:PYTHONDONTWRITEBYTECODE = $originalPythonDontWriteBytecode } else { Remove-Item Env:PYTHONDONTWRITEBYTECODE -ErrorAction SilentlyContinue }
     if ($hadOrdCargoMetadataPath) { $env:ORD_CARGO_METADATA_PATH = $originalOrdCargoMetadataPath } else { Remove-Item Env:ORD_CARGO_METADATA_PATH -ErrorAction SilentlyContinue }
-    if ($hadOrdFmtParityReceipt) { $env:ORD_FMT_PARITY_RECEIPT = $originalOrdFmtParityReceipt } else { Remove-Item Env:ORD_FMT_PARITY_RECEIPT -ErrorAction SilentlyContinue }
-    if ($hadOrdFmtParityRcPath) { $env:ORD_FMT_PARITY_RC_PATH = $originalOrdFmtParityRcPath } else { Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue }
+    if ($hadOrdFmtParityReceipt) { $env:ORD_FMT_PARITY_RECEIPT = $originalOrdFmtParityReceipt } else { Remove-Item Env:ORD_FMT_PARITY_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdFmtParityRcPath) { $env:ORD_FMT_PARITY_RC_PATH = $originalOrdFmtParityRcPath } else { Remove-Item Env:ORD_FMT_PARITY_RC_PATH -ErrorAction SilentlyContinue }
+    if ($hadOrdWildcardReexportsReceipt) { $env:ORD_WILDCARD_REEXPORTS_RECEIPT = $originalOrdWildcardReexportsReceipt } else { Remove-Item Env:ORD_WILDCARD_REEXPORTS_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdWildcardReexportsRcPath) { $env:ORD_WILDCARD_REEXPORTS_RC_PATH = $originalOrdWildcardReexportsRcPath } else { Remove-Item Env:ORD_WILDCARD_REEXPORTS_RC_PATH -ErrorAction SilentlyContinue }
+    if ($hadOrdPythonImportsReceipt) { $env:ORD_PYTHON_IMPORTS_RECEIPT = $originalOrdPythonImportsReceipt } else { Remove-Item Env:ORD_PYTHON_IMPORTS_RECEIPT -ErrorAction SilentlyContinue }; if ($hadOrdPythonImportsRcPath) { $env:ORD_PYTHON_IMPORTS_RC_PATH = $originalOrdPythonImportsRcPath } else { Remove-Item Env:ORD_PYTHON_IMPORTS_RC_PATH -ErrorAction SilentlyContinue }
 }
