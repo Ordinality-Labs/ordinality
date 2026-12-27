@@ -461,11 +461,7 @@ fn git_wc_rules_inner(
                 }
             },
             None => {
-                let found = if write_cache_on_miss {
-                    config::find_and_read(repo)
-                } else {
-                    config::find_and_read_read_only(repo)
-                };
+                let found = config::find_and_read_after_cache_miss(repo, write_cache_on_miss);
                 match found {
                     Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
                     Ok(config::FoundGitConfig::Unavailable(_)) => {
