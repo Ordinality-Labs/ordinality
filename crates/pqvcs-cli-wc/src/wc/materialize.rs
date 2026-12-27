@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};

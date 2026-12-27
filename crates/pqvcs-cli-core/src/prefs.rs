@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 
-use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
 
 mod agent;
+mod alias;
 mod template;
 use agent::merge_additive_deny;
 pub use agent::{
@@ -52,6 +52,21 @@ pub const MAX_REVSET_ALIAS_DEPTH: usize = 16;
 /// `log.default_revset` is configured.
 pub const DEFAULT_LOG_REVSET: &str = "@";
 
+/// Built-in default color mode for `ui.color`.
+const DEFAULT_UI_COLOR: &str = "auto";
+
+/// Built-in default pager mode for `ui.pager`.
+const DEFAULT_UI_PAGER: &str = "auto";
+
+/// Built-in default timestamp format mode for `ui.time`.
+const DEFAULT_UI_TIME: &str = "auto";
+
+/// Built-in default unified diff context line count for `diff.context`.
+const DEFAULT_DIFF_CONTEXT: usize = 3;
+
+/// Built-in default unified diff context line count as a string.
+const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
+
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
@@ -70,6 +85,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "save",
     "describe",
     "squash",
+    "absorb",
     "split",
     "abandon",
     "rebase",
@@ -197,6 +213,18 @@ pub enum PrefKey {
     UserName,
     /// Preferred author email address (`user.email`).
     UserEmail,
+    /// Default terminal color mode (`ui.color`: `auto`, `always`, or `never`).
+    UiColor,
+    /// Default pager mode or command (`ui.pager`: `auto`, `never`, or command).
+    UiPager,
+    /// Default timestamp display mode (`ui.time`: `auto`, `relative`, or `utc`).
+    UiTime,
+    /// Default unified diff context line count (`diff.context`).
+    DiffContext,
+    /// Default external 2-way diff tool preset or `custom`/`env` (`diff.tool`).
+    DiffTool,
+    /// Custom 2-way diff tool command template (`diff.tool_cmd`).
+    DiffToolCmd,
     /// Default merge tool preset or `custom`/`env` (`merge.tool`).
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
@@ -227,12 +255,51 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
+    /// Static preference keys and short descriptions for shell completion.
+    pub const KNOWN_KEYS: &'static [(&'static str, &'static str)] = &[
+        ("core.editor", "preference: interactive commit/merge editor"),
+        ("user.name", "preference: author display name"),
+        ("user.email", "preference: author email address"),
+        ("merge.tool", "preference: default merge tool preset"),
+        ("merge.tool_cmd", "preference: custom merge tool command"),
+        (
+            "log.default_revset",
+            "preference: default revset for ord log",
+        ),
+        (
+            "log.template",
+            "preference: default row template for ord log",
+        ),
+        (
+            "agent.default_name",
+            "preference: default agent workload name",
+        ),
+        (
+            "agent.default_hours",
+            "preference: default agent delegation hours",
+        ),
+        (
+            "agent.default_scope",
+            "preference: default allowed agent path globs",
+        ),
+        (
+            "agent.deny_paths",
+            "preference: denied repository-relative path globs",
+        ),
+    ];
+
     /// Parses a preference key string, validating namespace, profile, and alias names.
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
             "core.editor" => Ok(Self::CoreEditor),
             "user.name" => Ok(Self::UserName),
             "user.email" => Ok(Self::UserEmail),
+            "ui.color" => Ok(Self::UiColor),
+            "ui.pager" => Ok(Self::UiPager),
+            "ui.time" => Ok(Self::UiTime),
+            "diff.context" => Ok(Self::DiffContext),
+            "diff.tool" => Ok(Self::DiffTool),
+            "diff.tool_cmd" => Ok(Self::DiffToolCmd),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -273,6 +340,12 @@ impl PrefKey {
             Self::CoreEditor => "core.editor".to_owned(),
             Self::UserName => "user.name".to_owned(),
             Self::UserEmail => "user.email".to_owned(),
+            Self::UiColor => "ui.color".to_owned(),
+            Self::UiPager => "ui.pager".to_owned(),
+            Self::UiTime => "ui.time".to_owned(),
+            Self::DiffContext => "diff.context".to_owned(),
+            Self::DiffTool => "diff.tool".to_owned(),
+            Self::DiffToolCmd => "diff.tool_cmd".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -292,6 +365,10 @@ impl PrefKey {
     /// Built-in default value for this key, if any.
     pub fn builtin_default(&self) -> Option<&'static str> {
         match self {
+            Self::UiColor => Some(DEFAULT_UI_COLOR),
+            Self::UiPager => Some(DEFAULT_UI_PAGER),
+            Self::UiTime => Some(DEFAULT_UI_TIME),
+            Self::DiffContext => Some(DEFAULT_DIFF_CONTEXT_STR),
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -377,6 +454,34 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
         return Err(bad(key, "value cannot contain newlines or NUL bytes"));
     }
     Ok(())
+}
+
+/// Parses and validates a `diff.context` preference value (non-negative integer).
+pub fn parse_diff_context(value: &str) -> Result<usize, CliError> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad(
+            "diff.context",
+            "expected a non-negative integer context line count",
+        ));
+    }
+    value
+        .parse::<usize>()
+        .map_err(|_| bad("diff.context", "context line count is too large"))
+}
+
+/// Resolves the effective unified diff context line count with precedence:
+/// explicit `-U`/`--context` > local/global `diff.context` > [`DEFAULT_DIFF_CONTEXT`].
+pub fn resolve_diff_context(
+    explicit: Option<usize>,
+    prefs: &LayeredPreferences,
+) -> Result<usize, CliError> {
+    if let Some(lines) = explicit {
+        return Ok(lines);
+    }
+    if let Some((raw, _)) = prefs.configured_get(&PrefKey::DiffContext) {
+        return parse_diff_context(raw);
+    }
+    Ok(DEFAULT_DIFF_CONTEXT)
 }
 
 /// Parsed contents of a single preferences file.
@@ -734,80 +839,7 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
 /// Splits a command alias value into `ord` argument tokens without invoking a
 /// shell. Supports single quotes, double quotes, and backslash escapes.
 pub fn tokenize_alias_value(input: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(bad("alias", "unterminated quote"));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    if tokens.is_empty() {
-        return Err(bad("alias", "alias expansion is empty"));
-    }
-    Ok(tokens)
+    alias::tokenize_alias_value_impl(input)
 }
 
 /// Expands a command alias `name` into an `ord` argument vector, enforcing
@@ -818,46 +850,7 @@ pub fn expand_command_alias(
     name: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Option<Vec<String>>, CliError> {
-    if is_builtin_command(name) {
-        return Ok(None);
-    }
-    let Some(initial) = aliases.get(name) else {
-        return Ok(None);
-    };
-
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(name.to_owned());
-    let mut expanded = tokenize_alias_value(initial)?;
-    let mut depth: usize = 1;
-
-    loop {
-        let Some(head) = expanded.first().cloned() else {
-            return Err(bad(name, "alias expansion is empty"));
-        };
-        if is_builtin_command(&head) {
-            return Ok(Some(expanded));
-        }
-        let Some(next_raw) = aliases.get(&head) else {
-            return Ok(Some(expanded));
-        };
-        if !seen.insert(head.clone()) {
-            return Err(bad(
-                &format!("alias.{name}"),
-                &format!("recursive alias cycle at '{}'", escape(head.as_bytes())),
-            ));
-        }
-        if depth >= MAX_COMMAND_ALIAS_DEPTH {
-            return Err(bad(
-                &format!("alias.{name}"),
-                &format!("alias expansion exceeded maximum depth ({MAX_COMMAND_ALIAS_DEPTH})"),
-            ));
-        }
-        let mut next_tokens = tokenize_alias_value(next_raw)?;
-        let tail = expanded.split_off(1);
-        next_tokens.extend(tail);
-        expanded = next_tokens;
-        depth = depth.saturating_add(1);
-    }
+    alias::expand_command_alias_impl(name, aliases)
 }
 
 /// Supported placeholders in an `ord log` formatting template.
