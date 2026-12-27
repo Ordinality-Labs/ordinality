@@ -104,6 +104,10 @@ pub(crate) fn configured_dir_fd_cache_cap() -> usize {
 
 #[cfg(any(unix, windows))]
 pub(super) fn now_ns() -> u64 {
+    #[cfg(test)]
+    if let Some(overridden) = checkout_probe::now_ns_override() {
+        return overridden;
+    }
     let base = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
