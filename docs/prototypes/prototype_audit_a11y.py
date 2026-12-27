@@ -48,6 +48,7 @@ class StructuralA11yParser(HTMLParser):
         self.div_in_button_count = 0
         self.invalid_button_children: list[tuple[int, str]] = []
         self.buttons_by_id: dict[str, dict[str, str]] = {}
+        self.ord_pre_elements: list[dict[str, str]] = []
         self.linkless_navs: list[str] = []
         self.section_label_non_headings: list[str] = []
         self.all_headings: list[int] = []
@@ -94,6 +95,16 @@ class StructuralA11yParser(HTMLParser):
                 self.div_in_button_count += 1
             if tag_l in self._INVALID_BUTTON_CHILDREN:
                 self.invalid_button_children.append((self.getpos()[0], tag_l))
+
+        if tag_l == "pre" and "ord-pre" in classes:
+            self.ord_pre_elements.append(
+                {
+                    "line": str(self.getpos()[0]),
+                    "tabindex": attr_map.get("tabindex", "").strip(),
+                    "role": attr_map.get("role", "").strip().lower(),
+                    "aria-label": attr_map.get("aria-label", "").strip(),
+                }
+            )
 
         if tag_l == "button":
             btn_id = attr_map.get("id", "").strip()
@@ -454,11 +465,25 @@ def audit_page_structural_a11y(rel_name: str, html_text: str) -> list[str]:
             "(let visible text provide the accessible name for WCAG 2.2 SC 2.5.3)"
         )
 
+    for pre_el in parser.ord_pre_elements:
+        missing: list[str] = []
+        if pre_el["tabindex"] != "0":
+            missing.append('tabindex="0"')
+        if pre_el["role"] != "region":
+            missing.append('role="region"')
+        if not pre_el["aria-label"]:
+            missing.append("non-empty aria-label")
+        if missing:
+            errors.append(
+                f"{rel_name}:{pre_el['line']}: pre.ord-pre must declare "
+                + ", ".join(missing)
+            )
+
     return errors
 
 
 def audit_walkthrough_chrome_css(css_text: str) -> list[str]:
-    """Verify walkthrough-chrome.css defines shared bypass-block and sr-only rules."""
+    """Verify walkthrough-chrome.css defines shared bypass-block, sr-only, and focus-ring rules."""
     errors: list[str] = []
     for css_token in (
         ".sr-only",
@@ -466,6 +491,7 @@ def audit_walkthrough_chrome_css(css_text: str) -> list[str]:
         ".skip-link:focus",
         ".skip-link:focus-visible",
         'main[tabindex="-1"]:focus',
+        ".ord-pre:focus-visible",
     ):
         if css_token not in css_text:
             errors.append(
