@@ -27,17 +27,11 @@ and its before/after state as signed operations, a bad agent run can be rolled
 back in one command with `ord undo --run <run-prefix>` instead of making a
 human reconstruct it from pull requests.
 
-## Interactive walkthrough (no install required)
+## Try it now
 
-Explore Ordinality's core workflows in your browser before installing Rust or cloning the repository:
-
-- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (step through the Core Workflow Suite, Home Workbench, How It Works, Action Log Inspector, and Try It Locally pages)
-- **Run the exact same pages offline:** clone the repository and open [`docs/prototypes/index.html`](docs/prototypes/index.html) directly in a browser, or serve locally with:
-  ```console
-  python3 -m http.server 8765 --directory docs/prototypes
-  ```
-
-> **Static prototype notice:** The walkthrough is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures modeled on `ord` CLI output. It makes zero external network or CDN requests and is not connected to a live backend, daemon, or server.
+- **Runnable local sandbox:** Run [`examples/parallel-agents-demo/`](examples/parallel-agents-demo/) (`bash examples/parallel-agents-demo/run.sh`) to test parallel `ord workspace` runs, reusable `agent.profile.<name>.*` guardrails, out-of-scope refusal with zero Git mutations, offline `.ocp` proof verification, and `ord undo --run` inside a disposable directory.
+- **Launch hosted walkthrough:** [https://ordinality-labs.github.io/ordinality/](https://ordinality-labs.github.io/ordinality/) (interactive browser walkthrough, no install) or open [`docs/prototypes/index.html`](docs/prototypes/index.html) offline (`python3 -m http.server 8765 --directory docs/prototypes`). This is a self-contained static HTML/CSS/JS prototype backed by simulated local fixtures with zero external requests and no backend or daemon.
+- **Five-minute proof demo:** Run `bash scripts/m5-demo-contract.sh` (Linux) or `pwsh scripts/m5-demo-contract.ps1` (Windows) and follow [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md).
 
 ## How it works
 
@@ -53,26 +47,20 @@ flowchart LR
 
 ## Quick terminal walkthrough
 
-The excerpt below was captured directly from a compiled `ord` binary in a
-disposable Git repository. It initializes Ordinality beside Git, runs a
-path-scoped coding agent (`--scope "src/**"` with `--deny-path "src/secrets/**"`),
-refuses an out-of-scope write to `src/secrets/key.txt` with exit code `1`,
-automatically reverts the rejected file, and leaves history unchanged, creates
-and verifies a portable proof bundle offline, and rolls back the accepted agent
-run in one command:
+Captured from a compiled `ord` binary in a disposable Git repository (refused
+out-of-scope writes exit `1`, automatically revert the rejected file, and leave
+history unchanged):
 
 ```console
-$ export ORD="${ORD:-ordinality}"   # or path to target/release-dist/ord
+$ export ORD="${ORD:-ordinality}"
 $ "$ORD" init
 initialized ord repository at /tmp/ord-demo.TVKCTB/repo
   git colocation: active
   signing profile: default
   device key: 7f05f2e8812c
   tracked files: 0
-next: ord status, ord save -m "<message>", ord verify
 $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
 saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
-proof /tmp/ord-demo.TVKCTB/repo/.ord/objects/sha384/4a/19b6afe6362f4fe6384039921ea710f33d22c42b839a9e5e9917a020b15a457ba88a0e158009f5f42f5619ff8ef6e1
 $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
 hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
@@ -81,56 +69,29 @@ $ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --ou
 proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp
 proof accepted
-$ "$ORD" agent list
-2c87e580  failed(1)  2026-12-26T15:49:53Z  2026-12-26T15:49:53Z  0s       2 ops  local:coder  sh -c 'mkdir -p src/secrets && printf "top-secret\\n" > src/secrets/k...
-f7a21458  ended      2026-12-26T15:49:53Z  2026-12-26T15:49:53Z  0s       5 ops  local:coder  sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b ...
 $ "$ORD" undo --run f7a21458 --yes
 remove src/lib.rs
-1 path to undo: 0 revert, 1 remove, 0 restore, 0 conflict
 undid agent run f7a2145894f13b81d18e8ab9a4331381
 ```
 
-For reusable guardrail profiles (`agent.profile.<name>.*`), parallel agent runs
-with linked workspaces (`ord workspace`), and coding-tool wrapper patterns, see
-the [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md).
-
-Want to see the full positive and negative path—including an out-of-scope agent
-refusal with zero Git mutations and network-isolated proof verification? Run
-the automated five-minute demo in [`scripts/m5-demo-contract.sh`](scripts/m5-demo-contract.sh)
-and follow the walkthrough in [`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md):
-
-```console
-cargo build --locked -p pqvcs-cli
-bash scripts/m5-demo-contract.sh --ord target/debug/ord
-```
-
 ## How Ordinality compares
-
-Ordinality is designed to colocate with your existing Git workflow rather than
-replace Git, your forge, or your artifact-signing pipeline.
 
 | Capability | Ordinality (`ord`) | Git | Jujutsu (`jj`) | Sigstore |
 | --- | --- | --- | --- | --- |
 | **Colocates beside `.git`** | Yes (`ord init` / `ord git colocate`) without replacing GitHub, GitLab, or CI | Native `.git` repository | Yes (colocated `.jj` + `.git`) | No (artifact & identity signing, not a VCS) |
 | **Signed operation history** | Every operation is signed and append-only in the local trust kernel | Optional per-commit GPG/SSH signatures; no signed operation log | Operation log for undo, not cryptographically signed | Signs build artifacts/attestations, not VCS operations |
 | **Agent-run rollback** | Built-in per-run tracking and `ord undo --run <prefix>` | Manual `git revert` / `git reset` across commits | Operation undo (`jj op undo`), no per-agent-run scope | Not applicable |
-| **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default (offline bundles require separate setup) |
+| **Offline proof receipts** | Portable `.ocp` bundles verified offline without repo or network access | No portable authorization/merge/durability receipt | No portable proof receipt | Online Rekor transparency log by default |
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish separate
-`ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets
-along with a `SHA256SUMS` manifest and GitHub build provenance attestations
-(`actions/attest-build-provenance`):
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets with `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
 
 - **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
-- **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so macOS Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+- **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
 - **Windows:** `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` (`.zip`)
 
-Installing a prebuilt release does not require Rust `1.100.1`, CMake, Xcode
-Command Line Tools, or Visual Studio C++ Build Tools.
-
-### Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64)
+### Homebrew (macOS and Linux)
 
 ```console
 brew tap Ordinality-Labs/tap
@@ -138,58 +99,27 @@ brew install ordinality
 ordinality version --json
 ```
 
-The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release for all 4 macOS/Linux targets:
-`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and
-`aarch64-unknown-linux-gnu`) installs `ord`, the collision-free `ordinality`
-symlink, and `pqvcs-sign`.
+### Collision-aware installer scripts (Linux, macOS, and Windows)
 
-### Collision-aware installer scripts (Linux, macOS, and Windows — `x86_64` and ARM64)
-
-`ord` is a short name that may already be used by unrelated software. The
-installers download the matching GitHub Release archive across all 6 targets,
-verify its SHA-256 digest against `SHA256SUMS`, validate `ord version --json`,
-and refuse to overwrite or shadow an unrelated `ord` on `PATH`. Pass
-`--alias-only` / `-AliasOnly` to install only the explicit `ordinality`
-command, `--version TAG` / `-Version TAG` to pin a release, or `--upgrade` /
-`-Upgrade` to upgrade an existing Ordinality install.
-
-On Linux and macOS (Apple Silicon and Intel):
+To avoid shadowing an unrelated `ord` on `PATH`, install the explicit `ordinality` alias (verifies `SHA256SUMS` and `ord version --json`):
 
 ```console
-scripts/install-ord.sh --alias-only
-ordinality version --json
+scripts/install-ord.sh --alias-only       # Linux / macOS
+pwsh scripts/install-ord.ps1 -AliasOnly   # Windows (PowerShell 7)
 ```
 
-On Windows (PowerShell 7):
-
-```powershell
-pwsh scripts/install-ord.ps1 -AliasOnly
-ordinality version --json
-```
-
-`scripts/install-ord.ps1` installs into `%LOCALAPPDATA%\Ordinality\bin` by
-default (override with `-Prefix DIR`), supports `-Version TAG`, `-Bin PATH`,
-`-FromSource`, and `-Upgrade`, verifies SHA-256 digests and binary identity
-through `ord version --json`, and refuses to overwrite or shadow an unrelated
-`ord` on `PATH`. If `%LOCALAPPDATA%\Ordinality\bin` is not yet on your `PATH`,
-add it or invoke the installed binary by its full path.
-
-### Verify release provenance
-
-Every tagged release includes `SHA256SUMS` and GitHub build provenance
-attestations. To verify a downloaded archive independently:
+Verify any downloaded archive independently:
 
 ```console
 sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinality
 ```
 
+To build from local source, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Evaluate in a container
 
-If you prefer an isolated Linux environment without installing anything locally,
-pull and run the published Linux evaluation container from GHCR (no repository
-clone required):
+Run the published Linux evaluation container from GHCR without installing Rust locally (built with default features only, so `pqvcs-sign` is offline-only for HTTPS unless rebuilt with `--features https-transport`):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -197,595 +127,56 @@ docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-de
 docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
 ```
 
-You can also pin a specific preview tag (such as
-`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
-locally from the repository root with `docker build -t ordinality-eval .`.
+VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devcontainer.json` and run `bash examples/parallel-agents-demo/run.sh` or `bash scripts/m5-demo-contract.sh` immediately (`/usr/local/bin/ord` is on `PATH`).
 
-For native Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), and
-macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`)
-evaluation without a local Rust toolchain, download the `ord-<tag>-<target>` /
-`pqvcs-sign-<tag>-<target>` archive and `SHA256SUMS` from the latest
-`v0.1.0-preview.N` GitHub Prerelease (or tagged release) on
-[`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
-and verify the checksum before running `ord` or `pqvcs-sign`. macOS binaries
-are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper
-may require clearing quarantine attributes or allowing execution in Privacy &
-Security.
+## Command overview
 
-The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
-toolchain (default features only, so `pqvcs-sign` is offline-only for HTTPS
-unless rebuilt with `--features https-transport`) and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
-`bash`, and `python3` ready for the disposable-repository quickstart. The
-bundled `ord-demo` wrapper runs the five-minute proof demo under
-`/opt/ordinality`; pass `--network=none` so Step 6's offline verification
-succeeds cleanly when container seccomp restricts `unshare`. VS Code Dev
-Containers and GitHub Codespaces users can also open the repository directly
-using `.devcontainer/devcontainer.json` and run `bash scripts/m5-demo-contract.sh`
-immediately—`/usr/local/bin/ord` is already on `PATH` (if container seccomp
-restricts `unshare`, run with `--network=none` or `--offline-runner`).
+The `ord` CLI ships 50 visible local commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
-## Build from source
-
-Use a local source build when contributing, evaluating unreleased commits, or
-running on a platform without a prebuilt release archive.
-
-Prerequisites:
-
-- A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
-  pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
-- Git 2.34 or newer for Git colocation.
-- Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
-  local validation scripts, and tracked Git hooks.
-- On Linux and macOS (Apple Silicon and Intel), `cmake`, a C compiler (for
-  example, `gcc` or `clang`, required to build `aws-lc-sys`), and Bash (plus
-  Xcode Command Line Tools on macOS) for source builds,
-  `scripts/install-ord.sh`, and `scripts/check.sh`.
-- On native Windows, Visual Studio 2022 Build Tools with the **Desktop
-  development with C++** workload, including the MSVC x64 compiler and linker,
-  plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
-  `scripts/check.ps1`.
-- `cargo-deny` for the complete validation script. `cargo-nextest` is used
-  when installed; the scripts fall back to `cargo test` when it is absent.
-
-Build the two command-line tools:
-
-```console
-rustup toolchain install
-cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
-```
-
-The binaries are then:
-
-```text
-target/release-dist/ord              # Linux / macOS
-target/release-dist/pqvcs-sign       # Linux / macOS
-target\release-dist\ord.exe          # Windows
-target\release-dist\pqvcs-sign.exe   # Windows
-```
-
-**Entropy source configuration:** `.cargo/config.toml` sets
-`AWS_LC_SYS_NO_JITTER_ENTROPY = "1"` for workspace and container builds (including
-`cargo build`, `cargo test`, `scripts/install-ord.sh`, `scripts/install-ord.ps1`,
-`scripts/repro-record.ps1`, and `Dockerfile`). Because Ordinality ships no
-FIPS-validated build, disabling `aws-lc-sys`'s unoptimized CPU jitter entropy
-module removes its 60-83 ms cold-start stall and seeds AWS-LC's DRBG directly
-from the OS CSPRNG plus hardware RNG (`RDRAND` on x86-64 or `RNDR` on AArch64).
-The setting omits `force = true`, so callers can override it with
-`AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment if needed.
-
-To build and install from local source with the collision-aware installer, pass
-`--from-source` (or `-FromSource` on PowerShell), or pass `--bin PATH` /
-`-Bin PATH` to install an already-built binary:
-
-On Linux / macOS:
-
-```console
-scripts/install-ord.sh --bin target/release-dist/ord --alias-only
-# or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
-ordinality version --json
-```
-
-On native Windows (PowerShell 7):
-
-```powershell
-pwsh scripts/install-ord.ps1 -Bin target\release-dist\ord.exe -AliasOnly
-# or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
-ordinality version --json
-```
-
-Pass `--with-sign` (Linux / macOS) or `-WithSign` (Windows) to also install
-`pqvcs-sign` alongside `ordinality` (or override its source path with
-`--sign-bin PATH` / `-SignBin PATH`). `scripts/install-ord.ps1` installs into
-`%LOCALAPPDATA%\Ordinality\bin` by default (override with `-Prefix DIR`),
-supports `-Bin PATH`, `-FromSource`, `-Version TAG`, `-WithSign`, `-SignBin PATH`,
-and `-Upgrade`, verifies binary identity through `ord version --json` (and
-`pqvcs-sign --version --json`), warns if the install directory is not on `PATH`,
-and refuses to overwrite or shadow an unrelated `ord` on `PATH`. If the install
-directory is not yet on your `PATH`, add it or invoke the installed binary by its
-full path.
-
-Run the complete local validation suite on Linux with:
-
-```console
-cargo install --locked cargo-deny --version 0.22.3      # once, if not already installed
-cargo install --locked cargo-nextest --version 0.9.152   # optional but recommended
-scripts/check.sh
-```
-
-On Windows, run:
-
-```powershell
-pwsh scripts/check.ps1
-```
-
-Add `-Quick` to the Windows command for a shorter validation loop.
-
-Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
-and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
-and path-scope Rust, dependency, workflow, and automation checks via
-`scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
-action-pin, and automation checks on commit, and the matching checks plus
-targeted worker checks (`scripts/check.sh --worker` or
-`pwsh scripts/check.ps1 -Worker` with `PROPTEST_CASES=16`) on push when Rust
-paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
-
-```console
-scripts/install-hooks.sh        # Linux / macOS
-```
-
-```powershell
-pwsh scripts/install-hooks.ps1  # Windows
-```
-
-## Command reference
-
-The `ord` CLI ships 49 local commands covering everyday version control,
-history editing, agent attribution, portable proofs, and Git colocation.
-
-### Repository and everyday workflow
-
-| Command | Description |
+| Workflow group | Key commands |
 | --- | --- |
-| `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
-| `ord clone` | Clone a Git repository and initialize Ordinality colocation in one step (supports `--branch`, `--depth`, `--recursive`, and `--json`). |
-| `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
-| `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `forget`, `update-stale`). |
-| `ord status` | Show what changed in the working copy. |
-| `ord diff` | Show line-level changes in the working copy or between revisions. |
-| `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
-| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
-| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
-| `ord stash` | Save, list, inspect, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `pop`, `drop`). |
-| `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
-| `ord restore` | Take files back from another revision. |
-| `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
-| `ord apply` | Apply unified diff patches to the working copy. |
-| `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
-| `ord redo` | Redo the last undone operation, files included. |
-
-### Setup, maintenance, and diagnostics
-
-| Command | Description |
-| --- | --- |
-| `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
-| `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
-| `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
-| `ord version` | Identify this Ordinality binary (supports `--json`). |
-| `ord completions` | Generate shell completion scripts for `bash`, `zsh`, `fish`, or `powershell`. |
-| `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
-
-### History editing and conflict resolution
-
-| Command | Description |
-| --- | --- |
-| `ord describe` | Update the description of a revision. |
-| `ord squash` | Fold changes from one revision into another. |
-| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
-| `ord split` | Partition a revision into two sequential revisions by path. |
-| `ord abandon` | Remove revisions from the active history and reparent their children. |
-| `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
-| `ord merge` | Merge two or more revisions into a multi-parent change. |
-| `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
-| `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
-| `ord resolve` | Inspect and resolve working-copy conflicts. |
-
-### Agent control, proofs, and verification
-
-| Command | Description |
-| --- | --- |
-| `ord agent` | Run a command (such as a coding agent) under its own delegated key, or inspect and manage recorded runs (`list`, `show`, `diff`, `policy`, `close`). |
-| `ord proof` | Create, warrant, verify, protect, or inspect portable proof bundles (`create`, `warrant`, `verify`, `protect`, `show`). |
-| `ord verify` | Verify the entire repository history and Git bridge records offline. |
-| `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
-| `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
-
-### Inspection and Git colocation
-
-| Command | Description |
-| --- | --- |
-| `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
-| `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
-| `ord log` | List revisions or signed operations. |
-| `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
-| `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
-| `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
-| `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
-| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, `setup-signing`, and drift handling). |
-| `ord pr` | Check readiness offline, or list, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `create`, `review`, `merge`). |
-| `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
-
-> **Experimental preview command (hidden from default `ord --help`):**
-> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
+| **Repository & everyday workflow** | `ord init`, `ord clone`, `ord pull`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord restore`, `ord undo`, `ord redo` |
+| **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord resolve` |
+| **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
+| **Inspection & Git colocation** | `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord sparse`, `ord pr`, `ord rehearse` |
+| **Maintenance & diagnostics** | `ord gc`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
 ## Important limitations
 
-- The default `ord` preview has no server, daemon, network sync, multi-user
-  landing service, or numbered release. Optional hosted-service binaries in the
-  source tree remain synthetic, local-only qualification artifacts, not a
-  production service or release.
-- The file formats are drafts and are not frozen; do not rely on forward or
-  backward compatibility yet.
-- Git author and committer identities are unverified claims inside Git commit
-  bytes. Ordinality verification covers the signed Ordinality operations and
-  the Git bridge mapping; it does not authenticate arbitrary Git metadata.
-- Agent attribution is cooperative within the local user account. Device keys
-  are software keys protected by filesystem permissions and disk encryption,
-  not hardware-backed keys.
-- `pqvcs-sign` supports local software keys and pluggable signer bridges,
-  online/offline OIDC JWKS verification, signed revocation manifests
-  (`--revocation-file`), RFC 3161 TSA verification (`--tsa-cert`), and opt-in
-  transparency log proofs (`--tlog-url` / `--tlog-key`); no hosted public
-  transparency log service is operated by default in this preview. Published
-  release/preview archives, Homebrew packages, the GHCR evaluation container,
-  installer builds (`scripts/install-ord.sh` / `scripts/install-ord.ps1`),
-  GitHub Action builds, and default source builds compile `pqvcs-sign` with
-  default features only and are offline-only for HTTPS (`--tlog-url`, online
-  OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source
-  with `--features https-transport`; for offline OIDC verification, pass
-  `--oidc-jwks` or `--offline`). It ships no
-  native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS
-  keychain integration: PKCS#11 delegates to an external `PQVCS_PKCS11_HELPER`
-  executable, cloud KMS delegates to an external `PQVCS_KMS_HELPER` executable
-  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy (requires
-  `--features https-transport`), and native OS keychain
-  lookup works on macOS and Linux only (Windows requires an external helper).
-- Neither the default composite profile nor the strict ML-DSA-87 profile is
-  represented as CNSA 2.0 compliant, and no FIPS-validated build or
-  cryptographic certification is offered.
-- Native source builds are validated continuously in CI on Linux (`x86_64`),
-  Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`,
-  `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish
-  prebuilt `ord` and `pqvcs-sign` archives for all 6 targets—Linux (`x86_64`,
-  `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel
-  `x86_64-apple-darwin`), and Windows (`x86_64`, `aarch64`)—along with a
-  `SHA256SUMS` manifest and GitHub build provenance attestations. macOS
-  binaries are ad-hoc signed / unsigned; Apple Developer code signing and
-  notarization are not supported in the initial release milestone. crates.io
-  publication (`publish = false`) and GitHub Marketplace listings remain out of
-  scope.
-- Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
-  are early developer previews only; no numbered stable release, crates.io
-  package, GitHub Marketplace listing, or production migration path is offered.
+- **Local-first preview only:** No server, background daemon, network sync, multi-user landing service, numbered stable release, crates.io package, or GitHub Marketplace listing is offered. File formats are drafts and not frozen.
+- **Unverified Git metadata & cooperative local attribution:** Git author/committer identities are unverified claims; Ordinality verifies signed operations and Git bridge mappings. Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.
+- **Signer backends (`pqvcs-sign`):** Published archives, Homebrew packages, the GHCR container, installers, GitHub Actions, and default source builds compile `pqvcs-sign` with default features only and are offline-only for HTTPS (`--tlog-url`, online OIDC JWKS discovery, and `PQVCS_KMS_ENDPOINT` require rebuilding from source with `--features https-transport`; for offline OIDC verification, pass `--oidc-jwks` or `--offline`). It ships no native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS keychain integration: PKCS#11 delegates to `PQVCS_PKCS11_HELPER`, cloud KMS delegates to `PQVCS_KMS_HELPER` or a custom `PQVCS_KMS_ENDPOINT` HTTPS proxy (requires `--features https-transport`), and native OS keychain lookup works on macOS and Linux only. No hosted public transparency log service is operated by default.
+- **No compliance or certification claims:** Neither the default composite profile (ML-DSA-87 + ECDSA P-384, RFC 10073) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.
+- **CI & release platforms:** Native source builds are validated continuously in CI on Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish archives for all 6 Linux, macOS, and Windows targets; macOS binaries are ad-hoc signed / unsigned and not Apple Developer notarized.
 
-## Disposable-repository quickstart
+## Documentation
 
-### Five-minute agent-proof demo
+Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 
-Run the automated five-minute Ordinality Proof demo in one command—either in
-Docker without installing Rust locally, or from a source checkout after
-building `ord` with `cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign`
-(requires Python 3):
-
-```console
-# Docker (no local Rust toolchain required)
-docker build -t ordinality-eval .
-docker run --rm --network=none ordinality-eval ord-demo
-```
-
-```bash
-# Linux / GitHub Codespaces / VS Code Dev Containers
-bash scripts/m5-demo-contract.sh
-```
-
-```powershell
-# Native Windows PowerShell (auto-wires scripts/m7-offline.py for Step 6)
-pwsh scripts/m5-demo-contract.ps1
-```
-
-The runner selects `ord` in precedence order: `--ord <path>`, `ORD_BIN`,
-`target/release-dist/ord` (or `target\release-dist\ord.exe` on Windows),
-`target/release/ord` (or `target\release\ord.exe` on Windows),
-`target/debug/ord`, and finally `ord` on `PATH` (such as `/usr/local/bin/ord`
-in Docker and Codespaces). On Linux, Step 6 isolates verification via `unshare`
-or verifies a `--network=none` container automatically; on Windows,
-`scripts/m5-demo-contract.ps1` automatically configures `scripts/m7-offline.py run`
-(Windows Sandbox or a zero-network AppContainer) when neither
-`--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. It runs entirely
-locally in a temporary Git-colocated repository with disposable software keys,
-draft file formats, and no server or daemon—exercising an in-scope agent change
-with a portable proof receipt, an out-of-scope refusal (`ERR_ACW_SCOPE`) with
-zero durable or Git mutations, and offline copied-bundle verification. See
-[`docs/guides/five-minute-demo.md`](docs/guides/five-minute-demo.md) for the
-step-by-step walkthrough and archive options.
-
-### Linux shell
-
-The following Linux shell session uses a temporary directory, a temporary
-Ordinality device key, and a disposable signing key. It does not write to your
-normal Ordinality or signing key stores.
-
-```bash
-# Build first, from the repository root.
-cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
-
-ORD="$PWD/target/release-dist/ord"
-PQSIGN="$PWD/target/release-dist/pqvcs-sign"
-DEMO="$(mktemp -d)"
-export PQVCS_KEY_DIR="$DEMO/ord-keys"
-
-mkdir "$DEMO/repo"
-cd "$DEMO/repo"
-git init -q -b main
-git config user.name "Preview Tester"
-git config user.email "preview@example.invalid"
-
-printf 'first draft\n' > notes.txt
-"$ORD" init
-"$ORD" status
-"$ORD" save -m "first signed change"
-"$ORD" verify
-
-# The saved revision is visible as an ordinary Git commit.
-git log --oneline -1
-
-# A Git-side edit is imported into the signed history on the next sync.
-printf 'edited through git\n' >> notes.txt
-git add notes.txt
-git commit -q -m "git-side edit"
-"$ORD" git sync
-"$ORD" git mapping --json
-
-# Sign and verify a release-like file with a disposable key.
-printf 'release bytes\n' > artifact.txt
-KEY_ID="$("$PQSIGN" keygen --out preview-key --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"]["key_id"])')"
-"$PQSIGN" sign --key-file preview-key --tag v0.0-preview artifact.txt
-"$PQSIGN" verify artifact.txt --key "$KEY_ID" --tag v0.0-preview
-
-# Dispose of the repository and every disposable key created above.
-cd /
-rm -rf "$DEMO"
-```
-
-### Native Windows PowerShell
-
-The following PowerShell 7 (`pwsh`) session uses a temporary directory and a
-temporary Ordinality device key. It exercises `ord.exe` both standalone
-(`--no-git`) and colocated with Git, then verifies the signed history. It does
-not write to your normal Ordinality key store.
-
-```powershell
-# Build first, from the repository root.
-cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
-
-$RepoRoot = (Get-Location).Path
-$Ord = Join-Path $RepoRoot 'target\release-dist\ord.exe'
-$PqSign = Join-Path $RepoRoot 'target\release-dist\pqvcs-sign.exe'
-$Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $Demo | Out-Null
-$env:PQVCS_KEY_DIR = Join-Path $Demo 'ord-keys'
-
-# Standalone evaluation without the Git bridge.
-$Standalone = Join-Path $Demo 'standalone'
-New-Item -ItemType Directory -Path $Standalone | Out-Null
-Set-Location $Standalone
-& $Ord init --no-git
-Set-Content notes.txt "standalone draft`n"
-& $Ord status
-& $Ord save -m 'standalone signed change'
-& $Ord verify
-
-# Colocated evaluation beside a real Git repository.
-$Repo = Join-Path $Demo 'repo'
-New-Item -ItemType Directory -Path $Repo | Out-Null
-Set-Location $Repo
-git init -q -b main
-git config user.name 'Preview Tester'
-git config user.email 'preview@example.invalid'
-& $Ord init
-Set-Content notes.txt "first draft`n"
-& $Ord status
-& $Ord save -m 'first signed change'
-& $Ord verify
-git log --oneline -1
-
-# Sign and verify a release-like file with a disposable key.
-Set-Content artifact.txt "release bytes`n"
-$KeyId = (& $PqSign keygen --out preview-key --json | ConvertFrom-Json).data.key_id
-& $PqSign sign --key-file preview-key --tag v0.0-preview artifact.txt
-& $PqSign verify artifact.txt --key $KeyId --tag v0.0-preview
-
-# Dispose of the repository and every disposable key created above.
-Set-Location $env:TEMP
-Remove-Item -Recurse -Force $Demo
-Remove-Item Env:PQVCS_KEY_DIR
-```
-
-For installation-independent evaluation, prefer invoking binaries by their
-full build paths as shown. If another `ord` exists on `PATH`, do not replace
-it; use `ordinality` (via `scripts/install-ord.sh --alias-only` on POSIX or
-`pwsh scripts/install-ord.ps1 -AliasOnly` on Windows) or the exact binary path.
-
-## Technical architecture
-
-Ordinality's trust kernel (`pqvcs-kernel`) writes canonical objects, chunked
-blobs, signed records, operation logs, and Merkle proofs, then verifies the
-resulting history offline against byte-exact golden vectors.
-
-- **Signature profiles:** The current default signature profile combines
-  ML-DSA-87 with ECDSA P-384 using the RFC 10073 composite algorithm
-  identifier; a strict ML-DSA-87-only profile is also implemented. These are
-  implementation facts, not cryptographic certification or compliance claims.
-- **Git colocation bridge:** The bridge imports Git-side commits and exports
-  saved Ordinality revisions as ordinary Git commits, keeping signed bridge
-  records verifiable alongside `.git` so existing Git tools, IDEs, hooks, and
-  local workflows inspect the same working copy.
-- **Standalone artifact signing (`pqvcs-sign`):** Generates and uses software
-  signing keys for artifact signing, signature inspection, pinned-key
-  verification, CI secret setup, and a source-available composite GitHub Action
-  under `actions/sign`.
-- **Kernel benchmarks (`pqvcs-bench`):** A benchmark harness used during kernel
-  development.
-- **Synthetic hosted-transport qualification binaries:** The source tree also
-  contains optional `pqvcs-hosted-service` service, adapter, and daemon
-  binaries (`pqvcs-hosted-service`, including its `daemon backup-custody`,
-  `daemon telemetry-server`, and `daemon witness-operator` subcommands, plus
-  `pqvcs-m8-production-service` and `pqvcs-m8-production-adapter`) for
-  synthetic, local-only hosted-transport qualification. They are not part of the
-  default `ord` preview or a production service, and no external tenant data is
-  in scope.
-
-> Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
-> layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
-> package names are intentionally preserved workspace identifiers.
-
-## Technical documentation
-
-Browse the [documentation hub](docs/README.md) for a topic-indexed guide to all
-user documentation, draft format specifications, and archived engineering
-directories, or jump directly to a guide below:
-
-- [Five-minute proof demo guide](docs/guides/five-minute-demo.md)
-- [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
-- [Local CLI user guide](docs/m2/README.md)
-- [Git colocation user guide](docs/m3/README.md)
-- [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md)
-- [Local proof bundles and offline hosted controls guide](docs/guides/proofs-and-hosted.md)
-- [Signing CLI user guide](docs/onramp/README.md)
-- [Core file-format specification](docs/format-spec/README.md)
-- [Local history formats](docs/m2/format.md)
-- [Git bridge formats](docs/m3/format.md)
-- [Signing artifact and key formats](docs/onramp/format.md)
-- [GitHub Action: `pqvcs-sign`](actions/sign/README.md)
-- [GitHub Action: `verify-proof`](actions/verify-proof/README.md)
-- [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
-
-The golden test vectors under `crates/pqvcs-kernel/vectors/` are part of the
-format evidence. Private keys appearing in those vectors or fixtures are
-published test keys only; never use them for real signatures.
+- **Core references:** [CLI command reference](docs/reference/cli-commands.md) · [Parallel agents sandbox demo](examples/parallel-agents-demo/) · [Five-minute proof demo guide](docs/guides/five-minute-demo.md) · [Agent workflows and parallel workspaces guide](docs/guides/agent-workflows.md)
+- **User guides:** [Local CLI user guide](docs/m2/README.md) · [Git colocation user guide](docs/m3/README.md) · [Revision integration and conflict resolution guide](docs/guides/integration-and-conflicts.md) · [Proof bundles and local hosted-policy guide](docs/guides/proofs-and-hosted.md) · [Signing CLI user guide](docs/onramp/README.md)
+- **Format specs (draft):** [Core file-format specification](docs/format-spec/README.md) · [Local history formats](docs/m2/format.md) · [Git bridge formats](docs/m3/format.md) · [Signing artifact and key formats](docs/onramp/format.md) (golden vectors under `crates/pqvcs-kernel/vectors/` use published test keys only)
+- **GitHub Actions & sidecars:** [`actions/sign`](actions/sign/README.md) · [`actions/verify-proof`](actions/verify-proof/README.md) · [Isolated Sentry telemetry sidecar](sidecars/sentry-telemetry/README.md)
 
 ## Repository layout
 
-The Cargo workspace contains 49 crates under `crates/`:
+- `crates/` — Cargo workspace crates (`pqvcs-kernel` trust kernel, `pqvcs-cli` / `ord`, `pqvcs-sign`, Git bridge, proof codecs, and internal test/simulation crates). See [`docs/agent-context/architecture.md`](docs/agent-context/architecture.md) for the complete crate inventory.
+- `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
+- `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.
+- `actions/` — Source-available composite GitHub Actions (`actions/sign` and `actions/verify-proof`).
+- `scripts/` — Build, validation, installer, and automation scripts.
 
-- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-path-guard`
-  (portable path-segment guards), `crates/pqvcs-kernel` (trust kernel and
-  golden format vectors), `crates/pqvcs-keystore` (software key-file storage
-  rules), `crates/pqvcs-sign` (the signing CLI), and `crates/pqvcs-bench`
-  (benchmark harness)
-- **Local `ord` CLI and Git bridge:** `crates/pqvcs-cli` (`ord` binary and
-  command orchestration), `crates/pqvcs-cli-core` (shared repo, revset, ops,
-  and working-copy models), `crates/pqvcs-cli-bridge-api` (Git bridge contract
-  decoupling the CLI engine from Git), `crates/pqvcs-cli-runtime` (runtime
-  utilities, JSON envelope writer, and terminal/prompt helpers),
-  `crates/pqvcs-cli-hosted` (hosted preview, enrollment, status, and config
-  commands), `crates/pqvcs-cli-wc` (working-copy checkout, scanner, and 3-way
-  merge), `crates/pqvcs-cli-git` (colocated Git bridge and hooks),
-  `crates/pqvcs-cli-engine` (shared CLI command engine primitives),
-  `crates/pqvcs-cli-proof` (proof helpers, `ord proof`, and `ord save`
-  commands), `crates/pqvcs-cli-rehearse` (rehearsal engine, forge integration,
-  `ord pr`, and `ord rehearse` commands), `crates/pqvcs-cli-agent` (`ord agent`,
-  `ord undo`, `ord redo`, and signal handling), `crates/pqvcs-cli-inspect`
-  (read-only inspection, diff, log, status, verify, and diagnostic commands),
-  and `crates/pqvcs-cli-mutate` (history-mutating and working-copy commands)
-- **Wire codecs and synthetic hosted-transport crates:** `crates/pqvcs-wire`
-  (sans-I/O wire, policy, and enrollment codecs), `crates/pqvcs-wire-proofs`
-  (sans-I/O proof-carrying change, protected proof, offline bundle, and witness
-  intake reconciliation codecs and verifiers), `crates/pqvcs-proof-verifier`
-  (shared cached post-quantum proof signature verifier),
-  `crates/pqvcs-hosted-client` (standalone mTLS client transport),
-  `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
-  `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
-  `crates/pqvcs-hosted-service`, `crates/pqvcs-m8-production-service`, and
-  `crates/pqvcs-m8-production-adapter` (synthetic, local-only qualification
-  service and adapter binaries)
-- **Sans-I/O server domain and simulation crates:**
-  `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
-  `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
-  `crates/pqvcs-server-governance`, `crates/pqvcs-server-hosted`,
-  `crates/pqvcs-server-hosted-types`, `crates/pqvcs-server-identity`,
-  `crates/pqvcs-server-ops`, `crates/pqvcs-server-proofs`,
-  `crates/pqvcs-server-qualification`, and `crates/pqvcs-server-sim`
-- **Build firewall, qualification, and test-adapter crates:**
-  `crates/pqvcs-build-firewall`, `crates/pqvcs-sign-test-support`,
-  `crates/pqvcs-cli-test-support`, `crates/pqvcs-wire-test-support`,
-  `crates/pqvcs-server-sim-test-support`, `crates/pqvcs-test-git-shim`,
-  `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
-  `crates/pqvcs-feature-qualification-adapter`, and
-  `crates/pqvcs-evidence-gate-adapter`
-- `docs`: public user and format documentation
-- `actions/sign`: source-available composite GitHub Action for signing release
-  assets with `pqvcs-sign`
-- `actions/verify-proof`: source-available composite GitHub Action for offline
-  `.ocp` proof bundle verification with `ord proof verify`
-- `scripts`: build, validation, installation, and notice-maintenance scripts
+## Community vs. Enterprise licensing
 
-## Community vs. Enterprise tiers
+Ordinality uses an **open-core** model:
 
-Ordinality uses an **open-core** model designed for frictionless local developer
-adoption and air-gapped enterprise security deployments:
+- **Community (Apache-2.0):** Local `ord` CLI, Git colocation bridge, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof creation and `ord proof verify`, and read-only audit inspection remain permanently free and zero-network under [LICENSE](LICENSE) (see `[workspace.metadata.ordinality.licensing]` in [Cargo.toml](Cargo.toml)).
+- **Enterprise Self-Hosted Appliance (Commercial):** Self-hosted single-tenant governance appliance capabilities (`pqvcs-hosted-service`, witness/custody/telemetry daemons; see [deploy/appliance/README.md](deploy/appliance/README.md)) require an offline ML-DSA-87 signed commercial license with zero phone-home telemetry. Contact paths are in [SUPPORT.md](SUPPORT.md).
 
-| Capability | Community (Apache-2.0) | Enterprise Self-Hosted Appliance (Commercial) |
-| --- | --- | --- |
-| Local `ord` CLI, Git colocation bridge, and working-copy workflows | Included (free, zero-network) | Included |
-| `pqvcs-sign` artifact signing and `pqvcs-kernel` trust primitives | Included (free, zero-network) | Included |
-| Offline `.ocp` proof creation and `ord proof verify` | Included forever (no license or network required) | Included forever |
-| Read-only audit inspection and `pqvcs-appliance export` | Permanently unlocked | Permanently unlocked (even after license expiration) |
-| Self-hosted single-tenant governance appliance (`pqvcs-m8-production-service`) | Not included | Included (offline ML-DSA-87 signed license) |
-| Multi-witness orchestration (`witness-operator` daemons) | Not included | Included |
-| Backup custody daemons (`backup-custody`) and durable recovery | Not included | Included |
-| Compliance audit bundles and telemetry/audit daemon (`telemetry-server`) | Not included | Included |
-| Enterprise policy publishing and governance write admission | Not included | Included |
-| Support & SLA | Public GitHub channels ([SUPPORT.md](SUPPORT.md)) | Contractual enterprise SLA & private pilot channel |
+## Contributing, notices, and security
 
-### Commercial licensing and pricing overview
-
-- **Self-hosted single-tenant only:** Commercial licenses target self-hosted
-  single-tenant appliance deployments (see [deploy/appliance/README.md](deploy/appliance/README.md)).
-  Hosted multi-tenant SaaS, self-serve billing, and public witness networks
-  remain out of scope.
-- **100% offline ML-DSA-87 license verification:** Enterprise appliances verify
-  canonical ML-DSA-87 signed license files locally using `pqvcs-kernel` and
-  `aws-lc-rs` with zero phone-home telemetry and zero outbound network calls.
-  Licenses encode tenant ID, tier, seat and repository limits, issue/expiry
-  timestamps, and a post-expiry grace window.
-- **Pricing model overview:** Annual subscription per self-hosted appliance
-  tiered by licensed seats and repositories, with custom enterprise pilot
-  agreements for security and compliance teams.
-- **No evidence lock-in:** If a commercial license expires past its grace window
-  or is not renewed, new enterprise write operations fail closed with an
-  actionable diagnostic, while read-only audit inspection,
-  `pqvcs-appliance export`, and offline `ord proof verify` remain permanently
-  unlocked.
-- **Request an enterprise pilot or license:** See the private enterprise pilot
-  contact path in [SUPPORT.md](SUPPORT.md).
-
-## License and security reports
-
-Community crates (`ord`, `pqvcs-sign`, `pqvcs-kernel`, `pqvcs-proof-verifier`,
-and offline `.ocp` verification) are licensed under the Apache License,
-Version 2.0; see [LICENSE](LICENSE) and the workspace licensing boundary in
-`[workspace.metadata.ordinality.licensing]` in [Cargo.toml](Cargo.toml).
-Self-hosted enterprise appliance capabilities in `pqvcs-hosted-service` and
-`pqvcs-m8-production-service` require an offline ML-DSA-87 signed commercial
-license. Third-party package notices are in [NOTICE](NOTICE).
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local build prerequisites,
-validation checks, and pull request guidelines.
-
-Report vulnerabilities privately through the instructions in
-[SECURITY.md](SECURITY.md). Do not open public issues, discussions, or pull
-requests for vulnerability reports.
+- **Contributing & building from source:** See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Third-party notices:** See [NOTICE](NOTICE).
+- **Security vulnerabilities:** Report privately via [SECURITY.md](SECURITY.md)—do not open public issues or pull requests.
 
 Project repository: <https://github.com/Ordinality-Labs/ordinality>

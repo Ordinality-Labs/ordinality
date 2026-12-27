@@ -878,7 +878,7 @@ pub fn prepare_import(
         .into_iter()
         .filter(|id| mapping.revision_for_git(id).is_none())
         .collect();
-    let mut reader = LazyCatFile::new(git);
+    let mut reader = LazyCatFile::new(git, cfg);
     let mut caches: Option<ImportCaches> = None;
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut commits = Vec::new();
@@ -902,11 +902,11 @@ pub fn prepare_import(
         )?;
 
         if !walk.order.is_empty() {
+            lazy::ensure_promisor_objects_batched(git, cfg, &walk.order)?;
             let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
             let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
             let mut latest = latest_revisions(object_store, idx)?;
             let mut used_working_change = false;
-
             for git_id in &walk.order {
                 let body = walk
                     .bodies

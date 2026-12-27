@@ -9,6 +9,7 @@ mod cli_git_stale_gating;
 mod cli_git_status_log;
 mod cli_git_sync;
 mod cli_git_verify;
+mod cli_sparse_partial;
 mod cli_submodule;
 mod git_commands;
 mod git_common;

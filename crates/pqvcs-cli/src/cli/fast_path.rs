@@ -10,9 +10,10 @@ use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::{OutputBuffer, RunContext};
-use crate::term::{ColorChoice, Presentation, UiPreferences, Verbosity};
+use crate::term::{ColorChoice, Presentation, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
+use pqvcs_cli_runtime::term::UiPreferences;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
