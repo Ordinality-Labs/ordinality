@@ -1,5 +1,5 @@
-//! OIDC JWT verification (ES256/RS256 via `aws-lc-rs`) and
-//! group-to-`HostedGrant` RBAC mapping for `ord hosted login`.
+//! OIDC JWT verification (ES256/RS256 via `aws-lc-rs`) and group-to-`HostedGrant`
+//! RBAC mapping for `ord hosted login`.
 
 use std::collections::BTreeSet;
 

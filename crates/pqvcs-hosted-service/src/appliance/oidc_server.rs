@@ -121,7 +121,6 @@ impl OidcExchangeServer {
         self.queue_capacity = queue_capacity.max(1);
         self
     }
-
     /// Returns the local bound socket address.
     pub fn local_addr(&self) -> Result<SocketAddr, String> {
         self.listener
@@ -244,6 +243,35 @@ fn handle_tls_connection(
     let _ = handle_http_connection(&mut tls, appliance_dir, stop);
 }
 
+enum ContentLengthError {
+    Invalid,
+    TooLarge,
+}
+
+fn parse_content_length(head: &str) -> Result<usize, ContentLengthError> {
+    let mut parsed: Option<usize> = None;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            let val = v.trim();
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ContentLengthError::Invalid);
+            }
+            let len = match val.parse::<usize>() {
+                Ok(len) => len,
+                Err(_) if parsed.is_some() => return Err(ContentLengthError::Invalid),
+                Err(_) => return Err(ContentLengthError::TooLarge),
+            };
+            if parsed.is_some_and(|prev| prev != len) {
+                return Err(ContentLengthError::Invalid);
+            }
+            parsed = Some(len);
+        }
+    }
+    Ok(parsed.unwrap_or(0))
+}
+
 fn handle_http_connection<S: Read + Write>(
     stream: &mut S,
     appliance_dir: &Path,
@@ -251,8 +279,7 @@ fn handle_http_connection<S: Read + Write>(
 ) -> Result<(), String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut header_end = None;
-    let mut content_length = 0usize;
+    let mut framing: Option<(usize, usize, usize)> = None;
     let read_deadline = Instant::now() + CONNECTION_IO_TIMEOUT;
 
     loop {
@@ -286,28 +313,68 @@ fn handle_http_connection<S: Read + Write>(
             )?;
             return Ok(());
         }
-        if header_end.is_none()
+        if framing.is_none()
             && let Some(pos) = find_header_end(&buf)
         {
-            header_end = Some(pos);
-            let head_str = std::str::from_utf8(&buf[..pos]).unwrap_or("");
-            for line in head_str.lines().skip(1) {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                    && let Ok(len) = v.trim().parse::<usize>()
-                {
-                    content_length = len;
+            let Ok(head_str) = buf
+                .get(..pos)
+                .ok_or(())
+                .and_then(|b| std::str::from_utf8(b).map_err(|_| ()))
+            else {
+                return write_http_json(
+                    stream,
+                    400,
+                    "Bad Request",
+                    &json!({"error": "malformed HTTP headers"}),
+                );
+            };
+            let content_length = match parse_content_length(head_str) {
+                Ok(len) => len,
+                Err(ContentLengthError::Invalid) => {
+                    return write_http_json(
+                        stream,
+                        400,
+                        "Bad Request",
+                        &json!({"error": "invalid Content-Length header"}),
+                    );
                 }
+                Err(ContentLengthError::TooLarge) => {
+                    return write_http_json(
+                        stream,
+                        413,
+                        "Payload Too Large",
+                        &json!({"error": "request too large"}),
+                    );
+                }
+            };
+            let body_start = pos.checked_add(4);
+            let expected_len = body_start.and_then(|s| s.checked_add(content_length));
+            let (Some(body_start), Some(expected_len)) = (body_start, expected_len) else {
+                return write_http_json(
+                    stream,
+                    413,
+                    "Payload Too Large",
+                    &json!({"error": "request too large"}),
+                );
+            };
+            if expected_len > MAX_HTTP_REQUEST_BYTES {
+                return write_http_json(
+                    stream,
+                    413,
+                    "Payload Too Large",
+                    &json!({"error": "request too large"}),
+                );
             }
+            framing = Some((pos, body_start, expected_len));
         }
-        if let Some(pos) = header_end
-            && buf.len() >= pos + 4 + content_length
+        if let Some((_, _, expected_len)) = framing
+            && buf.len() >= expected_len
         {
             break;
         }
     }
 
-    let Some(pos) = header_end else {
+    let Some((pos, body_start, expected_len)) = framing else {
         write_http_json(
             stream,
             400,
@@ -316,12 +383,23 @@ fn handle_http_connection<S: Read + Write>(
         )?;
         return Ok(());
     };
-    let head_str = std::str::from_utf8(&buf[..pos]).unwrap_or("");
+    let head_str = buf
+        .get(..pos)
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .unwrap_or("");
     let request_line = head_str.lines().next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
-    let body = &buf[pos + 4..buf.len().min(pos + 4 + content_length)];
+    let body_end = buf.len().min(expected_len);
+    let Some(body) = buf.get(body_start..body_end) else {
+        return write_http_json(
+            stream,
+            400,
+            "Bad Request",
+            &json!({"error": "malformed HTTP request"}),
+        );
+    };
 
     match (method, path) {
         ("GET", "/healthz") => write_http_json(stream, 200, "OK", &json!({"status": "ok"})),
