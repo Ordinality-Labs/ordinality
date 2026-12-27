@@ -177,7 +177,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         repo.config().case_insensitive,
     )?;
     let idx = super::open_index_read_only(&repo)?;
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    super::warn_if_git_stale(ctx, &repo, &idx);
     let mut listing = Listing::open_with_presentation(
         &repo,
         &idx,
@@ -419,7 +419,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.config().case_insensitive,
     )?;
     let idx = super::open_index_read_only(&repo)?;
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    super::warn_if_git_stale(ctx, &repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
 
@@ -459,7 +459,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         repo.config().case_insensitive,
     )?;
     let idx = super::open_index_read_only(&repo)?;
-    crate::git::import::warn_if_git_stale(&repo, &idx);
+    super::warn_if_git_stale(ctx, &repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;

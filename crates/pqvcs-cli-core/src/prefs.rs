@@ -96,6 +96,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "resolve",
     "restore",
     "shelve",
+    "sparse",
     "apply",
     "undo",
     "redo",
