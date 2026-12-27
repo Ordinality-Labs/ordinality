@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import textwrap
 import threading
 import unittest
 import urllib.parse
@@ -219,6 +221,21 @@ def has_path_filters(pr_block: list[str]) -> bool:
 
 
 class RequiredChecksContractTest(unittest.TestCase):
+    def test_draft_fast_exit_runs_the_suite_for_mergify_queue_drafts(self):
+        check_text = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
+        step = check_text.split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        for head_ref, expected in (
+            ("feature/x", "skip=true"),
+            ("mergify/merge-queue/batch-1", "skip=false"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "out"
+                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true",
+                       "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(output)}
+                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, head_ref)
+
     def test_mergify_requires_all_four_checks_on_main(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
         queue_conditions = extract_mergify_conditions(mergify_text, "queue_conditions")
