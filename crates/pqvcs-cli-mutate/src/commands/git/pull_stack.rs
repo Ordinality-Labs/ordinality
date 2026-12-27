@@ -16,7 +16,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::integrate::{discover_stack_branches, format_conflict_summary, load_change};
+use super::super::integrate::{format_conflict_summary, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
 use super::super::rebase;
 use super::super::save::id_prefix;
@@ -35,6 +35,7 @@ use crate::repo::Repo;
 use crate::revset;
 use crate::wc::checkout;
 use crate::CliError;
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
 
 pub(super) fn resolve_trunk_branch(
     git: &Git,
