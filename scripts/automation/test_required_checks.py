@@ -378,7 +378,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         key_re = re.compile(r"^\s+key:\s*(?P<value>rust-target-.+?)\s*$")
         restore_re = re.compile(r"^\s+(?P<value>rust-target-.+?)\s*$")
-        pruner_hash = "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')"
+        pruner_hash = "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache.py', 'scripts/prune_target_cache_units.py')"
         manifest_hash = "hashFiles('Cargo.toml', 'crates/**/Cargo.toml')"
         bucket_expr = "${{ needs.scope.outputs.cache_bucket }}"
 
@@ -436,7 +436,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             self.assertIn(
                 pruner_hash,
                 restore_entries[0],
-                f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}",
+                f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash all pruner scripts: {restore_entries[0]}",
             )
 
             job_text = "\n".join(job_block)
@@ -455,7 +455,7 @@ class RequiredChecksContractTest(unittest.TestCase):
                     self.assertIn(
                         pruner_hash,
                         key_value,
-                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash both pruner scripts in its primary key: {key_value}",
+                        f"{CHECK_WORKFLOW.name} job {job_id!r} must hash all pruner scripts in its primary key: {key_value}",
                     )
                     if job_id in {
                         "linux_secondary",
@@ -502,7 +502,29 @@ class RequiredChecksContractTest(unittest.TestCase):
             f"got {sorted(checked_jobs)}",
         )
 
+        cache_key_prefix_re = re.compile(r"^\s+CACHE_KEY_PREFIX:\s*(?P<value>.+?)\s*$")
+        cache_key_prefixes = [
+            strip_yaml_scalar(match.group("value"))
+            for line in check_text.splitlines()
+            if (match := cache_key_prefix_re.match(line))
+        ]
+        self.assertTrue(
+            cache_key_prefixes,
+            f"{CHECK_WORKFLOW.name} must define CACHE_KEY_PREFIX expressions",
+        )
+        for prefix in cache_key_prefixes:
+            self.assertIn(
+                pruner_hash,
+                prefix,
+                f"{CHECK_WORKFLOW.name} CACHE_KEY_PREFIX must hash all pruner scripts: {prefix}",
+            )
+
         bencher_text = BENCHER_WORKFLOW.read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            bencher_text.count("'scripts/prune_target_cache.py'"),
+            2,
+            "bencher.yml push and pull_request path triggers must include scripts/prune_target_cache.py",
+        )
         self.assertGreaterEqual(
             bencher_text.count("'scripts/prune_target_cache_units.py'"),
             2,

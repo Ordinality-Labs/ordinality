@@ -584,7 +584,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertEqual(len(restore_steps), 1)
         target_key = restore_steps[0].with_inputs.get("key", "")
         self.assertIn(
-            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache.py', 'scripts/prune_target_cache_units.py')",
             target_key,
         )
 
@@ -895,7 +895,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertTrue(tgt_restore[0].uses_raw and tgt_restore[0].uses_raw.startswith("actions/cache/restore@"))
                 self.assertTrue(tgt_save[0].uses_raw and tgt_save[0].uses_raw.startswith("actions/cache/save@"))
                 tgt_key = tgt_restore[0].with_inputs.get("key", "")
-                self.assertIn("hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')", tgt_key)
+                self.assertIn(
+                    "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache.py', 'scripts/prune_target_cache_units.py')",
+                    tgt_key,
+                )
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.toml')", tgt_key)
                 self.assertIn("needs.scope.outputs.cache_bucket", tgt_key)
                 self.assertNotIn("src/**/*.rs", tgt_key)
