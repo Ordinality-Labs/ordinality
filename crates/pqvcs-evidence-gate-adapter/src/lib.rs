@@ -23,6 +23,7 @@ pub mod independent_acceptance;
 pub(crate) mod json_util;
 pub mod m5_handoff;
 pub mod portable;
+mod portable_inventory_guard;
 pub mod public_release;
 mod strict_json;
 pub mod verifier_admission;

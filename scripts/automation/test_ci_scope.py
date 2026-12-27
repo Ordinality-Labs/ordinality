@@ -797,6 +797,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "scripts/update-third-party-notice.py", "scripts/verifier-admission-checkpoint.sh",
             ".github/dependabot.yml", ".github/hooks/entire.json", ".gitleaks.toml",
             "examples/ci/sign-release.yml", "examples/ci/verify-proofs.yml",
+            "examples/parallel-agents-demo/README.md", "examples/parallel-agents-demo/run.sh",
+            "examples/parallel-agents-demo/starter/src/lib.rs",
             "actions/compare-repro-records/action.yml", "actions/sign/action.yml", "actions/sign/run.sh",
             "actions/verify-proof/action.yml", "actions/verify-proof/run.sh",
             "deploy/appliance/.env.example", "deploy/appliance/Dockerfile",
@@ -955,7 +957,10 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
     def test_action_graph_scoping_closures_and_fail_closed(self) -> None:
         _, sign_deps = self._workspace_graph.closures["sign_action"]
         _, cli_deps = self._workspace_graph.closures["verify_proof_action"]
-        self.assertEqual(sign_deps, frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard"}))
+        self.assertEqual(
+            sign_deps,
+            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers"}),
+        )
         self.assertGreaterEqual(len(cli_deps), 21)
         for dep in sorted(sign_deps):
             self.assertEqual(self.classify_action_graph_in_process([f"crates/{dep}/src/lib.rs"])["sign_action"], "true", dep)
