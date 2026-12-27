@@ -22,7 +22,7 @@ use crate::log::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
     decode_repo_entry, preverify_cached_delegated_action, record_type, verify_stored_delegation,
     DecodedRepoEntry, DelegationCache, IdentityChangeToApply, IdentityState, IdentityUndo,
-    PreverifiedIdentityEntry, VerifiedDelegation,
+    ParsedKeyCache, ParsedKeyCacheRef, PreverifiedIdentityEntry, VerifiedDelegation,
 };
 use crate::log::checkpoint::Checkpoint;
 use crate::log::{LogReader, LogStorage, ServerEnvelope, StoredEntry};
@@ -138,6 +138,7 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     pub(super) delegation_cache: RwLock<DelegationCache>,
     pub(super) delegation_loads: Mutex<DelegationLoadMap>,
     pub(super) identity_signers: RwLock<IdentitySignerMap>,
+    pub(super) parsed_keys: RwLock<ParsedKeyCache>,
     #[doc(hidden)]
     pub queue: Mutex<QueueState>,
 }
@@ -162,6 +163,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             storage,
             clock,
             state,
+            parsed_keys,
         } = log;
         let is_identity = state.identity.is_some();
         let profile = state.profile;
@@ -187,6 +189,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             delegation_cache,
             delegation_loads: Mutex::new(HashMap::new()),
             identity_signers,
+            parsed_keys: RwLock::new(parsed_keys),
             queue: Mutex::new(QueueState::default()),
         }
     }
@@ -223,11 +226,13 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let state = self.state.into_inner().map_err(|_| lock_poisoned())?;
         let storage = self.storage.into_inner().map_err(|_| lock_poisoned())?;
         let clock = self.clock.into_inner().map_err(|_| lock_poisoned())?;
+        let parsed_keys = self.parsed_keys.into_inner().map_err(|_| lock_poisoned())?;
         Ok(ActionLog {
             log_id: self.log_id,
             storage,
             clock,
             state,
+            parsed_keys,
         })
     }
 
@@ -439,6 +444,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             match decoded {
                 DecodedRepoEntry::Action { header, record } => match &record.delegation {
                     None => {
+                        let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
                         authorize_decoded_direct_action(
                             &header,
                             &record,
@@ -447,6 +453,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                             sig,
                             keys,
                             identity_position,
+                            &mut key_cache,
                         )?;
                     }
                     Some(delegation_id) => {
@@ -463,11 +470,13 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                                 let stored = self.get(i)?;
                                 let signed =
                                     SignedRecord::from_parts(stored.payload, stored.signature);
+                                let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
                                 let verified = verify_stored_delegation(
                                     &signed,
                                     self.profile,
                                     keys,
                                     identity_position,
+                                    &mut key_cache,
                                 )?;
                                 self.write_state()?
                                     .delegations
@@ -490,6 +499,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     }
                 },
                 DecodedRepoEntry::Delegation { header, record } => {
+                    let mut key_cache = ParsedKeyCacheRef::Shared(&self.parsed_keys);
                     let verified = authorize_decoded_delegation(
                         &header,
                         record,
@@ -498,6 +508,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                         sig,
                         keys,
                         identity_position,
+                        &mut key_cache,
                     )?;
                     pending_delegation = Some(Arc::new(verified));
                 }
