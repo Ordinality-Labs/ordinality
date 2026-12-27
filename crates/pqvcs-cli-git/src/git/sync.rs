@@ -1470,7 +1470,7 @@ pub fn export_with_context_and_policy(
     let expected = mapping
         .sync_point()
         .and_then(|sync| state_from_sync(ws_name, sync));
-    let result = match export_once(
+    match export_once(
         repo,
         idx,
         signer,
@@ -1522,14 +1522,12 @@ pub fn export_with_context_and_policy(
             unavailable: true,
             ..ExportSummary::default()
         }),
-        Ok(AttemptOutcome::NoWrite { summary, .. } | AttemptOutcome::Written(summary)) => {
+        Ok(AttemptOutcome::NoWrite { summary, .. }) => Ok(summary),
+        Ok(AttemptOutcome::Written(summary)) => {
+            super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
             Ok(summary)
         }
-    };
-    if result.as_ref().is_ok_and(|summary| !summary.unavailable) {
-        super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
     }
-    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1627,6 +1625,7 @@ fn reimport_and_export(
                     .is_none_or(|state_before| !same_git_state(&state_before, &state))
             {
                 record_export_operation(repo, idx, signer, format, state, &[], None)?;
+                super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
             }
             summary.reimported = reimported;
             Ok(summary)
@@ -1637,6 +1636,7 @@ fn reimport_and_export(
             ..ExportSummary::default()
         }),
         Ok(AttemptOutcome::Written(mut summary)) => {
+            super::import::ref_state_cache::refresh_after_repo_write(repo, idx);
             summary.reimported = reimported;
             Ok(summary)
         }

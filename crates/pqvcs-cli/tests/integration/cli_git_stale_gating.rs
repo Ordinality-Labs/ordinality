@@ -144,3 +144,61 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_drift);
     assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_drift);
 }
+
+#[test]
+fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_refreshes_it() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("status-nowrite-ref-cache");
+
+    fs::write(ord.work().join("note.txt"), b"initial\n").unwrap();
+    let save = run_ord(&ord, &["save", "-m", "initial"]);
+    assert!(save.status.success(), "{save:?}");
+
+    let cache_path = ord.work().join(".ord").join("git").join("ref-state-cache");
+    assert!(
+        cache_path.is_file(),
+        "ord save must populate ref-state-cache"
+    );
+
+    // Create an unsaved working-copy change and settle ref-state-cache.
+    fs::write(ord.work().join("note.txt"), b"unsaved edit\n").unwrap();
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    let warm = run_ord(&ord, &["status", "--json"]);
+    assert!(warm.status.success(), "{warm:?}");
+
+    let cache_before = fs::read(&cache_path).unwrap();
+    #[cfg(unix)]
+    let ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&cache_path).unwrap().ino()
+    };
+
+    // Repeated `ord status --json` on an unsaved working copy hits AttemptOutcome::NoWrite
+    // and must NOT rewrite `.ord/git/ref-state-cache`.
+    thread::sleep(Duration::from_millis(settle_ms));
+    let status = run_ord(&ord, &["status", "--json"]);
+    assert!(status.status.success(), "{status:?}");
+    assert_eq!(
+        fs::read(&cache_path).unwrap(),
+        cache_before,
+        "ord status on NoWrite must not rewrite .ord/git/ref-state-cache"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::metadata(&cache_path).unwrap().ino(),
+            ino_before,
+            "ord status on NoWrite must not atomically replace .ord/git/ref-state-cache"
+        );
+    }
+
+    // Saving exports a new Git commit (`AttemptOutcome::Written`) and must refresh the cache.
+    let save2 = run_ord(&ord, &["save", "-m", "second"]);
+    assert!(save2.status.success(), "{save2:?}");
+    assert_ne!(
+        fs::read(&cache_path).unwrap(),
+        cache_before,
+        "ord save (AttemptOutcome::Written) must refresh .ord/git/ref-state-cache"
+    );
+}
