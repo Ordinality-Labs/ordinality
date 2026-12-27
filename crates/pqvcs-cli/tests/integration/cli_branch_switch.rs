@@ -857,3 +857,125 @@ fn single_file_switch_appends_wc_state_journal_without_rewriting_base() {
     ok(ord_command(&ord, &["status"]));
     ok(ord_command(&ord, &["verify"]));
 }
+
+#[test]
+fn branch_list_shared_revisions_head_states_warning_and_upstream_json_parity() {
+    let ord = colocated_repo("branch-list-shared-rev");
+    fs::write(ord.work().join("app.txt"), b"v1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "shared commit"]));
+
+    // Point multiple branches at the same revision as `main`, plus one on a second revision.
+    ok(ord_command(&ord, &["branch", "set", "alias/a"]));
+    ok(ord_command(&ord, &["branch", "set", "alias/b"]));
+    ok(ord_command(&ord, &["switch", "-c", "other"]));
+    fs::write(ord.work().join("app.txt"), b"v2\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "other commit"]));
+    ok(ord_command(&ord, &["switch", "main"]));
+
+    // Configure an upstream tracking branch for `main`.
+    let main_sha = git_text(&ord, &["rev-parse", "refs/heads/main"])
+        .trim()
+        .to_owned();
+    git_ok(&ord, &["update-ref", "refs/remotes/origin/main", &main_sha]);
+    git_ok(
+        &ord,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    git_ok(
+        &ord,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    git_ok(&ord, &["config", "branch.main.remote", "origin"]);
+    git_ok(&ord, &["config", "branch.main.merge", "refs/heads/main"]);
+
+    // Attached HEAD: human (`-v`) and `--json` parity.
+    let human = stdout(&ok(ord_command(
+        &ord,
+        &["--color=never", "branch", "list", "-v"],
+    )));
+    assert!(human.contains("* main"), "{human}");
+    assert!(human.contains("[origin/main]"), "{human}");
+    assert!(human.contains("  alias/a"), "{human}");
+    assert!(human.contains("  alias/b"), "{human}");
+    assert!(human.contains("  other"), "{human}");
+    assert_eq!(human.matches("shared commit").count(), 3, "{human}");
+    assert_eq!(human.matches("other commit").count(), 1, "{human}");
+
+    let attached_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    assert!(
+        attached_json.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"branch list\",\"ok\":true,\"data\":{\"head\":{\"state\":\"attached\",\"branch\":\"main\"},\"branches\":["
+        ),
+        "{attached_json}"
+    );
+    assert!(
+        attached_json.contains(
+            "\"upstream\":{\"name\":\"origin/main\",\"ahead\":0,\"behind\":0,\"gone\":false}"
+        ),
+        "{attached_json}"
+    );
+    assert!(!attached_json.contains("\"warning\":"), "{attached_json}");
+    let marker = "\"name\":\"alias/a\",";
+    let rest = &attached_json[attached_json.find(marker).expect("alias/a entry") + marker.len()..];
+    let shared_ids = &rest[..rest.find(",\"active\":").expect("active field")];
+    assert_eq!(
+        attached_json.matches(shared_ids).count(),
+        3,
+        "{attached_json}"
+    );
+
+    // Detached HEAD: `head.state == "detached"`, `head.branch == null`, no active marker.
+    ok(ord_command(&ord, &["switch", "--detach", "main"]));
+    let detached_human = stdout(&ok(ord_command(&ord, &["--color=never", "branch", "list"])));
+    assert!(!detached_human.contains("* "), "{detached_human}");
+    assert_eq!(
+        detached_human.matches("shared commit").count(),
+        3,
+        "{detached_human}"
+    );
+
+    let detached_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    assert!(
+        detached_json.contains("\"head\":{\"state\":\"detached\",\"branch\":null},\"branches\":["),
+        "{detached_json}"
+    );
+    assert!(
+        !detached_json.contains("\"active\":true"),
+        "{detached_json}"
+    );
+    assert!(!detached_json.contains("\"warning\":"), "{detached_json}");
+
+    // Corrupt `.ord/head`: emits `warning` after `branches` in JSON and stderr warning in human mode.
+    fs::write(ord.work().join(".ord/head"), b"corrupt-head-bytes").unwrap();
+    let warn_human = ok(ord_command(&ord, &["--color=never", "branch", "list"]));
+    assert!(
+        stderr(&warn_human).contains("showing local branches without an active marker"),
+        "{}",
+        stderr(&warn_human)
+    );
+    assert_eq!(
+        stdout(&warn_human).matches("shared commit").count(),
+        3,
+        "{}",
+        stdout(&warn_human)
+    );
+
+    let warn_json = stdout(&ok(ord_command(&ord, &["branch", "list", "--json"])));
+    assert!(
+        warn_json.contains("\"head\":{\"state\":\"detached\",\"branch\":null},\"branches\":["),
+        "{warn_json}"
+    );
+    assert!(warn_json.contains("],\"warning\":\""), "{warn_json}");
+    assert!(
+        warn_json.contains("showing local branches without an active marker"),
+        "{warn_json}"
+    );
+}

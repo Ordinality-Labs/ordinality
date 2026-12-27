@@ -448,7 +448,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
 
         for job_name in (
             "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-            "windows_secondary_fault_build", "windows_secondary_no_default",
+            "windows_secondary_fault_build", "windows_secondary_no_default_build",
         ):
             with self.subTest(job=job_name):
                 job_match = re.search(
@@ -562,7 +562,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             windows_build,
         )
         self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
-        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
+        for guarded_job in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
             body = job_body(guarded_job)
             self.assertIn("id: prune_target_cache", body)
             self.assertIn(
@@ -863,7 +863,25 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn('cache: "true"', body)
                 next_step = "- name: Run actions/sign"
             else:
+                self.assertEqual(body.count('cache: "false"'), 3)
+                self.assertIn("needs.scope.outputs.cache_bucket", body)
+                self.assertNotIn("${{ github.sha }}", body)
+                for hook in (
+                    'python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo .',
+                    'python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-proof-target" --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+                    'python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-proof-target" --repo . --marker "${RUNNER_TEMP}/verify-proof-target-cache-marker.json"',
+                ):
+                    self.assertIn(hook, body)
+                save_if = (
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+                    " && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_proof_target_cache.outputs.cache-hit != 'true'"
+                )
+                self.assertEqual(body.count(save_if), 3)
                 next_step = "- name: Prepare bootstrap placeholder for source-build"
+                self.assertLess(body.index("- name: Restore verify-proof target cache"), body.index("- name: Restore source mtimes from verify-proof target cache"))
+                self.assertLess(body.index("- name: Restore source mtimes from verify-proof target cache"), body.index("- name: Prepare verify-proof target cache pruning"))
+                self.assertLess(body.index("- name: Prepare verify-proof target cache pruning"), body.index(next_step))
+                self.assertLess(body.index("- name: Prune stale verify-proof target artifacts"), body.index("- name: Save verify-proof target cache"))
             self.assertLess(body.index("- name: Activate AWS-LC static prefix"), body.index(next_step))
             self.assertLess(body.index("- name: Configure sccache"), body.index(next_step))
 

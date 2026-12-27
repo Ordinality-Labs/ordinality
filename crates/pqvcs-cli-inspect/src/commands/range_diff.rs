@@ -25,7 +25,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::ops::OpIndex;
-use crate::prefs::{resolve_diff_context, LayeredPreferences};
+use crate::prefs::resolve_diff_context;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
@@ -161,7 +161,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let context = resolve_diff_context(args.context, &prefs)?;
     let idx = open_index_read_only(&repo)?;
 
@@ -185,8 +185,14 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     let (left_ids, right_ids, effective_view, used_simulated) = if let Some(rev_expr) =
         &args.revision
     {
-        let resolved =
-            revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&stored_view), rev_expr)?;
+        let resolved = revset::resolve_with_metadata_with_prefs(
+            &repo,
+            &overlay,
+            &idx,
+            Some(&stored_view),
+            rev_expr,
+            &prefs,
+        )?;
         let (effective_view, used_simulated, new_id) = if resolved.targets_working_copy {
             let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
             if !ctx.is_json() {
