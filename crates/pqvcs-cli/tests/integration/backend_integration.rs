@@ -5,9 +5,12 @@
 
 mod backend_agent;
 mod backend_agent_scope;
+mod backend_agent_timeout_revert;
 mod backend_ops;
 mod backend_prop_agent;
 mod backend_prop_no_panic;
 mod backend_revset;
 mod backend_verify;
 mod cli_backend_smoke;
+#[cfg(unix)]
+mod unix_signal;

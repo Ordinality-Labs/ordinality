@@ -441,6 +441,7 @@ cat "{caches_file.as_posix()}"
             ("linux_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("windows_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("macos_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
+            ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
             ("linux_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("windows_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("linux_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
@@ -448,7 +449,7 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
+        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_extra_checks", "macos_secondary"):
             expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
         for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
             expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))

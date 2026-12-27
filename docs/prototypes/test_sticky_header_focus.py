@@ -20,6 +20,7 @@ STICKY_VIEWPORT_CASES: tuple[tuple[str, int, int, bool], ...] = (
     ("HowItWorks.html", 800, 450, True),
     ("HowItWorks.html", 320, 640, True),
     ("TryIt.html", 1280, 500, True),
+    ("TryIt.html", 375, 812, True),
     ("TryIt.html", 320, 640, True),
 )
 
@@ -363,9 +364,96 @@ def _check_mobile_menu_narrow_viewport(
     page.close()
 
 
+def _check_tryit_install_pre_keyboard(
+    browser,
+    port: int,
+    screenshots_dir: Path | None = None,
+) -> None:
+    for width, height in ((320, 640), (375, 812)):
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
+
+        pre_meta = page.evaluate(
+            """() => {
+                const pre = document.querySelector('pre.ord-pre');
+                if (!pre) return null;
+                return {
+                    tabindex: pre.getAttribute('tabindex'),
+                    role: pre.getAttribute('role'),
+                    ariaLabel: pre.getAttribute('aria-label') || '',
+                    scrollWidth: pre.scrollWidth,
+                    clientWidth: pre.clientWidth,
+                };
+            }"""
+        )
+        assert pre_meta is not None, f"TryIt.html @ {width}x{height}: missing pre.ord-pre"
+        assert pre_meta["tabindex"] == "0", f"TryIt.html @ {width}x{height}: expected tabindex='0', got {pre_meta}"
+        assert pre_meta["role"] == "region", f"TryIt.html @ {width}x{height}: expected role='region', got {pre_meta}"
+        assert pre_meta["ariaLabel"].strip(), f"TryIt.html @ {width}x{height}: expected non-empty aria-label"
+        assert pre_meta["scrollWidth"] > pre_meta["clientWidth"], (
+            f"TryIt.html @ {width}x{height}: expected horizontal overflow on pre.ord-pre, got {pre_meta}"
+        )
+
+        reached = False
+        for _ in range(40):
+            page.keyboard.press("Tab")
+            is_pre = page.evaluate(
+                "() => Boolean(document.activeElement && document.activeElement.matches('pre.ord-pre'))"
+            )
+            if is_pre:
+                reached = True
+                break
+        assert reached, f"TryIt.html @ {width}x{height}: keyboard Tab did not reach pre.ord-pre"
+
+        focus_state = page.evaluate(
+            """() => {
+                const pre = document.querySelector('pre.ord-pre');
+                const hdr = document.querySelector('header');
+                const style = window.getComputedStyle(pre);
+                const pr = pre.getBoundingClientRect();
+                const hr = hdr ? hdr.getBoundingClientRect() : null;
+                return {
+                    focusVisible: pre.matches(':focus-visible'),
+                    outlineStyle: style.outlineStyle,
+                    outlineWidth: style.outlineWidth,
+                    scrollLeft: pre.scrollLeft,
+                    obscuredByHeader: Boolean(hr && pr.top < hr.bottom && pr.bottom > hr.top),
+                };
+            }"""
+        )
+        assert focus_state["focusVisible"], (
+            f"TryIt.html @ {width}x{height}: expected pre.ord-pre to match :focus-visible, got {focus_state}"
+        )
+        assert focus_state["outlineStyle"] != "none" and focus_state["outlineWidth"] != "0px", (
+            f"TryIt.html @ {width}x{height}: expected visible focus outline on pre.ord-pre, got {focus_state}"
+        )
+        assert not focus_state["obscuredByHeader"], (
+            f"TryIt.html @ {width}x{height}: pre.ord-pre obscured by sticky header on Tab focus: {focus_state}"
+        )
+
+        if screenshots_dir is not None:
+            page.screenshot(path=str(screenshots_dir / f"tryit-pre-focus-{width}x{height}.png"))
+
+        initial_scroll_left = focus_state["scrollLeft"]
+        page.keyboard.press("ArrowRight")
+        page.wait_for_function(
+            "(prev) => document.querySelector('pre.ord-pre').scrollLeft > prev",
+            arg=initial_scroll_left,
+            timeout=2000,
+        )
+        after_scroll_left = page.evaluate("() => document.querySelector('pre.ord-pre').scrollLeft")
+        assert after_scroll_left > initial_scroll_left, (
+            f"TryIt.html @ {width}x{height}: expected ArrowRight to increase pre.ord-pre scrollLeft "
+            f"(before={initial_scroll_left}, after={after_scroll_left})"
+        )
+        assert not page_errors, f"TryIt.html @ {width}x{height}: unexpected page errors: {page_errors}"
+        page.close()
+
+
 def _check_non_sticky_pages_unaffected(browser, port: int) -> None:
     expected_padding = {
-        "Home.html": "auto",
         "index.html": "56px",
     }
     for rel_path, expected_scroll_padding in expected_padding.items():
@@ -424,8 +512,11 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
                 _check_mobile_menu_narrow_viewport(browser, port, rel_path, screenshots_dir)
                 print(f"PASS {rel_path} @ 320x640: mobile menu offset sync, focusout collapse, Escape & resize verified")
 
+            _check_tryit_install_pre_keyboard(browser, port, screenshots_dir)
+            print("PASS TryIt.html @ 320x640 & 375x812: pre.ord-pre Tab focus, :focus-visible ring, and ArrowRight scroll verified")
+
             _check_non_sticky_pages_unaffected(browser, port)
-            print("PASS Home.html & index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
+            print("PASS index.html: unaffected (no has-sticky-header / --sticky-header-offset)")
 
             browser.close()
     finally:

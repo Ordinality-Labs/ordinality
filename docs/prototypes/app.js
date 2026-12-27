@@ -1,23 +1,24 @@
 (function () {
   'use strict';
-
-  function cloneFixtures() {
-    return JSON.parse(JSON.stringify(window.ORD_FIXTURES));
+  var shellBus = window.OrdShellBus || {};
+  function cloneRepoFixtures(repoId) {
+    return shellBus.cloneRepoFixtures
+      ? shellBus.cloneRepoFixtures(repoId)
+      : JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
-
   var ALL_VIEWS = [
     'working-copy',
     'action-log',
     'conflict-resolver',
     'offline-proofs',
     'git-bridge',
+    'pr-workbench',
     'rehearsal-matrix',
     'agent-guardrails',
     'op-diff-evolog',
     'key-trust-blame',
     'hosted-policy-gates'
   ];
-
   var MORE_VIEWS = [
     'rehearsal-matrix',
     'agent-guardrails',
@@ -25,157 +26,41 @@
     'key-trust-blame',
     'hosted-policy-gates'
   ];
-
+  var VIEW_LABELS = {
+    'working-copy': 'Working Copy',
+    'action-log': 'Action Log',
+    'conflict-resolver': 'Conflict Resolver',
+    'offline-proofs': 'Offline Proofs',
+    'git-bridge': 'Git Bridge',
+    'pr-workbench': 'Pull Requests',
+    'rehearsal-matrix': 'Rehearsal Matrix',
+    'agent-guardrails': 'Agent Guardrails',
+    'op-diff-evolog': 'Op Diff & Evolog',
+    'key-trust-blame': 'Key Trust & Blame',
+    'hosted-policy-gates': 'Hosted Policy'
+  };
   var VIEW_TITLES = {
     'working-copy': 'Working Copy — Ordinality Prototype Suite',
     'action-log': 'Action Log — Ordinality Prototype Suite',
     'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
     'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
     'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
+    'pr-workbench': 'Pull Requests — Ordinality Prototype Suite',
     'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
     'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
     'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
     'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
     'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
   };
-
-  var ACTION_LOG_ITEMS = {
-    '4092': {
-      id: '4092',
-      title: 'Human Checkpoint',
-      actor: 'human',
-      node: 'human:dan',
-      proofId: 'pcc_1b049a12',
-      bridgeId: 'ord-change-4b20',
-      conflictId: 'session-rs',
-      subtitle: 'actor: human:dan · device-signed checkpoint · 1 file in src/auth/',
-      proof: {
-        pccHash: 'sha384:4d19a7c2...e14f',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:25:18Z',
-        cliCmd: 'ord proof verify .ord/proofs/4092.ocp --json',
-        rootHash: '0x4092bc81e7f09a33d5c1',
-        parent: '#4091 (Agent Run #8f2a)'
-      },
-      warrant: {
-        title: 'Direct Human Device Key',
-        desc: 'Human checkpoints are signed directly by the local device key without a delegated agent warrant.',
-        delegatedBy: 'Local Device Owner (dan)',
-        assignee: 'human:dan',
-        paths: 'repo-wide (direct checkpoint)',
-        ttl: 'n/a (device key)'
-      },
-      files: [
-        {
-          path: 'src/auth/cookie.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '18', newNo: '18', code: '  pub fn is_cookie_expired(now: u64, expires_at: u64) -> bool {' },
-            { kind: 'del', oldNo: '19', newNo: '', code: '-     now > expires_at' },
-            { kind: 'add', oldNo: '', newNo: '19', code: '+     // Fail closed at the exact expiry boundary.' },
-            { kind: 'add', oldNo: '', newNo: '20', code: '+     now >= expires_at' },
-            { kind: 'ctx', oldNo: '20', newNo: '21', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4091': {
-      id: '4091',
-      title: 'Agent Run #8f2a',
-      actor: 'agent',
-      node: 'agent:refactor-bot',
-      proofId: 'pcc_8f2a9c41',
-      bridgeId: 'ord-change-3e90',
-      conflictId: 'token-rs',
-      subtitle: 'actor: agent:refactor-bot · warrant: #w-92 · 4 files in src/auth/',
-      proof: {
-        pccHash: 'sha384:9f82c1e4...7b0a',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:22:09Z',
-        cliCmd: 'ord proof verify .ord/proofs/4091.ocp --json',
-        rootHash: '0x8f2a99c01b4e7d22a10f',
-        parent: '#4090 (.git Bridge)'
-      },
-      warrant: {
-        title: 'Warrant #w-92',
-        desc: 'Explicit scoped authorization binding agent mutations to declared paths.',
-        delegatedBy: 'Human: dan',
-        assignee: 'agent:refactor-bot',
-        paths: 'src/auth/*',
-        ttl: '42m'
-      },
-      files: [
-        {
-          path: 'src/auth/token.rs',
-          stats: '+3 -2',
-          lines: [
-            { kind: 'ctx', oldNo: '42', newNo: '42', code: '  pub fn verify_session(&self, token: &str) -> Result<Claims, AuthError> {' },
-            { kind: 'del', oldNo: '43', newNo: '', code: '-     if token.is_legacy() { return Ok(Claims::default()); }' },
-            { kind: 'del', oldNo: '44', newNo: '', code: '-     let ttl = self.config.max_age;' },
-            { kind: 'add', oldNo: '', newNo: '43', code: '+     if token.is_legacy() { return Err(AuthError::LegacyTokenRejected); }' },
-            { kind: 'add', oldNo: '', newNo: '44', code: '+     let ttl = self.config.sliding_refresh_window();' },
-            { kind: 'add', oldNo: '', newNo: '45', code: '+     self.audit_log.record_check(token.kid());' },
-            { kind: 'ctx', oldNo: '45', newNo: '46', code: '      self.decode_with_ttl(token, ttl)' }
-          ]
-        },
-        {
-          path: 'src/auth/session.rs',
-          stats: '+2 -1',
-          lines: [
-            { kind: 'ctx', oldNo: '11', newNo: '11', code: '  pub fn sliding_refresh_window(&self) -> u64 {' },
-            { kind: 'del', oldNo: '12', newNo: '', code: '-     self.max_age' },
-            { kind: 'add', oldNo: '', newNo: '12', code: '+     self.max_age.min(self.refresh_cap)' },
-            { kind: 'add', oldNo: '', newNo: '13', code: '+     // Bounded by warrant-reviewed auth policy.' },
-            { kind: 'ctx', oldNo: '13', newNo: '14', code: '  }' }
-          ]
-        }
-      ]
-    },
-    '4090': {
-      id: '4090',
-      title: '.git Bridge Synced',
-      actor: 'human',
-      node: 'root',
-      proofId: 'pcc_7c1b02e8',
-      bridgeId: 'ord-change-7c1b',
-      conflictId: 'token-rs',
-      subtitle: 'actor: repo-root · git bridge import · 1 ref synchronized',
-      proof: {
-        pccHash: 'sha384:2a71e09b...c318',
-        sigStatus: 'Valid (Local Keyring)',
-        verifiedAt: '2025-05-12T14:13:02Z',
-        cliCmd: 'ord proof verify .ord/proofs/4090.ocp --json',
-        rootHash: '0x409077a4d2c91b00e821',
-        parent: 'Git HEAD (refs/heads/main)'
-      },
-      warrant: {
-        title: 'Local .git Bridge Record',
-        desc: 'Bridge records attest the imported Git tree state; Git author fields remain unverified claims.',
-        delegatedBy: 'Repo Root (colocated .git)',
-        assignee: 'git-bridge',
-        paths: 'refs/ord/bridge/main',
-        ttl: 'n/a (bridge sync)'
-      },
-      files: [
-        {
-          path: '.ord/bridge/refs.json',
-          stats: '+2 -0',
-          lines: [
-            { kind: 'ctx', oldNo: '1', newNo: '1', code: '  {' },
-            { kind: 'add', oldNo: '', newNo: '2', code: '+   "ref": "refs/heads/main",' },
-            { kind: 'add', oldNo: '', newNo: '3', code: '+   "ord_change": "4090"' },
-            { kind: 'ctx', oldNo: '2', newNo: '4', code: '  }' }
-          ]
-        }
-      ]
-    }
-  };
-
-  var CHANGE_TO_ACTION_ID = {
-    'ord-change-4b20': '4092',
-    'ord-change-3e90': '4091',
-    'ord-change-7c1b': '4090'
-  };
+  function getChangeToActionId() {
+    return (state && state.data && state.data.changeToActionId) || {};
+  }
+  function getActionLogUndo() {
+    return (state && state.data && state.data.actionLogUndo) || null;
+  }
+  function syncSelectOptions(selectEl, options, selectedVal) {
+    if (shellBus.syncSelectOptions) shellBus.syncSelectOptions(selectEl, options, selectedVal);
+  }
 
   var actionLogTablist = null;
 
@@ -204,68 +89,34 @@
     };
   }
 
-  function createInitialState() {
-    var initialData = cloneFixtures();
-    var initialProofState = createInitialProofState(initialData);
-    return {
-      activeView: 'working-copy',
-      repoId: 'my-team/app-repo@main',
-      activeRevId: '4091',
-      data: initialData,
-      selectedConflictId: 'token-rs',
-      selectedHunkIndex: 0,
-      proofRailCollapsed: false,
-      diffSyncScroll: true,
-      diffWrap: false,
-      resolverProofStatus: {},
-      selectedBridgeId: 'ord-change-7c1b',
-      selectedBridgeRefFilter: null,
-      selectedBridgeFilePath: 'src/git/bridge.rs',
-      selectedTreeSide: 'ord',
-      bridgeInspectorMode: 'dry-run',
-      selectedProofId: 'pcc_8f2a9c41',
-      trustedSigners: initialProofState.trustedSigners,
-      proofFaults: initialProofState.proofFaults,
-      proofScopeInputs: initialProofState.proofScopeInputs,
-      proofDirty: initialProofState.proofDirty,
-      proofVerifications: initialProofState.proofVerifications,
-      proofHighlightKey: initialProofState.proofHighlightKey,
-      selectedLogActor: 'all',
-      selectedDelegationNode: 'all',
-      selectedOpId: 'op_91f4c2',
-      actionLogFilter: 'all',
-      actionLogNode: 'all',
-      actionLogSelectedId: '4091',
-      actionLogTab: 'diffs',
-      actionLogFileIndex: 0,
-      actionLogDryRunOpen: false,
-      actionLogUndoConfirmed: false,
-      actionLogVerifyCount: 0,
-      cliFilterOpen: false,
-      cliFilterQuery: '',
-      rehearsalSelectedPair: '#4091|#4093',
-      rehearsalLastCmd: '$ ord rehearse pairs --base main --json',
-      rehearsalLastJson: '',
-      agentStatusFilter: 'all',
-      selectedAgentRun: 'dc1b867b',
-      agentPaneMode: 'diff',
-      selectedAgentProfile: 'default',
-      selectedOpLogId: 'op_91f4c2',
-      selectedOpDiffRange: 'op_91f1d0..op_91f4c2',
-      selectedEvologRev: '@',
-      selectedBlameFile: 'src/auth/token.rs',
-      selectedProvenanceRevset: 'main..@',
-      selectedHostedPreset: 'strict-evidence',
-      selectedHostedRelease: 'policy-release-v4-draft.rec',
-      cliLogNextId: 2,
-      cliLog: [
-        {
-          id: 'cli-1',
-          cmd: '$ ord status',
-          out: 'colocated .ord <-> .git (synced) | 2 conflicted files | 1 parked revision | 0 uncommitted drift'
-        }
-      ]
-    };
+  function buildRepoSelections(data) {
+    return shellBus.buildRepoSelections(data, createInitialProofState(data));
+  }
+
+  function createInitialState(repoId) {
+    var activeRepoId = repoId || 'my-team/app-repo@main';
+    var initialData = cloneRepoFixtures(activeRepoId);
+    return Object.assign(
+      {
+        activeView: 'working-copy',
+        repoId: activeRepoId,
+        proofRailCollapsed: false,
+        diffSyncScroll: true,
+        diffWrap: false,
+        actionLogTab: 'diffs',
+        cliFilterOpen: false,
+        cliFilterQuery: '',
+        cliLogNextId: 2,
+        cliLog: [
+          {
+            id: 'cli-1',
+            cmd: '$ ord status',
+            out: 'colocated .ord <-> .git (synced) | 2 conflicted files | 1 parked revision | 0 uncommitted drift'
+          }
+        ]
+      },
+      buildRepoSelections(initialData)
+    );
   }
 
   let state = createInitialState();
@@ -277,6 +128,101 @@
       ok: true,
       data: data
     });
+  }
+
+  function formatCliJson(raw) {
+    if (!raw) return '';
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch (_err) {
+      return String(raw);
+    }
+  }
+
+  function globMatchesPath(pattern, filePath) {
+    var pat = String(pattern || '').trim();
+    var target = String(filePath || '').trim();
+    if (!pat || !target) return false;
+    if (pat === target) return true;
+    if (pat.endsWith('/**')) {
+      var prefix = pat.slice(0, -3);
+      return target === prefix || target.indexOf(prefix + '/') === 0;
+    }
+    var escaped = pat
+      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*/g, '.*')
+      .replace(/\*/g, '[^/]*');
+    return new RegExp('^' + escaped + '$').test(target);
+  }
+
+  function conflictIdForPath(filePath) {
+    if (filePath === 'src/session/store.rs') return 'store-rs';
+    return 'token-rs';
+  }
+
+  function findOpForBlameRev(rev) {
+    var data = state.data.opDiffEvolog;
+    var evoKeys = Object.keys(data.evologByRev || {});
+    for (var i = 0; i < evoKeys.length; i += 1) {
+      var evoKey = evoKeys[i];
+      var entries = (data.evologByRev[evoKey] && data.evologByRev[evoKey].entries) || [];
+      for (var j = 0; j < entries.length; j += 1) {
+        if (entries[j].revision && entries[j].revision.indexOf(rev) !== -1) {
+          return { opId: entries[j].op_id, evoRev: evoKey, entry: entries[j] };
+        }
+      }
+    }
+    var fallbackOp = data.operations && data.operations[0] ? data.operations[0].op_id : 'op_91f4c2';
+    return { opId: fallbackOp, evoRev: '@', entry: null };
+  }
+
+  function computeHostedPreviewDigest(preset, disabled) {
+    var activeGrants = preset.grants.filter(function (g) {
+      return !(disabled.grants && disabled.grants[g]);
+    });
+    var activeTransfers = preset.transfers.filter(function (t) {
+      return !(disabled.transfers && disabled.transfers[t]);
+    });
+    var activeEvidence = preset.evidence.filter(function (e) {
+      return !(disabled.evidence && disabled.evidence[e]);
+    });
+    var seed = [
+      preset.target,
+      String(preset.retention_days),
+      String(preset.cancellation_export_days),
+      activeGrants.join(','),
+      activeTransfers.join(','),
+      activeEvidence.join(',')
+    ].join('|');
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < seed.length; i += 1) {
+      var ch = seed.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+    }
+    var hex = (
+      h1.toString(16).padStart(8, '0') +
+      h2.toString(16).padStart(8, '0') +
+      ((h1 ^ h2) >>> 0).toString(16).padStart(8, '0') +
+      ((h1 + h2) >>> 0).toString(16).padStart(8, '0')
+    );
+    return (hex + hex).slice(0, 64);
+  }
+
+  function copyValueText(label, text, feedbackEl) {
+    var done = function () {
+      var msg = 'Copied ' + label + ': ' + text;
+      if (feedbackEl) {
+        feedbackEl.textContent = msg;
+      }
+      announceStatus(msg);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      done();
+    }
   }
 
   function escapeHtml(str) {
@@ -356,15 +302,116 @@
     return '#' + viewName + (qs ? '?' + qs : '');
   }
 
+  function findActionLogEntryById(id) {
+    var clean = String(id || '').replace(/^#/, '');
+    if (!clean) return null;
+    return (
+      (state.data.actionLog || []).find(function (entry) {
+        return entry.id === clean || entry.opId === clean || entry.changeId === clean;
+      }) || null
+    );
+  }
+
+  function getSelectedActionLogEntry() {
+    return (
+      findActionLogEntryById(state.actionLogSelectedId) ||
+      findActionLogEntryById('4091') ||
+      (state.data.actionLog && state.data.actionLog[0]) ||
+      null
+    );
+  }
+
+  function recordActionLogEntry(partial) {
+    var id = partial.id ? String(partial.id).replace(/^#/, '') : String(state.nextActionLogId++);
+    var opId = partial.opId || 'op_91f' + String(id).slice(-3);
+    var actor = partial.actor || partial.actorType || 'human';
+    var node =
+      partial.node ||
+      partial.delegationNode ||
+      (actor === 'agent' ? 'agent:refactor-bot' : actor === 'bridge' ? 'root' : 'human:dan');
+    var paths = Array.isArray(partial.paths) && partial.paths.length > 0 ? partial.paths : ['src/auth/token.rs'];
+    var proofId = partial.proofId || (actor === 'bridge' ? 'pcc_7c1b02e8' : 'pcc_8f2a9c41');
+    var linkedBundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === proofId;
+    });
+    var files =
+      Array.isArray(partial.files) && partial.files.length > 0
+        ? partial.files
+        : [
+            {
+              path: paths[0],
+              stats: partial.stats || '+1 -0',
+              lines: [
+                { kind: 'ctx', oldNo: '1', newNo: '1', code: '  // Recorded local operation #' + id },
+                { kind: 'add', oldNo: '', newNo: '2', code: '+ ' + (partial.summary || partial.title || 'Local operation recorded') }
+              ]
+            }
+          ];
+    var normalized = {
+      id: id,
+      opId: opId,
+      runId: partial.runId || null,
+      changeId: partial.changeId || 'ord-change-' + id,
+      title: partial.title || 'Local Operation',
+      actor: actor,
+      actorType: actor,
+      node: node,
+      delegationNode: node,
+      timeLabel: partial.timeLabel || 'just now',
+      summaryHtml: partial.summaryHtml || escapeHtml(partial.summary || partial.title || 'Local operation'),
+      summaryMuted: Boolean(partial.summaryMuted),
+      summary: partial.summary || partial.title || 'Local operation',
+      proofId: proofId,
+      bridgeId: partial.bridgeId || partial.changeId || 'ord-change-7c1b',
+      conflictId: partial.conflictId || 'token-rs',
+      warrantTag: partial.warrantTag || null,
+      reversible: partial.reversible !== false,
+      reverted: Boolean(partial.reverted),
+      preservedLabel: partial.preservedLabel || 'prior checkpoints',
+      paths: paths,
+      subtitle:
+        partial.subtitle ||
+        'actor: ' + node + ' · ' + (actor === 'bridge' ? 'git bridge sync' : 'local signed operation') + ' · ' + paths.length + (paths.length === 1 ? ' file' : ' files'),
+      proof: partial.proof || {
+        pccHash: linkedBundle ? linkedBundle.treeDigest : 'sha384:9f82c1e4...7b0a',
+        sigStatus: 'Valid (Local Keyring)',
+        verifiedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+        cliCmd:
+          'ord proof verify ' +
+          (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') +
+          ' --json',
+        rootHash: '0x' + id + 'a9c4e7f01b22d810',
+        parent: '#4092 (Human Checkpoint)'
+      },
+      warrant: partial.warrant || {
+        title: actor === 'bridge' ? 'Local .git Bridge Record' : 'Direct Human Device Key',
+        desc:
+          actor === 'bridge'
+            ? 'Bridge records attest the synchronized Git tree state; Git author fields remain unverified claims.'
+            : 'Human checkpoints and conflict resolutions are signed directly by the local device key.',
+        delegatedBy: actor === 'bridge' ? 'Repo Root (colocated .git)' : 'Local Device Owner (dan)',
+        assignee: actor === 'bridge' ? 'git-bridge' : node,
+        paths: paths.join(', '),
+        ttl: actor === 'bridge' ? 'n/a (bridge sync)' : 'n/a (device key)'
+      },
+      files: files
+    };
+    state.data.actionLog.unshift(normalized);
+    renderActionLog();
+    return normalized;
+  }
+
   function mapRevToActionId(revId, revIndex) {
+    var changeMap = getChangeToActionId();
     var clean = String(revId || '').replace(/^#/, '');
-    if (ACTION_LOG_ITEMS[clean]) return clean;
-    if (CHANGE_TO_ACTION_ID[clean]) return CHANGE_TO_ACTION_ID[clean];
-    var ordered = ['4092', '4091', '4090'];
-    if (typeof revIndex === 'number' && revIndex >= 0) {
-      return ordered[revIndex % ordered.length];
+    var direct = findActionLogEntryById(clean);
+    if (direct) return direct.id;
+    if (changeMap[clean]) return changeMap[clean];
+    var entries = state.data.actionLog || [];
+    if (typeof revIndex === 'number' && revIndex >= 0 && entries.length > 0) {
+      return entries[revIndex % entries.length].id;
     }
-    return '4091';
+    return (state.data && state.data.defaultRevId) || (entries[0] && entries[0].id) || '';
   }
 
   function syncSharedRevisionContext(revId, options) {
@@ -374,9 +421,10 @@
     state.activeRevId = cleanRev;
 
     var actionId = mapRevToActionId(cleanRev, opts.revIndex);
-    var action = ACTION_LOG_ITEMS[actionId];
+    var action = findActionLogEntryById(actionId);
     if (action) {
       state.actionLogSelectedId = action.id;
+      state.selectedOpId = action.opId;
       state.actionLogFileIndex = 0;
       if (action.proofId) {
         state.selectedProofId = action.proofId;
@@ -399,10 +447,45 @@
     }
   }
 
-  function switchView(viewName, updateHash) {
+  function applyRepositoryState(repoId, options) {
+    var opts = options || {};
+    var byRepo = window.ORD_FIXTURES_BY_REPO || {};
+    var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
+    state.repoId = resolvedRepoId;
+    var nextData = cloneRepoFixtures(resolvedRepoId);
+    Object.assign(state, buildRepoSelections(nextData));
+    var targetRev = opts.revId || nextData.defaultRevId;
+    if (targetRev) {
+      syncSharedRevisionContext(targetRev, {
+        fromWorkingCopy: true,
+        revIndex: opts.revIndex
+      });
+    }
+    var proofRunStatus = document.getElementById('proof-run-status');
+    if (proofRunStatus) {
+      proofRunStatus.textContent = '';
+      proofRunStatus.classList.add('is-hidden');
+    }
+    renderAll();
+    if (!opts.silent) {
+      announceStatus(
+        'Switched repository to ' +
+          state.data.repo.name +
+          ' on ' +
+          state.data.repo.branch +
+          ' in ' +
+          (VIEW_LABELS[state.activeView] || state.activeView) +
+          '.'
+      );
+    }
+  }
+
+  function switchView(viewName, updateHash, options) {
+    var opts = options || {};
     if (ALL_VIEWS.indexOf(viewName) === -1) {
       viewName = 'working-copy';
     }
+    var prevView = state.activeView;
     state.activeView = viewName;
     document.querySelectorAll('.nav-tab').forEach(function (tab) {
       if (tab.getAttribute('data-view') === viewName) {
@@ -413,8 +496,15 @@
     });
     var moreMenu = document.getElementById('more-views-menu');
     if (moreMenu) {
+      var isMoreActive = MORE_VIEWS.indexOf(viewName) !== -1;
       moreMenu.open = false;
-      moreMenu.classList.toggle('has-active', MORE_VIEWS.indexOf(viewName) !== -1);
+      moreMenu.classList.toggle('has-active', isMoreActive);
+      var moreSummary = moreMenu.querySelector('.more-views-summary');
+      if (moreSummary) {
+        moreSummary.textContent = isMoreActive
+          ? 'More Views: ' + (VIEW_LABELS[viewName] || viewName)
+          : 'More Views';
+      }
     }
     document.querySelectorAll('.view-panel').forEach(function (panel) {
       if (panel.getAttribute('data-view-panel') === viewName) {
@@ -423,23 +513,34 @@
         panel.classList.remove('is-active');
       }
     });
+    if (viewName === 'conflict-resolver') {
+      renderConflictResolver();
+    } else if (viewName === 'action-log') {
+      renderActionLog();
+    } else if (viewName === 'offline-proofs') {
+      renderOfflineProofs();
+    } else if (viewName === 'git-bridge') {
+      renderGitBridge();
+    }
     if (VIEW_TITLES[viewName]) {
       document.title = VIEW_TITLES[viewName];
     }
     if (updateHash !== false) {
       window.history.replaceState(null, '', serializeHashRoute(viewName));
     }
+    if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) {
+      announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
+    }
   }
 
   function applyHashRoute(rawHash) {
     var parsed = parseHashRoute(rawHash);
     if (parsed.repo) {
-      state.repoId = parsed.repo;
+      applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
       if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
         window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
       }
-    }
-    if (parsed.rev) {
+    } else if (parsed.rev) {
       syncSharedRevisionContext(parsed.rev, {});
       renderConflictResolver();
       renderGitBridge();
@@ -447,7 +548,7 @@
       renderActionLog();
     }
     if (parsed.view) {
-      switchView(parsed.view, false);
+      switchView(parsed.view, false, { silent: true });
     }
   }
 
@@ -977,7 +1078,12 @@
     if (proofCmdEl) {
       proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
     }
-    var proofVerification = state.proofVerifications[file.proof.bundleId];
+    var proofBundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === file.proof.bundleId;
+    });
+    var proofVerification = proofBundle
+      ? evaluateLiveProofBundle(proofBundle)
+      : state.proofVerifications[file.proof.bundleId];
     var sigStatus = file.proof.signatureCheck;
     var hashStatus = file.proof.sha384TreeMatch;
     if (proofVerification && Array.isArray(proofVerification.checks)) {
@@ -989,10 +1095,10 @@
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
     var sigEl = document.getElementById('resolver-proof-sig');
     sigEl.textContent = sigStatus;
-    sigEl.className = 'badge badge-mono ' + (sigStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    sigEl.className = checkBadgeClass(sigStatus);
     var hashEl = document.getElementById('resolver-proof-hash');
     hashEl.textContent = hashStatus;
-    hashEl.className = 'badge badge-mono ' + (hashStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    hashEl.className = checkBadgeClass(hashStatus);
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
@@ -1075,29 +1181,29 @@
           .map(function (line) {
             var rowCls = 'udiff-line udiff-line-ctx';
             var sign = ' ';
+            var statusLabel = '';
             var num = line.newNum !== null && line.newNum !== undefined ? line.newNum : line.oldNum;
             if (line.type === 'del') {
               rowCls = 'udiff-line udiff-line-del';
               sign = '-';
+              statusLabel = 'Removed line ';
               num = line.oldNum;
             } else if (line.type === 'add') {
               rowCls = 'udiff-line udiff-line-add';
               sign = '+';
+              statusLabel = 'Added line ';
               num = line.newNum;
             }
+            var srLabelHtml = statusLabel
+              ? '<span class="sr-only">' + escapeHtml(statusLabel) + '</span>' : '';
             return (
-              '<div class="' +
-              rowCls +
-              '">' +
+              '<div class="' + rowCls + '">' +
               '<span class="udiff-num">' +
               escapeHtml(num !== null && num !== undefined ? num : '') +
               '</span>' +
-              '<span class="udiff-sign" aria-hidden="true">' +
-              escapeHtml(sign) +
-              '</span>' +
-              '<span class="udiff-text">' +
-              escapeHtml(line.text) +
-              '</span>' +
+              srLabelHtml +
+              '<span class="udiff-sign" aria-hidden="true">' + escapeHtml(sign) + '</span>' +
+              '<span class="udiff-text">' + escapeHtml(line.text) + '</span>' +
               '</div>'
             );
           })
@@ -1492,6 +1598,23 @@
                 rev.ordRef +
                 ' -> ' +
                 rev.gitRef;
+              recordActionLogEntry({
+                title: '.git Bridge Re-parked',
+                actor: 'bridge',
+                node: 'root',
+                changeId: rev.changeId,
+                bridgeId: rev.changeId,
+                proofId: 'pcc_7c1b02e8',
+                paths: (rev.files || []).map(function (f) { return f.path; }),
+                summaryHtml:
+                  'Re-parked <span class="summary-mono-ink">' +
+                  escapeHtml(rev.changeId) +
+                  '</span> (' +
+                  escapeHtml(rev.gitSha) +
+                  ') in local preview',
+                summaryMuted: true,
+                summary: 'Re-parked ' + rev.changeId + ' (' + rev.gitSha + ') in local preview'
+              });
               appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
               announceStatus('Re-parked ' + rev.changeId + ' in local preview.');
             } else if (action === 'inspect-diff') {
@@ -1819,6 +1942,26 @@
       state.proofVerifications[bundle.bundleId] = evaluateProofBundle(bundle);
     }
     return state.proofVerifications[bundle.bundleId];
+  }
+
+  function evaluateLiveProofBundle(bundle) {
+    if (!bundle) return null;
+    if (state.proofDirty[bundle.bundleId]) {
+      return evaluateProofBundle(bundle);
+    }
+    return getBundleVerification(bundle);
+  }
+
+  function getProofContextForAction(action) {
+    if (!action || !action.proofId) return null;
+    var bundle = (state.data.proofBundles || []).find(function (b) {
+      return b.bundleId === action.proofId;
+    });
+    if (!bundle) return null;
+    return {
+      bundle: bundle,
+      verification: evaluateLiveProofBundle(bundle)
+    };
   }
 
   function verdictBadgeClass(verdict) {
@@ -2155,6 +2298,7 @@
     var verification = evaluateProofBundle(bundle);
     state.proofVerifications[bundle.bundleId] = verification;
     state.proofDirty[bundle.bundleId] = false;
+    delete state.resolverProofStatus[bundle.bundleId];
     if (verification.failingKey) {
       state.proofHighlightKey = verification.failingKey;
     }
@@ -2198,6 +2342,8 @@
     }
 
     renderOfflineProofs();
+    renderConflictResolver();
+    renderActionLog();
     if (verification.failingKey) {
       scrollHighlightedJsonIntoView();
     }
@@ -2376,6 +2522,7 @@
         state.data.proofBundles.forEach(function (b) {
           if (b.signer === selected.signer) {
             state.proofDirty[b.bundleId] = true;
+            delete state.resolverProofStatus[b.bundleId];
           }
         });
         var feedbackEl = document.getElementById('proof-verify-feedback');
@@ -2452,25 +2599,183 @@
     });
   }
 
+  function matchesActionLogFilters(entry) {
+    var actor = entry.actor || entry.actorType || 'human';
+    var node = entry.node || entry.delegationNode || 'root';
+    var matchesActor = state.actionLogFilter === 'all' || actor === state.actionLogFilter;
+    var matchesNode =
+      state.actionLogNode === 'all' ||
+      state.actionLogNode === 'root' ||
+      node === state.actionLogNode;
+    return matchesActor && matchesNode;
+  }
+
   function renderActionLogStream() {
     var panel = document.getElementById('view-action-log');
-    if (!panel) return 0;
-    var cards = Array.prototype.slice.call(panel.querySelectorAll('.action-card'));
+    var cardsContainer = document.getElementById('action-cards');
+    if (!panel || !cardsContainer) return 0;
     var streamCount = document.getElementById('stream-count');
     var emptyStream = document.getElementById('empty-stream');
+    var entries = state.data.actionLog || [];
     var visibleIds = [];
 
-    cards.forEach(function (card) {
-      var matchesActor =
-        state.actionLogFilter === 'all' || card.dataset.actor === state.actionLogFilter;
-      var matchesNode =
-        state.actionLogNode === 'all' ||
-        state.actionLogNode === 'root' ||
-        card.dataset.node === state.actionLogNode;
-      var visible = matchesActor && matchesNode;
-      card.classList.toggle('is-hidden', !visible);
-      if (visible) visibleIds.push(card.dataset.id);
+    entries.forEach(function (entry) {
+      if (matchesActionLogFilters(entry)) {
+        visibleIds.push(entry.id);
+      }
     });
+
+    if (visibleIds.length > 0 && visibleIds.indexOf(state.actionLogSelectedId) === -1) {
+      state.actionLogSelectedId = visibleIds[0];
+      var selectedEntry = findActionLogEntryById(state.actionLogSelectedId);
+      if (selectedEntry) {
+        state.selectedOpId = selectedEntry.opId;
+      }
+      state.actionLogFileIndex = 0;
+    }
+
+    preserveFocus(cardsContainer, function () {
+      cardsContainer.innerHTML = entries
+        .map(function (entry) {
+          var actor = entry.actor || entry.actorType || 'human';
+          var node = entry.node || entry.delegationNode || 'root';
+          var visible = matchesActionLogFilters(entry);
+          var selected = entry.id === state.actionLogSelectedId;
+          var isAgent = actor === 'agent';
+          var isReverted = Boolean(entry.reverted);
+          var badgeTitle = entry.title + (isReverted ? ' (Reverted)' : '');
+          var kindBadgeCls =
+            'card-kind-badge' +
+            (isAgent ? ' card-kind-agent' : '') +
+            (isReverted ? ' card-kind-reverted' : '');
+          var undoCfg = getActionLogUndo();
+          var isUndoTarget = undoCfg ? entry.id === undoCfg.targetRevId : entry.id === '4091';
+          var badgeIdAttr =
+            isUndoTarget && undoCfg
+              ? ' id="' + escapeHtml(undoCfg.badgeId) + '"'
+              : entry.id === '4091'
+                ? ' id="card-4091-badge"'
+                : '';
+
+          var proofCtx = getProofContextForAction(entry);
+          var proofBadgeHtml = '';
+          if (proofCtx && proofCtx.verification && proofCtx.verification.verdict === 'refused') {
+            proofBadgeHtml =
+              '<span class="badge badge-refused badge-mono card-proof-badge">REFUSED</span>';
+          } else if (
+            proofCtx &&
+            proofCtx.verification &&
+            proofCtx.verification.verdict === 'incomplete'
+          ) {
+            proofBadgeHtml =
+              '<span class="badge badge-incomplete badge-mono card-proof-badge">INCOMPLETE</span>';
+          }
+
+          var cardActionsHtml = '';
+          if (isUndoTarget && undoCfg) {
+            cardActionsHtml =
+              '<div class="card-actions">' +
+              '<div class="card-actions-row">' +
+              '<button class="al-btn-primary" id="preview-undo-btn" type="button" aria-expanded="' +
+              String(state.actionLogDryRunOpen) +
+              '" aria-controls="dry-run-panel">Preview Undo Run #' +
+              escapeHtml(undoCfg.runId) +
+              '</button>' +
+              '<span class="warrant-tag">' +
+              escapeHtml(entry.warrantTag || undoCfg.warrantTag) +
+              '</span>' +
+              '</div>' +
+              '<div class="dry-run-panel' +
+              (state.actionLogDryRunOpen ? '' : ' is-hidden') +
+              '" id="dry-run-panel" role="region" aria-label="Undo dry-run preview">' +
+              '<div class="dry-run-header">' +
+              '<span class="dry-run-status" id="dry-run-status">' +
+              (isReverted ? 'Undo applied' : 'Dry-run ready') +
+              '</span>' +
+              '<span class="dry-run-impact">' +
+              escapeHtml(undoCfg.impactSummary) +
+              '</span>' +
+              '</div>' +
+              '<ul class="dry-run-files" aria-label="Planned file operations">' +
+              undoCfg.files
+                .map(function (f) {
+                  return (
+                    '<li><span class="dry-run-op' +
+                    (f.keep ? ' dry-run-op-keep' : '') +
+                    '">' +
+                    escapeHtml(f.op) +
+                    '</span><span>' +
+                    escapeHtml(f.label) +
+                    '</span></li>'
+                  );
+                })
+                .join('') +
+              '</ul>' +
+              '<div class="dry-run-controls">' +
+              '<button class="btn-confirm" id="confirm-undo-btn" type="button"' +
+              (isReverted ? ' disabled' : '') +
+              '>' +
+              (isReverted ? 'Undo Confirmed' : escapeHtml(undoCfg.confirmButtonLabel)) +
+              '</button>' +
+              '<button class="btn-ghost" id="cancel-undo-btn" type="button">Dismiss</button>' +
+              '</div>' +
+              '<div class="undo-feedback' +
+              (isReverted ? '' : ' is-hidden') +
+              '" id="undo-feedback">' +
+              escapeHtml(undoCfg.feedbackMessage) +
+              '</div>' +
+              '</div>' +
+              '</div>';
+          }
+
+          return (
+            '<article class="action-card' +
+            (selected ? ' is-selected' : '') +
+            (visible ? '' : ' is-hidden') +
+            '" data-id="' +
+            escapeHtml(entry.id) +
+            '" data-op-id="' +
+            escapeHtml(entry.opId) +
+            '" data-actor="' +
+            escapeHtml(actor) +
+            '" data-node="' +
+            escapeHtml(node) +
+            '">' +
+            '<button class="action-card-select" type="button" data-oplog-id="' + escapeHtml(entry.opId) + '" aria-pressed="' +
+            String(selected) +
+            '">' +
+            '<span class="card-top">' +
+            '<span class="card-badges">' +
+            '<span class="card-id">#' +
+            escapeHtml(entry.id) +
+            '</span>' +
+            '<span class="' +
+            kindBadgeCls +
+            '"' +
+            badgeIdAttr +
+            '>' +
+            escapeHtml(badgeTitle) +
+            '</span>' +
+            '</span>' +
+            '<span class="card-top-meta">' +
+            proofBadgeHtml +
+            '<span class="card-time tabular-nums">' +
+            escapeHtml(entry.timeLabel || 'just now') +
+            '</span>' +
+            '</span>' +
+            '</span>' +
+            '<span class="card-summary' +
+            (entry.summaryMuted ? ' card-summary-muted' : '') +
+            '">' +
+            (entry.summaryHtml || escapeHtml(entry.summary || entry.title)) +
+            '</span>' +
+            '</button>' +
+            cardActionsHtml +
+            '</article>'
+          );
+        })
+        .join('');
+    }, { resolveTarget: function (c, snap) { return snap.id === 'confirm-undo-btn' ? c.querySelector('#cancel-undo-btn') : null; } });
 
     if (streamCount) {
       streamCount.textContent =
@@ -2485,32 +2790,26 @@
       emptyStream.classList.toggle('is-hidden', visibleIds.length > 0);
     }
 
-    if (visibleIds.length > 0 && visibleIds.indexOf(state.actionLogSelectedId) === -1) {
-      state.actionLogSelectedId = visibleIds[0];
-      state.actionLogFileIndex = 0;
-    }
-
-    cards.forEach(function (card) {
-      var selected = card.dataset.id === state.actionLogSelectedId;
-      card.classList.toggle('is-selected', selected);
-      var selectBtn = card.querySelector('.action-card-select');
-      if (selectBtn) {
-        selectBtn.setAttribute('aria-pressed', String(selected));
-      }
-    });
-
     return visibleIds.length;
   }
 
+  function renderActionLogRepoStructure() {
+    if (shellBus.renderActionLogRepoStructure) shellBus.renderActionLogRepoStructure(state);
+  }
+
   function renderActionLogUndoPanel() {
+    var undoCfg = getActionLogUndo();
     var previewUndoBtn = document.getElementById('preview-undo-btn');
     var dryRunPanel = document.getElementById('dry-run-panel');
     var dryRunStatus = document.getElementById('dry-run-status');
     var confirmUndoBtn = document.getElementById('confirm-undo-btn');
     var cancelUndoBtn = document.getElementById('cancel-undo-btn');
     var undoFeedback = document.getElementById('undo-feedback');
-    var card4091Badge = document.getElementById('card-4091-badge');
-    if (!previewUndoBtn || !dryRunPanel) return;
+    var targetBadge = undoCfg ? document.getElementById(undoCfg.badgeId) : null;
+    if (!previewUndoBtn || !dryRunPanel || !undoCfg) return;
+
+    var targetOp = findActionLogEntryById(undoCfg.targetRevId);
+    var undoConfirmed = Boolean(state.actionLogUndoConfirmed || (targetOp && targetOp.reverted));
 
     if (!state.actionLogDryRunOpen && dryRunPanel.contains(document.activeElement)) {
       moveFocusSafely([previewUndoBtn]);
@@ -2518,10 +2817,10 @@
     dryRunPanel.classList.toggle('is-hidden', !state.actionLogDryRunOpen);
     previewUndoBtn.setAttribute('aria-expanded', String(state.actionLogDryRunOpen));
     if (undoFeedback) {
-      undoFeedback.classList.toggle('is-hidden', !state.actionLogUndoConfirmed);
+      undoFeedback.classList.toggle('is-hidden', !undoConfirmed);
     }
 
-    if (state.actionLogUndoConfirmed) {
+    if (undoConfirmed) {
       if (dryRunStatus) dryRunStatus.textContent = 'Undo applied';
       if (confirmUndoBtn && document.activeElement === confirmUndoBtn) {
         moveFocusSafely([cancelUndoBtn, previewUndoBtn]);
@@ -2530,30 +2829,29 @@
         confirmUndoBtn.disabled = true;
         confirmUndoBtn.textContent = 'Undo Confirmed';
       }
-      if (card4091Badge) {
-        card4091Badge.textContent = 'Agent Run #8f2a (Reverted)';
-        card4091Badge.classList.add('card-kind-reverted');
+      if (targetBadge) {
+        targetBadge.textContent = undoCfg.badgeLabel + ' (Reverted)';
+        targetBadge.classList.add('card-kind-reverted');
       }
     } else {
       if (dryRunStatus) dryRunStatus.textContent = 'Dry-run ready';
       if (confirmUndoBtn) {
         confirmUndoBtn.disabled = false;
-        confirmUndoBtn.textContent = 'Confirm ord undo --run 8f2a';
+        confirmUndoBtn.textContent = undoCfg.confirmButtonLabel;
       }
-      if (card4091Badge) {
-        card4091Badge.textContent = 'Agent Run #8f2a';
-        card4091Badge.classList.remove('card-kind-reverted');
+      if (targetBadge) {
+        targetBadge.textContent = undoCfg.badgeLabel;
+        targetBadge.classList.remove('card-kind-reverted');
       }
     }
   }
 
   function renderActionLogInspector() {
     var panel = document.getElementById('view-action-log');
-    var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+    var action = getSelectedActionLogEntry();
     if (!panel || !action) return;
 
-    var titleSuffix =
-      state.actionLogSelectedId === '4091' && state.actionLogUndoConfirmed ? ' (Reverted)' : '';
+    var titleSuffix = action.reverted ? ' (Reverted)' : '';
     var inspectorId = document.getElementById('inspector-action-id');
     var inspectorTitle = document.getElementById('inspector-action-title');
     var inspectorSubtitle = document.getElementById('inspector-action-subtitle');
@@ -2587,9 +2885,9 @@
     var diffFilename = panel.querySelector('#diff-filename');
     var diffStats = panel.querySelector('#diff-stats');
     var diffLines = panel.querySelector('#diff-lines');
-    if (diffFilename) diffFilename.textContent = activeFile.path;
-    if (diffStats) diffStats.textContent = activeFile.stats;
-    if (diffLines) {
+    if (diffFilename && activeFile) diffFilename.textContent = activeFile.path;
+    if (diffStats && activeFile) diffStats.textContent = activeFile.stats;
+    if (diffLines && activeFile) {
       diffLines.setAttribute('aria-label', 'File diff code for ' + activeFile.path);
       diffLines.innerHTML = '';
       activeFile.lines.forEach(function (line) {
@@ -2613,18 +2911,54 @@
       });
     }
 
+    var proofCtx = getProofContextForAction(action);
+    var liveVer = proofCtx ? proofCtx.verification : null;
+    var liveBundle = proofCtx ? proofCtx.bundle : null;
+    var pccHashText =
+      (liveVer && liveVer.evaluatedTreeHash) || (action.proof && action.proof.pccHash) || '';
+    var sigStatusText = (action.proof && action.proof.sigStatus) || 'Valid (Local Keyring)';
+    var sigVerdict = 'accepted';
+    if (liveVer && liveVer.verdict === 'refused') {
+      sigVerdict = 'refused';
+      var refusalCode =
+        liveVer.firstRefusal && liveVer.firstRefusal.code
+          ? liveVer.firstRefusal.code
+          : 'PROOF_REFUSED';
+      sigStatusText = liveVer.badgeText + ' · ' + refusalCode;
+    } else if (liveVer && liveVer.verdict === 'incomplete') {
+      sigVerdict = 'incomplete';
+      sigStatusText = liveVer.badgeText + ' · MISSING_PARENT_OBJECT';
+    }
+    var proofCliCmd = liveBundle
+      ? 'ord proof verify ' + liveBundle.filePath + ' --json'
+      : action.proof.cliCmd;
+
     var setText = function (id, val) {
       var node = document.getElementById(id);
       if (node) node.textContent = val;
     };
-    setText('summary-pcc-hash', action.proof.pccHash);
-    setText('summary-sig-status', action.proof.sigStatus);
+    var applySigStatusStyle = function (id) {
+      var node = document.getElementById(id);
+      if (!node) return;
+      node.textContent = sigStatusText;
+      node.classList.toggle('text-cobalt', sigVerdict === 'accepted');
+      node.classList.toggle('text-refused', sigVerdict === 'refused');
+      node.classList.toggle('text-incomplete', sigVerdict === 'incomplete');
+      var row = node.closest('.checklist-row');
+      if (row) {
+        row.classList.toggle('is-refused', sigVerdict === 'refused');
+        row.classList.toggle('is-incomplete', sigVerdict === 'incomplete');
+      }
+    };
+
+    setText('summary-pcc-hash', pccHashText);
+    applySigStatusStyle('summary-sig-status');
     setText('summary-verified-at', action.proof.verifiedAt);
     setText('proof-title', 'Cryptographic Receipt (#' + action.id + ')');
-    setText('proof-pcc-hash', action.proof.pccHash);
-    setText('proof-sig-status', action.proof.sigStatus);
+    setText('proof-pcc-hash', pccHashText);
+    applySigStatusStyle('proof-sig-status');
     setText('proof-verified-at', action.proof.verifiedAt);
-    setText('proof-cli-cmd', action.proof.cliCmd);
+    setText('proof-cli-cmd', proofCliCmd);
     setText('proof-root-hash', action.proof.rootHash);
     setText('proof-parent', action.proof.parent);
     setText('warrant-title', action.warrant.title);
@@ -2649,6 +2983,7 @@
   }
 
   function renderActionLog() {
+    renderActionLogRepoStructure();
     renderActionLogFilters();
     var visibleCount = renderActionLogStream();
     renderActionLogUndoPanel();
@@ -2748,7 +3083,11 @@
 
     document.getElementById('rehearsal-candidates-heading').textContent =
       'CANDIDATES \u00b7 ' + reh.candidates.length + ' local';
-    document.getElementById('rehearsal-base-select').value = reh.base;
+    syncSelectOptions(
+      document.getElementById('rehearsal-base-select'),
+      Object.keys(reh.bases).map(function (b) { return { value: b, label: b }; }),
+      reh.base
+    );
     document.getElementById('rehearsal-cap-summary').textContent =
       'Base: ' + reh.base + ' \u00b7 Cap: ' + usedMib + ' / ' + reh.overlayCapMib + ' MiB';
     document.getElementById('rehearsal-matrix-dims').textContent =
@@ -2937,14 +3276,20 @@
         inspectorBadge.textContent = selectedPair.conflicts.length + ' conflict';
         inspectorBadge.className = 'badge badge-danger';
         inspectorBody.innerHTML =
-          '<div class="affected-file-row mb-2">' +
+          '<button type="button" class="affected-file-row affected-file-btn mb-2" data-rehearsal-open-file="' +
+          escapeHtml(c0.path) +
+          '" aria-label="Open ' +
+          escapeHtml(c0.path) +
+          ' line ' +
+          escapeHtml(c0.line) +
+          ' in Conflict Resolver">' +
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
           '</span>' +
           '<span class="mono text-muted" style="font-size: 11px;">line ' +
           escapeHtml(c0.line) +
-          '</span>' +
-          '</div>' +
+          ' \u2192</span>' +
+          '</button>' +
           '<div class="conflict-preview-box" tabindex="0" role="region" aria-label="Conflict preview">' +
           '<div class="conflict-marker-row">&lt;&lt;&lt;&lt;&lt;&lt;&lt; ' +
           escapeHtml(c0.leftLabel) +
@@ -2968,9 +3313,14 @@
           selectedPair.shared_paths
             .map(function (p) {
               return (
-                '<div class="affected-file-row"><span class="mono" style="font-size: 12px;">' +
+                '<button type="button" class="affected-file-row affected-file-btn" data-rehearsal-open-file="' +
                 escapeHtml(p) +
-                '</span><span class="badge badge-ok">clean</span></div>'
+                '" aria-label="Inspect ' +
+                escapeHtml(p) +
+                ' in Conflict Resolver">' +
+                '<span class="mono" style="font-size: 12px;">' +
+                escapeHtml(p) +
+                '</span><span class="badge badge-ok">clean \u2192</span></button>'
               );
             })
             .join('');
@@ -2982,929 +3332,214 @@
           escapeHtml(reh.base) +
           '</code> with zero conflicts.</div>';
       }
+
+      inspectorBody.querySelectorAll('[data-rehearsal-open-file]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var filePath = btn.getAttribute('data-rehearsal-open-file');
+          state.selectedConflictId = conflictIdForPath(filePath);
+          var cmd =
+            '$ ord rehearse pairs --base ' +
+            reh.base +
+            ' --candidate ' +
+            selectedPair.a +
+            ' --candidate ' +
+            selectedPair.b +
+            ' --json';
+          var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
+          state.rehearsalLastCmd = cmd;
+          state.rehearsalLastJson = jsonOut;
+          appendCliLog(cmd, jsonOut);
+          announceStatus('Opened ' + filePath + ' in Conflict Resolver.');
+          renderConflictResolver();
+          switchView('conflict-resolver');
+        });
+      });
     }
 
-    document.getElementById('rehearsal-overlay-stats').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Base revision</span><span class="kv-val">' +
-      escapeHtml(reh.base) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Overlay cap usage</span><span class="kv-val">' +
-      usedMib +
-      ' / ' +
-      reh.overlayCapMib +
-      ' MiB</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Mutations written</span><span class="kv-val">0 (read-only)</span></div>';
+    var capBudgets = [32, 64, 128];
+    var capIdx = capBudgets.indexOf(reh.overlayCapMib);
+    if (capIdx === -1) capIdx = 1;
+    var overlayStatsEl = document.getElementById('rehearsal-overlay-stats');
+    preserveFocus(overlayStatsEl, function () {
+      overlayStatsEl.innerHTML =
+        '<div class="kv-row kv-row-control">' +
+        '<label class="kv-label" for="rehearsal-inspector-base-select">Base revision</label>' +
+        '<select id="rehearsal-inspector-base-select" class="compact-select" aria-label="Base revision">' +
+        '<option value="main"' +
+        (reh.base === 'main' ? ' selected' : '') +
+        '>main</option>' +
+        '<option value="release/1.4"' +
+        (reh.base === 'release/1.4' ? ' selected' : '') +
+        '>release/1.4</option>' +
+        '</select>' +
+        '</div>' +
+        '<div class="kv-row kv-row-control">' +
+        '<span class="kv-label">Overlay cap usage</span>' +
+        '<div class="kv-control-group">' +
+        '<span class="kv-val">' +
+        usedMib +
+        ' / ' +
+        reh.overlayCapMib +
+        ' MiB</span>' +
+        '<div class="inline-stepper">' +
+        '<button type="button" class="stepper-btn" data-cap-step="-1" aria-label="Decrease overlay cap budget"' +
+        (capIdx <= 0 ? ' disabled' : '') +
+        '>-</button>' +
+        '<button type="button" class="stepper-btn" data-cap-step="1" aria-label="Increase overlay cap budget"' +
+        (capIdx >= capBudgets.length - 1 ? ' disabled' : '') +
+        '>+</button>' +
+        '</div>' +
+        '</div>' +
+        '</div>' +
+        '<div class="kv-row kv-row-control">' +
+        '<span class="kv-label">Mutations written</span>' +
+        '<button type="button" class="inline-link-btn" id="rehearsal-view-audit-log-btn">0 (read-only) \u00b7 View log</button>' +
+        '</div>';
+
+      var inspBaseSel = document.getElementById('rehearsal-inspector-base-select');
+      if (inspBaseSel) {
+        inspBaseSel.addEventListener('change', function (e) {
+          reh.base = e.target.value;
+          var cmd = '$ ord rehearse pairs --base ' + reh.base + ' --json';
+          var payload = buildRehearsalPairsPayload();
+          var jsonOut = cliEnvelope('rehearse pairs', payload);
+          state.rehearsalLastCmd = cmd;
+          state.rehearsalLastJson = jsonOut;
+          document.getElementById('rehearsal-feedback').textContent =
+            'Base revision updated to ' + reh.base + '.';
+          appendCliLog(cmd, jsonOut);
+          announceStatus('Rehearsal base set to ' + reh.base + '.');
+          renderRehearsalMatrix();
+        });
+      }
+
+      overlayStatsEl.querySelectorAll('[data-cap-step]').forEach(function (stepBtn) {
+        stepBtn.addEventListener('click', function () {
+          var delta = parseInt(stepBtn.getAttribute('data-cap-step'), 10);
+          var nextIdx = Math.max(0, Math.min(capBudgets.length - 1, capIdx + delta));
+          if (nextIdx === capIdx) return;
+          reh.overlayCapMib = capBudgets[nextIdx];
+          var cmd = '$ ord rehearse pairs --base ' + reh.base + ' --json';
+          var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
+          state.rehearsalLastCmd = cmd;
+          state.rehearsalLastJson = jsonOut;
+          var capMsg = 'Overlay cap budget set to ' + reh.overlayCapMib + ' MiB.';
+          document.getElementById('rehearsal-feedback').textContent = capMsg;
+          appendCliLog(cmd, jsonOut);
+          announceStatus(capMsg);
+          renderRehearsalMatrix();
+        });
+      });
+
+      var auditLogBtn = document.getElementById('rehearsal-view-audit-log-btn');
+      if (auditLogBtn) {
+        auditLogBtn.addEventListener('click', function () {
+          appendCliLog(
+            '$ ord op log --json',
+            cliEnvelope('op log', {
+              mutations_written: 0,
+              read_only: true,
+              recent_ops: state.data.opDiffEvolog.operations.length
+            })
+          );
+          announceStatus('Opened Action Log (0 rehearsal mutations written).');
+          switchView('action-log');
+        });
+      }
+    }, {
+      getKey: function (el) {
+        if (!el || !el.getAttribute) return null;
+        return el.id || el.getAttribute('data-cap-step');
+      }
+    });
 
     if (!state.rehearsalLastJson) {
       state.rehearsalLastJson = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
     }
     document.getElementById('rehearsal-cli-cmd').textContent = state.rehearsalLastCmd;
-    document.getElementById('rehearsal-cli-json').textContent = state.rehearsalLastJson;
-  }
-
-  /* ── View 6: Agent Guardrails Rendering ───────────────────────────────── */
-
-  function runStatusBadgeClass(status) {
-    if (status === 'active') return 'badge badge-accent';
-    if (status === 'ended') return 'badge badge-ok';
-    if (status === 'dead') return 'badge badge-danger';
-    return 'badge badge-warn';
-  }
-
-  function renderAgentGuardrails() {
-    var ag = state.data.agentGuardrails;
-    var filtered =
-      state.agentStatusFilter === 'all'
-        ? ag.runs
-        : ag.runs.filter(function (r) {
-            return r.status === state.agentStatusFilter;
-          });
-
-    var agentFilterBtns = document.querySelectorAll('#agent-status-filters .status-chip-btn');
-    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
-      window.OrdAriaState.syncPressedGroup(
-        agentFilterBtns,
-        function (btn) {
-          return btn.getAttribute('data-run-status') === state.agentStatusFilter;
-        },
-        { activeClass: 'is-active' }
-      );
-    } else {
-      agentFilterBtns.forEach(function (btn) {
-        var isActive = btn.getAttribute('data-run-status') === state.agentStatusFilter;
-        btn.classList.toggle('is-active', isActive);
-        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-      });
+    var jsonPreEl = document.getElementById('rehearsal-cli-json');
+    var toggleJsonBtn = document.getElementById('rehearsal-toggle-json-btn');
+    if (jsonPreEl) {
+      jsonPreEl.textContent = formatCliJson(state.rehearsalLastJson);
+      jsonPreEl.classList.toggle('is-collapsed', !state.rehearsalJsonExpanded);
     }
-
-    document.getElementById('agent-run-count').textContent =
-      filtered.length + (filtered.length === 1 ? ' run' : ' runs');
-
-    var selected =
-      filtered.find(function (r) {
-        return r.prefix === state.selectedAgentRun;
-      }) || filtered[0] || ag.runs[0];
-    if (selected) {
-      state.selectedAgentRun = selected.prefix;
-    }
-
-    var listEl = document.getElementById('agent-run-list');
-    preserveFocus(listEl, function () {
-      listEl.innerHTML = filtered
-        .map(function (r) {
-          var isSel = selected && r.prefix === selected.prefix;
-          return (
-            '<li><button type="button" class="queue-item-btn' +
-            (isSel ? ' is-selected' : '') +
-            '" data-agent-run="' +
-            escapeHtml(r.prefix) +
-            '">' +
-            '<div class="queue-meta">' +
-            '<span class="queue-path">' +
-            escapeHtml(r.prefix) +
-            '</span>' +
-            '<span class="' +
-            runStatusBadgeClass(r.status) +
-            '">' +
-            escapeHtml(r.status) +
-            '</span>' +
-            '</div>' +
-            '<div class="queue-meta">' +
-            '<span class="mono text-muted">' +
-            escapeHtml(r.workload) +
-            '</span>' +
-            '<span class="mono text-muted">' +
-            r.ops +
-            ' ops</span>' +
-            '</div>' +
-            '</button></li>'
-          );
-        })
-        .join('');
-
-      var agentRunBtns = listEl.querySelectorAll('[data-agent-run]');
-      if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
-        window.OrdAriaState.syncCurrentGroup(
-          agentRunBtns,
-          function (btn) {
-            return selected && btn.getAttribute('data-agent-run') === selected.prefix;
-          },
-          { activeClass: 'is-selected', token: 'true' }
-        );
-      } else {
-        agentRunBtns.forEach(function (btn) {
-          var isSel = Boolean(selected && btn.getAttribute('data-agent-run') === selected.prefix);
-          btn.classList.toggle('is-selected', isSel);
-          if (isSel) {
-            btn.setAttribute('aria-current', 'true');
-          } else {
-            btn.removeAttribute('aria-current');
-          }
-        });
-      }
-
-      agentRunBtns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          state.selectedAgentRun = btn.getAttribute('data-agent-run');
-          var run = ag.runs.find(function (item) {
-            return item.prefix === state.selectedAgentRun;
-          });
-          document.getElementById('agent-action-feedback').textContent = '';
-          if (run) {
-            appendCliLog(
-              '$ ord agent show ' + run.prefix + ' --stat --json',
-              cliEnvelope('agent show', {
-                run_id: run.run_id,
-                workload: run.workload,
-                status: run.status,
-                ops: run.ops,
-                files: run.files
-              })
-            );
-          }
-          renderAgentGuardrails();
-        });
-      });
-    });
-
-    if (selected) {
-      document.getElementById('agent-detail-heading').textContent =
-        selected.prefix + ' \u00b7 ' + selected.workload;
-      var statusBadge = document.getElementById('agent-detail-status');
-      statusBadge.textContent = selected.status;
-      statusBadge.className = runStatusBadgeClass(selected.status);
-
-      document.getElementById('agent-detail-meta').innerHTML =
-        '<div class="kv-row"><span class="kv-label">Run ID</span><span class="kv-val">' +
-        escapeHtml(selected.run_id.slice(0, 16)) +
-        '...</span></div>' +
-        '<div class="kv-row"><span class="kv-label">Message</span><span class="kv-val">' +
-        escapeHtml(selected.message) +
-        '</span></div>' +
-        '<div class="kv-row"><span class="kv-label">Scope</span><span class="kv-val">' +
-        escapeHtml(selected.scope.join(', ')) +
-        '</span></div>';
-
-      var isDiff = state.agentPaneMode === 'diff';
-      var agentDiffBtn = document.getElementById('agent-mode-diff-btn');
-      var agentStatBtn = document.getElementById('agent-mode-stat-btn');
-      if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
-        window.OrdAriaState.syncPressedGroup(
-          [agentDiffBtn, agentStatBtn],
-          isDiff ? agentDiffBtn : agentStatBtn,
-          { activeClassName: 'btn btn-sm btn-primary', inactiveClassName: 'btn btn-sm' }
-        );
-      } else {
-        agentDiffBtn.className = isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-        agentDiffBtn.setAttribute('aria-pressed', isDiff ? 'true' : 'false');
-        agentStatBtn.className = !isDiff ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-        agentStatBtn.setAttribute('aria-pressed', !isDiff ? 'true' : 'false');
-      }
-      document.getElementById('agent-pane-label').textContent = isDiff
-        ? 'UNIFIED DIFF'
-        : 'FILE STAT';
-      document.getElementById('agent-pane-cmd').textContent = isDiff
-        ? 'ord agent diff ' + selected.prefix + ' --json'
-        : 'ord agent diff ' + selected.prefix + ' --stat --json';
-
-      var bodyEl = document.getElementById('agent-pane-body');
-      if (isDiff) {
-        bodyEl.innerHTML =
-          '<div class="unified-diff-box" tabindex="0" role="region" aria-label="Agent run unified diff">' +
-          selected.diff
-            .map(function (line) {
-              var cls = 'udiff-line';
-              if (line.type === 'meta') cls += ' udiff-meta';
-              else if (line.type === 'hunk') cls += ' udiff-hunk';
-              else if (line.type === 'add') cls += ' udiff-add';
-              else if (line.type === 'del') cls += ' udiff-del';
-              return '<div class="' + cls + '">' + escapeHtml(line.text) + '</div>';
-            })
-            .join('') +
-          '</div>';
-      } else {
-        bodyEl.innerHTML = selected.files
-          .map(function (f) {
-            return (
-              '<div class="affected-file-row">' +
-              '<span class="mono" style="font-size: 12px;">' +
-              escapeHtml(f.path) +
-              '</span>' +
-              '<span class="mono text-muted" style="font-size: 11px;">' +
-              escapeHtml(f.kind + ' (+' + f.added + ' -' + f.removed + ')') +
-              '</span>' +
-              '</div>'
-            );
-          })
-          .join('');
-      }
-
-      var closeBtn = document.getElementById('agent-close-dead-btn');
-      var shouldDisableClose = selected.status !== 'dead';
-      if (shouldDisableClose && closeBtn && document.activeElement === closeBtn) {
-        moveFocusSafely([
-          '#agent-run-list [data-agent-run].is-selected',
-          '#agent-profile-select'
-        ]);
-      }
-      closeBtn.disabled = shouldDisableClose;
-      closeBtn.textContent =
-        selected.status === 'dead'
-          ? 'Close Dead Run (ord agent close ' + selected.prefix + ')'
-          : 'Run "' + selected.prefix + '" is ' + selected.status + ' (close dead only)';
-    }
-
-    /* Layered Policy Inspector */
-    var policy = ag.policies[state.selectedAgentProfile] || ag.policies.default;
-    document.getElementById('agent-profile-select').value = state.selectedAgentProfile;
-    document.getElementById('agent-policy-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Workload name</span><span class="kv-val">' +
-      escapeHtml(policy.name) +
-      ' <span class="code-chip">' +
-      escapeHtml(policy.name_source) +
-      '</span></span></div>' +
-      '<div class="kv-row"><span class="kv-label">Delegation TTL</span><span class="kv-val">' +
-      policy.hours +
-      'h <span class="code-chip">' +
-      escapeHtml(policy.hours_source) +
-      '</span></span></div>' +
-      '<div class="kv-row"><span class="kv-label">Allowed scope</span><span class="kv-val">' +
-      escapeHtml(policy.scope.join(', ')) +
-      '</span></div>';
-
-    document.getElementById('agent-policy-denies').innerHTML = policy.deny_rules
-      .map(function (rule) {
-        return (
-          '<div class="affected-file-row">' +
-          '<span class="mono" style="font-size: 12px;">' +
-          escapeHtml(rule.pattern) +
-          '</span>' +
-          '<span class="code-chip">' +
-          escapeHtml(rule.source) +
-          '</span>' +
-          '</div>'
-        );
-      })
-      .join('');
-  }
-
-  /* ── View 7: Op Diff & Evolog Rendering ───────────────────────────────── */
-
-  function renderOpDiffEvolog() {
-    var data = state.data.opDiffEvolog;
-    var opList = document.getElementById('opdiff-op-list');
-    preserveFocus(opList, function () {
-      opList.innerHTML = data.operations
-        .map(function (op) {
-          var isSel = op.op_id === state.selectedOpLogId;
-          return (
-            '<li><button type="button" class="queue-item-btn' +
-            (isSel ? ' is-selected' : '') +
-            '" data-oplog-id="' +
-            escapeHtml(op.op_id) +
-            '">' +
-            '<div class="queue-meta">' +
-            '<span class="queue-path">' +
-            escapeHtml(op.op_id) +
-            '</span>' +
-            '<span class="code-chip">' +
-            escapeHtml(op.op_type) +
-            '</span>' +
-            '</div>' +
-            '<div class="queue-meta">' +
-            '<span class="mono text-muted">' +
-            escapeHtml(op.working_copy) +
-            '</span>' +
-            '<span class="mono text-muted">' +
-            escapeHtml(op.signer) +
-            '</span>' +
-            '</div>' +
-            '</button></li>'
-          );
-        })
-        .join('');
-
-      var opLogBtns = opList.querySelectorAll('[data-oplog-id]');
-      if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
-        window.OrdAriaState.syncCurrentGroup(
-          opLogBtns,
-          function (btn) {
-            return btn.getAttribute('data-oplog-id') === state.selectedOpLogId;
-          },
-          { activeClass: 'is-selected', token: 'true' }
-        );
-      } else {
-        opLogBtns.forEach(function (btn) {
-          var isSel = btn.getAttribute('data-oplog-id') === state.selectedOpLogId;
-          btn.classList.toggle('is-selected', isSel);
-          if (isSel) {
-            btn.setAttribute('aria-current', 'true');
-          } else {
-            btn.removeAttribute('aria-current');
-          }
-        });
-      }
-
-      opLogBtns.forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          state.selectedOpLogId = btn.getAttribute('data-oplog-id');
-          var op = data.operations.find(function (item) {
-            return item.op_id === state.selectedOpLogId;
-          });
-          if (op) {
-            appendCliLog(
-              '$ ord op show ' + op.op_id + ' --stat --json',
-              cliEnvelope('op show', op)
-            );
-          }
-          renderOpDiffEvolog();
-        });
-      });
-    });
-
-    /* Center Op Diff */
-    var diff = data.diffs[state.selectedOpDiffRange] || data.diffs['op_91f1d0..op_91f4c2'];
-    document.getElementById('opdiff-range-select').value = state.selectedOpDiffRange;
-    document.getElementById('opdiff-summary-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">From -> To</span><span class="kv-val">' +
-      escapeHtml(diff.from + ' -> ' + diff.to) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Working copy</span><span class="kv-val">' +
-      escapeHtml(diff.before_wc + ' -> ' + diff.after_wc) +
-      '</span></div>';
-
-    document.getElementById('opdiff-branch-deltas').innerHTML = diff.branches
-      .map(function (b) {
-        return (
-          '<div class="affected-file-row">' +
-          '<span class="mono" style="font-size: 12px;">' +
-          escapeHtml(b.name) +
-          '</span>' +
-          '<span class="badge badge-accent">' +
-          escapeHtml(b.kind) +
-          '</span>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    document.getElementById('opdiff-path-stats').innerHTML = diff.stat
-      .map(function (s) {
-        return (
-          '<div class="affected-file-row">' +
-          '<span class="mono" style="font-size: 12px;"><strong class="text-accent">' +
-          escapeHtml(s.code) +
-          '</strong> ' +
-          escapeHtml(s.path) +
-          '</span>' +
-          '<span class="mono text-muted" style="font-size: 11px;">' +
-          escapeHtml(s.status) +
-          '</span>' +
-          '</div>'
-        );
-      })
-      .join('');
-
-    /* Right Evolog */
-    var evo = data.evologByRev[state.selectedEvologRev] || data.evologByRev['@'];
-    document.getElementById('evolog-rev-select').value = state.selectedEvologRev;
-    document.getElementById('evolog-count-label').textContent =
-      evo.entries.length + ' predecessor snapshots';
-    document.getElementById('evolog-timeline-list').innerHTML = evo.entries
-      .map(function (entry) {
-        return (
-          '<div class="evolog-item">' +
-          '<div class="evolog-head">' +
-          '<span class="mono" style="font-size: 11px; font-weight: 600;">' +
-          escapeHtml(entry.revision) +
-          '</span>' +
-          '<span class="code-chip">' +
-          escapeHtml(entry.op_type) +
-          '</span>' +
-          '</div>' +
-          '<div style="font-size: 12px; margin-bottom: 4px;">' +
-          escapeHtml(entry.description) +
-          '</div>' +
-          '<div class="mono text-muted" style="font-size: 11px; margin-bottom: 4px;">' +
-          escapeHtml(entry.signer + ' \u00b7 ' + entry.op_id) +
-          '</div>' +
-          '<div class="tag-list">' +
-          entry.stat
-            .map(function (st) {
-              return (
-                '<span class="code-chip">' +
-                escapeHtml(st.status + ': ' + st.path) +
-                '</span>'
-              );
-            })
-            .join('') +
-          '</div>' +
-          '</div>'
-        );
-      })
-      .join('');
-  }
-
-  /* ── View 8: Key Trust & Blame Rendering ──────────────────────────────── */
-
-  function renderKeyTrustBlame() {
-    var kt = state.data.keyTrustBlame;
-    var keyListEl = document.getElementById('key-trust-list');
-    preserveFocus(keyListEl, function () {
-      keyListEl.innerHTML = kt.keys
-        .map(function (k) {
-          var trustBadge = k.trusted
-            ? '<span class="badge badge-ok">trusted (' + escapeHtml(k.scope) + ')</span>'
-            : '<span class="badge badge-warn">untrusted</span>';
-          var actionLabel = k.trusted ? 'Untrust' : 'Trust';
-          var actionAriaLabel = actionLabel + ' ' + k.label + ' (' + k.short_id + ')';
-          var actionBtn = k.active_device
-            ? '<span class="code-chip">active device</span>'
-            : '<button type="button" class="btn btn-sm" data-toggle-key-trust="' +
-              escapeHtml(k.short_id) +
-              '" aria-label="' +
-              escapeHtml(actionAriaLabel) +
-              '">' +
-              actionLabel +
-              '</button>';
-          return (
-            '<div class="evolog-item">' +
-            '<div class="evolog-head">' +
-            '<strong style="font-size: 12px;">' +
-            escapeHtml(k.label) +
-            '</strong>' +
-            trustBadge +
-            '</div>' +
-            '<div class="evolog-head" style="margin-bottom: 0;">' +
-            '<span class="mono text-muted" style="font-size: 11px;">' +
-            escapeHtml(k.short_id) +
-            '...</span>' +
-            actionBtn +
-            '</div>' +
-            '</div>'
-          );
-        })
-        .join('');
-
-      keyListEl.querySelectorAll('[data-toggle-key-trust]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          var shortId = btn.getAttribute('data-toggle-key-trust');
-          var target = kt.keys.find(function (item) {
-            return item.short_id === shortId;
-          });
-          if (!target || target.active_device) return;
-          var useLocal = document.getElementById('key-local-scope-checkbox').checked;
-          var scopeFlag = useLocal ? ' --local' : '';
-          if (target.trusted) {
-            target.trusted = false;
-            target.scope = 'none';
-            appendCliLog(
-              '$ ord key untrust ' + target.short_id + scopeFlag,
-              cliEnvelope('key list', {
-                updated: target.short_id,
-                trusted: false,
-                scope: 'none'
-              })
-            );
-            var untrustMsg =
-              'Cleared local trust for ' + target.label + ' (' + target.short_id + ').';
-            document.getElementById('key-trust-feedback').textContent = untrustMsg;
-            announceStatus(untrustMsg);
-          } else {
-            target.trusted = true;
-            target.scope = useLocal ? 'local' : 'global';
-            appendCliLog(
-              '$ ord key trust ' + target.short_id + ' --label ' + target.label + scopeFlag,
-              cliEnvelope('key list', {
-                updated: target.short_id,
-                trusted: true,
-                scope: target.scope
-              })
-            );
-            var trustMsg = 'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
-            document.getElementById('key-trust-feedback').textContent = trustMsg;
-            announceStatus(trustMsg);
-          }
-          renderKeyTrustBlame();
-        });
-      });
-    });
-
-    /* Blame Table */
-    var lines = kt.blameFiles[state.selectedBlameFile] || kt.blameFiles['src/auth/token.rs'];
-    document.getElementById('blame-file-select').value = state.selectedBlameFile;
-    document.getElementById('blame-file-summary').textContent =
-      state.selectedBlameFile + ' \u00b7 ' + lines.length + ' annotated lines';
-    document.getElementById('blame-tbody').innerHTML = lines
-      .map(function (row) {
-        return (
-          '<tr>' +
-          '<td class="text-muted">' +
-          row.line +
-          '</td>' +
-          '<td class="text-accent">' +
-          escapeHtml(row.rev) +
-          '</td>' +
-          '<td>' +
-          escapeHtml(row.signer) +
-          '</td>' +
-          '<td class="blame-code">' +
-          escapeHtml(row.code) +
-          '</td>' +
-          '</tr>'
-        );
-      })
-      .join('');
-
-    /* Provenance Summary */
-    var prov =
-      kt.provenanceByRevset[state.selectedProvenanceRevset] ||
-      kt.provenanceByRevset['main..@'];
-    document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
-    document.getElementById('provenance-summary-body').innerHTML =
-      '<h3 class="section-label mb-2">VERIFIED HUMAN SIGNERS</h3>' +
-      prov.human_signers
-        .map(function (h) {
-          return (
-            '<div class="affected-file-row">' +
-            '<span class="mono" style="font-size: 12px;">' +
-            escapeHtml(h.label) +
-            '</span>' +
-            '<span class="badge badge-ok">' +
-            h.revisions +
-            ' rev</span>' +
-            '</div>'
-          );
-        })
-        .join('') +
-      '<h3 class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</h3>' +
-      prov.agent_runs
-        .map(function (a) {
-          return (
-            '<div class="affected-file-row">' +
-            '<span class="mono" style="font-size: 12px;">' +
-            escapeHtml(a.run_prefix + ' (' + a.workload + ')') +
-            '</span>' +
-            '<span class="badge badge-accent">' +
-            a.revisions +
-            ' rev</span>' +
-            '</div>'
-          );
-        })
-        .join('');
-    document.getElementById('provenance-advisory-note').textContent = prov.advisory_note;
-  }
-
-  /* ── View 9: Hosted Policy Gates Rendering ────────────────────────────── */
-
-  function renderHostedPolicy() {
-    var hp = state.data.hostedPolicy;
-    var st = hp.status;
-    var syncBadge = document.getElementById('hosted-sync-badge');
-    syncBadge.textContent = st.sync_enabled ? 'sync enabled' : 'sync disabled';
-    syncBadge.className = st.sync_enabled ? 'badge badge-ok' : 'badge badge-warn';
-
-    document.getElementById('hosted-status-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Target ref</span><span class="kv-val">' +
-      escapeHtml(st.target) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Team ID</span><span class="kv-val">' +
-      escapeHtml(st.team.slice(0, 12)) +
-      '...</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Publisher key</span><span class="kv-val">' +
-      escapeHtml(st.trusted_policy_publisher.slice(0, 12)) +
-      '...</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Active policy</span><span class="kv-val">v' +
-      st.active_policy_version +
-      '</span></div>';
-
-    var toggleBtn = document.getElementById('hosted-toggle-sync-btn');
-    toggleBtn.textContent = st.sync_enabled
-      ? 'Disable Sync (disable-sync)'
-      : 'Enable Sync (enable-sync)';
-
-    /* Preview Pane */
-    var preset = hp.previewPresets[state.selectedHostedPreset] || hp.previewPresets['strict-evidence'];
-    document.getElementById('hosted-preset-select').value = state.selectedHostedPreset;
-    document.getElementById('hosted-preview-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Target</span><span class="kv-val">' +
-      escapeHtml(preset.target) +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Retention</span><span class="kv-val">' +
-      preset.retention_days +
-      'd (export ' +
-      preset.cancellation_export_days +
-      'd)</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Preview digest</span><span class="kv-val">' +
-      escapeHtml(preset.preview_digest.slice(0, 16)) +
-      '...</span></div>';
-
-    document.getElementById('hosted-preview-lists').innerHTML =
-      '<h3 class="section-label mb-2">GRANTS</h3>' +
-      '<div class="tag-list mb-2">' +
-      preset.grants
-        .map(function (g) {
-          return '<span class="code-chip">' + escapeHtml(g) + '</span>';
-        })
-        .join('') +
-      '</div>' +
-      '<h3 class="section-label mb-2">TRANSFERS</h3>' +
-      '<div class="tag-list mb-2">' +
-      preset.transfers
-        .map(function (t) {
-          return '<span class="badge badge-accent">' + escapeHtml(t) + '</span>';
-        })
-        .join('') +
-      '</div>' +
-      '<h3 class="section-label mb-2">APPROVED EVIDENCE CLASSES</h3>' +
-      '<div class="tag-list">' +
-      preset.evidence
-        .map(function (e) {
-          return '<span class="code-chip">' + escapeHtml(e) + '</span>';
-        })
-        .join('') +
-      '</div>';
-
-    /* Policy Release Import Pane */
-    var release =
-      hp.policyReleases.find(function (r) {
-        return r.id === state.selectedHostedRelease;
-      }) || hp.policyReleases[0];
-    document.getElementById('hosted-release-select').value = release.id;
-    document.getElementById('hosted-release-meta').innerHTML =
-      '<div class="kv-row"><span class="kv-label">Release version</span><span class="kv-val">v' +
-      release.version +
-      '</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Publisher signature</span><span class="badge badge-ok badge-mono">PASS</span></div>' +
-      '<div class="kv-row"><span class="kv-label">Activation state</span><span class="badge ' +
-      (release.activated ? 'badge-ok' : 'badge-warn') +
-      '">' +
-      (release.activated ? 'active' : 'staged') +
-      '</span></div>';
-    document.getElementById('hosted-release-cmd').textContent =
-      '$ ord hosted policy-import ' + release.id + ' --dry-run --json';
-    document.getElementById('hosted-release-deltas').textContent = release.rule_deltas.join('\n');
-    var activateBtn = document.getElementById('hosted-activate-policy-btn');
-    if (release.activated && activateBtn && document.activeElement === activateBtn) {
-      moveFocusSafely(['#hosted-dry-run-btn', '#hosted-release-select']);
-    }
-    if (activateBtn) {
-      activateBtn.disabled = release.activated;
+    if (toggleJsonBtn) {
+      toggleJsonBtn.setAttribute('aria-expanded', state.rehearsalJsonExpanded ? 'true' : 'false');
+      toggleJsonBtn.textContent = state.rehearsalJsonExpanded ? 'Collapse JSON' : 'Expand JSON';
     }
   }
 
-  /* ── CLI Drawer Rendering & Local Command Execution ───────────────────── */
+  var agentOpsViews = window.OrdAgentOpsViews.create({
+    getState: function () {
+      return state;
+    },
+    announceStatus: announceStatus,
+    appendCliLog: appendCliLog,
+    cliEnvelope: cliEnvelope,
+    copyValueText: copyValueText,
+    escapeHtml: escapeHtml,
+    globMatchesPath: globMatchesPath,
+    moveFocusSafely: moveFocusSafely,
+    preserveFocus: preserveFocus,
+    renderKeyTrustBlame: function () {
+      return renderKeyTrustBlame.apply(null, arguments);
+    },
+    switchView: switchView,
+    syncSelectOptions: syncSelectOptions
+  });
+  var renderAgentGuardrails = agentOpsViews.renderAgentGuardrails;
+  var renderOpDiffEvolog = agentOpsViews.renderOpDiffEvolog;
 
-  function copyCliText(text, btn) {
-    var done = function () {
-      if (btn) {
-        var orig = btn.textContent;
-        btn.textContent = 'Copied';
-        setTimeout(function () {
-          if (btn.isConnected) btn.textContent = orig;
-        }, 1200);
-      }
-      announceStatus('Copied command: ' + text);
-    };
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(text).then(done, done);
-    } else {
-      done();
-    }
-  }
+  var trustHostedViews = window.OrdTrustHostedViews.create({
+    getState: function () {
+      return state;
+    },
+    announceStatus: announceStatus,
+    appendCliLog: appendCliLog,
+    cliEnvelope: cliEnvelope,
+    computeHostedPreviewDigest: computeHostedPreviewDigest,
+    copyValueText: copyValueText,
+    escapeHtml: escapeHtml,
+    findOpForBlameRev: findOpForBlameRev,
+    moveFocusSafely: moveFocusSafely,
+    preserveFocus: preserveFocus,
+    renderAgentGuardrails: function () {
+      return renderAgentGuardrails.apply(null, arguments);
+    },
+    renderOpDiffEvolog: function () {
+      return renderOpDiffEvolog.apply(null, arguments);
+    },
+    switchView: switchView,
+    syncSelectOptions: syncSelectOptions
+  });
+  var renderKeyTrustBlame = trustHostedViews.renderKeyTrustBlame;
+  var renderHostedPolicy = trustHostedViews.renderHostedPolicy;
 
-  function findActionLogOpByTarget(token) {
-    if (!token) {
-      return state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
-      }) || state.data.actionLog[0];
-    }
-    var clean = token.replace(/^#/, '');
-    return state.data.actionLog.find(function (o) {
-      return (
-        o.opId === clean ||
-        o.opId.indexOf(clean) === 0 ||
-        (o.runId && o.runId === clean) ||
-        o.changeId === clean
-      );
-    });
-  }
-
-  function executeCliCommand(rawInput) {
-    var trimmed = String(rawInput || '').trim().replace(/^\$\s*/, '');
-    if (!trimmed) return;
-
-    var tokens = trimmed.split(/\s+/);
-    var cmdHead = tokens[0] === 'ord' ? tokens[1] || '' : tokens[0];
-    var args = tokens[0] === 'ord' ? tokens.slice(2) : tokens.slice(1);
-    var displayCmd = '$ ' + (tokens[0] === 'ord' ? trimmed : 'ord ' + trimmed);
-
-    if (cmdHead === 'status') {
-      var unresolvedConflicts = state.data.conflicts.filter(function (c) {
-        return !c.saved;
-      }).length;
-      var parked = getParkedCount();
-      var drift = state.data.repo.uncommittedDrift || 0;
-      var out =
-        'colocated .ord <-> .git (' +
-        (drift > 0 ? 'drift detected' : 'synced') +
-        ') | ' +
-        unresolvedConflicts +
-        ' conflicted ' +
-        (unresolvedConflicts === 1 ? 'file' : 'files') +
-        ' | ' +
-        parked +
-        ' parked ' +
-        (parked === 1 ? 'revision' : 'revisions') +
-        ' | ' +
-        drift +
-        ' uncommitted drift | ' +
-        state.data.actionLog.length +
-        ' operations';
-      appendCliLog(displayCmd, out);
-      announceStatus(out);
-      return;
-    }
-
-    if (cmdHead === 'log') {
-      var authorIdx = args.indexOf('--author');
-      var nodeIdx = args.indexOf('--node');
-      if (authorIdx !== -1 && args[authorIdx + 1]) {
-        var reqAuthor = args[authorIdx + 1].toLowerCase();
-        if (['all', 'human', 'agent'].indexOf(reqAuthor) !== -1) {
-          state.actionLogFilter = reqAuthor;
-          state.actionLogNode = 'all';
-        }
-      } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
-        state.actionLogNode = args[nodeIdx + 1];
-        state.actionLogFilter = 'all';
-      } else if (args.length === 0) {
-        state.actionLogFilter = 'all';
-        state.actionLogNode = 'all';
-      }
-      var visibleCount = renderActionLog();
-      var matchingItems = Object.keys(ACTION_LOG_ITEMS)
-        .map(function (k) {
-          return ACTION_LOG_ITEMS[k];
-        })
-        .filter(function (item) {
-          var actorMatch =
-            state.actionLogFilter === 'all' || item.actor === state.actionLogFilter;
-          var nodeMatch =
-            state.actionLogNode === 'all' ||
-            state.actionLogNode === 'root' ||
-            item.node === state.actionLogNode;
-          return actorMatch && nodeMatch;
-        });
-      var logOut =
-        matchingItems.length === 0
-          ? '0 matching action log events.'
-          : matchingItems
-              .map(function (item) {
-                return '#' + item.id + '  ' + item.node + '  ' + item.title;
-              })
-              .join('\n');
-      appendCliLog(displayCmd, logOut);
-      announceStatus(formatActionStreamAnnouncement(visibleCount));
-      return;
-    }
-
-    if (cmdHead === 'undo') {
-      var isDryRun = args.indexOf('--dry-run') !== -1 || args.indexOf('-n') !== -1;
-      syncSharedRevisionContext('4091', {});
-      state.actionLogDryRunOpen = true;
-      if (isDryRun) {
-        renderActionLog();
-        var dryMsg =
-          'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.';
-        appendCliLog(displayCmd, dryMsg);
-        announceStatus(dryMsg);
-      } else {
-        state.actionLogUndoConfirmed = true;
-        renderActionLog();
-        var undoMsg =
-          'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
-        appendCliLog(displayCmd, undoMsg);
-        announceStatus(undoMsg);
-      }
-      return;
-    }
-
-    if (cmdHead === 'proof') {
-      var op = state.data.actionLog.find(function (o) {
-        return o.opId === state.selectedOpId;
-      });
-      var bundleId = (op && op.proofId) || state.selectedProofId || 'pcc_8f2a9c41';
-      var bundle =
-        state.data.proofBundles.find(function (b) {
-          return b.bundleId === bundleId;
-        }) || state.data.proofBundles[0];
-      var proofOut = bundle
-        ? bundle.bundleId +
-          ' (' +
-          bundle.changeId +
-          '): ' +
-          bundle.verdict +
-          ' | ML-DSA-87 + ECDSA P-384 ' +
-          bundle.signatureCheck +
-          ' | SHA-384 ' +
-          bundle.sha384TreeMatch +
-          ' | 0 network calls'
-        : 'ACCEPTED (EXIT 0) | 0 network calls';
-      appendCliLog(displayCmd, proofOut);
-      announceStatus(proofOut);
-      return;
-    }
-
-    var helpOut =
-      'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | ord undo [--dry-run] [--op <op_id>|--run <run_id>] | ord proof verify .ord/proofs/pcc_8f2a9c41.ocp';
-    appendCliLog(displayCmd, helpOut);
-    announceStatus(helpOut);
-  }
-
-  function renderCliDrawer() {
-    var container = document.getElementById('cli-log-entries');
-    var filterBar = document.getElementById('cli-filter-bar');
-    var filterBtn = document.getElementById('cli-filter-btn');
-    var filterInput = document.getElementById('cli-filter-input');
-
-    if (filterBar && filterBtn) {
-      filterBar.classList.toggle('is-hidden', !state.cliFilterOpen);
-      filterBtn.setAttribute('aria-pressed', String(state.cliFilterOpen));
-    }
-    if (filterInput && filterInput.value !== state.cliFilterQuery) {
-      filterInput.value = state.cliFilterQuery;
-    }
-
-    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
-      window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
-    }
-
-    var query = (state.cliFilterQuery || '').trim().toLowerCase();
-    var visibleEntries = query
-      ? state.cliLog.filter(function (entry) {
-          return (
-            entry.cmd.toLowerCase().indexOf(query) !== -1 ||
-            entry.out.toLowerCase().indexOf(query) !== -1
-          );
-        })
-      : state.cliLog;
-
-    preserveFocus(container, function () {
-      if (visibleEntries.length === 0) {
-        container.innerHTML =
-          '<div class="cli-empty">' +
-          (state.cliLog.length === 0
-            ? 'CLI command log cleared. Run an ord command below or click a quick-command chip.'
-            : 'No logged commands match "' + escapeHtml(state.cliFilterQuery) + '".') +
-          '</div>';
-        return;
-      }
-
-      container.innerHTML = visibleEntries
-        .map(function (entry, idx) {
-          var rawCmd = entry.cmd.replace(/^\$\s*/, '');
-          var entryId = entry.id || 'cli-idx-' + idx;
-          return (
-            '<div class="cli-entry">' +
-            '<div class="cli-entry-head">' +
-            '<span class="cli-entry-cmd">' +
-            escapeHtml(entry.cmd) +
-            '</span>' +
-            '<div class="cli-entry-actions">' +
-            '<button type="button" class="btn btn-xs cli-replay-btn" data-cli-entry-id="' +
-            escapeHtml(entryId) +
-            '" data-cli-action="replay" data-cli-cmd="' +
-            escapeHtml(rawCmd) +
-            '">Replay</button>' +
-            '<button type="button" class="btn btn-xs cli-copy-btn" data-cli-entry-id="' +
-            escapeHtml(entryId) +
-            '" data-cli-action="copy" data-cli-cmd="' +
-            escapeHtml(rawCmd) +
-            '">Copy</button>' +
-            '</div>' +
-            '</div>' +
-            '<div class="cli-entry-out">' +
-            escapeHtml(entry.out) +
-            '</div>' +
-            '</div>'
-          );
-        })
-        .join('');
-
-      container.querySelectorAll('.cli-replay-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          executeCliCommand(btn.getAttribute('data-cli-cmd'));
-        });
-      });
-
-      container.querySelectorAll('.cli-copy-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          copyCliText(btn.getAttribute('data-cli-cmd'), btn);
-        });
-      });
-    });
-  }
+  var cliDrawerModule = window.OrdCliDrawer.create({
+    getState: function () {
+      return state;
+    },
+    announceAlert: announceAlert,
+    announceStatus: announceStatus,
+    appendCliLog: appendCliLog,
+    cliEnvelope: cliEnvelope,
+    escapeHtml: escapeHtml,
+    evaluateProofBundle: evaluateProofBundle,
+    formatActionStreamAnnouncement: formatActionStreamAnnouncement,
+    getActionLogUndo: getActionLogUndo,
+    getParkedCount: getParkedCount,
+    getSelectedActionLogEntry: getSelectedActionLogEntry,
+    matchesActionLogFilters: matchesActionLogFilters,
+    preserveFocus: preserveFocus,
+    renderActionLog: renderActionLog,
+    renderConflictResolver: renderConflictResolver,
+    renderOfflineProofs: renderOfflineProofs,
+    shellBus: shellBus,
+    syncSharedRevisionContext: syncSharedRevisionContext
+  });
+  var copyCliText = cliDrawerModule.copyCliText;
+  var executeCliCommand = cliDrawerModule.executeCliCommand;
+  var renderCliDrawer = cliDrawerModule.renderCliDrawer;
 
   /* ── Event Wiring ─────────────────────────────────────────────────────── */
 
@@ -3913,6 +3548,7 @@
     navTabs.forEach(function (tab, idx) {
       tab.addEventListener('click', function () {
         switchView(tab.getAttribute('data-view'));
+        if (mobileNavCtrl) mobileNavCtrl.close();
       });
       tab.addEventListener('keydown', function (e) {
         if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
@@ -3928,14 +3564,19 @@
     document.querySelector('.brand').addEventListener('click', function (e) {
       e.preventDefault();
       switchView('working-copy');
+      if (mobileNavCtrl) mobileNavCtrl.close();
     });
 
     document.addEventListener('ord:working-copy-change', function (e) {
       var detail = e.detail || {};
-      if (detail.repoId) {
-        state.repoId = detail.repoId;
-      }
-      if (detail.revId) {
+      var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
+      if (repoChanged) {
+        applyRepositoryState(detail.repoId, {
+          revId: detail.revId,
+          revIndex: detail.revIndex,
+          silent: detail.source === 'init' || state.activeView === 'working-copy'
+        });
+      } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, {
           fromWorkingCopy: true,
           revIndex: detail.revIndex
@@ -3947,6 +3588,13 @@
       }
       if (detail.source !== 'init') {
         window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+      }
+    });
+
+    document.addEventListener('ord:working-copy-command', function (e) {
+      var detail = e.detail || {};
+      if (detail.cmd) {
+        appendCliLog(detail.cmd, detail.output || '');
       }
     });
 
@@ -4135,24 +3783,47 @@
       var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
       feedback.textContent = savedMsg;
       announceStatus(savedMsg);
-      state.data.actionLog.unshift({
+      var resolvedDiffLines = [];
+      var lineCursor = 1;
+      (file.hunks || []).forEach(function (h) {
+        String(h.resolvedText || '')
+          .split('\n')
+          .forEach(function (ln) {
+            resolvedDiffLines.push({
+              kind: 'add',
+              oldNo: '',
+              newNo: String(lineCursor++),
+              code: '+ ' + ln
+            });
+          });
+      });
+      recordActionLogEntry({
         opId: opId,
-        command: 'ord resolve --mark-resolved ' + file.path + ' && ord save',
+        title: 'Conflict Resolved',
+        actor: 'human',
+        node: 'human:dan',
         changeId: 'ord-change-4093',
-        actorType: 'human',
-        actorLabel: 'Human #4092',
-        timestamp: 'just now',
-        status: 'Signed',
+        conflictId: file.id,
+        proofId: file.proof.bundleId,
         paths: [file.path],
+        summaryHtml:
+          '<span class="actor-human">dan</span> resolved and saved <span class="summary-mono-ink">' +
+          escapeHtml(file.path) +
+          '</span>',
         summary: 'Resolved all hunks in ' + file.path + ' and saved signed snapshot to .ord/objects.',
-        proofId: file.proof.bundleId
+        files: [
+          {
+            path: file.path,
+            stats: '+' + resolvedDiffLines.length + ' -0',
+            lines: resolvedDiffLines
+          }
+        ]
       });
       appendCliLog(
         '$ ord resolve --mark-resolved ' + file.path + ' && ord save',
         'Marked ' + file.path + ' resolved and recorded signed operation ' + opId
       );
       renderConflictResolver();
-      renderActionLog();
     });
 
     function announceSyncFeedback(spokenMessage) {
@@ -4222,6 +3893,22 @@
     document.getElementById('resolve-drift-btn').addEventListener('click', function () {
       var hadDrift = state.data.repo.uncommittedDrift > 0;
       state.data.repo.uncommittedDrift = 0;
+      recordActionLogEntry({
+        title: '.git Drift Resolved',
+        actor: 'bridge',
+        node: 'root',
+        changeId: 'ord-change-7c1b',
+        bridgeId: 'ord-change-7c1b',
+        proofId: 'pcc_7c1b02e8',
+        paths: ['src/git/bridge.rs', 'Cargo.toml'],
+        summaryHtml: hadDrift
+          ? 'Resolved working-copy drift via <span class="summary-mono-ink">ord git sync</span>'
+          : 'Verified clean colocated working copy via <span class="summary-mono-ink">ord git sync</span>',
+        summaryMuted: true,
+        summary: hadDrift
+          ? 'Resolved uncommitted working-copy drift via ord git sync'
+          : 'Verified clean colocated working copy via ord git sync'
+      });
       announceSyncFeedback(
         hadDrift
           ? 'Resolved uncommitted drift via ord git sync.'
@@ -4251,6 +3938,25 @@
         selected.ordRef +
         ' == ' +
         selected.gitRef;
+      recordActionLogEntry({
+        title: '.git Bridge Synced',
+        actor: 'bridge',
+        node: 'root',
+        changeId: selected.changeId,
+        bridgeId: selected.changeId,
+        proofId: 'pcc_7c1b02e8',
+        paths: (selected.files || []).map(function (f) { return f.path; }),
+        summaryHtml:
+          'Synchronized <span class="summary-mono-ink">' +
+          escapeHtml(selected.changeId) +
+          '</span> (' +
+          escapeHtml(selected.ordRef) +
+          ' → ' +
+          escapeHtml(selected.gitRef) +
+          ')',
+        summaryMuted: true,
+        summary: 'Synchronized ' + selected.changeId + ' via ord git sync'
+      });
       announceSyncFeedback('Synced ' + selected.changeId + ' via ord git sync.');
       appendCliLog(
         '$ ord git sync',
@@ -4289,6 +3995,18 @@
           rev.gitRef +
           '\nNo changes required.';
       });
+      recordActionLogEntry({
+        title: '.git Bridge Synced',
+        actor: 'bridge',
+        node: 'root',
+        changeId: 'ord-change-7c1b',
+        bridgeId: 'ord-change-7c1b',
+        proofId: 'pcc_7c1b02e8',
+        paths: ['.ord/bridge/refs.json'],
+        summaryHtml: 'Synchronized all colocated revisions alongside <span class="summary-mono-ink">.git</span>',
+        summaryMuted: true,
+        summary: 'Synchronized all colocated revisions via ord git sync'
+      });
       announceSyncFeedback('Synced just now via ord git sync.');
       appendCliLog(
         '$ ord git sync',
@@ -4320,6 +4038,7 @@
         }
 
         state.proofDirty[bundle.bundleId] = true;
+        delete state.resolverProofStatus[bundle.bundleId];
         var faultMsg =
           'Fault configuration updated for ' +
           bundle.bundleId +
@@ -4380,17 +4099,57 @@
         });
       });
 
-      actionLogPanel.querySelectorAll('.tree-node').forEach(function (nodeBtn) {
-        nodeBtn.addEventListener('click', function () {
+      var delegationTreeEl = document.getElementById('delegation-tree');
+      if (delegationTreeEl) {
+        delegationTreeEl.addEventListener('click', function (event) {
+          var nodeBtn = event.target.closest('.tree-node');
+          if (!nodeBtn) return;
           var targetNode = nodeBtn.dataset.node;
           state.actionLogNode = state.actionLogNode === targetNode ? 'all' : targetNode;
           var visibleCount = renderActionLog();
           announceStatus(formatActionStreamAnnouncement(visibleCount));
         });
-      });
+      }
 
-      actionLogPanel.querySelectorAll('.action-card').forEach(function (card) {
-        var selectCard = function () {
+      var actionCardsEl = document.getElementById('action-cards');
+      if (actionCardsEl) {
+        actionCardsEl.addEventListener('click', function (event) {
+          var target = event.target;
+          if (target.closest('#preview-undo-btn')) {
+            var undoCfg = getActionLogUndo();
+            if (undoCfg) syncSharedRevisionContext(undoCfg.targetRevId, {});
+            state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
+            renderActionLog();
+            if (undoCfg) {
+              appendCliLog('$ ord undo --run ' + undoCfg.runId + ' --dry-run', undoCfg.dryRunMessage);
+            }
+            return;
+          }
+          if (target.closest('#cancel-undo-btn')) {
+            state.actionLogDryRunOpen = false;
+            renderActionLogUndoPanel();
+            return;
+          }
+          if (target.closest('#confirm-undo-btn')) {
+            var undoCfgConfirm = getActionLogUndo();
+            var targetOp = findActionLogEntryById(undoCfgConfirm ? undoCfgConfirm.targetRevId : '4091');
+            if (targetOp) {
+              targetOp.reverted = true;
+            }
+            state.actionLogUndoConfirmed = true;
+            state.actionLogDryRunOpen = true;
+            renderActionLog();
+            var feedbackEl = document.getElementById('undo-feedback');
+            var msg = feedbackEl
+              ? feedbackEl.textContent.trim()
+              : (undoCfgConfirm ? undoCfgConfirm.confirmMessage : 'Executed ord undo');
+            announceStatus(msg);
+            appendCliLog('$ ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a'), msg);
+            return;
+          }
+          var card = target.closest('.action-card');
+          if (!card) return;
+          if (target.closest('button') && !target.closest('.action-card-select')) return;
           var cardId = card.dataset.id;
           syncSharedRevisionContext(cardId, {});
           var proofRunStatus = document.getElementById('proof-run-status');
@@ -4400,16 +4159,8 @@
           renderGitBridge();
           renderOfflineProofs();
           window.history.replaceState(null, '', serializeHashRoute(state.activeView));
-        };
-        var selectBtn = card.querySelector('.action-card-select');
-        if (selectBtn) {
-          selectBtn.addEventListener('click', selectCard);
-        }
-        card.addEventListener('click', function (event) {
-          if (event.target.closest('button')) return;
-          selectCard();
         });
-      });
+      }
 
       var tablistEl = actionLogPanel.querySelector('.inspector-tabs');
       if (
@@ -4434,67 +4185,74 @@
         });
       }
 
-      var previewUndoBtn = document.getElementById('preview-undo-btn');
-      if (previewUndoBtn) {
-        previewUndoBtn.addEventListener('click', function () {
-          syncSharedRevisionContext('4091', {});
-          state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
-          renderActionLog();
-          appendCliLog(
-            '$ ord undo --run 8f2a --dry-run',
-            'Dry-run ready: 2 files restored (src/auth/token.rs, src/auth/session.rs), #4092 preserved.'
-          );
-        });
-      }
-
-      var cancelUndoBtn = document.getElementById('cancel-undo-btn');
-      if (cancelUndoBtn) {
-        cancelUndoBtn.addEventListener('click', function () {
-          state.actionLogDryRunOpen = false;
-          renderActionLogUndoPanel();
-        });
-      }
-
-      var confirmUndoBtn = document.getElementById('confirm-undo-btn');
-      if (confirmUndoBtn) {
-        confirmUndoBtn.addEventListener('click', function () {
-          state.actionLogUndoConfirmed = true;
-          state.actionLogDryRunOpen = true;
-          renderActionLog();
-          var feedbackEl = document.getElementById('undo-feedback');
-          var msg = feedbackEl
-            ? feedbackEl.textContent.trim()
-            : 'Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)';
-          announceStatus(msg);
-          appendCliLog('$ ord undo --run 8f2a', msg);
-        });
-      }
-
       var reverifyProofBtn = document.getElementById('reverify-proof-btn');
       if (reverifyProofBtn) {
         reverifyProofBtn.addEventListener('click', function () {
           state.actionLogVerifyCount += 1;
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
-          var msg =
-            'OK: Local check #' +
-            state.actionLogVerifyCount +
-            ' passed: ' +
-            action.proof.cliCmd +
-            ' -> VERIFIED (0 network calls)';
+          var action = getSelectedActionLogEntry();
+          if (!action) return;
+          var proofCtx = getProofContextForAction(action);
+          var bundle = proofCtx ? proofCtx.bundle : null;
+          var cliCmd = bundle
+            ? 'ord proof verify ' + bundle.filePath + ' --json'
+            : action.proof.cliCmd;
+          var verification = bundle ? evaluateProofBundle(bundle) : null;
+          if (bundle && verification) {
+            state.proofVerifications[bundle.bundleId] = verification;
+            state.proofDirty[bundle.bundleId] = false;
+            delete state.resolverProofStatus[bundle.bundleId];
+          }
+          var msg = '';
+          var verdictKind = verification ? verification.verdict : 'accepted';
+          if (verdictKind === 'refused') {
+            var code =
+              verification.firstRefusal && verification.firstRefusal.code
+                ? verification.firstRefusal.code
+                : 'PROOF_REFUSED';
+            msg =
+              'REFUSED (EXIT 1): Local check #' +
+              state.actionLogVerifyCount +
+              ' failed: ' +
+              cliCmd +
+              ' -> ' +
+              code +
+              ' (0 network calls)';
+          } else if (verdictKind === 'incomplete') {
+            msg =
+              'INCOMPLETE (EXIT 2): Local check #' +
+              state.actionLogVerifyCount +
+              ': ' +
+              cliCmd +
+              ' -> missing [' +
+              verification.missingObjects.join(', ') +
+              '] (0 network calls)';
+          } else {
+            msg =
+              'OK: Local check #' +
+              state.actionLogVerifyCount +
+              ' passed: ' +
+              cliCmd +
+              ' -> ACCEPTED (EXIT 0) (0 network calls)';
+          }
+          renderActionLog();
+          renderConflictResolver();
+          renderOfflineProofs();
           var proofRunStatus = document.getElementById('proof-run-status');
           if (proofRunStatus) {
             proofRunStatus.textContent = msg;
             proofRunStatus.classList.remove('is-hidden');
+            proofRunStatus.classList.toggle('is-refused', verdictKind === 'refused');
+            proofRunStatus.classList.toggle('is-incomplete', verdictKind === 'incomplete');
           }
           announceStatus(msg);
-          appendCliLog('$ ' + action.proof.cliCmd, msg);
+          appendCliLog('$ ' + cliCmd, msg);
         });
       }
 
       var openOfflineProofsBtn = document.getElementById('al-open-offline-proofs-btn');
       if (openOfflineProofsBtn) {
         openOfflineProofsBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
+          var action = getSelectedActionLogEntry();
           if (action && action.proofId) {
             state.selectedProofId = action.proofId;
             renderOfflineProofs();
@@ -4506,8 +4264,9 @@
       var filterByWarrantBtn = document.getElementById('filter-by-warrant-btn');
       if (filterByWarrantBtn) {
         filterByWarrantBtn.addEventListener('click', function () {
-          var action = ACTION_LOG_ITEMS[state.actionLogSelectedId] || ACTION_LOG_ITEMS['4091'];
-          state.actionLogNode = action.node;
+          var action = getSelectedActionLogEntry();
+          if (!action) return;
+          state.actionLogNode = action.node || action.delegationNode || 'all';
           state.actionLogFilter = 'all';
           var visibleCount = renderActionLog();
           announceStatus(formatActionStreamAnnouncement(visibleCount));
@@ -4575,6 +4334,32 @@
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
+
+    var rehearsalCopyJsonBtn = document.getElementById('rehearsal-copy-json-btn');
+    if (rehearsalCopyJsonBtn) {
+      rehearsalCopyJsonBtn.addEventListener('click', function () {
+        var formatted = formatCliJson(
+          state.rehearsalLastJson || cliEnvelope('rehearse pairs', buildRehearsalPairsPayload())
+        );
+        copyCliText(formatted, rehearsalCopyJsonBtn);
+        var copyJsonMsg = 'Copied formatted rehearsal JSON payload.';
+        document.getElementById('rehearsal-feedback').textContent = copyJsonMsg;
+        announceStatus(copyJsonMsg);
+      });
+    }
+
+    var rehearsalToggleJsonBtn = document.getElementById('rehearsal-toggle-json-btn');
+    if (rehearsalToggleJsonBtn) {
+      rehearsalToggleJsonBtn.addEventListener('click', function () {
+        state.rehearsalJsonExpanded = !state.rehearsalJsonExpanded;
+        renderRehearsalMatrix();
+        announceStatus(
+          state.rehearsalJsonExpanded
+            ? 'Expanded rehearsal CLI JSON output.'
+            : 'Collapsed rehearsal CLI JSON output.'
+        );
+      });
+    }
 
     /* View 6: Agent Guardrails Events */
     document.querySelectorAll('#agent-status-filters .status-chip-btn').forEach(function (btn) {
@@ -4877,7 +4662,7 @@
       renderHostedPolicy();
     });
 
-    /* CLI Drawer & Settings Popover */
+    /* CLI Drawer, Settings Popover & Mobile Navigation Drawer */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
     var closeCliBtn = document.getElementById('close-cli-btn');
@@ -4885,6 +4670,25 @@
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
     var closeSettingsBtn = document.getElementById('close-settings-btn');
     var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+    var moreMenu = document.getElementById('more-views-menu');
+    var moreMenuSummary = moreMenu ? moreMenu.querySelector('summary') : null;
+
+    function closeMoreViewsMenu(restoreFocus) {
+      if (!moreMenu || !moreMenu.open) return;
+      var wasFocusInside = moreMenu.contains(document.activeElement);
+      moreMenu.open = false;
+      if (restoreFocus !== false && wasFocusInside && moreMenuSummary) {
+        if (!moveFocusSafely([moreMenuSummary])) moreMenuSummary.focus();
+      }
+    }
+    if (moreMenu) {
+      moreMenu.addEventListener('focusout', function (e) {
+        if (moreMenu.open && e.relatedTarget && !moreMenu.contains(e.relatedTarget)) closeMoreViewsMenu(false);
+      });
+      document.addEventListener('pointerdown', function (e) {
+        if (moreMenu.open && !moreMenu.contains(e.target)) closeMoreViewsMenu(false);
+      });
+    }
 
     function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
       var opts = options || {};
@@ -4906,39 +4710,47 @@
       }
     }
 
-    function openCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
-        rootClass: 'cli-drawer-open',
-        initialFocusEl: closeCliBtn
-      });
-    }
+    function openCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn }); }
+    function closeCliDrawer() { setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' }); }
 
-    function closeCliDrawer() {
-      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
-        rootClass: 'cli-drawer-open'
-      });
-    }
-
+    window.OrdShellCommandDispatcher = function (rawCmd) {
+      if (state.activeView === 'working-copy') {
+        if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.executeCommand === 'function') {
+          window.OrdWorkingCopy.executeCommand(rawCmd);
+        }
+        return;
+      }
+      var cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
+      var paletteInput = document.getElementById('command-palette-input');
+      if (paletteInput && cleaned) {
+        paletteInput.value = '$ ' + cleaned;
+      }
+      executeCliCommand(cleaned || 'ord status');
+      if (!cliDrawer.classList.contains('is-open')) {
+        openCliDrawer();
+      }
+    };
     function openSettingsPopover() {
-      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
-        initialFocusEl: resetFixturesBtn
-      });
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, { initialFocusEl: resetFixturesBtn });
     }
-
     function closeSettingsPopover() {
       setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
     }
 
+    var mobileNavCtrl =
+      window.OrdAriaState && typeof window.OrdAriaState.bindMobileNavDrawer === 'function'
+        ? window.OrdAriaState.bindMobileNavDrawer({
+            trigger: '#toggle-mobile-nav-btn',
+            panel: '#mobile-nav-drawer',
+            initialFocusEl: '#repo-selector',
+            setOverlayOpen: setOverlayOpen
+          })
+        : null;
+
     toggleCliBtn.addEventListener('click', function () {
-      if (cliDrawer.classList.contains('is-open')) {
-        closeCliDrawer();
-      } else {
-        openCliDrawer();
-      }
+      if (cliDrawer.classList.contains('is-open')) closeCliDrawer(); else openCliDrawer();
     });
-    closeCliBtn.addEventListener('click', function () {
-      closeCliDrawer();
-    });
+    closeCliBtn.addEventListener('click', closeCliDrawer);
 
     var cliFilterBtn = document.getElementById('cli-filter-btn');
     var cliFilterInput = document.getElementById('cli-filter-input');
@@ -4996,21 +4808,18 @@
     }
 
     toggleSettingsBtn.addEventListener('click', function () {
-      if (settingsPopover.classList.contains('is-open')) {
-        closeSettingsPopover();
-      } else {
-        openSettingsPopover();
-      }
+      if (settingsPopover.classList.contains('is-open')) closeSettingsPopover(); else openSettingsPopover();
     });
-    closeSettingsBtn.addEventListener('click', function () {
-      closeSettingsPopover();
-    });
+    closeSettingsBtn.addEventListener('click', closeSettingsPopover);
     resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
       if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') {
         window.OrdWorkingCopy.reset();
+      }
+      if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') {
+        window.OrdPrWorkbench.reset();
       }
       [
         'resolver-save-feedback',
@@ -5038,12 +4847,9 @@
 
     document.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape') return;
-      var moreMenu = document.getElementById('more-views-menu');
       if (moreMenu && moreMenu.open) {
         e.preventDefault();
-        moreMenu.open = false;
-        var summary = moreMenu.querySelector('summary');
-        if (summary) summary.focus();
+        closeMoreViewsMenu();
         return;
       }
       if (settingsPopover.classList.contains('is-open')) {
@@ -5051,10 +4857,8 @@
         closeSettingsPopover();
         return;
       }
-      if (cliDrawer.classList.contains('is-open')) {
-        e.preventDefault();
-        closeCliDrawer();
-      }
+      if (cliDrawer.classList.contains('is-open')) { e.preventDefault(); closeCliDrawer(); return; }
+      if (mobileNavCtrl && mobileNavCtrl.isOpen()) { e.preventDefault(); mobileNavCtrl.close(); }
     });
 
     window.addEventListener('hashchange', function () {
@@ -5077,9 +4881,9 @@
     renderCliDrawer();
   }
 
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert };
   wireEvents();
   renderAll();
-
   if (window.location.hash) {
     applyHashRoute(window.location.hash);
   } else if (VIEW_TITLES[state.activeView]) {

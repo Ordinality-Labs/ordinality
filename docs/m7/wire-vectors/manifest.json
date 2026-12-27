@@ -1449,8 +1449,8 @@
       "id": "legacy/m6-hosted-fixture-contract",
       "outcome": "unchanged M6 hosted fixture contract; HF-WIT-07 extends it",
       "path": "docs/m6/hosted-fixture-contract.md",
-      "sha256": "dfe04d64a7fc78cdaf24839b4768a471751dc667aab168a8e3321bb1693cc393",
-      "sha384": "2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0"
+      "sha256": "ede53617076b46ab05c1898d10fd03268c39bdc5e37324426fe05f2774c499bd",
+      "sha384": "d482f021b950a775387ba99953b9820c78283187b303a013de8e4b019919365726635d1549d1978d01a11a41e100625f"
     }
   ],
   "objects": {

@@ -973,16 +973,16 @@ class ContractRun:
 def render_demand_transcript(
     summary: dict[str, Any], positive: dict[str, Any], negative: dict[str, Any]
 ) -> str:
-    evidence_mode = (
-        "implementation mode; production evidence"
+    execution_mode = (
+        "compiled ord binary (local preview)"
         if summary["production_evidence"]
-        else "harness self-test rehearsal; not production evidence"
+        else "harness self-test rehearsal (simulated binary)"
     )
     categories = ", ".join(EVIDENCE_CATEGORIES)
     lines = [
-        "Ordinality Proof five-minute demand-test transcript",
+        "Ordinality five-minute demo transcript",
         "Result: passed",
-        f"Evidence mode: {evidence_mode}",
+        f"Execution mode: {execution_mode}",
         "",
         "1. Fresh repository and disposable key store: passed",
         "   Created a fresh Git-colocated repository with disposable keys.",
@@ -1005,7 +1005,7 @@ def render_demand_transcript(
         "   Git mapping: present",
         "",
         "4. Fresh-process proof verification: passed",
-        "   Ran in a new process: ord proof verify <proof bundle> --json",
+        "   Ran in a new process: ord proof verify <proof bundle> --trust-anchors <repo>/.ord/signers --json",
         "   Accepted: true",
         f"   Evidence categories verified: {categories}",
         "",
@@ -1016,13 +1016,13 @@ def render_demand_transcript(
         "   Git publication mutations: none",
         "",
         "6. Copied-bundle verification with network unavailable: passed",
-        "   Copied only the proof bundle to verifier-only/copied-proof.ocp.",
-        "   Ran in a fresh network-isolated process: ord proof verify verifier-only/copied-proof.ocp --json",
+        "   Copied the proof bundle to verifier-only/copied-proof.ocp and public signer trust anchors to verifier-only/signers.",
+        "   Ran in a fresh network-isolated process: ord proof verify verifier-only/copied-proof.ocp --trust-anchors verifier-only/signers --json",
         f"   Network isolation: {summary['offline_isolation']}",
         f"   Offline result identical to step 4: {str(summary['offline_identical']).lower()}",
         "",
         f"Elapsed: {summary['elapsed_seconds']}s of {summary['time_budget_seconds']}s",
-        f"Production evidence: {str(summary['production_evidence']).lower()}",
+        f"Compiled ord binary verified: {str(summary['production_evidence']).lower()}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -1209,9 +1209,9 @@ def run_contract(mode: str, ord_bin: str, offline_runner: str) -> dict[str, Any]
 def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
     if transcript is not None:
         return transcript
-    evidence_note = "production evidence" if summary["production_evidence"] else "harness self-test only; not production evidence"
+    execution_note = "compiled ord binary (local preview)" if summary["production_evidence"] else "harness self-test rehearsal (simulated binary)"
     lines = [
-        f"Ordinality Proof five-minute demand-test passed ({evidence_note})",
+        f"Ordinality five-minute demo passed ({execution_note})",
         f"proof fingerprint (SHA-384 digest): {summary['proof_digest']}",
         "durable receipt: present",
         f"negative refusal: {summary['negative_code']}",
@@ -1225,7 +1225,7 @@ def render_human(summary: dict[str, Any], transcript: str | None = None) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="run the frozen M5-0.1 five-minute demo contract")
+    parser = argparse.ArgumentParser(description="run the five-minute Ordinality local preview demo")
     parser.add_argument(
         "--ord",
         default=None,

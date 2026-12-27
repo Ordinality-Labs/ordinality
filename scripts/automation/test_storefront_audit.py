@@ -37,6 +37,7 @@ def make_clean_repo_data() -> dict:
             "one-command rollback (early preview)."
         ),
         "homepage": "",
+        "has_pages": True,
         "has_discussions": True,
         "delete_branch_on_merge": True,
         "topics": list(storefront_audit.EXPECTED_CURATED_TOPICS)
@@ -75,11 +76,35 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         ]
 
         drift: list[str] = []
-        drift.extend(storefront_audit.find_repo_settings_drift(repo_data))
+        drift.extend(
+            storefront_audit.find_repo_settings_drift(
+                repo_data,
+                walkthrough_checker=lambda url: (True, "HTTP 200"),
+            )
+        )
         drift.extend(storefront_audit.find_community_health_drift(profile_data))
         drift.extend(storefront_audit.find_workflow_badge_drift(workflow_runs))
         drift.extend(storefront_audit.find_branch_count_drift(branches, max_branches=50))
+        drift.extend(
+            storefront_audit.find_bot_pr_backlog_drift([], max_open_bot_prs=25)
+        )
         self.assertEqual(drift, [])
+
+    def test_bot_pr_backlog_drift_counts_only_configured_bot_author(self) -> None:
+        open_prs = [
+            {"number": 1, "user": {"login": "google-labs-stitch[bot]"}},
+            {"number": 2, "user": {"login": "Google-Labs-Stitch[bot]"}},
+            {"number": 3, "user": {"login": "human-contributor"}},
+            {"number": 4, "user": {"login": "dependabot[bot]"}},
+        ]
+        self.assertEqual(storefront_audit.count_open_bot_prs(open_prs), 2)
+        self.assertEqual(
+            storefront_audit.find_bot_pr_backlog_drift(open_prs, max_open_bot_prs=2),
+            [],
+        )
+        drift = storefront_audit.find_bot_pr_backlog_drift(open_prs, max_open_bot_prs=1)
+        self.assertEqual(len(drift), 1)
+        self.assertIn("2 open google-labs-stitch[bot] pull requests exceeds threshold of 1", drift[0])
 
     def test_topic_drift_detects_empty_missing_and_dishonest_topics(self) -> None:
         self.assertTrue(storefront_audit.find_topic_drift([]))
@@ -120,6 +145,7 @@ class StorefrontAuditLogicTests(unittest.TestCase):
         drift = storefront_audit.find_repo_settings_drift(
             repo_data,
             homepage_checker=lambda url: (False, "HTTP 404"),
+            walkthrough_checker=lambda url: (True, "HTTP 200"),
         )
         joined = "\n".join(drift)
         self.assertIn("HTTP 404", joined)
@@ -132,9 +158,117 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             storefront_audit.find_repo_settings_drift(
                 ok_repo,
                 homepage_checker=lambda url: (True, "HTTP 200"),
+                walkthrough_checker=lambda url: (True, "HTTP 200"),
             ),
             [],
         )
+
+    def test_has_pages_and_walkthrough_url_drift(self) -> None:
+        self.assertEqual(
+            storefront_audit.extract_readme_walkthrough_url(),
+            "https://ordinality-labs.github.io/ordinality/",
+        )
+
+        probed_urls: list[str] = []
+
+        def failing_walkthrough(url: str) -> tuple[bool, str]:
+            probed_urls.append(url)
+            return False, "HTTP 404"
+
+        repo_data = make_clean_repo_data()
+        repo_data["has_pages"] = False
+        drift = storefront_audit.find_repo_settings_drift(
+            repo_data,
+            walkthrough_checker=failing_walkthrough,
+        )
+        self.assertEqual(probed_urls, ["https://ordinality-labs.github.io/ordinality/"])
+        joined = "\n".join(drift)
+        self.assertIn("has_pages: expected True, got False", joined)
+        self.assertIn(
+            "walkthrough_url: 'https://ordinality-labs.github.io/ordinality/' is unreachable (HTTP 404)",
+            joined,
+        )
+
+        missing_pages_repo = make_clean_repo_data()
+        missing_pages_repo.pop("has_pages")
+        missing_drift = storefront_audit.find_repo_settings_drift(
+            missing_pages_repo,
+            walkthrough_checker=lambda url: (True, "HTTP 200"),
+        )
+        self.assertEqual(missing_drift, ["has_pages: expected True, got None"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_readme = Path(tmp) / "README.md"
+            empty_readme.write_text("# Ordinality\nNo walkthrough link here.\n", encoding="utf-8")
+            self.assertIsNone(storefront_audit.extract_readme_walkthrough_url(empty_readme))
+            readme_drift = storefront_audit.find_repo_settings_drift(
+                make_clean_repo_data(),
+                readme_path=empty_readme,
+            )
+            self.assertEqual(
+                readme_drift,
+                ["walkthrough_url: hosted walkthrough URL not found in README.md"],
+            )
+
+    def test_check_walkthrough_url_requires_http_200_and_handles_failures(self) -> None:
+        class DummyResponse:
+            def __init__(self, status: int) -> None:
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        calls: list[str] = []
+
+        def fake_head_405_get_200(req, timeout=15):
+            calls.append(req.get_method())
+            if req.get_method() == "HEAD":
+                raise urllib.error.HTTPError(
+                    req.full_url, 405, "Method Not Allowed", {}, None
+                )
+            return DummyResponse(200)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_head_405_get_200):
+            ok, detail = storefront_audit.check_walkthrough_url(
+                "https://ordinality-labs.github.io/ordinality/"
+            )
+        self.assertTrue(ok)
+        self.assertEqual(detail, "HTTP 200")
+        self.assertEqual(calls, ["HEAD", "GET"])
+
+        with mock.patch("urllib.request.urlopen", return_value=DummyResponse(204)):
+            ok_204, detail_204 = storefront_audit.check_walkthrough_url(
+                "https://ordinality-labs.github.io/ordinality/"
+            )
+        self.assertFalse(ok_204)
+        self.assertEqual(detail_204, "HTTP 204")
+
+        def fake_404(req, timeout=15):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_404):
+            ok_404, detail_404 = storefront_audit.check_walkthrough_url(
+                "https://ordinality-labs.github.io/ordinality/"
+            )
+        self.assertFalse(ok_404)
+        self.assertEqual(detail_404, "HTTP 404")
+
+        def fake_net_err(req, timeout=15):
+            raise urllib.error.URLError("connection refused")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_net_err):
+            ok_err, detail_err = storefront_audit.check_walkthrough_url(
+                "https://ordinality-labs.github.io/ordinality/"
+            )
+        self.assertFalse(ok_err)
+        self.assertIn("network error", detail_err)
+
+        bad_ok, bad_detail = storefront_audit.check_walkthrough_url("ftp://example.org")
+        self.assertFalse(bad_ok)
+        self.assertIn("invalid walkthrough URL", bad_detail)
 
     def test_check_homepage_url_head_fallback_to_get(self) -> None:
         class DummyResponse:
@@ -171,6 +305,34 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             {"health_percentage": 75, "files": {"code_of_conduct": None}}
         )
         self.assertEqual(len(profile_drift), 2)
+
+        missing_template_drift = storefront_audit.find_community_health_drift(
+            {
+                "health_percentage": 87,
+                "files": {
+                    "code_of_conduct": {"key": "other", "name": "Other"},
+                    "issue_template": None,
+                },
+            }
+        )
+        self.assertEqual(len(missing_template_drift), 2)
+        self.assertTrue(
+            any("issue_template is null" in item for item in missing_template_drift),
+            missing_template_drift,
+        )
+
+        complete_profile_drift = storefront_audit.find_community_health_drift(
+            {
+                "health_percentage": 100,
+                "files": {
+                    "code_of_conduct": {"key": "other", "name": "Other"},
+                    "issue_template": {
+                        "html_url": "https://github.com/Ordinality-Labs/ordinality/blob/main/.github/ISSUE_TEMPLATE/documentation.md"
+                    },
+                },
+            }
+        )
+        self.assertEqual(complete_profile_drift, [])
 
         runs = make_clean_workflow_runs()
         runs["repro.yml"] = [
@@ -281,6 +443,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
             mock.patch.object(
                 storefront_audit, "github_api_get_paginated", side_effect=fake_paginated
             ),
+            mock.patch.object(
+                storefront_audit,
+                "check_walkthrough_url",
+                return_value=(True, "HTTP 200"),
+            ),
             redirect_stdout(stdout_buf),
             redirect_stderr(stderr_buf),
         ):
@@ -319,6 +486,11 @@ class StorefrontAuditLogicTests(unittest.TestCase):
                     "github_api_get_paginated",
                     side_effect=fake_paginated_many,
                 ),
+                mock.patch.object(
+                    storefront_audit,
+                    "check_walkthrough_url",
+                    return_value=(True, "HTTP 200"),
+                ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
             ):
@@ -352,11 +524,41 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         self.assertIn("schedule", triggers)
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("contents: read", text)
+        self.assertIn("--max-open-bot-prs", text)
         self.assertIsNone(re.search(r":\s*write\b", text), "storefront-drift.yml must not request write permissions")
         self.assertEqual(
             wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
             [],
         )
+
+    def test_issue_templates_preserve_yaml_forms_and_include_markdown_template(self) -> None:
+        template_dir = ROOT / ".github" / "ISSUE_TEMPLATE"
+        self.assertTrue((template_dir / "config.yml").is_file())
+        self.assertTrue((template_dir / "bug_report.yml").is_file())
+        self.assertTrue((template_dir / "feature_request.yml").is_file())
+
+        root_md_template = ROOT / ".github" / "ISSUE_TEMPLATE.md"
+        self.assertTrue(
+            root_md_template.is_file(),
+            ".github/ISSUE_TEMPLATE.md is required so GitHub /community/profile reports non-null issue_template",
+        )
+        root_md_text = root_md_template.read_text(encoding="utf-8")
+        self.assertIn("Ordinality-Labs/ordinality/security/advisories/new", root_md_text)
+        self.assertIn("Ordinality-Labs/ordinality/discussions", root_md_text)
+
+        md_templates = sorted(template_dir.glob("*.md"))
+        self.assertTrue(
+            md_templates,
+            "At least one Markdown issue template is required in .github/ISSUE_TEMPLATE/ for GitHub community/profile parity",
+        )
+        for md_path in md_templates:
+            text = md_path.read_text(encoding="utf-8")
+            self.assertTrue(
+                text.startswith("---\n"),
+                f"{md_path.name} must start with YAML frontmatter",
+            )
+            self.assertRegex(text, r"(?m)^name:\s+\S+")
+            self.assertRegex(text, r"(?m)^about:\s+\S+")
 
     def test_repro_workflow_disables_cancel_in_progress_for_main_push_and_dispatch(self) -> None:
         text = REPRO_WORKFLOW.read_text(encoding="utf-8")

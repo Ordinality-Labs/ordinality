@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use clap::Command as ClapCommand;
 
-use super::COMMAND_CATEGORIES;
+use super::{COMMAND_CATEGORIES, CORE_COMMANDS};
 use crate::cli::build_cli_command;
 
 #[test]
@@ -20,12 +20,27 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .collect();
 
     assert!(
-        hidden.contains(&"hosted") && hidden.contains(&"rehearse"),
-        "expected hosted and rehearse to remain hidden, got {hidden:?}"
+        hidden.contains(&"hosted") && !hidden.contains(&"rehearse"),
+        "expected hosted to remain hidden and rehearse to be visible, got hidden={hidden:?}"
+    );
+    assert!(
+        visible.contains(&"rehearse"),
+        "expected rehearse in visible top-level commands, got {visible:?}"
     );
 
+    assert_eq!(
+        COMMAND_CATEGORIES.len(),
+        5,
+        "expected 5 top-level help categories"
+    );
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for category in COMMAND_CATEGORIES {
+        assert!(
+            category.commands.len() <= 16,
+            "help category {:?} has {} commands (expected <= 16)",
+            category.heading,
+            category.commands.len()
+        );
         for &name in category.commands {
             assert!(
                 !hidden.contains(&name),
@@ -57,6 +72,7 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     let rendered = cmd.render_long_help().to_string();
     for heading in [
         "Repository and everyday workflow:",
+        "Setup, maintenance, and diagnostics:",
         "History editing and conflict resolution:",
         "Agent control, proofs, and verification:",
         "Inspection and Git colocation:",
@@ -66,6 +82,287 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
             "expected category heading {heading:?} in rendered top-level help:\n{rendered}"
         );
     }
+    assert!(
+        !rendered.contains("ord rehearse --github"),
+        "rendered top-level help must not advertise invalid `ord rehearse --github` syntax:\n{rendered}"
+    );
+    for network_cmd in [
+        "ord clone",
+        "ord pull",
+        "ord pr",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
+    ] {
+        assert!(
+            rendered.contains(network_cmd),
+            "expected network command {network_cmd:?} in rendered top-level help:\n{rendered}"
+        );
+    }
     assert!(rendered.contains("ord help revsets"), "{rendered}");
     assert!(rendered.contains("ord help templates"), "{rendered}");
+}
+
+#[test]
+fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
+    let mut cmd = build_cli_command();
+    let short = cmd.render_help().to_string();
+    let line_count = short.lines().count();
+    assert!(
+        line_count <= 40,
+        "expected compact short help to fit within 40 lines, got {line_count}:\n{short}"
+    );
+    assert!(short.contains("Core commands:\n"), "{short}");
+    for &name in CORE_COMMANDS {
+        assert!(
+            short.contains(&format!("  {name}")),
+            "expected core command `{name}` in compact short help:\n{short}"
+        );
+    }
+    assert!(short.contains("[aliases: bookmark]"), "{short}");
+    assert!(short.contains("[aliases: checkout]"), "{short}");
+    assert!(short.contains("ord --help"), "{short}");
+    assert!(short.contains("ord help --all"), "{short}");
+    assert!(!short.contains("  hosted"), "{short}");
+    assert!(!short.contains("  rehearse"), "{short}");
+    assert!(!short.contains("  bugreport"), "{short}");
+}
+
+#[test]
+fn top_level_help_fast_path_matches_valid_invocations_and_rejects_invalid_or_conflicting_flags() {
+    use std::ffi::OsString;
+
+    use super::{match_top_level_help_kind, TopLevelHelpKind};
+
+    let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+    assert_eq!(
+        match_top_level_help_kind(&os(&["ord"])),
+        Some(TopLevelHelpKind::ShortStderr)
+    );
+    assert_eq!(
+        match_top_level_help_kind(&os(&["/usr/local/bin/ord"])),
+        Some(TopLevelHelpKind::ShortStderr)
+    );
+    for short_stdout in [
+        &["ord", "-h"][..],
+        &["ord", "--color=never", "-h"],
+        &["ord", "--color", "always", "-h"],
+        &["ord", "-C", ".", "-h"],
+        &["ord", "-C.", "-C", "..", "-h"],
+        &["ord", "-R", ".", "-h"],
+        &["ord", "--repository=.", "-h"],
+        &["ord", "--no-pager", "--time=utc", "--json", "-q", "-h"],
+        &["ord", "--lock-timeout", "500ms", "-v", "-h"],
+        &["ord", "--lock-timeout=10s", "--time", "relative", "-h"],
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(short_stdout)),
+            Some(TopLevelHelpKind::ShortStdout),
+            "args={short_stdout:?}"
+        );
+    }
+    for long_stdout in [
+        &["ord", "--help"][..],
+        &["ord", "help"],
+        &["ord", "help", "--all"],
+        &["ord", "--color=never", "--help"],
+        &["ord", "--color", "auto", "help"],
+        &["ord", "-C", ".", "help", "--all"],
+        &["ord", "--json", "--help"],
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(long_stdout)),
+            Some(TopLevelHelpKind::LongStdout),
+            "args={long_stdout:?}"
+        );
+    }
+    for fallthrough in [
+        &["ord-fault", "--help"][..],
+        &["ord", "-C", ".", "-R", ".", "--help"],
+        &["ord", "-R", ".", "-C", ".", "-h"],
+        &["ord", "-R", "a", "-R", "b", "--help"],
+        &["ord", "--color", "invalid", "--help"],
+        &["ord", "--color=invalid", "--help"],
+        &["ord", "--color=never", "--color=always", "--help"],
+        &["ord", "--time", "invalid", "--help"],
+        &["ord", "--time=iso", "--help"],
+        &["ord", "--lock-timeout", "bad", "--help"],
+        &["ord", "--lock-timeout=bad", "--help"],
+        &["ord", "-q", "-v", "--help"],
+        &["ord", "--no-pager", "--no-pager", "--help"],
+        &["ord", "--unknown", "--help"],
+        &["ord", "-C", "-h"],
+        &["ord", "--help", "--unknown"],
+        &["ord", "-h", "extra"],
+        &["ord", "help", "revsets"],
+        &["ord", "help", "status"],
+        &["ord", "help", "--all", "status"],
+        &["ord", "help", "-h"],
+        &["ord", "--color=never"],
+        &["ord", "status", "--help"],
+        &["ord", "--version"],
+    ] {
+        assert_eq!(
+            match_top_level_help_kind(&os(fallthrough)),
+            None,
+            "expected clap fallback for args={fallthrough:?}"
+        );
+    }
+}
+
+#[test]
+fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
+    use std::ffi::OsString;
+
+    use pqvcs_cli_core::env::EnvGuard;
+
+    use super::{
+        resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_LONG_HELP_ANSI,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+    };
+
+    let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };
+
+    let mut env = EnvGuard::new();
+    env.remove("NO_COLOR");
+    env.remove("TERM");
+    env.remove("CLICOLOR");
+    env.remove("CLICOLOR_FORCE");
+
+    // Non-TTY defaults to plain.
+    let plain_help = resolve_top_level_help(&os(&["ord", "--help"]), || false, || false).unwrap();
+    assert_eq!(plain_help.stream, TopLevelHelpStream::Stdout);
+    assert_eq!(plain_help.exit_code, 0);
+    assert_eq!(plain_help.text, TOP_LEVEL_LONG_HELP_PLAIN);
+
+    // Bare `ord` targets stderr with exit code 2.
+    let bare = resolve_top_level_help(&os(&["ord"]), || false, || false).unwrap();
+    assert_eq!(bare.stream, TopLevelHelpStream::Stderr);
+    assert_eq!(bare.exit_code, 2);
+    assert_eq!(bare.text, TOP_LEVEL_SHORT_HELP_PLAIN);
+
+    // Explicit --color=always emits ANSI even off-TTY.
+    let always = resolve_top_level_help(
+        &os(&["ord", "--color=always", "--help"]),
+        || false,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(always.text, TOP_LEVEL_LONG_HELP_ANSI);
+
+    // --json forces plain even when --color=always is also set.
+    let json_plain = resolve_top_level_help(
+        &os(&["ord", "--color=always", "--json", "-h"]),
+        || true,
+        || true,
+    )
+    .unwrap();
+    assert_eq!(json_plain.text, TOP_LEVEL_SHORT_HELP_PLAIN);
+
+    // TTY enables ANSI on Unix unless suppressed by NO_COLOR, TERM=dumb, or --color=never.
+    #[cfg(not(windows))]
+    {
+        let tty_stdout = resolve_top_level_help(&os(&["ord", "-h"]), || true, || false).unwrap();
+        assert_eq!(tty_stdout.text, TOP_LEVEL_SHORT_HELP_ANSI);
+
+        let tty_stderr = resolve_top_level_help(&os(&["ord"]), || false, || true).unwrap();
+        assert_eq!(tty_stderr.text, TOP_LEVEL_SHORT_HELP_ANSI);
+    }
+
+    env.set("NO_COLOR", "1");
+    let no_color = resolve_top_level_help(&os(&["ord", "--help"]), || true, || true).unwrap();
+    assert_eq!(no_color.text, TOP_LEVEL_LONG_HELP_PLAIN);
+
+    env.remove("NO_COLOR");
+    env.set("TERM", "dumb");
+    let dumb = resolve_top_level_help(&os(&["ord", "--help"]), || true, || true).unwrap();
+    assert_eq!(dumb.text, TOP_LEVEL_LONG_HELP_PLAIN);
+
+    env.remove("TERM");
+    let never = resolve_top_level_help(
+        &os(&["ord", "--color", "never", "--help"]),
+        || true,
+        || true,
+    )
+    .unwrap();
+    assert_eq!(never.text, TOP_LEVEL_LONG_HELP_PLAIN);
+
+    // End-to-end run_in_process parity for bare, -h, --help, help, help --all,
+    // --color=always, and invalid flag fallback.
+    let cwd = std::env::temp_dir();
+    let bare_out = crate::cli::run_in_process(&cwd, std::iter::empty::<&str>());
+    assert_eq!(bare_out.exit_code, 2);
+    assert!(bare_out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(bare_out.stderr).unwrap(),
+        TOP_LEVEL_SHORT_HELP_PLAIN
+    );
+
+    let short_out = crate::cli::run_in_process(&cwd, ["-h"]);
+    assert_eq!(short_out.exit_code, 0);
+    assert!(short_out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(short_out.stdout).unwrap(),
+        TOP_LEVEL_SHORT_HELP_PLAIN
+    );
+
+    for long_args in [&["--help"][..], &["help"], &["help", "--all"]] {
+        let out = crate::cli::run_in_process(&cwd, long_args.iter().copied());
+        assert_eq!(out.exit_code, 0, "args={long_args:?}");
+        assert!(out.stderr.is_empty(), "args={long_args:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            TOP_LEVEL_LONG_HELP_PLAIN,
+            "args={long_args:?}"
+        );
+    }
+
+    let ansi_out = crate::cli::run_in_process(&cwd, ["--color=always", "--help"]);
+    assert_eq!(ansi_out.exit_code, 0);
+    assert!(ansi_out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(ansi_out.stdout).unwrap(),
+        TOP_LEVEL_LONG_HELP_ANSI
+    );
+
+    let invalid_color = crate::cli::run_in_process(&cwd, ["--color", "invalid", "--help"]);
+    assert_eq!(invalid_color.exit_code, 2);
+    assert!(invalid_color.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&invalid_color.stderr).contains("invalid value 'invalid'"),
+        "expected clap usage error for invalid --color"
+    );
+}
+
+pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
+    use super::{
+        TOP_LEVEL_LONG_HELP_ANSI, TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI,
+        TOP_LEVEL_SHORT_HELP_PLAIN,
+    };
+    let mut plain =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Never);
+    assert_eq!(TOP_LEVEL_SHORT_HELP_PLAIN, plain.render_help().to_string());
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_PLAIN,
+        plain.render_long_help().to_string()
+    );
+    let mut ansi =
+        crate::cli::color::apply_clap_color(build_cli_command(), clap::ColorChoice::Always);
+    assert_eq!(
+        TOP_LEVEL_SHORT_HELP_ANSI,
+        ansi.render_help().ansi().to_string()
+    );
+    assert_eq!(
+        TOP_LEVEL_LONG_HELP_ANSI,
+        ansi.render_long_help().ansi().to_string()
+    );
 }

@@ -39,9 +39,11 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
-use sync_pool::{run_fs_sync_tasks, FsSyncTask};
 #[cfg(debug_assertions)]
-use sync_pool::{MAX_SYNC_WORKERS, SYNC_INLINE_THRESHOLD};
+use sync_pool::MAX_SYNC_WORKERS;
+use sync_pool::{run_fs_sync_tasks, FsSyncTask};
+#[doc(hidden)]
+pub use sync_pool::{run_sync_batch, SYNC_INLINE_THRESHOLD};
 
 use super::pack::{self, PackFileInfo, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
@@ -156,6 +158,8 @@ pub struct FsStore {
     root: PathBuf,
     alg: HashAlgorithm,
     pack_cache: Arc<PackCache>,
+    #[cfg(debug_assertions)]
+    loose_probes: Arc<AtomicUsize>,
 }
 
 impl FsStore {
@@ -169,6 +173,8 @@ impl FsStore {
             root,
             alg,
             pack_cache: Arc::new(PackCache::new(packs_dir)),
+            #[cfg(debug_assertions)]
+            loose_probes: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -214,43 +220,51 @@ impl FsStore {
         self.pack_cache.revalidate()
     }
 
+    fn read_loose_object(&self, id: &ObjectId) -> io::Result<Vec<u8>> {
+        #[cfg(debug_assertions)]
+        self.loose_probes.fetch_add(1, Ordering::Relaxed);
+        read_object(&self.object_path(id))
+    }
+
+    fn loose_object_exists(&self, id: &ObjectId) -> io::Result<bool> {
+        #[cfg(debug_assertions)]
+        self.loose_probes.fetch_add(1, Ordering::Relaxed);
+        self.object_path(id).try_exists()
+    }
+
+    fn read_loose_or_pack_fallback(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        match self.read_loose_object(id) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => Err(KernelError::NotFound(id.clone())),
+            },
+            Err(e) => Err(e.into()),
+        }
+    }
+
     #[doc(hidden)]
     pub fn get_with_snapshot(
         &self,
         id: &ObjectId,
         snapshot: &PackReadSnapshot<'_>,
     ) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = snapshot.get(id)? {
+            return Ok(bytes);
         }
-    }
-
-    pub(super) fn get_with_index_snapshot(
-        &self,
-        id: &ObjectId,
-        snapshot: &PackIndexSnapshot,
-    ) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                match self.pack_cache.get_with_index_snapshot(id, snapshot)? {
-                    Some(bytes) => Ok(bytes),
-                    None => self.get(id),
-                }
-            }
-            Err(e) => Err(e.into()),
-        }
+        self.read_loose_or_pack_fallback(id)
     }
 
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn loose_probe_count(&self) -> usize {
+        self.loose_probes.load(Ordering::Relaxed)
     }
 
     /// Lists all loose objects currently stored under `<root>/objects/<alg>/`,
@@ -371,6 +385,9 @@ impl FsStore {
     ///
     /// Objects already supplied in `prepared` are streamed directly without
     /// re-reading or re-hashing them from disk and freed as they are written.
+    /// Entries are streamed in the caller-provided order of `remaining_ids`
+    /// followed by any additional `prepared` objects not already listed in
+    /// `remaining_ids`, while `.idx` is always sorted by cryptographic digest.
     /// Any IDs in `remaining_ids` not covered by `prepared` are streamed,
     /// verified, compressed, and written incrementally one object at a time.
     /// Loose files are NOT deleted by this method; callers may unlink
@@ -384,6 +401,7 @@ impl FsStore {
     ) -> Result<PackSummary, KernelError> {
         let mut target_ids: Vec<ObjectId> =
             Vec::with_capacity(prepared.len().saturating_add(remaining_ids.len()));
+        target_ids.extend(remaining_ids.iter().cloned());
         let mut prepared_map: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(prepared.len());
         for obj in prepared {
             if obj.id().alg() != self.alg {
@@ -395,21 +413,13 @@ impl FsStore {
             target_ids.push(id.clone());
             prepared_map.entry(id).or_insert(bytes);
         }
-        target_ids.extend(remaining_ids.iter().cloned());
 
         let pack_snapshot = self.pack_cache.read_snapshot()?;
         let summary = pack::write_pack_stream(&self.packs_dir(), self.alg, target_ids, |id| {
             if let Some(bytes) = prepared_map.remove(id) {
                 return Ok(bytes);
             }
-            match read_object(&self.object_path(id)) {
-                Ok(bytes) => verified(id, bytes),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                    Some(bytes) => Ok(bytes),
-                    None => self.get(id),
-                },
-                Err(e) => Err(e.into()),
-            }
+            self.get_with_snapshot(id, &pack_snapshot)
         })?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
@@ -489,7 +499,9 @@ impl FsStore {
     /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
     /// only after this method returns `Ok`.
     pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
-        self.pack_prepared_objects(Vec::new(), ids)
+        let mut sorted_ids = ids.to_vec();
+        sorted_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+        self.pack_prepared_objects(Vec::new(), &sorted_ids)
     }
 
     /// Removes the loose object files for `ids` and prunes any shard
@@ -848,21 +860,17 @@ impl ObjectStore for FsStore {
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => Err(KernelError::NotFound(id.clone())),
-            },
-            Err(e) => Err(e.into()),
+        if let Some(bytes) = self.pack_cache.get_cached(id)? {
+            return Ok(bytes);
         }
+        self.read_loose_or_pack_fallback(id)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.object_path(id).try_exists()? {
+        if self.pack_contains(id)? {
             return Ok(true);
         }
-        self.pack_contains(id)
+        Ok(self.loose_object_exists(id)?)
     }
 
     fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {

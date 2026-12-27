@@ -27,7 +27,7 @@
 //! The invariant: no byte that isn't in the Object_Store is replaced or
 //! removed, and nothing is written outside the Working_Copy root.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
@@ -60,7 +60,7 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
@@ -469,8 +469,8 @@ pub fn retry_pending_with_state(
     for (p, r) in &old.records {
         if let PathState::Pending { wanted, disk, .. } = &r.state {
             match wanted {
-                None => pending_removals.push((p.clone(), disk.clone())),
-                Some(entry) => pending_writes.push((p.clone(), entry.clone(), disk.clone())),
+                None => pending_removals.push((p.to_vec(), disk.clone())),
+                Some(entry) => pending_writes.push((p.to_vec(), entry.clone(), disk.clone())),
             }
         }
     }
@@ -492,7 +492,7 @@ pub fn retry_pending_with_state(
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p.to_vec())
         .collect();
     let cache = TreeCache::new(store);
     let mut ctx = Ctx::new(
@@ -576,8 +576,10 @@ pub fn retry_pending_with_state(
         }
     }
 
-    let (report, next) = ctx.into_report_and_state();
-    next.save(repo)?;
+    let (report, mut next, delta) = ctx.into_report_and_state();
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     Ok((report, Some(next)))
 }
 
@@ -800,9 +802,9 @@ mod legacy_drop {
             .keys()
             .filter(|k| {
                 super::note_key_scan();
-                k.as_slice() == path || is_below(k, path)
+                *k == path || is_below(k, path)
             })
-            .cloned()
+            .map(<[u8]>::to_vec)
             .collect();
         for k in below {
             super::note_key_probe();
@@ -823,9 +825,9 @@ mod legacy_drop {
             .iter()
             .filter(|(k, r)| {
                 super::note_key_scan();
-                k.as_slice() == path || (is_below(k, path) && !keep(r))
+                *k == path || (is_below(k, path) && !keep(r))
             })
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.to_vec())
             .collect();
         for k in below {
             super::note_key_probe();
@@ -841,7 +843,7 @@ mod legacy_drop {
 }
 
 /// Every proper ancestor directory of `path`, shallowest first.
-fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
         .filter(|&(_, &b)| b == b'/')
@@ -853,7 +855,7 @@ fn depth(path: &[u8]) -> usize {
 }
 
 /// The parent of `path` and its last component.
-fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
+pub(crate) fn split_last(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|&b| b == b'/') {
         Some(i) => (
             path.get(..i).unwrap_or_default(),
@@ -887,12 +889,12 @@ fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
 }
 
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+pub(crate) fn os_name(c: &[u8]) -> Option<&OsStr> {
     if is_hfs_repository_alias(c) || windows_name_problem(c).is_some() {
         return None;
     }
@@ -903,7 +905,7 @@ fn os_name(c: &[u8]) -> Option<&OsStr> {
 /// can't be named on this platform (then nothing of the Tree's is there).
 /// Components are pushed one at a time, so no separator inside one is ever
 /// parsed; Tree names never hold `/`, `.` or `..` (`check_entry_name`).
-fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
+pub(crate) fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
     let mut p = root.to_path_buf();
     for c in rel.split(|&b| b == b'/') {
         p.push(os_name(c)?);
@@ -926,7 +928,7 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
-fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
+pub(crate) fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -969,7 +971,7 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 
 /// A real directory: not a symlink, junction or other link std reports as one.
 fn is_real_dir(m: &Metadata) -> bool {
-    m.file_type().is_dir() && !m.file_type().is_symlink()
+    pqvcs_cli_core::helpers::is_real_dir_metadata(m)
 }
 
 /// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
@@ -1058,13 +1060,13 @@ fn set_exec(_f: &File, _exec: bool) -> io::Result<()> {
 /// Whether the link `m` is a Windows directory link (or junction), which
 /// `remove_dir` removes; the link itself, never its target.
 #[cfg(windows)]
-fn is_dir_link(m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(m: &Metadata) -> bool {
     use std::os::windows::fs::FileTypeExt;
     m.file_type().is_symlink_dir()
 }
 
 #[cfg(not(windows))]
-fn is_dir_link(_m: &Metadata) -> bool {
+pub(crate) fn is_dir_link(_m: &Metadata) -> bool {
     false
 }
 
@@ -1192,7 +1194,7 @@ struct Ctx<'a> {
     folding: NameFolding,
     /// For disks that fold names: per directory, the listed names by their
     /// fold key, read once and kept up to date as this Checkout changes it.
-    listings: HashMap<Vec<u8>, Listing>,
+    listings: HashMap<Vec<u8>, Option<Listing>>,
     /// For disks that fold names: each recorded disk content by the fold key
     /// of its path, lazily populated on the first folded lookup miss in
     /// `is_stored`.
@@ -1413,7 +1415,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// Returns the cached directory listing for `parent`, reading it from disk
-    /// at most once and keeping it indexed by `self.folding.key`.
+    /// at most once and keeping it indexed by `self.folding.key` (`Ok(None)`
+    /// when `parent` is unreadable, e.g. a search-only `0o100`/`0o300` dir).
     fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
         if !self.listings.contains_key(parent) {
             let root = self.root();
@@ -1422,7 +1425,7 @@ impl<'a> Ctx<'a> {
             } else {
                 abs_path(root, parent)
             };
-            let mut names = HashMap::new();
+            let (mut names, mut readable) = (Listing::new(), true);
             if let Some(abs) = abs {
                 #[cfg(test)]
                 {
@@ -1433,19 +1436,19 @@ impl<'a> Ctx<'a> {
                         for e in rd {
                             let e = e.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(n) = os_bytes(&e.file_name()) {
-                                let names: &mut Vec<Vec<u8>> =
-                                    names.entry(self.folding.key(&n)).or_default();
-                                names.push(n);
+                                names.entry(self.folding.key(&n)).or_default().push(n);
                             }
                         }
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => readable = false,
                     Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
             }
-            self.listings.insert(parent.to_vec(), names);
+            self.listings
+                .insert(parent.to_vec(), readable.then_some(names));
         }
-        Ok(self.listings.get(parent))
+        Ok(self.listings.get(parent).and_then(Option::as_ref))
     }
 
     /// The name the disk lists for `path` on a disk that folds names, when it
@@ -1508,7 +1511,7 @@ impl<'a> Ctx<'a> {
     fn note_listing(&mut self, path: &[u8], present: bool) {
         let (parent, name) = split_last(path);
         let key = self.folding.key(name);
-        if let Some(m) = self.listings.get_mut(parent) {
+        if let Some(Some(m)) = self.listings.get_mut(parent) {
             let names = m.entry(key.clone()).or_default();
             let exact = names.iter().position(|n| n.as_slice() == name);
             match (present, exact) {
@@ -1614,10 +1617,9 @@ impl<'a> Ctx<'a> {
             Err(e) => return Err(CliError::io(parent_abs.as_path(), e)),
         }
         let folding = self.folding;
-        let found = self
+        Ok(self
             .ensure_listing(parent)?
-            .is_some_and(|listing| listing_has_folded_name(listing, folding, name));
-        Ok(!found)
+            .is_some_and(|listing| !listing_has_folded_name(listing, folding, name)))
     }
 
     /// Whether the existing entry at `path` answers to an 8.3 short name of
@@ -1920,8 +1922,7 @@ impl<'a> Ctx<'a> {
             .old
             .records
             .iter()
-            .filter(|(k, _)| !self.next_delta.contains_key(*k))
-            .map(|(k, v)| (k.as_slice(), v));
+            .filter(|(k, _)| !self.next_delta.contains_key(*k));
         let delta_present = self
             .next_delta
             .iter()
@@ -1930,8 +1931,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// Applies the recorded delta overlay onto `old` in place and returns the
-    /// checkout report together with the resulting [`WcState`].
-    fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
+    /// checkout report, resulting [`WcState`], and incremental [`WcStateDelta`]
+    /// when any records changed.
+    fn into_report_and_state(mut self) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
         let mut upserts = Vec::new();
         let mut deletes = Vec::new();
         for (path, change) in self.next_delta {
@@ -1941,7 +1943,16 @@ impl<'a> Ctx<'a> {
             }
         }
         self.old.records.apply_delta(&upserts, &deletes);
-        (self.report, self.old)
+        let delta = if upserts.is_empty() && deletes.is_empty() {
+            None
+        } else {
+            Some(WcStateDelta::Records {
+                written_ms: self.old.written_ms,
+                upserts,
+                deletes,
+            })
+        };
+        (self.report, self.old, delta)
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -1970,12 +1981,12 @@ impl<'a> Ctx<'a> {
             let mut new_delta = BTreeMap::new();
             for k in self.old.records.keys() {
                 if !merged.contains_key(k) {
-                    new_delta.insert(k.clone(), None);
+                    new_delta.insert(k.to_vec(), None);
                 }
             }
-            for (k, v) in merged {
-                if self.old.records.get(&k) != Some(&v) {
-                    new_delta.insert(k, Some(v));
+            for (k, v) in &merged {
+                if self.old.records.get(k) != Some(v) {
+                    new_delta.insert(k.to_vec(), Some(v.clone()));
                 }
             }
             self.next_delta = new_delta;
@@ -1997,7 +2008,7 @@ impl<'a> Ctx<'a> {
             .range((Included(start.as_slice()), Excluded(end.as_slice())))
             .inspect(|_| note_key_scan())
             .filter(|(k, r)| !self.next_delta.contains_key(*k) && !keep(r))
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| k.to_vec())
             .collect();
         for k in delta_below {
             note_key_probe();
@@ -2068,17 +2079,11 @@ impl<'a> Ctx<'a> {
             }
             #[cfg(windows)]
             {
-                abs_path(self.root(), path).map_or((0, 0, None), |a| {
-                    if let Ok(Some(info)) =
-                        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&a)
-                    {
-                        (info.size, info.mtime_ns, Some(info.wc_fingerprint()))
-                    } else {
-                        fs::symlink_metadata(a)
-                            .ok()
-                            .map_or((0, 0, None), |m| (m.len(), mtime_ns(&m), None))
-                    }
-                })
+                abs_path(self.root(), path)
+                    .and_then(|a| {
+                        pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
+                    })
+                    .unwrap_or((0, 0, None))
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -3021,41 +3026,7 @@ impl Drop for StagedGuard {
     }
 }
 
-enum PreparedWrite {
-    Skip,
-    Leave,
-    Unmat(Vec<u8>),
-    Pending(&'static [u8]),
-    Staged {
-        abs: PathBuf,
-        staged: Staged,
-        pending_sync: PendingSync,
-    },
-}
-
-impl PreparedWrite {
-    fn cleanup(&mut self) {
-        if let Self::Staged {
-            staged,
-            pending_sync,
-            ..
-        } = self
-        {
-            drop(std::mem::take(pending_sync));
-            staged.cleanup();
-        }
-    }
-}
-
-struct BatchGuard(VecDeque<PreparedWrite>);
-
-impl Drop for BatchGuard {
-    fn drop(&mut self) {
-        for item in &mut self.0 {
-            item.cleanup();
-        }
-    }
-}
+use self::staging::{BatchGuard, PreparedWrite};
 
 /// Parent for rescue revisions: active workspace's WC revision before the op.
 fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
@@ -3093,7 +3064,7 @@ fn run(
         .records
         .iter()
         .filter(|(_, r)| matches!(r.state, PathState::Unmaterialized { .. }))
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p.to_vec())
         .collect();
     let parent = rescue_parent(repo, idx)?;
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
@@ -3389,18 +3360,21 @@ fn run(
         }
     }
     ctx.flush_dirty_dirs()?;
-    let (report, next) = ctx.into_report_and_state();
-    next.save(repo)?;
+    let (report, mut next, delta) = ctx.into_report_and_state();
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
     Ok((report, next))
 }
 
-mod dir_cache;
+pub(crate) mod dir_cache;
 mod fs_ops;
 mod parents;
-mod plan;
+pub(crate) mod plan;
 mod prepass;
+mod staging;
 mod sync;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
@@ -3409,6 +3383,8 @@ use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 #[cfg(test)]
 mod dir_cache_tests;
+#[cfg(test)]
+mod journal_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]

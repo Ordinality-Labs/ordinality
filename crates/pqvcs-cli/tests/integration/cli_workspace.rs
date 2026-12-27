@@ -143,6 +143,10 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
         ],
     ));
 
+    let ready1 = ord.dir().join("agent1.ready");
+    let ready2 = ord.dir().join("agent2.ready");
+    let go = ord.dir().join("agents.go");
+
     let dir1 = ord.work().to_path_buf();
     let dir2 = ws2.clone();
     let mut cmd1 = ord_in(
@@ -153,9 +157,14 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
             "--",
             "sh",
             "-c",
-            "sleep 0.2; echo from-default > default_file.txt",
+            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-default > default_file.txt",
         ],
     );
+    cmd1.env("ORD_TEST_READY", &ready1)
+        .env("ORD_TEST_GO", &go)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let mut cmd2 = ord_in(
         &ord,
         &dir2,
@@ -164,15 +173,45 @@ fn concurrent_agent_runs_across_separate_workspaces_do_not_block_or_mix_attribut
             "--",
             "sh",
             "-c",
-            "sleep 0.2; echo from-agent2 > agent2_file.txt",
+            "printf ready > \"$ORD_TEST_READY\"; while [ ! -f \"$ORD_TEST_GO\" ]; do :; done; echo from-agent2 > agent2_file.txt",
         ],
     );
+    cmd2.env("ORD_TEST_READY", &ready2)
+        .env("ORD_TEST_GO", &go)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    let t1 = thread::spawn(move || cmd1.output().unwrap());
-    let t2 = thread::spawn(move || cmd2.output().unwrap());
+    let mut child1 = cmd1.spawn().unwrap();
+    let mut child2 = cmd2.spawn().unwrap();
 
-    let out1 = t1.join().unwrap();
-    let out2 = t2.join().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !(ready1.exists() && ready2.exists()) {
+        if let Some(status) = child1.try_wait().unwrap() {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child2.wait();
+            panic!("default agent exited before barrier ({status})");
+        }
+        if let Some(status) = child2.try_wait().unwrap() {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child1.wait();
+            panic!("ws2 agent exited before barrier ({status})");
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = fs::write(&go, b"go\n");
+            let _ = child1.kill();
+            let _ = child2.kill();
+            let _ = child1.wait();
+            let _ = child2.wait();
+            panic!("timed out waiting for concurrent agent workers to reach barrier");
+        }
+        thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    fs::write(&go, b"go\n").unwrap();
+
+    let out1 = child1.wait_with_output().unwrap();
+    let out2 = child2.wait_with_output().unwrap();
 
     assert!(
         out1.status.success(),
@@ -430,4 +469,87 @@ fn workspace_add_and_rollback_succeed_with_ord_git_and_nonexistent_path() {
         !ord.work().join(".git/worktrees/wt-rollback").exists(),
         "rollback should have unregistered linked Git worktree metadata"
     );
+}
+
+#[test]
+fn secondary_workspace_switch_and_restore_isolate_wc_state_journal() {
+    let ord = OrdHarness::new("ws-secondary-journal-isolation");
+    ok(ord_command(&ord, &["init", "--no-git"]));
+    for i in 0..60usize {
+        fs::write(
+            ord.work().join(format!("f{i:03}.txt")),
+            format!("v1-{i:03}\n"),
+        )
+        .unwrap();
+    }
+    ok(ord_command(&ord, &["save", "-m", "v1"]));
+    ok(ord_command(&ord, &["switch", "-c", "v2"]));
+    fs::write(ord.work().join("f000.txt"), b"v2-000\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "v2"]));
+    ok(ord_command(&ord, &["switch", "main"]));
+
+    let ws2 = ord.work().parent().unwrap().join("ws2-journal");
+    ok(ord_command(
+        &ord,
+        &["workspace", "add", ws2.to_str().unwrap(), "--name", "ws2"],
+    ));
+
+    // Compact primary state after `workspace add` so primary `.ord/wc-state.journal`
+    // is absent before secondary workspace operations begin.
+    let primary_base_path = ord.work().join(".ord/wc-state");
+    let primary_jpath = ord.work().join(".ord/wc-state.journal");
+    if primary_jpath.exists() {
+        let primary_repo =
+            pqvcs_cli_core::repo::Repo::open(&ord.work(), pqvcs_cli_core::repo::LockMode::Write)
+                .unwrap();
+        let st = pqvcs_cli_core::wc::state::WcState::load(&primary_repo).unwrap();
+        st.save(&primary_repo).unwrap();
+    }
+    let primary_base_bytes = fs::read(&primary_base_path).unwrap();
+    assert!(!primary_jpath.exists());
+
+    let ws2_base_path = ws2.join(".ord/wc-state");
+    let ws2_jpath = ws2.join(".ord/wc-state.journal");
+    assert!(ws2_base_path.exists());
+    let ws2_base_bytes = fs::read(&ws2_base_path).unwrap();
+
+    // Run `ord switch v2` inside the secondary workspace.
+    let mut sw_cmd = ord_command(&ord, &["switch", "v2"]);
+    sw_cmd.current_dir(&ws2);
+    ok(sw_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(
+        ws2_jpath.exists(),
+        "secondary switch must write secondary journal"
+    );
+    assert_eq!(
+        fs::read(&ws2_base_path).unwrap(),
+        ws2_base_bytes,
+        "secondary switch must not rewrite secondary base wc-state"
+    );
+    assert!(
+        !primary_jpath.exists(),
+        "secondary switch must never touch primary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+
+    // Edit one file and run `ord restore` inside the secondary workspace.
+    let jlen_after_switch = fs::metadata(&ws2_jpath).unwrap().len();
+    fs::write(ws2.join("f000.txt"), b"ws2-dirty\n").unwrap();
+    let mut rs_cmd = ord_command(&ord, &["restore", "f000.txt"]);
+    rs_cmd.current_dir(&ws2);
+    ok(rs_cmd);
+    assert_eq!(fs::read(ws2.join("f000.txt")).unwrap(), b"v2-000\n");
+    assert!(ws2_jpath.exists());
+    assert!(
+        fs::metadata(&ws2_jpath).unwrap().len() > jlen_after_switch,
+        "secondary restore must append to secondary .ord/wc-state.journal"
+    );
+    assert_eq!(fs::read(&ws2_base_path).unwrap(), ws2_base_bytes);
+
+    // Primary workspace files and metadata must be completely untouched.
+    assert!(!primary_jpath.exists());
+    assert_eq!(fs::read(&primary_base_path).unwrap(), primary_base_bytes);
+    assert_eq!(fs::read(ord.work().join("f000.txt")).unwrap(), b"v1-000\n");
+    ok(ord_command(&ord, &["verify"]));
 }

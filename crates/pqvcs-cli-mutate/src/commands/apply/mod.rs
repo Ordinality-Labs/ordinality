@@ -185,6 +185,17 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
                 repo = ctx.open_repo(LockMode::Write)?;
                 refuse_git_in_progress(&repo, args.force)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::PreSave,
+                );
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::CommitMsg,
+                );
             }
         }
     }

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +20,7 @@ try:
         cargo_stub_script,
         git,
         link_tool,
+        resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
         write_text,
@@ -32,6 +34,7 @@ except ModuleNotFoundError:
         cargo_stub_script,
         git,
         link_tool,
+        resolve_preinstalled_rustup_toolchain,
         shell_path,
         write_executable,
         write_text,
@@ -39,6 +42,43 @@ except ModuleNotFoundError:
 
 
 class CheckShWorkerHooksTest(GitHooksTestBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._cached_cargo_metadata_path: Path | None = None
+        if sys.platform == "win32":
+            return
+        real_cargo = shutil.which("cargo")
+        if not real_cargo:
+            return
+        meta_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(meta_tmp.cleanup)
+        env = os.environ.copy()
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+        if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
+            env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
+        proc = subprocess.run(
+            [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features", "--offline"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            proc = subprocess.run(
+                [real_cargo, "metadata", "--locked", "--format-version", "1", "--all-features"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        if proc.returncode == 0 and proc.stdout:
+            cached_path = Path(meta_tmp.name) / "cargo-metadata.json"
+            cached_path.write_text(proc.stdout, encoding="utf-8")
+            cls._cached_cargo_metadata_path = cached_path
+
     def test_pre_push_passes_worker_manifest_needs_deps_and_cleans_up_temp_file(self):
         base_sha = self.init_hook_repo()
         write_text(
@@ -189,7 +229,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             bin_dir / "cargo",
             cargo_stub_script(
                 log_env="WORKER_TEST_CARGO_LOG",
-                real_cargo_metadata=real_cargo,
+                real_cargo_metadata=None if self._cached_cargo_metadata_path else real_cargo,
+                cached_cargo_metadata_path=self._cached_cargo_metadata_path,
                 nextest_ok=True,
             ),
         )
@@ -205,6 +246,9 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"        printf '%s\\0' \"$@\" > \"$out_file\"\n"
             f"        exit 0\n"
             f"        ;;\n"
+            f"      scripts/automation/review_check.py|scripts/check-archive-bin-allowlist.py)\n"
+            f"        exit 0\n"
+            f"        ;;\n"
             f"    esac\n"
             f"  elif [ \"${{WORKER_TEST_STUB_VISIBILITY_RATCHET:-0}}\" = \"1\" ] && [ \"${{1:-}}\" = \"scripts/check-visibility-ratchet.py\" ]; then\n"
             f"    out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
@@ -214,6 +258,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"fi\n"
             f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
         )
+
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
 
         def run_worker(
             manifest_content=None,
@@ -228,6 +274,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 shutil.rmtree(static_log_dir)
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
+                env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env.pop("WORKER_TEST_STATIC_LOG_DIR", None)

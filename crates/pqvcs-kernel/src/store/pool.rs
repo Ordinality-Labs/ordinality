@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::num::NonZeroUsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -205,16 +204,10 @@ impl fmt::Debug for BatchWorkerPool {
 }
 
 impl BatchWorkerPool {
-    /// Creates a new lazily initialized pool capped at
-    /// `available_parallelism().min(max_workers).max(1)` total concurrent
-    /// workers (including the calling thread).
-    ///
-    /// No OS threads are spawned until a parallel batch is dispatched.
-    pub fn new(max_workers: usize) -> Self {
-        let host = std::thread::available_parallelism()
-            .map(NonZeroUsize::get)
-            .unwrap_or(1);
-        let bounded = host.min(max_workers).max(1);
+    /// Creates a new lazily initialized pool with an explicit bounded worker
+    /// count (at least `1`), bypassing environment-based worker budgeting.
+    #[doc(hidden)]
+    pub fn with_exact_workers(workers: usize) -> Self {
         Self {
             core: Arc::new(PoolCore {
                 queue_lock: Mutex::new(QueueState {
@@ -223,10 +216,19 @@ impl BatchWorkerPool {
                 }),
                 work_cv: Condvar::new(),
             }),
-            max_workers: bounded,
+            max_workers: workers.max(1),
             spawned_count: AtomicUsize::new(0),
             workers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Creates a new lazily initialized pool capped at
+    /// `worker_budget(max_workers)` total concurrent workers (including the
+    /// calling thread).
+    ///
+    /// No OS threads are spawned until a parallel batch is dispatched.
+    pub fn new(max_workers: usize) -> Self {
+        Self::with_exact_workers(super::worker_budget(max_workers))
     }
 
     /// Returns the bounded maximum total concurrency (including the calling

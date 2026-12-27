@@ -71,55 +71,101 @@ pub struct ProvenanceArgs {
     pub format: ProvenanceFormat,
 }
 
+/// Per-revision metadata included in a [`ProvenanceReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RevisionInfo {
-    op_position: usize,
-    change_id_prefix: String,
-    revision_prefix: String,
-    revision_id: String,
-    description: Vec<u8>,
+pub struct RevisionInfo {
+    /// Operation-log position of the creating operation.
+    pub op_position: usize,
+    /// Short Change_ID prefix for display.
+    pub change_id_prefix: String,
+    /// Short hex revision prefix for display.
+    pub revision_prefix: String,
+    /// Full canonical revision identifier.
+    pub revision_id: String,
+    /// Raw revision description bytes.
+    pub description: Vec<u8>,
 }
 
+/// Revisions and changed paths attributed to one human device signer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HumanGroup {
-    key_id: KeyId,
-    is_you: bool,
-    revisions: Vec<RevisionInfo>,
-    changed_files: BTreeSet<Vec<u8>>,
+pub struct HumanGroup {
+    /// Device signer Key_ID.
+    pub key_id: KeyId,
+    /// Whether this key matches the local computer's device key.
+    pub is_you: bool,
+    /// Optional human-readable label from the trust manifest.
+    pub label: Option<String>,
+    /// Whether this key is trusted by the repository trust policy.
+    pub trusted: bool,
+    /// Whether this key has been revoked.
+    pub revoked: bool,
+    /// Optional revocation reason when `revoked` is true.
+    pub revocation_reason: Option<String>,
+    /// Revisions signed by this human key (newest first).
+    pub revisions: Vec<RevisionInfo>,
+    /// Repository-relative paths changed by this signer.
+    pub changed_files: BTreeSet<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AgentGroup {
-    run_id: Vec<u8>,
-    key_id: KeyId,
-    workload: Option<Vec<u8>>,
-    revisions: Vec<RevisionInfo>,
-    changed_files: BTreeSet<Vec<u8>>,
+impl HumanGroup {
+    fn trust_status(&self) -> &'static str {
+        if self.revoked {
+            "revoked"
+        } else if self.trusted {
+            "trusted"
+        } else {
+            "untrusted"
+        }
+    }
 }
 
+/// Revisions and changed paths attributed to one delegated coding-agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ProvenanceReport {
-    revset: String,
-    verification: VerifySummary,
-    warnings: Vec<String>,
-    human_signers: Vec<HumanGroup>,
-    agent_runs: Vec<AgentGroup>,
+pub struct AgentGroup {
+    /// Agent Run_ID bytes.
+    pub run_id: Vec<u8>,
+    /// Delegated agent Key_ID.
+    pub key_id: KeyId,
+    /// Optional workload label from the delegation record.
+    pub workload: Option<Vec<u8>>,
+    /// Revisions signed by this agent run (newest first).
+    pub revisions: Vec<RevisionInfo>,
+    /// Repository-relative paths changed by this agent run.
+    pub changed_files: BTreeSet<Vec<u8>>,
+}
+
+/// Offline-verified human and agent provenance summary for a revision set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvenanceReport {
+    /// Revset expression or range label summarized by this report.
+    pub revset: String,
+    /// Offline repository verification summary.
+    pub verification: VerifySummary,
+    /// Non-fatal verification or key-reading warnings.
+    pub warnings: Vec<String>,
+    /// Human signer groups sorted deterministically.
+    pub human_signers: Vec<HumanGroup>,
+    /// Agent run groups sorted deterministically.
+    pub agent_runs: Vec<AgentGroup>,
 }
 
 impl ProvenanceReport {
-    fn human_revision_count(&self) -> usize {
+    /// Total number of revisions signed by human device keys.
+    pub fn human_revision_count(&self) -> usize {
         self.human_signers
             .iter()
             .fold(0usize, |acc, g| acc.saturating_add(g.revisions.len()))
     }
 
-    fn agent_revision_count(&self) -> usize {
+    /// Total number of revisions signed by delegated agent runs.
+    pub fn agent_revision_count(&self) -> usize {
         self.agent_runs
             .iter()
             .fold(0usize, |acc, g| acc.saturating_add(g.revisions.len()))
     }
 
-    fn total_revisions(&self) -> usize {
+    /// Total number of revisions summarized across humans and agents.
+    pub fn total_revisions(&self) -> usize {
         self.human_revision_count()
             .saturating_add(self.agent_revision_count())
     }
@@ -178,7 +224,47 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 }
 
-fn collect_report(
+/// Resolves `revset_expr` and collects an offline-verified [`ProvenanceReport`]
+/// along with the resolved revision IDs and any key-reading warnings under the
+/// caller's read lock.
+pub fn collect_provenance_for_revset(
+    repo: &Repo,
+    idx: &OpIndex,
+    ctx: &RunContext,
+    revset_expr: &str,
+    verification: VerifySummary,
+) -> Result<
+    (
+        ProvenanceReport,
+        std::collections::HashSet<ObjectId>,
+        Vec<String>,
+    ),
+    CliError,
+> {
+    let mut warnings = Vec::new();
+    let you = if ctx.is_json() {
+        match crate::keys::device_key_store().and_then(|store| device_key(repo, &store)) {
+            Ok(key) => key.map(|(id, _)| id),
+            Err(e) => {
+                warnings.push(format!(
+                    "can't read the device key, so no signer is shown as you: {e}"
+                ));
+                None
+            }
+        }
+    } else {
+        warn_unreadable_key(repo, ctx)
+    };
+    let mut listing = Listing::open(repo, idx, |_| you)?;
+    let selected = revset::resolve_set(repo, idx, revset_expr, &mut listing)?;
+    let mut report = collect_report(repo, idx, you, revset_expr, &selected, verification)?;
+    report.warnings.extend(warnings.iter().cloned());
+    Ok((report, selected, warnings))
+}
+
+/// Collects a read-only [`ProvenanceReport`] for `selected` revisions using an
+/// already-verified [`VerifySummary`].
+pub fn collect_report(
     repo: &Repo,
     idx: &OpIndex,
     you: Option<KeyId>,
@@ -186,6 +272,12 @@ fn collect_report(
     selected: &std::collections::HashSet<ObjectId>,
     verification: VerifySummary,
 ) -> Result<ProvenanceReport, CliError> {
+    let signer_trust: HashMap<KeyId, &verify::VerifiedSigner> = verification
+        .signers
+        .iter()
+        .filter(|s| matches!(s.kind, verify::SignerKind::Device))
+        .map(|s| (s.key_id, s))
+        .collect();
     let mut tree_cache = TreeCache::new(repo.store());
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
     let mut human_map: BTreeMap<[u8; 48], HumanGroup> = BTreeMap::new();
@@ -236,9 +328,14 @@ fn collect_report(
             entry.changed_files.extend(rev_paths);
         } else {
             let key_bytes = *op.signer.as_bytes();
+            let trust_info = signer_trust.get(&op.signer);
             let entry = human_map.entry(key_bytes).or_insert_with(|| HumanGroup {
                 key_id: op.signer,
                 is_you: you.as_ref() == Some(&op.signer),
+                label: trust_info.and_then(|s| s.label.clone()),
+                trusted: trust_info.is_some_and(|s| s.trusted),
+                revoked: trust_info.is_some_and(|s| s.revoked),
+                revocation_reason: trust_info.and_then(|s| s.revocation_reason.clone()),
                 revisions: Vec::new(),
                 changed_files: BTreeSet::new(),
             });
@@ -391,15 +488,35 @@ fn render_text_styled(report: &ProvenanceReport, style: Style) -> String {
     } else {
         for group in &report.human_signers {
             let role = if group.is_you {
-                style.signer_you("you")
+                match &group.label {
+                    Some(label) => {
+                        format!("{} ({})", style.signer_you("you"), escape(label.as_bytes()))
+                    }
+                    None => style.signer_you("you"),
+                }
             } else {
-                style.signer_other("device")
+                match &group.label {
+                    Some(label) => style.signer_other(&escape(label.as_bytes())),
+                    None => style.signer_other("device"),
+                }
             };
             let key_prefix =
                 style.revision_id_unique(&hex_prefix(group.key_id.as_bytes(), HEX_PREFIX));
+            let trust_badge = if group.revoked {
+                match &group.revocation_reason {
+                    Some(reason) => {
+                        style.warning(&format!("[revoked: {}]", escape(reason.as_bytes())))
+                    }
+                    None => style.warning("[revoked]"),
+                }
+            } else if group.trusted {
+                style.ok("[trusted]")
+            } else {
+                style.dim("[untrusted]")
+            };
             let _ = writeln!(
                 out,
-                "  - {role} {key_prefix} ({} {}, {} {})",
+                "  - {role} {key_prefix} {trust_badge} ({} {}, {} {})",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -506,11 +623,31 @@ fn render_markdown(report: &ProvenanceReport) -> String {
         let _ = writeln!(out, "_None_");
     } else {
         for group in &report.human_signers {
-            let role = if group.is_you { "you" } else { "device" };
+            let display_name = if group.is_you {
+                match &group.label {
+                    Some(label) => format!("you ({})", escape_markdown(label.as_bytes())),
+                    None => "you".to_owned(),
+                }
+            } else {
+                match &group.label {
+                    Some(label) => escape_markdown(label.as_bytes()),
+                    None => "device".to_owned(),
+                }
+            };
             let key_prefix = hex_prefix(group.key_id.as_bytes(), HEX_PREFIX);
+            let status_text = if group.revoked {
+                match &group.revocation_reason {
+                    Some(reason) => format!("revoked: {}", escape_markdown(reason.as_bytes())),
+                    None => "revoked".to_owned(),
+                }
+            } else if group.trusted {
+                "trusted".to_owned()
+            } else {
+                "untrusted".to_owned()
+            };
             let _ = writeln!(
                 out,
-                "- **{role} `{key_prefix}`** — {} {}, {} {}",
+                "- **{display_name} `{key_prefix}`** ({status_text}) — {} {}, {} {}",
                 group.revisions.len(),
                 rev_word(group.revisions.len()),
                 group.changed_files.len(),
@@ -605,7 +742,8 @@ fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
+/// Writes a [`ProvenanceReport`] into a JSON object under the `ordinality.cli.v1` schema.
+pub fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
     w.field_str("revset", &escape_cow(report.revset.as_bytes()));
     w.field_object("verification", |obj| {
         obj.field_str("status", "verified");
@@ -640,6 +778,11 @@ fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &Provenance
                     &hex_prefix(group.key_id.as_bytes(), HEX_PREFIX),
                 );
                 obj.field_bool("is_local_device", group.is_you);
+                obj.field_opt_str("label", group.label.as_deref());
+                obj.field_bool("trusted", group.trusted);
+                obj.field_bool("revoked", group.revoked);
+                obj.field_opt_str("revocation_reason", group.revocation_reason.as_deref());
+                obj.field_str("trust_status", group.trust_status());
                 obj.field_u64("revision_count", to_u64(group.revisions.len()));
                 obj.field_array("changed_files", |files| {
                     write_paths_json(files, &group.changed_files);
@@ -705,6 +848,10 @@ mod tests {
             human_signers: vec![HumanGroup {
                 key_id: human_key,
                 is_you: true,
+                label: None,
+                trusted: false,
+                revoked: false,
+                revocation_reason: None,
                 revisions: vec![RevisionInfo {
                     op_position: 1,
                     change_id_prefix: "kmnopqrs".to_owned(),

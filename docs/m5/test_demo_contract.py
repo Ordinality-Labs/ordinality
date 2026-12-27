@@ -25,6 +25,7 @@ RUNNER_PATH = REPO / "docs" / "m5" / "demo_contract.py"
 SH_PATH = REPO / "scripts" / "m5-demo-contract.sh"
 PS1_PATH = REPO / "scripts" / "m5-demo-contract.ps1"
 DEMAND_KIT_PATH = REPO / "docs" / "m5" / "demand-test-kit.md"
+FIVE_MINUTE_DEMO_PATH = REPO / "docs" / "guides" / "five-minute-demo.md"
 
 
 def load_manifest() -> dict:
@@ -73,12 +74,24 @@ class ContractManifestTests(unittest.TestCase):
 
     def test_wire_schemas_match_runner(self) -> None:
         wires = self.manifest["wireContracts"]
+        self.assertEqual(wires["cliEnvelope"], "ordinality.cli.v1")
+        self.assertEqual(wires["legacyProofJsonEnv"], "ORD_LEGACY_PROOF_JSON=1")
         self.assertEqual(wires["proofBundle"], "pqvcs/change-proof/v1")
         self.assertEqual(wires["agentChangeWarrant"], "pqvcs/agent-change-warrant/v1")
         self.assertEqual(wires["proofCreateResult"], demo_contract.CREATE_SCHEMA)
         self.assertEqual(wires["proofRefusal"], demo_contract.REFUSAL_SCHEMA)
         self.assertEqual(wires["proofVerifyResult"], demo_contract.VERIFY_SCHEMA)
         self.assertEqual(wires["harnessResult"], demo_contract.RESULT_SCHEMA)
+
+    def test_manifest_documents_legacy_env_and_verify_flags(self) -> None:
+        step1_env = self.manifest["steps"][0]["environment"]
+        self.assertEqual(step1_env["ORD_LEGACY_PROOF_JSON"], "1")
+        step4_cmd = self.manifest["steps"][3]["command"]
+        self.assertIn("--trust-anchors", step4_cmd)
+        self.assertIn("--evaluation-time", step4_cmd)
+        step6_cmds = "\n".join(self.manifest["steps"][5]["commands"])
+        self.assertIn("--trust-anchors", step6_cmds)
+        self.assertIn("--evaluation-time", step6_cmds)
 
     def test_no_committed_key_or_nonce_literals(self) -> None:
         manifest_text = MANIFEST_PATH.read_text(encoding="utf-8")
@@ -601,25 +614,34 @@ class HarnessValidationTests(unittest.TestCase):
         self.assertIn("--offline-runner", raised.exception.next_action)
 
     def test_render_human_fallback_includes_key_summary_fields(self) -> None:
-        summary = {
-            "production_evidence": True,
-            "proof_digest": "sha384:" + "0" * 96,
-            "negative_code": "ERR_ACW_SCOPE",
-            "offline_identical": True,
-            "elapsed_seconds": 1.25,
-            "time_budget_seconds": 300,
-            "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
-        }
-        rendered = demo_contract.render_human(summary)
-        for required in (
-            "proof fingerprint (SHA-384 digest): sha384:",
-            "durable receipt: present",
-            "negative refusal: ERR_ACW_SCOPE",
-            "zero durable acceptance mutations: yes",
-            "zero Git publication mutations: yes",
-            "offline copied-bundle verification identical: true",
+        for production_evidence, expected_mode in (
+            (True, "compiled ord binary (local preview)"),
+            (False, "harness self-test rehearsal (simulated binary)"),
         ):
-            self.assertIn(required, rendered)
+            summary = {
+                "production_evidence": production_evidence,
+                "proof_digest": "sha384:" + "0" * 96,
+                "negative_code": "ERR_ACW_SCOPE",
+                "offline_identical": True,
+                "elapsed_seconds": 1.25,
+                "time_budget_seconds": 300,
+                "steps": [{"step": 1, "name": "fresh repository and disposable key store", "status": "passed"}],
+            }
+            rendered = demo_contract.render_human(summary)
+            for required in (
+                f"Ordinality five-minute demo passed ({expected_mode})",
+                "proof fingerprint (SHA-384 digest): sha384:",
+                "durable receipt: present",
+                "negative refusal: ERR_ACW_SCOPE",
+                "zero durable acceptance mutations: yes",
+                "zero Git publication mutations: yes",
+                "offline copied-bundle verification identical: true",
+            ):
+                self.assertIn(required, rendered)
+            lowered = rendered.lower()
+            self.assertNotIn("demand-test", lowered)
+            self.assertNotIn("production evidence", lowered)
+            self.assertNotIn("M5-0.1", rendered)
 
 
 class HarnessArtifactTests(unittest.TestCase):
@@ -729,12 +751,18 @@ class HarnessArtifactTests(unittest.TestCase):
             "m5-demo-digests.json",
             "refuses to overwrite",
             "pwsh scripts/m5-demo-contract.ps1",
-            "--offline-runner $OfflineRunner",
+            "scripts/m7-offline.py",
+            "--offline-runner",
             "ORD_M5_OFFLINE_RUNNER",
             "network access actually removed",
             "never count a self-test run as customer evidence",
         ):
             self.assertIn(required, normalized)
+        self.assertNotIn("$OfflineRunner", text)
+
+        guide_text = FIVE_MINUTE_DEMO_PATH.read_text(encoding="utf-8")
+        self.assertIn("scripts/m7-offline.py", guide_text)
+        self.assertNotIn("$OfflineRunner", guide_text)
 
     def test_self_test_mode_passes_and_is_not_product_evidence(self) -> None:
         proc = self.shared_proc
@@ -760,8 +788,8 @@ class HarnessArtifactTests(unittest.TestCase):
             returncode, output, stderr = self._run_main(["--mode", "self-test"])
         self.assertEqual(returncode, 0, stderr)
         for required in (
-            "Ordinality Proof five-minute demand-test transcript",
-            "Evidence mode: harness self-test rehearsal; not production evidence",
+            "Ordinality five-minute demo transcript",
+            "Execution mode: harness self-test rehearsal (simulated binary)",
             "1. Fresh repository and disposable key store: passed",
             "2. Positive in-scope agent change: passed",
             "3. Proof-producing save/sync flow: passed",
@@ -774,12 +802,38 @@ class HarnessArtifactTests(unittest.TestCase):
             "Durable acceptance mutations: none",
             "Git publication mutations: none",
             "Offline result identical to step 4: true",
-            "Production evidence: false",
+            "Compiled ord binary verified: false",
         ):
             self.assertIn(required, output)
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, output.lower())
+        self.assertNotIn("M5-0.1", output)
         self.assertNotIn(str(REPO), output)
         self.assertNotIn(str(Path(tempfile.gettempdir()).resolve()), output)
         self.assertNotIn("\r\n", output)
+
+        assert self.shared_run is not None
+        impl_summary = dict(self.shared_run.summary, mode="implementation", production_evidence=True)
+        impl_transcript = demo_contract.render_demand_transcript(
+            impl_summary,
+            {"warrant_path": ".ord/proofs/warrants/demo.acw", "proof_path": ".ord/proofs/demo.ocp"},
+            {"code": "ERR_ACW_SCOPE", "path": "demo/out-of-scope.txt"},
+        )
+        for required in (
+            "Ordinality five-minute demo transcript",
+            "Execution mode: compiled ord binary (local preview)",
+            "Compiled ord binary verified: true",
+        ):
+            self.assertIn(required, impl_transcript)
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, impl_transcript.lower())
+        self.assertNotIn("M5-0.1", impl_transcript)
+        self.assertNotIn("\r\n", impl_transcript)
+
+        help_text = demo_contract.build_parser().format_help()
+        for forbidden in ("demand-test", "production evidence"):
+            self.assertNotIn(forbidden, help_text.lower())
+        self.assertNotIn("M5-0.1", help_text)
 
     def test_archive_mode_writes_summary_transcript_and_digests(self) -> None:
         proc = self.shared_proc
@@ -794,7 +848,7 @@ class HarnessArtifactTests(unittest.TestCase):
         self.assertEqual(summary_bytes.decode("utf-8"), proc.stdout)
         transcript = transcript_bytes.decode("utf-8")
         for required in (
-            "Ordinality Proof five-minute demand-test transcript",
+            "Ordinality five-minute demo transcript",
             "Proof fingerprint (SHA-384 digest): " + stdout_summary["proof_digest"],
             "Refusal: ERR_ACW_SCOPE at demo/out-of-scope.txt",
             "Offline result identical to step 4: true",

@@ -29,6 +29,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings
 cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
 cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings
+cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
 cargo test --locked -p pqvcs-hosted-client --lib
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
@@ -38,9 +39,16 @@ python3 scripts/check-python-imports.py
 python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
+python3 scripts/check-archive-bin-allowlist.py
 python3 scripts/check-file-size-ratchet.py --check-slack
 python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
+python3 docs/m4/gen_wire_table.py --check
+python3 docs/m7/gen_wire_table.py --check
+python3 scripts/automation/stitch_snapshot.py check
+python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
+python3 docs/prototypes/prototype_audit.py --json
+python3 -m unittest docs/prototypes/test_prototype_audit.py
 python3 -m unittest discover -s scripts/automation
 python3 -m unittest scripts/automation/test_ci_runner.py
 python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'

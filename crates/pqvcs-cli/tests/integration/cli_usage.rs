@@ -230,7 +230,8 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
         "offline proof verification",
         "no remote server",
         "daemon",
-        "local-only",
+        "offline enrollment pins/policies by default",
+        "--features hosted-client",
     ] {
         assert!(
             top_stdout.contains(needle),
@@ -242,15 +243,50 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
     assert_eq!(hosted.status.code(), Some(0));
     let hosted_stdout = String::from_utf8_lossy(&hosted.stdout);
     for needle in [
-        "local-only",
-        "local pins",
-        "never contact a remote host",
-        "no remote server",
+        "offline by default",
+        "--features hosted-client",
+        "policy-pull",
+        "proof-push",
+        "sync-status",
+        "--from-bundle",
+        "disable-sync",
+        "enable-sync",
     ] {
         assert!(
             hosted_stdout.contains(needle),
             "expected {needle:?} in `ord hosted --help`:\n{hosted_stdout}"
         );
+    }
+    assert!(
+        !hosted_stdout.contains(
+            "These subcommands manage local pins and policy state and never contact a remote host"
+        ),
+        "ord hosted --help must not make an unqualified never-contact claim:\n{hosted_stdout}"
+    );
+
+    #[cfg(feature = "hosted-client")]
+    {
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_eq!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to succeed with hosted-client feature:\n{}",
+                String::from_utf8_lossy(&sub_help.stderr)
+            );
+        }
+    }
+
+    #[cfg(not(feature = "hosted-client"))]
+    {
+        for sub in ["policy-pull", "proof-push", "sync-status"] {
+            let sub_help = ord.run(["hosted", sub, "--help"]);
+            assert_ne!(
+                sub_help.status.code(),
+                Some(0),
+                "expected `ord hosted {sub} --help` to be unavailable in default offline build"
+            );
+        }
     }
 }
 
@@ -262,8 +298,9 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
     assert!(
-        top_text.contains("local-only") && top_text.contains("no remote server"),
-        "ord --help must state local-only hosted scope:\n{top_text}"
+        top_text.contains("offline enrollment pins/policies by default")
+            && top_text.contains("--features hosted-client"),
+        "ord --help must distinguish default offline hosted scope from opt-in hosted-client:\n{top_text}"
     );
     assert!(
         top_text.contains("Create, warrant, verify, protect, or show proof bundles"),
@@ -275,7 +312,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
     let hosted_text = String::from_utf8_lossy(&hosted_help.stdout);
     assert!(
         hosted_text.contains("without contacting a host"),
-        "ord hosted --help must state no host contact:\n{hosted_text}"
+        "ord hosted --help must state no host contact for offline transfer gate controls:\n{hosted_text}"
     );
     assert!(
         hosted_text.contains("Disable the offline local transfer gate"),
@@ -334,10 +371,25 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         !top_text.contains("runs entirely locally"),
         "ord --help must not claim it runs entirely locally:\n{top_text}"
     );
+    assert!(
+        !top_text.contains("ord rehearse --github"),
+        "ord --help must not advertise invalid `ord rehearse --github` syntax:\n{top_text}"
+    );
     for needle in [
-        "ord git fetch",
-        "ord git push",
-        "ord rehearse --github",
+        "ord clone",
+        "ord pull",
+        "ord pr",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
         "commit mappings",
     ] {
         assert!(
@@ -413,10 +465,44 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
 
-    // Verify all four README category headings appear in `ord --help` and list
-    // all 46 visible local-ready commands, omitting `hosted` and `rehearse`.
+    let help_all = ord.run(["help", "--all"]);
+    assert_eq!(help_all.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&help_all.stdout),
+        top_text,
+        "expected `ord help --all` to match `ord --help`"
+    );
+
+    let short_help = ord.run(["-h"]);
+    assert_eq!(short_help.status.code(), Some(0));
+    let short_text = String::from_utf8_lossy(&short_help.stdout);
+    assert!(
+        short_text.lines().count() <= 40,
+        "expected `ord -h` to fit within 40 lines, got {}:\n{short_text}",
+        short_text.lines().count()
+    );
+    assert!(short_text.contains("Core commands:\n"), "{short_text}");
+    assert!(short_text.contains("[aliases: bookmark]"), "{short_text}");
+    assert!(short_text.contains("[aliases: checkout]"), "{short_text}");
+    assert!(short_text.contains("ord --help"), "{short_text}");
+    assert!(short_text.contains("ord help --all"), "{short_text}");
+    assert!(!short_text.contains("  hosted"), "{short_text}");
+    assert!(!short_text.contains("  rehearse"), "{short_text}");
+
+    let bare_ord = ord.run(std::iter::empty::<&str>());
+    assert_eq!(bare_ord.status.code(), Some(2));
+    assert!(bare_ord.stdout.is_empty());
+    let bare_text = String::from_utf8_lossy(&bare_ord.stderr);
+    assert_eq!(
+        bare_text, short_text,
+        "expected bare `ord` stderr to match compact `ord -h` output"
+    );
+
+    // Verify all five category headings appear in `ord --help` and list
+    // all 49 visible local-ready commands, including `rehearse` and omitting `hosted`.
     let category_headings = [
         "Repository and everyday workflow:\n",
+        "Setup, maintenance, and diagnostics:\n",
         "History editing and conflict resolution:\n",
         "Agent control, proofs, and verification:\n",
         "Inspection and Git colocation:\n",
@@ -450,16 +536,16 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        46,
-        "expected 46 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        49,
+        "expected 49 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
         "expected `hosted` to be hidden from default Commands: list:\n{commands_section}"
     );
     assert!(
-        !listed_commands.contains(&"rehearse"),
-        "expected `rehearse` to be hidden from default Commands: list:\n{commands_section}"
+        listed_commands.contains(&"rehearse"),
+        "expected `rehearse` to be visible in default Commands: list:\n{commands_section}"
     );
     for expected in [
         "clone",
@@ -472,6 +558,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "stash",
         "describe",
         "squash",
+        "absorb",
+        "cherry-pick",
         "split",
         "abandon",
         "shelve",
@@ -498,8 +586,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "expected experimental preview notice in `ord --help`:\n{top_text}"
     );
     assert!(
-        top_text.contains("ord hosted --help") && top_text.contains("ord rehearse --help"),
-        "expected opt-in help pointers in `ord --help`:\n{top_text}"
+        top_text.contains("ord hosted --help") && !top_text.contains("ord rehearse --help"),
+        "expected hosted opt-in help pointer without rehearse hidden caveat in `ord --help`:\n{top_text}"
     );
 
     // Hidden preview commands remain fully invocable.

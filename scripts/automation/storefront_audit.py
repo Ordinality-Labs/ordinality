@@ -9,12 +9,15 @@ deleting remote branches (strictly GET/HEAD requests only):
 - Agent-first, preview-honest repository description aligned with README.md
 - Homepage URL reachability (empty/unset or HTTP 2xx)
 - GitHub Discussions enabled (has_discussions=true)
+- GitHub Pages enabled (has_pages=true) and README.md hosted walkthrough URL
+  returns HTTP 200
 - Automatic head branch deletion on merge (delete_branch_on_merge=true)
 - Community profile health_percentage == 100 with CODE_OF_CONDUCT.md detected
 - Latest completed main-branch workflow conclusions for check.yml, codeql.yml,
   and repro.yml
 - Remote branch count against a configurable threshold, with an optional
   read-only dry-run branch candidate report for manual maintainer sign-off
+- Open automation bot pull request backlog count against a configurable threshold
 """
 
 from __future__ import annotations
@@ -35,7 +38,11 @@ from typing import Any, Callable
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_MAX_BRANCHES = 50
+DEFAULT_MAX_OPEN_BOT_PRS = 25
+DEFAULT_BOT_PR_AUTHOR = "google-labs-stitch[bot]"
 MAX_PAGINATION_PAGES = 50
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_README_PATH = REPO_ROOT / "README.md"
 
 EXPECTED_CURATED_TOPICS: tuple[str, ...] = (
     "rust",
@@ -95,6 +102,10 @@ GIT_WORKFLOW_DESCRIPTION_RE = re.compile(
     r"\b(?:git|version\s+control|proof|rollback)\b", re.IGNORECASE
 )
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+README_WALKTHROUGH_URL_RE = re.compile(
+    r"Launch hosted walkthrough:\*\*\s*\[[^\]]+\]\((https?://[^)\s]+)\)",
+    re.IGNORECASE,
+)
 
 
 class StorefrontAuditError(RuntimeError):
@@ -214,11 +225,17 @@ def github_api_get_paginated(
     return items
 
 
-def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
-    """Verify a non-empty homepage URL returns HTTP 2xx via HEAD (GET fallback)."""
+def _probe_http_url(
+    url: str,
+    *,
+    timeout: int = 15,
+    require_exact_200: bool = False,
+    invalid_label: str = "homepage URL",
+) -> tuple[bool, str]:
+    """Verify a URL returns HTTP 2xx (or exact HTTP 200) via HEAD (GET fallback)."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return False, f"invalid homepage URL scheme or host: {url!r}"
+        return False, f"invalid {invalid_label} scheme or host: {url!r}"
 
     headers = {"User-Agent": "ordinality-storefront-audit"}
     for method in ("HEAD", "GET"):
@@ -226,6 +243,10 @@ def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 status = getattr(response, "status", 200)
+                if require_exact_200:
+                    if status == 200:
+                        return True, f"HTTP {status}"
+                    return False, f"HTTP {status}"
                 if 200 <= status < 300:
                     return True, f"HTTP {status}"
                 return False, f"HTTP {status}"
@@ -236,6 +257,35 @@ def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
         except urllib.error.URLError as exc:
             return False, f"network error: {exc.reason}"
     return False, "request failed"
+
+
+def check_homepage_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """Verify a non-empty homepage URL returns HTTP 2xx via HEAD (GET fallback)."""
+    return _probe_http_url(
+        url,
+        timeout=timeout,
+        require_exact_200=False,
+        invalid_label="homepage URL",
+    )
+
+
+def check_walkthrough_url(url: str, *, timeout: int = 15) -> tuple[bool, str]:
+    """Verify the hosted walkthrough URL returns HTTP 200 via HEAD (GET fallback)."""
+    return _probe_http_url(
+        url,
+        timeout=timeout,
+        require_exact_200=True,
+        invalid_label="walkthrough URL",
+    )
+
+
+def extract_readme_walkthrough_url(readme_path: Path = DEFAULT_README_PATH) -> str | None:
+    """Extract the hosted walkthrough URL from README.md."""
+    if not readme_path.is_file():
+        return None
+    text = readme_path.read_text(encoding="utf-8")
+    match = README_WALKTHROUGH_URL_RE.search(text)
+    return match.group(1).strip() if match else None
 
 
 def find_topic_drift(topics: Any) -> list[str]:
@@ -295,9 +345,15 @@ def find_description_drift(description: Any) -> list[str]:
 def find_repo_settings_drift(
     repo_data: dict[str, Any],
     *,
-    homepage_checker: Callable[[str], tuple[bool, str]] = check_homepage_url,
+    homepage_checker: Callable[[str], tuple[bool, str]] | None = None,
+    walkthrough_url: str | None = None,
+    walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
+    readme_path: Path = DEFAULT_README_PATH,
 ) -> list[str]:
-    """Audit repository metadata: topics, description, homepage, Discussions, auto-delete."""
+    """Audit repository metadata: topics, description, homepage, Pages, walkthrough, Discussions, auto-delete."""
+    resolved_homepage_checker = homepage_checker or check_homepage_url
+    resolved_walkthrough_checker = walkthrough_checker or check_walkthrough_url
+
     drift: list[str] = []
     drift.extend(find_topic_drift(repo_data.get("topics")))
     drift.extend(find_description_drift(repo_data.get("description")))
@@ -305,9 +361,29 @@ def find_repo_settings_drift(
     raw_homepage = repo_data.get("homepage")
     homepage = raw_homepage.strip() if isinstance(raw_homepage, str) else ""
     if homepage:
-        ok, detail = homepage_checker(homepage)
+        ok, detail = resolved_homepage_checker(homepage)
         if not ok:
             drift.append(f"homepage: {homepage!r} is unreachable ({detail})")
+
+    has_pages = repo_data.get("has_pages")
+    if has_pages is not True:
+        drift.append(f"has_pages: expected True, got {has_pages!r}")
+
+    if walkthrough_url is None:
+        resolved_walkthrough_url = extract_readme_walkthrough_url(readme_path)
+    else:
+        resolved_walkthrough_url = walkthrough_url.strip()
+
+    if not resolved_walkthrough_url:
+        drift.append(
+            f"walkthrough_url: hosted walkthrough URL not found in {readme_path.name}"
+        )
+    else:
+        ok, detail = resolved_walkthrough_checker(resolved_walkthrough_url)
+        if not ok:
+            drift.append(
+                f"walkthrough_url: {resolved_walkthrough_url!r} is unreachable ({detail})"
+            )
 
     has_discussions = repo_data.get("has_discussions")
     if has_discussions is not True:
@@ -330,7 +406,7 @@ def find_repo_settings_drift(
 
 
 def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
-    """Audit GitHub community profile health percentage and CODE_OF_CONDUCT.md."""
+    """Audit GitHub community profile health percentage, CODE_OF_CONDUCT.md, and issue_template."""
     drift: list[str] = []
     health = profile_data.get("health_percentage")
     if health != 100:
@@ -340,6 +416,11 @@ def find_community_health_drift(profile_data: dict[str, Any]) -> list[str]:
     coc = files.get("code_of_conduct") if isinstance(files, dict) else None
     if not coc:
         drift.append("community_profile: CODE_OF_CONDUCT.md not detected (code_of_conduct is null)")
+
+    if isinstance(files, dict) and "issue_template" in files and not files.get("issue_template"):
+        drift.append(
+            "community_profile: Markdown issue template not detected (issue_template is null)"
+        )
 
     return drift
 
@@ -379,6 +460,40 @@ def find_branch_count_drift(
     if count > max_branches:
         return [
             f"branches: {count} remote branches exceeds threshold of {max_branches}"
+        ]
+    return []
+
+
+def count_open_bot_prs(
+    open_prs: list[dict[str, Any]],
+    *,
+    bot_author: str = DEFAULT_BOT_PR_AUTHOR,
+) -> int:
+    """Count open pull requests authored by the configured automation bot."""
+    target = bot_author.strip().lower()
+    if not target:
+        return 0
+    count = 0
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            continue
+        login = ((pr.get("user") or {}).get("login") or "").strip().lower()
+        if login == target:
+            count += 1
+    return count
+
+
+def find_bot_pr_backlog_drift(
+    open_prs: list[dict[str, Any]],
+    *,
+    max_open_bot_prs: int = DEFAULT_MAX_OPEN_BOT_PRS,
+    bot_author: str = DEFAULT_BOT_PR_AUTHOR,
+) -> list[str]:
+    """Check open bot pull request backlog count against the configured threshold."""
+    count = count_open_bot_prs(open_prs, bot_author=bot_author)
+    if count > max_open_bot_prs:
+        return [
+            f"bot_prs: {count} open {bot_author} pull requests exceeds threshold of {max_open_bot_prs}"
         ]
     return []
 
@@ -488,12 +603,17 @@ def format_audit_report(
     repo: str,
     branch_count: int,
     max_branches: int,
+    open_bot_pr_count: int | None = None,
+    max_open_bot_prs: int | None = None,
 ) -> str:
     """Format a human-readable storefront drift report."""
     if not drift:
+        extra = ""
+        if open_bot_pr_count is not None and max_open_bot_prs is not None:
+            extra = f", open bot PRs: {open_bot_pr_count}/{max_open_bot_prs}"
         return (
             f"Storefront audit passed for {repo}: 0 drift findings "
-            f"(remote branches: {branch_count}/{max_branches})."
+            f"(remote branches: {branch_count}/{max_branches}{extra})."
         )
     lines = [
         f"Storefront drift detected in {repo} ({len(drift)} finding(s)):",
@@ -512,12 +632,14 @@ def _fetch_pr_ref_sets(
     repo: str,
     *,
     token: str | None,
+    open_prs: list[dict[str, Any]] | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
     base = api_url.rstrip("/")
-    open_prs = github_api_get_paginated(
-        f"{base}/repos/{repo}/pulls?state=open&per_page=100",
-        token=token,
-    )
+    if open_prs is None:
+        open_prs = github_api_get_paginated(
+            f"{base}/repos/{repo}/pulls?state=open&per_page=100",
+            token=token,
+        )
     closed_prs = github_api_get_paginated(
         f"{base}/repos/{repo}/pulls?state=closed&per_page=100",
         token=token,
@@ -584,6 +706,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Maximum allowed remote branches before flagging drift (default: {DEFAULT_MAX_BRANCHES}).",
     )
     parser.add_argument(
+        "--max-open-bot-prs",
+        type=int,
+        default=DEFAULT_MAX_OPEN_BOT_PRS,
+        help=(
+            "Maximum allowed open bot pull requests before flagging drift "
+            f"(default: {DEFAULT_MAX_OPEN_BOT_PRS})."
+        ),
+    )
+    parser.add_argument(
+        "--bot-pr-author",
+        default=DEFAULT_BOT_PR_AUTHOR,
+        help=f"Bot author login to audit for open PR backlog (default: {DEFAULT_BOT_PR_AUTHOR}).",
+    )
+    parser.add_argument(
         "--branch-report-dir",
         type=Path,
         default=None,
@@ -630,15 +766,28 @@ def main(argv: list[str] | None = None) -> int:
             f"{base}/repos/{args.repo}/branches?per_page=100",
             token=token,
         )
+        open_prs = github_api_get_paginated(
+            f"{base}/repos/{args.repo}/pulls?state=open&per_page=100",
+            token=token,
+        )
     except StorefrontAuditError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+
+    open_bot_pr_count = count_open_bot_prs(open_prs, bot_author=args.bot_pr_author)
 
     drift: list[str] = []
     drift.extend(find_repo_settings_drift(repo_data))
     drift.extend(find_community_health_drift(profile_data))
     drift.extend(find_workflow_badge_drift(workflow_runs))
     drift.extend(find_branch_count_drift(branches, max_branches=args.max_branches))
+    drift.extend(
+        find_bot_pr_backlog_drift(
+            open_prs,
+            max_open_bot_prs=args.max_open_bot_prs,
+            bot_author=args.bot_pr_author,
+        )
+    )
 
     branch_summary_path: Path | None = None
     if args.branch_report_dir is not None and (
@@ -646,7 +795,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         try:
             open_refs, merged_refs, closed_refs = _fetch_pr_ref_sets(
-                base, args.repo, token=token
+                base, args.repo, token=token, open_prs=open_prs
             )
             classification = classify_remote_branches(
                 branches,
@@ -670,6 +819,8 @@ def main(argv: list[str] | None = None) -> int:
         repo=args.repo,
         branch_count=len(branches),
         max_branches=args.max_branches,
+        open_bot_pr_count=open_bot_pr_count,
+        max_open_bot_prs=args.max_open_bot_prs,
     )
 
     if args.step_summary is not None:
@@ -681,7 +832,9 @@ def main(argv: list[str] | None = None) -> int:
                 summary_md.append(f"- {item}")
         else:
             summary_md.append(
-                f"Passed with **0** drift findings (remote branches: {len(branches)}/{args.max_branches})."
+                f"Passed with **0** drift findings "
+                f"(remote branches: {len(branches)}/{args.max_branches}, "
+                f"open bot PRs: {open_bot_pr_count}/{args.max_open_bot_prs})."
             )
         summary_md.append("")
         if branch_summary_path is not None:

@@ -99,6 +99,50 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert 'record_parked_revision("ord-change-7c1b")' in diff_text
             assert (page.locator("#dry-run-output").text_content() or "") == initial_dry_run
 
+            # Verify screen-reader-only line status labels and aria-hidden signs in unified diff
+            add_rows = page.locator("#bridge-diff-body .udiff-line-add")
+            del_rows = page.locator("#bridge-diff-body .udiff-line-del")
+            ctx_rows = page.locator("#bridge-diff-body .udiff-line-ctx")
+            assert add_rows.count() > 0, "Expected at least one added unified diff row"
+            assert del_rows.count() > 0, "Expected at least one removed unified diff row"
+            assert ctx_rows.count() > 0, "Expected at least one context unified diff row"
+
+            add_sr_labels = page.locator("#bridge-diff-body .udiff-line-add .sr-only").all_text_contents()
+            assert len(add_sr_labels) == add_rows.count(), (
+                f"Expected one .sr-only label per added row, got {add_sr_labels}"
+            )
+            assert all(label == "Added line " for label in add_sr_labels), (
+                f"Unexpected added-row .sr-only labels: {add_sr_labels}"
+            )
+
+            del_sr_labels = page.locator("#bridge-diff-body .udiff-line-del .sr-only").all_text_contents()
+            assert len(del_sr_labels) == del_rows.count(), (
+                f"Expected one .sr-only label per removed row, got {del_sr_labels}"
+            )
+            assert all(label == "Removed line " for label in del_sr_labels), (
+                f"Unexpected removed-row .sr-only labels: {del_sr_labels}"
+            )
+
+            assert page.locator("#bridge-diff-body .udiff-line-ctx .sr-only").count() == 0, (
+                "Context unified diff rows must omit .sr-only labels"
+            )
+
+            signs_missing_aria_hidden = page.evaluate(
+                """() => {
+                    const signs = Array.from(document.querySelectorAll('#bridge-diff-body .udiff-sign'));
+                    return signs.filter(el => el.getAttribute('aria-hidden') !== 'true').length;
+                }"""
+            )
+            assert page.locator("#bridge-diff-body .udiff-sign").count() > 0
+            assert signs_missing_aria_hidden == 0, (
+                f"Expected all .udiff-sign elements to retain aria-hidden='true', missing on {signs_missing_aria_hidden}"
+            )
+
+            diff_overflow = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            assert not diff_overflow, "Git Bridge has horizontal overflow at 1280x800 after rendering unified diff"
+
             # Clicking Inspect Diff focuses diff pane and does not overwrite #dry-run-output
             page.locator('button[data-row-action="inspect-diff"][data-change-id="ord-change-7c1b"]').click()
             assert (page.locator("#dry-run-output").text_content() or "") == initial_dry_run
@@ -161,6 +205,17 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 assert "ord git sync --dry-run" not in cmd, f"Fabricated flag logged: {cmd}"
                 assert "ord git park" not in cmd, f"Fabricated subcommand logged: {cmd}"
                 assert not cmd.startswith("$ ord git sync ord-change-"), f"Fabricated arg logged: {cmd}"
+
+            # 6b. Colocated ord clone and ord pull preview actions
+            page.locator("#preview-clone-btn").click()
+            assert "ord clone https://github.com/my-team/app-repo.git" in (page.locator("#dry-run-cmd").text_content() or "")
+            assert "Planned colocated clone" in (page.locator("#dry-run-output").text_content() or "")
+            assert "$ ord clone https://github.com/my-team/app-repo.git" in get_cli_commands(page)
+
+            page.locator("#preview-pull-btn").click()
+            assert "ord pull --dry-run" in (page.locator("#dry-run-cmd").text_content() or "")
+            assert "Dry-run pull from origin/main" in (page.locator("#dry-run-output").text_content() or "")
+            assert "$ ord pull --dry-run" in get_cli_commands(page)
 
             # 7. Keyboard navigation reaches all interactive controls with visible focus rings
             # Reset fixtures first so all controls are in default state

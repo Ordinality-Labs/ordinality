@@ -9,11 +9,10 @@ mod test_dir_tests {
     #[cfg(target_os = "linux")]
     use std::path::Path;
 
-    #[cfg(target_os = "linux")]
-    use pqvcs_cli_test_support::disk_tmp_requested;
     use pqvcs_cli_test_support::{
-        disk_tmp_disabled, shard_indices, shard_indices_with_offset, shard_offset, shard_range,
-        shard_range_with_offset, workers_from, OrdHarness, TestDir, SHARDED_PROPERTY_SCHEDULE,
+        disk_tmp_disabled, disk_tmp_requested, shard_indices, shard_indices_with_offset,
+        shard_offset, shard_range, shard_range_with_offset, shared_keys, workers_from, OrdHarness,
+        TestDir, SHARDED_PROPERTY_SCHEDULE,
     };
 
     #[test]
@@ -77,14 +76,15 @@ mod test_dir_tests {
             workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
             6
         );
+        assert_eq!(workers_from(Some(OsStr::new("4")), None, four), 4);
         assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
 
-        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 8.
-        assert_eq!(workers_from(None, None, four), 4);
-        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 4);
-        assert_eq!(workers_from(None, None, sixteen), 8);
+        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 2.
+        assert_eq!(workers_from(None, None, four), 2);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 2);
+        assert_eq!(workers_from(None, None, sixteen), 2);
         assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
-        assert_eq!(workers_from(None, None, None), 4);
+        assert_eq!(workers_from(None, None, None), 2);
     }
 
     #[test]
@@ -109,10 +109,15 @@ mod test_dir_tests {
     }
 
     #[test]
-    fn executable_fixture_dirs_use_temp_dir_and_clean_up_on_drop() {
+    fn executable_fixture_dirs_use_executable_root_and_clean_up_on_drop() {
+        let expected_root = pqvcs_cli::test_tmp::executable_root();
+        if disk_tmp_requested() {
+            assert_eq!(expected_root, std::env::temp_dir());
+        }
+
         let dir = TestDir::new_executable("executable-check");
         let path = dir.path().to_path_buf();
-        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(path.starts_with(&expected_root));
         assert!(path.is_dir());
         std::fs::write(path.join("probe"), b"ok").unwrap();
         drop(dir);
@@ -120,9 +125,20 @@ mod test_dir_tests {
 
         let ord = OrdHarness::new_executable("ord-executable-check");
         let ord_path = ord.dir().to_path_buf();
-        assert!(ord_path.starts_with(std::env::temp_dir()));
+        assert!(ord_path.starts_with(&expected_root));
         drop(ord);
         assert!(!ord_path.exists());
+
+        let shared_ord = OrdHarness::shared_executable("ord-shared-executable-check");
+        let shared_path = shared_ord.dir().to_path_buf();
+        assert!(shared_path.starts_with(&expected_root));
+        assert!(shared_ord.work().is_dir());
+        assert!(!shared_path.join("device-keys").exists());
+        assert!(!shared_path.join("sign-keys").exists());
+        assert_eq!(shared_ord.key_dir(), shared_keys().key_dir());
+        assert_eq!(shared_ord.sign_key_dir(), shared_keys().sign_key_dir());
+        drop(shared_ord);
+        assert!(!shared_path.exists());
     }
 
     #[test]
@@ -159,12 +175,17 @@ mod test_dir_tests {
     }
 
     #[test]
-    fn git_test_dir_routes_executable_to_disk_and_default_to_temp_root() {
+    fn git_test_dir_routes_executable_to_executable_root_and_default_to_temp_root() {
         use pqvcs_cli_test_support::lib_fixture::{shared_device_signer, GitTestDir};
+
+        let expected_exe_root = pqvcs_cli::test_tmp::executable_root();
+        if disk_tmp_requested() {
+            assert_eq!(expected_exe_root, std::env::temp_dir());
+        }
 
         let exe = GitTestDir::new_executable("git-exe-check");
         let exe_path = exe.path().to_path_buf();
-        assert!(exe_path.starts_with(std::env::temp_dir()));
+        assert!(exe_path.starts_with(&expected_exe_root));
         assert!(exe_path.is_dir());
         drop(exe);
         assert!(!exe_path.exists());

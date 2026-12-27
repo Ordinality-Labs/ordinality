@@ -33,6 +33,7 @@ BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
 LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
+NOOP_STUB_MARKER = "# no-op test stub"
 
 _TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
 _TEMPLATE_CACHE_PID: int | None = None
@@ -116,6 +117,11 @@ def get_template_fixture(
     git(hook_repo, "commit", "-m", "initial")
     hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
 
+    if os.name != "nt":
+        py_shim_dir = template_root / "py_shim"
+        py_shim_dir.mkdir(exist_ok=True)
+        write_executable(py_shim_dir / "python3", python3_noop_shim_script())
+
     _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
     _TEMPLATE_CACHE_PID = pid
     if _CLEANUP_REGISTERED_PID != pid:
@@ -139,6 +145,37 @@ def link_tool(found: str, target: Path) -> None:
 
 def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
+
+
+def python3_noop_shim_script() -> str:
+    """Return a POSIX sh wrapper that short-circuits `# no-op test stub` scripts."""
+    return (
+        "#!/bin/sh\n"
+        'case "${1:-}" in\n'
+        '  ""|-*) ;;\n'
+        "  *)\n"
+        '    if [ -f "$1" ]; then\n'
+        '      _first_line=""\n'
+        "      {\n"
+        "        IFS= read -r _first_line || true\n"
+        f'        if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
+        '          _extra_line=""\n'
+        '          while IFS= read -r _extra_line || [ -n "$_extra_line" ]; do\n'
+        '            if [ -n "$_extra_line" ]; then\n'
+        '              _first_line=""\n'
+        "              break\n"
+        "            fi\n"
+        "          done\n"
+        "        fi\n"
+        '      } < "$1" 2>/dev/null\n'
+        f'      if [ "$_first_line" = "{NOOP_STUB_MARKER}" ]; then\n'
+        "        exit 0\n"
+        "      fi\n"
+        "    fi\n"
+        "    ;;\n"
+        "esac\n"
+        f'exec "{shell_path(sys.executable)}" "$@"\n'
+    )
 
 
 def copy_hook_support_into(
@@ -183,7 +220,7 @@ def copy_hook_support_into(
             if impl_source != (ROOT / relative) and impl_source.is_file():
                 shutil.copy2(impl_source, target.with_name(impl_name))
         else:
-            write_text(target, "# no-op test stub\n")
+            write_text(target, f"{NOOP_STUB_MARKER}\n")
 
     write_text(
         repo / "scripts" / "test_doc_honesty.py",
@@ -198,14 +235,54 @@ def copy_hook_support_into(
         )
 
 
+def resolve_preinstalled_rustup_toolchain() -> str | None:
+    """Return an already-installed rustup toolchain name without triggering downloads.
+
+    Running ``cargo metadata`` or ``rustfmt`` inside ``ROOT`` from parallel test
+    workers when ``rust-toolchain.toml`` pins a toolchain that is not yet
+    installed (such as ``linux_automation`` on a fresh GitHub Actions runner)
+    causes concurrent ``rustup`` downloads to race in
+    ``$RUSTUP_HOME/downloads/*.partial``.
+    """
+    if os.environ.get("RUSTUP_TOOLCHAIN"):
+        return None
+    rustup = shutil.which("rustup")
+    if not rustup:
+        return None
+    proc = subprocess.run(
+        [rustup, "toolchain", "list"],
+        cwd=tempfile.gettempdir(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    installed: list[str] = []
+    default_tc: str | None = None
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("no installed toolchains"):
+            continue
+        name = line.split()[0]
+        installed.append(name)
+        if "(default)" in line or ", default)" in line:
+            default_tc = name
+    if not installed:
+        return None
+    return default_tc or installed[0]
+
+
 def cargo_stub_script(
     *,
     log_env: str = "HOOK_TEST_CARGO_LOG",
     check_git_env: bool = False,
     real_cargo_metadata: str | None = None,
+    cached_cargo_metadata_path: Path | str | None = None,
     nextest_ok: bool = False,
 ) -> str:
-    lines = ["#!/usr/bin/env bash" if real_cargo_metadata else "#!/bin/sh"]
+    use_real_metadata = bool(real_cargo_metadata) and not cached_cargo_metadata_path
+    lines = ["#!/usr/bin/env bash" if use_real_metadata else "#!/bin/sh"]
     if check_git_env:
         lines.extend(
             [
@@ -215,11 +292,26 @@ def cargo_stub_script(
                 "fi",
             ]
         )
-    if real_cargo_metadata:
+    if cached_cargo_metadata_path:
         lines.extend(
             [
                 'if [ "${1:-}" = "metadata" ]; then',
-                f'  exec "{shell_path(real_cargo_metadata)}" "$@"',
+                f'  cat "{shell_path(cached_cargo_metadata_path)}"',
+                "  exit 0",
+                "fi",
+            ]
+        )
+    elif real_cargo_metadata:
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+        metadata_exec = (
+            f'  RUSTUP_TOOLCHAIN="{preinstalled_tc}" exec "{shell_path(real_cargo_metadata)}" "$@"'
+            if preinstalled_tc
+            else f'  exec "{shell_path(real_cargo_metadata)}" "$@"'
+        )
+        lines.extend(
+            [
+                'if [ "${1:-}" = "metadata" ]; then',
+                metadata_exec,
                 "fi",
             ]
         )
@@ -367,6 +459,20 @@ class GitHooksTestBase(unittest.TestCase):
             )
         return bin_dir
 
+    def _ensure_python3_noop_shim_dir(self) -> Path | None:
+        if os.name == "nt":
+            return None
+        template_tmp = getattr(self, "_template_tmp", None)
+        if template_tmp is not None:
+            cached_dir = Path(template_tmp.name) / "py_shim"
+            if (cached_dir / "python3").is_file():
+                return cached_dir
+        shim_dir = self.tmp_root / "py_shim"
+        if not (shim_dir / "python3").is_file():
+            shim_dir.mkdir(exist_ok=True)
+            write_executable(shim_dir / "python3", python3_noop_shim_script())
+        return shim_dir
+
     def hook_env(self, bin_dir, **values):
         env = os.environ.copy()
         # The hooks treat OS=Windows_NT as a Windows host before they look at uname,
@@ -377,7 +483,14 @@ class GitHooksTestBase(unittest.TestCase):
             # Git sh puts /usr/bin ahead of PATH, so a stub uname is never found there;
             # an exported shell function takes priority over any executable.
             env["BASH_FUNC_uname%%"] = f'() {{ cat "{shell_path(uname_value)}"; }}'
-        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        path_parts = [str(bin_dir)]
+        shim_dir = self._ensure_python3_noop_shim_dir()
+        if shim_dir is not None:
+            path_parts.append(str(shim_dir))
+        existing_path = env.get("PATH", "")
+        if existing_path:
+            path_parts.append(existing_path)
+        env["PATH"] = os.pathsep.join(path_parts)
         for key, value in values.items():
             env[key] = shell_path(value)
         return env
@@ -485,3 +598,114 @@ class GitHooksTestBase(unittest.TestCase):
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         shutil.copy2(ROOT / "scripts" / "privacy_guard.py", self.repo / "scripts" / "privacy_guard.py")
+
+
+STANDALONE_PACKAGE_ADD_PATHS = (
+    "sidecars/sentry-telemetry",
+    "infra/pulumi/package.json",
+    "infra/pulumi/index.ts",
+    "infra/pulumi/policy/package.json",
+    "infra/pulumi/policy/index.ts",
+)
+
+
+def setup_standalone_packages(repo: Path, *, include_workspace: bool = False, include_check_sh: bool = False) -> None:
+    write_text(
+        repo / "sidecars" / "sentry-telemetry" / "Cargo.toml",
+        '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+    )
+    write_text(repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() {}\n")
+    for rel_dir in ("infra/pulumi", "infra/pulumi/policy"):
+        write_text(
+            repo / rel_dir / "package.json",
+            '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n',
+        )
+        write_text(repo / rel_dir / "index.ts", "export const ok = true;\n")
+        write_text(repo / rel_dir / "node_modules" / ".keep", "")
+    add_paths = list(STANDALONE_PACKAGE_ADD_PATHS)
+    if include_workspace:
+        write_text(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+    if include_check_sh:
+        write_executable(
+            repo / "scripts" / "check.sh",
+            '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
+        )
+        add_paths.append("scripts/check.sh")
+    git(repo, "add", *add_paths)
+    git(repo, "commit", "-m", "add standalone packages")
+
+
+def write_npm_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "npm",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into npm\\n' >&2\n"
+        "  exit 97\n"
+        "fi\n"
+        'printf \'%s|%s\\n\' "$PWD" "$*" >> "$HOOK_TEST_NPM_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_NPM_SCRIPT:-}" ] && [ "${1:-}" = "run" ] && [ "${2:-}" = "$HOOK_TEST_FAIL_NPM_SCRIPT" ]; then\n'
+        '  printf \'simulated npm failure: %s\\n\' "$2" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def write_sidecar_cargo_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "cargo",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into cargo\\n' >&2\n"
+        "  exit 98\n"
+        "fi\n"
+        'printf \'%s\\n\' "$*" >> "$HOOK_TEST_CARGO_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_CARGO_SUBCMD:-}" ] && [ "${1:-}" = "$HOOK_TEST_FAIL_CARGO_SUBCMD" ]; then\n'
+        '  printf \'simulated cargo failure: %s\\n\' "$1" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "${1:-}" = "build" ]; then\n'
+        '  case " $* " in\n'
+        "    *' pqvcs-build-firewall '*)\n"
+        '      _tdir="${CARGO_TARGET_DIR:-target}/debug"\n'
+        '      mkdir -p "$_tdir"\n'
+        '      printf \'#!/bin/sh\\nprintf "firewall %%s\\\\n" "$*" >> "$HOOK_TEST_CARGO_LOG"\\nexit 0\\n\' > "$_tdir/pqvcs-build-firewall"\n'
+        '      chmod 755 "$_tdir/pqvcs-build-firewall"\n'
+        '      cp "$_tdir/pqvcs-build-firewall" "$_tdir/pqvcs-build-firewall.exe" 2>/dev/null || true\n'
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool = False, include_cargo: bool = False) -> Path:
+    bin_dir = tmp_root / name
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("git", "bash", "sh", "tr", "cat", "uname", "sort", "rm", "mktemp"):
+        found = shutil.which(tool)
+        if found:
+            link_tool(found, bin_dir / tool)
+    write_executable(
+        bin_dir / "python3",
+        python3_noop_shim_script()
+        if os.name != "nt"
+        else f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
+    )
+    if include_npm:
+        write_npm_stub(bin_dir)
+    if include_cargo:
+        write_sidecar_cargo_stub(bin_dir)
+        write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
+    return bin_dir
+
+
+def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
+    env["GIT_DIR"] = str(repo / ".git")
+    env["GIT_WORK_TREE"] = str(repo)
+    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
+    return env

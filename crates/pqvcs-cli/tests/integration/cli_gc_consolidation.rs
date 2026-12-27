@@ -42,7 +42,7 @@ fn count_pack_pairs(repo_root: &Path) -> (usize, usize) {
 
 #[test]
 fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
-    let ord = OrdHarness::new("gc-consolidate-auto-packs");
+    let ord = OrdHarness::shared("gc-consolidate-auto-packs");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     // Lower auto-pack threshold so repeated saves produce multiple packs quickly.
     assert_ok(
@@ -117,7 +117,7 @@ fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
 
 #[test]
 fn gc_prunes_unreachable_packed_objects_and_upgrades_v1_packs() {
-    let ord = OrdHarness::new("gc-prune-packed-and-upgrade-v1");
+    let ord = OrdHarness::shared("gc-prune-packed-and-upgrade-v1");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"tracked content\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -185,7 +185,7 @@ fn gc_prunes_unreachable_packed_objects_and_upgrades_v1_packs() {
 
 #[test]
 fn gc_upgrades_single_v1_pack_even_with_no_new_loose_objects() {
-    let ord = OrdHarness::new("gc-upgrade-single-v1");
+    let ord = OrdHarness::shared("gc-upgrade-single-v1");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("hello.txt"), b"hello v1 pack\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -229,4 +229,116 @@ fn gc_upgrades_single_v1_pack_even_with_no_new_loose_objects() {
     }
 
     assert_ok(&ord.run_in_process(["verify"]), "verify after v1 upgrade");
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_recursive(&src_path, &dst_path);
+        } else {
+            fs::copy(&src_path, &dst_path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
+    use pqvcs_kernel::store::pack::{
+        COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+        TRAILER_LEN,
+    };
+
+    let ord_a = OrdHarness::shared("gc-locality-det-a");
+    let ord_b = OrdHarness::shared("gc-locality-det-b");
+    assert_ok(&ord_a.run_in_process(["init", "--no-git"]), "init");
+    assert_ok(
+        &ord_a.run_in_process(["config", "set", "auto_pack_loose_objects", "0"]),
+        "disable auto_pack",
+    );
+
+    // 48 distinct ~4 KiB files (exceeds the 16-entry DeltaWindow per size bucket).
+    let file_count = 48usize;
+    let edited_files = 8usize;
+    let saves = 5usize;
+    for i in 0..file_count {
+        let mut body = String::with_capacity(4096);
+        for line in 0..64usize {
+            body.push_str(&format!(
+                "pub fn mod_{i:03}_fn_{line:03}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
+            ));
+        }
+        let dir = ord_a.work().join(format!("src/pkg_{:02}", i % 4));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("file_{i:03}.rs")), body).unwrap();
+    }
+    assert_ok(&ord_a.run_in_process(["save", "-m", "initial"]), "save 0");
+
+    for rev in 1..=saves {
+        for i in 0..edited_files {
+            let path = ord_a
+                .work()
+                .join(format!("src/pkg_{:02}/file_{i:03}.rs", i % 4));
+            let mut body = fs::read_to_string(&path).unwrap();
+            body.push_str(&format!("// revision {rev} edit for file {i}\n"));
+            fs::write(&path, body).unwrap();
+        }
+        assert_ok(
+            &ord_a.run_in_process(["save", "-m", &format!("edit rev {rev}")]),
+            "save edit",
+        );
+    }
+
+    // Clone identical repository state into ord_b before running `ord gc` in both.
+    copy_dir_recursive(&ord_a.work(), &ord_b.work());
+
+    assert_ok(&ord_a.run_in_process(["gc"]), "gc repo a");
+    assert_ok(&ord_b.run_in_process(["gc"]), "gc repo b");
+    assert_ok(&ord_a.run_in_process(["verify"]), "verify repo a");
+    assert_ok(&ord_b.run_in_process(["verify"]), "verify repo b");
+
+    let repo_a = Repo::open(&ord_a.work(), LockMode::Read).unwrap();
+    let repo_b = Repo::open(&ord_b.work(), LockMode::Read).unwrap();
+    let packs_a = repo_a.store().list_packs().unwrap();
+    let packs_b = repo_b.store().list_packs().unwrap();
+    assert_eq!(packs_a.len(), 1);
+    assert_eq!(packs_b.len(), 1);
+    assert_eq!(
+        packs_a[0].pack_path.file_name(),
+        packs_b[0].pack_path.file_name()
+    );
+
+    let pack_bytes_a = fs::read(&packs_a[0].pack_path).unwrap();
+    let pack_bytes_b = fs::read(&packs_b[0].pack_path).unwrap();
+    let idx_bytes_a = fs::read(&packs_a[0].idx_path).unwrap();
+    let idx_bytes_b = fs::read(&packs_b[0].idx_path).unwrap();
+    assert_eq!(
+        pack_bytes_a, pack_bytes_b,
+        "packfile must be byte-identical"
+    );
+    assert_eq!(idx_bytes_a, idx_bytes_b, "index must be byte-identical");
+
+    // Count delta-compressed entries in the packfile; with 8 files * 5 edits = 40
+    // prior blob revisions plus repeated tree/change objects, we expect high delta usage.
+    let body_len = pack_bytes_a.len() - TRAILER_LEN;
+    let mut pos = HEADER_LEN;
+    let mut delta_entries = 0usize;
+    while pos < body_len {
+        let comp = pack_bytes_a[pos];
+        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_LZ4 {
+            delta_entries += 1;
+        }
+        let stored_len =
+            u32::from_be_bytes(pack_bytes_a[pos + 5..pos + 9].try_into().unwrap()) as usize;
+        pos += ENTRY_HEADER_LEN + stored_len + ENTRY_CRC_LEN;
+    }
+    assert_eq!(pos, body_len);
+    let expected_edited_revs = edited_files * saves;
+    assert!(
+        delta_entries >= expected_edited_revs,
+        "expected at least {expected_edited_revs} delta entries, got {delta_entries}"
+    );
 }

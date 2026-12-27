@@ -1,8 +1,33 @@
 #[cfg(unix)]
 use super::*;
-use pqvcs_cli_git::git::convert::MarkerSearcher;
 #[cfg(unix)]
-use pqvcs_cli_git::git::convert::{smudge_batch_with_attributes, work_tree_matches_attributes};
+use pqvcs_cli_git::git::convert::{
+    clean_batch_with_git_with_budget, smudge_batch_with_attributes,
+    smudge_batch_with_attributes_with_budget, work_tree_matches_attributes,
+};
+use pqvcs_cli_git::git::convert::{filter_worker_count_with_budget, MarkerSearcher};
+
+#[test]
+fn filter_worker_count_with_budget_respects_thresholds_and_caps() {
+    // Below 2 * min_per_worker (or min_per_worker == 0), always stays single-worker.
+    assert_eq!(filter_worker_count_with_budget(0, 16, 8), 1);
+    assert_eq!(filter_worker_count_with_budget(31, 16, 8), 1);
+    assert_eq!(filter_worker_count_with_budget(47, 24, 8), 1);
+    assert_eq!(filter_worker_count_with_budget(100, 0, 8), 1);
+
+    // Single-worker budget (as under NEXTEST=1) stays at 1 even for large batches.
+    assert_eq!(filter_worker_count_with_budget(64, 16, 1), 1);
+    assert_eq!(filter_worker_count_with_budget(192, 24, 1), 1);
+    assert_eq!(filter_worker_count_with_budget(64, 16, 0), 1);
+
+    // Multi-worker budget scales with item_count / min_per_worker up to min(budget, 8).
+    assert_eq!(filter_worker_count_with_budget(32, 16, 4), 2);
+    assert_eq!(filter_worker_count_with_budget(64, 16, 4), 4);
+    assert_eq!(filter_worker_count_with_budget(128, 16, 4), 4);
+    assert_eq!(filter_worker_count_with_budget(48, 24, 8), 2);
+    assert_eq!(filter_worker_count_with_budget(192, 24, 8), 8);
+    assert_eq!(filter_worker_count_with_budget(512, 16, 16), 8);
+}
 
 #[test]
 fn marker_searcher_matches_edge_cases() {
@@ -136,8 +161,15 @@ fn parallel_clean_and_smudge_match_serial_and_clean_up_worker_scratch() {
     ));
 
     let parallel_clean_direct =
-        clean_batch_with_git(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &items).unwrap();
+        clean_batch_with_git_with_budget(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &items, 4)
+            .unwrap();
     assert_eq!(parallel_clean_direct, serial_clean_ids);
+    assert_no_worker_dirs();
+
+    // Also verify default budget entry point matches serial output.
+    let default_clean_direct =
+        clean_batch_with_git(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &items).unwrap();
+    assert_eq!(default_clean_direct, serial_clean_ids);
     assert_no_worker_dirs();
 
     let smudge_items: Vec<(&[u8], &GitId)> = payloads
@@ -146,8 +178,14 @@ fn parallel_clean_and_smudge_match_serial_and_clean_up_worker_scratch() {
         .map(|((p, _), id)| (p.as_slice(), id))
         .collect();
     let parallel_smudge_direct =
-        smudge_batch_with_attributes(&git, &mut scratch, &attrs, &smudge_items).unwrap();
+        smudge_batch_with_attributes_with_budget(&git, &mut scratch, &attrs, &smudge_items, 4)
+            .unwrap();
     assert_eq!(parallel_smudge_direct, serial_smudged);
+    assert_no_worker_dirs();
+
+    let default_smudge_direct =
+        smudge_batch_with_attributes(&git, &mut scratch, &attrs, &smudge_items).unwrap();
+    assert_eq!(default_smudge_direct, serial_smudged);
     assert_no_worker_dirs();
 
     // Case 2: `.gitattributes` in the working tree DIFFERS from the target tree
@@ -160,12 +198,14 @@ fn parallel_clean_and_smudge_match_serial_and_clean_up_worker_scratch() {
     ));
 
     let parallel_clean_scratch =
-        clean_batch_with_git(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &items).unwrap();
+        clean_batch_with_git_with_budget(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &items, 4)
+            .unwrap();
     assert_eq!(parallel_clean_scratch, serial_clean_ids);
     assert_no_worker_dirs();
 
     let parallel_smudge_scratch =
-        smudge_batch_with_attributes(&git, &mut scratch, &attrs, &smudge_items).unwrap();
+        smudge_batch_with_attributes_with_budget(&git, &mut scratch, &attrs, &smudge_items, 4)
+            .unwrap();
     assert_eq!(parallel_smudge_scratch, serial_smudged);
     assert_no_worker_dirs();
 
@@ -186,18 +226,24 @@ fn parallel_clean_and_smudge_match_serial_and_clean_up_worker_scratch() {
     let fail_attrs = Attributes::from_tree(repo, &fail_tree, &cfg_fail).unwrap();
     let mut fail_scratch = AttributeScratch::new(repo, &cfg_fail);
 
-    assert!(clean_batch_with_git(
+    assert!(clean_batch_with_git_with_budget(
         &git,
         &mut fail_scratch,
         &fail_attrs,
         ObjectFormat::Sha1,
         &items,
+        4,
     )
     .is_err());
     assert_no_worker_dirs();
 
-    assert!(
-        smudge_batch_with_attributes(&git, &mut fail_scratch, &fail_attrs, &smudge_items).is_err()
-    );
+    assert!(smudge_batch_with_attributes_with_budget(
+        &git,
+        &mut fail_scratch,
+        &fail_attrs,
+        &smudge_items,
+        4,
+    )
+    .is_err());
     assert_no_worker_dirs();
 }

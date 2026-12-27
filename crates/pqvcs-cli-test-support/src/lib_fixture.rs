@@ -1,8 +1,6 @@
 //! Library-level repository and Git environment fixtures for external
 //! public-API unit tests relocated from `crates/pqvcs-cli/src/`.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -207,9 +205,9 @@ impl GitTestDir {
         Self::new_executable(name)
     }
 
-    /// Creates a disk-backed directory under `executable_root()` so fixture
-    /// scripts and Git hooks can execute even when Linux `/dev/shm` is mounted
-    /// `noexec`.
+    /// Creates a directory under `executable_root()` so fixture scripts and Git
+    /// hooks use `/dev/shm` on Linux when executable and fall back to
+    /// [`std::env::temp_dir`] when `/dev/shm` is `noexec` or opted out.
     pub fn new_executable(name: &str) -> Self {
         pqvcs_cli::register_runtime_hooks();
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
