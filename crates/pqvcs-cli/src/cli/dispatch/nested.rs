@@ -39,9 +39,6 @@ use crate::commands::shelve::{
     ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
     ShelveShowArgs,
 };
-use crate::commands::stash::{
-    StashArgs, StashCommand, StashDropArgs, StashListArgs, StashPopArgs, StashPushArgs,
-};
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
@@ -56,7 +53,13 @@ use pqvcs_cli_inspect::commands::key::{
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 use pqvcs_cli_mutate::commands::git::SetupSigningArgs;
-use pqvcs_cli_mutate::commands::stash::StashShowArgs;
+use pqvcs_cli_mutate::commands::sparse::{
+    SparseAddArgs, SparseCommand, SparseDisableArgs, SparseInitArgs, SparseListArgs, SparseSetArgs,
+};
+use pqvcs_cli_mutate::commands::stash::{
+    StashApplyArgs, StashArgs, StashClearArgs, StashCommand, StashDropArgs, StashListArgs,
+    StashPopArgs, StashPushArgs, StashShowArgs,
+};
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
     PrEditArgs, PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs,
@@ -166,10 +169,17 @@ pub(in crate::cli) enum NestedChild {
     BranchSet,
     BranchDelete,
     StashPush,
+    StashShow,
+    StashApply,
     StashPop,
     StashList,
-    StashShow,
     StashDrop,
+    StashClear,
+    SparseInit,
+    SparseSet,
+    SparseAdd,
+    SparseList,
+    SparseDisable,
 }
 
 impl NestedChild {
@@ -276,10 +286,17 @@ impl NestedChild {
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
+            (TopCommand::Stash, "apply") => Some(Self::StashApply),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
-            (TopCommand::Stash, "show") => Some(Self::StashShow),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
+            (TopCommand::Stash, "clear") => Some(Self::StashClear),
+            (TopCommand::Sparse, "init") => Some(Self::SparseInit),
+            (TopCommand::Sparse, "set") => Some(Self::SparseSet),
+            (TopCommand::Sparse, "add") => Some(Self::SparseAdd),
+            (TopCommand::Sparse, "list") => Some(Self::SparseList),
+            (TopCommand::Sparse, "disable") => Some(Self::SparseDisable),
             _ => None,
         }
     }
@@ -397,10 +414,17 @@ impl NestedChild {
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
+            Self::StashApply => StashApplyArgs::augment_args(ClapCommand::new("apply")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
-            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
+            Self::StashClear => StashClearArgs::augment_args(ClapCommand::new("clear")),
+            Self::SparseInit => SparseInitArgs::augment_args(ClapCommand::new("init")),
+            Self::SparseSet => SparseSetArgs::augment_args(ClapCommand::new("set")),
+            Self::SparseAdd => SparseAddArgs::augment_args(ClapCommand::new("add")),
+            Self::SparseList => SparseListArgs::augment_args(ClapCommand::new("list")),
+            Self::SparseDisable => SparseDisableArgs::augment_args(ClapCommand::new("disable")),
         };
         cmd.about(self.about()).long_about(None)
     }
@@ -487,12 +511,12 @@ impl NestedChild {
             Self::WorkspaceList => "List workspaces tracked in the repository View",
             Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",
             Self::WorkspaceUpdateStale => "Update a stale workspace working copy to match its current revision in the View",
-            Self::ShelvePush => "Snapshot uncommitted edits into a named local shelf and restore the working copy to `@-`",
-            Self::ShelveList => "List active local shelves in deterministic order",
-            Self::ShelveShow => "Show the diff stored in a local shelf",
-            Self::ShelveApply => "Reapply a local shelf onto the working copy using 3-way merge (keeping the shelf)",
-            Self::ShelvePop => "Reapply a local shelf using 3-way merge and drop it if the merge is conflict-free",
-            Self::ShelveDrop => "Delete a local shelf manifest",
+            Self::ShelvePush => "Snapshot uncommitted edits into a named signed stash and restore the working copy to `@-`",
+            Self::ShelveList => "List active signed stashes and any legacy local shelves",
+            Self::ShelveShow => "Show the diff stored in a named stash or legacy shelf",
+            Self::ShelveApply => "Reapply a named stash or legacy shelf onto the working copy using 3-way merge (keeping it)",
+            Self::ShelvePop => "Reapply a named stash or legacy shelf using 3-way merge and drop it",
+            Self::ShelveDrop => "Drop a named stash or legacy shelf",
             Self::BisectStart => "Start a bisect session between known good and bad revisions",
             Self::BisectGood => "Mark the current (or specified) revision as good",
             Self::BisectBad => "Mark the current (or specified) revision as bad",
@@ -511,13 +535,18 @@ impl NestedChild {
             Self::BranchDelete => "Delete a local branch from the current view",
             Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
             Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",
-            Self::StashList => "List active stashes, newest first",
-            Self::StashShow => {
-                "Show metadata and diff stored in an active stash without mutating the repository"
-            }
+            Self::StashApply => "Apply a stashed change onto the working copy without removing it from the stash stack",
+            Self::StashShow => "Show the diff stored in a stash entry",
+            Self::StashList => "List active stashes (and any legacy shelves), newest first",
             Self::StashDrop => {
                 "Remove a stashed entry from the active stash stack without applying it"
             }
+            Self::StashClear => "Drop all active signed stashes from the stash stack",
+            Self::SparseInit => "Initialize Git sparse-checkout in a colocated repository",
+            Self::SparseSet => "Replace the active sparse-checkout patterns or cone directories",
+            Self::SparseAdd => "Add patterns or cone directories to the active sparse-checkout list",
+            Self::SparseList => "List active sparse-checkout patterns and skip-worktree index entries",
+            Self::SparseDisable => "Disable sparse-checkout and materialize the full working tree",
         }
     }
 
@@ -792,6 +821,16 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashApply => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Apply(StashApplyArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
             Self::StashPop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
             }),
@@ -800,16 +839,31 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
-            Self::StashShow => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
-                    matches,
-                )?)),
-            }),
             Self::StashDrop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Drop(StashDropArgs::from_arg_matches(
                     matches,
                 )?)),
             }),
+            Self::StashClear => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Clear(StashClearArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::SparseInit => Command::Sparse(SparseCommand::Init(
+                SparseInitArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseSet => Command::Sparse(SparseCommand::Set(
+                SparseSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseAdd => Command::Sparse(SparseCommand::Add(
+                SparseAddArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseList => Command::Sparse(SparseCommand::List(
+                SparseListArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseDisable => Command::Sparse(SparseCommand::Disable(
+                SparseDisableArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }

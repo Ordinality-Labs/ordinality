@@ -81,6 +81,7 @@ pub(super) fn command_label(command: &Command) -> &'static str {
         Command::Agent(_) => "agent",
         Command::Hosted(_) => "hosted",
         Command::Git(_) => "git",
+        Command::Sparse(_) => "sparse",
         Command::Pr(_) => "pr",
         Command::File(_) => "file",
         Command::Blame(_) => "blame",
