@@ -65,8 +65,9 @@ pub mod test_hooks {
         complete_tags_in_dir, complete_workspaces_in_dir,
     };
     pub use crate::cli::dispatch::{
-        build_scoped_command, build_shallow_top_level_command, is_top_level_help_request,
-        parse_cli_from, scan_stage_one, NestedChild, TopCommand,
+        build_scoped_command, build_shallow_top_level_command, build_version_command,
+        is_top_level_help_request, is_version_request, parse_cli_from, scan_stage_one,
+        targets_proof_verify, HelpLevel, NestedChild, TopCommand,
     };
     pub use crate::cli::fast_path::{match_fast_path, FastPath, FastPathCommand};
     pub use crate::cli::help::{

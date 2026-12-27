@@ -434,12 +434,15 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
         (&["ord", "checkout", "main"], 1),
         (&["ord", "checkout", "--help"], 1),
         (&["ord", "branch", "list"], 2),
+        (&["ord", "branch", "list", "--help"], 2),
         (&["ord", "bookmark", "list"], 2),
         (&["ord", "bookmark", "create", "feat"], 2),
         (&["ord", "stash", "pop"], 2),
         (&["ord", "stash", "list"], 2),
         (&["ord", "stash", "show"], 2),
         (&["ord", "agent", "list"], 2),
+        (&["ord", "agent", "list", "--help"], 2),
+        (&["ord", "agent", "show", "--help"], 2),
         (&["ord", "-C", ".", "agent", "policy"], 2),
         (&["ord", "agent", "close", "--all"], 2),
     ] {
@@ -455,20 +458,19 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
     }
 
     // Hybrid groups fall back to eager group args (child == None) when bare,
-    // when a help flag appears before `--`, or when agent run flags / `--` precede.
+    // when a group-level help flag precedes any child, or when agent run flags / `--` precede.
     for args in [
         &["ord", "branch"][..],
         &["ord", "bookmark"],
         &["ord", "bookmark", "--help"],
-        &["ord", "branch", "list", "--help"],
         &["ord", "stash"],
         &["ord", "stash", "--json"],
+        &["ord", "agent", "--help"],
         &["ord", "agent", "--", "true"],
         &["ord", "agent", "--", "list"],
         &["ord", "agent", "--name", "bot", "--", "true"],
         &["ord", "agent", "--name", "bot", "list"],
         &["ord", "agent", "-C", ".", "policy"],
-        &["ord", "agent", "list", "--help"],
     ] {
         let stage_one = scan_stage_one(&os_args(args))
             .unwrap_or_else(|| panic!("expected stage_one match for {args:?}"));

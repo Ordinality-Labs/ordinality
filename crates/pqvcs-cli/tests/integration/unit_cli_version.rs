@@ -10,7 +10,15 @@ use pqvcs_cli_runtime::OutputBuffer;
 fn version_fast_path_outputs_banner_and_json_with_zero_exit() {
     let cwd = std::env::temp_dir();
     let expected_banner = format!("{VERSION_BANNER}\n");
-    for args in [&["version"][..], &["--version"], &["-V"]] {
+    for args in [
+        &["version"][..],
+        &["--version"],
+        &["-V"],
+        &["--no-pager", "--version"],
+        &["--color=never", "--version"],
+        &["--color", "never", "-V"],
+        &["-C", ".", "-V"],
+    ] {
         let out = run_in_process(&cwd, args);
         assert_eq!(out.exit_code, 0, "args={args:?}");
         assert_eq!(

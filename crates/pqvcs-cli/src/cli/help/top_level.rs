@@ -32,6 +32,20 @@ pub struct TopLevelHelp {
     pub exit_code: u8,
 }
 
+impl TopLevelHelp {
+    pub(in crate::cli) fn write_and_exit_code(self) -> std::process::ExitCode {
+        match self.stream {
+            TopLevelHelpStream::Stdout => {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), self.text.as_bytes());
+            }
+            TopLevelHelpStream::Stderr => {
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), self.text.as_bytes());
+            }
+        }
+        std::process::ExitCode::from(self.exit_code)
+    }
+}
+
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
 }
