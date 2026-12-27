@@ -24,7 +24,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, LazySigner, VerifiedKeyStore};
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
@@ -787,39 +787,41 @@ fn apply_resolution(
     } else {
         op_type::REBASE
     };
-    let op = (|| {
-        if needs_checkout {
-            checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
+    let batch = repo.store().batch();
+    batch
+        .put(&rewrite.next_view.encode()?)
+        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err.into()))?;
+    let tx_result = checkout::execute_transaction(
+        &repo,
+        &mut idx,
+        &signer,
+        checkout::CheckoutTx {
+            from: &rewrite.old_wc_tree,
+            to: &rewrite.new_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_kind,
+                view: &rewrite.next_view,
+                created: &rewrite.created,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
+    )
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
         }
-        record(
-            &repo,
-            &mut idx,
-            signer.resolve()?,
-            op_kind,
-            &rewrite.next_view,
-            &rewrite.created,
-            None,
-        )
-    })()
-    .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &rewrite.old_wc_tree,
-            &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
-        Some(report)
-    } else {
-        None
-    };
+    }
+    let checkout_report = needs_checkout.then_some(tx_result.report);
 
     if as_json {
         let out = json_output::format_apply_json(
@@ -1170,41 +1172,37 @@ fn commit_tool_resolution(
     })?;
 
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
-    }
     let op_kind = if rewrite.created.len() == 1 {
         op_type::RESTORE
     } else {
         op_type::REBASE
     };
-    let op = record(
+    let batch = repo.store().batch();
+    batch.put(&rewrite.next_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_kind,
-        &rewrite.next_view,
-        &rewrite.created,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &rewrite.old_wc_tree,
+            to: &rewrite.new_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_kind,
+                view: &rewrite.next_view,
+                created: &rewrite.created,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    let checkout_report = if needs_checkout {
-        let (report, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &rewrite.old_wc_tree,
-            &rewrite.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
-        Some(report)
-    } else {
-        None
-    };
+    }
+    let checkout_report = needs_checkout.then_some(tx_result.report);
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(|source| {
         CliError::RecordedThenFailed {
             op: id_prefix(&op),

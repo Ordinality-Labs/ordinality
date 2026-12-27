@@ -18,6 +18,7 @@ use pqvcs_wire::hosted_enrollment::{
 };
 use serde_json::{json, Value};
 
+use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
 pub use super::iam_types::{
     ApplianceIamState, IssuedUserCredential, OidcExchangeResult, RegisterRepoOptions,
     RegisteredRepository, RevokeUserResult, DEFAULT_AUDIT_JSONL_REL, IAM_STATE_FILE,
@@ -29,6 +30,7 @@ use super::{
     DEFAULT_RETENTION_MS,
 };
 use crate::control_plane_audit::JsonlAuditExporter;
+use crate::license::LicenseError;
 
 const IAM_STATE_LOCK_FILE: &str = ".iam-state.lock";
 
@@ -122,6 +124,20 @@ fn register_repository_locked(
         .any(|r| r.repository_id_hex.eq_ignore_ascii_case(&repo_hex))
     {
         return Err(format!("repository `{repo_hex}` is already registered"));
+    }
+
+    let verified_license =
+        load_and_authorize_appliance_license(appliance_dir, team_id, opts.now_ms)
+            .map_err(|err| err.to_string())?;
+    let active_repos = state.repositories.len() as u64;
+    let max_repos = verified_license.payload().max_repos;
+    if active_repos >= max_repos {
+        return Err(LicenseError::QuotaExceeded {
+            resource: "repositories",
+            active: active_repos,
+            limit: max_repos,
+        }
+        .to_string());
     }
     let authority_journal_id = match opts.authority_journal_id {
         Some(v) => v,
@@ -523,6 +539,41 @@ pub fn exchange_oidc_token(
         let audit_scope =
             decode_fixed_hex::<48>(&authorized_repos[0].scope_digest_hex, "scope_digest_hex")?;
 
+        let team_id = decode_fixed_hex::<16>(&state.team_id_hex, "team_id_hex")?;
+        let verified_license =
+            match load_and_authorize_appliance_license(appliance_dir, team_id, now_ms) {
+                Ok(lic) => lic,
+                Err(err) => {
+                    let _ = exporter.append_governance_event(
+                        now_ms,
+                        &claims.subject,
+                        &audit_scope,
+                        "oidc-login",
+                        "host-deny-license",
+                    );
+                    return Err(err.to_string());
+                }
+            };
+        let active_subjects = active_oidc_subjects(&state, now_ms);
+        let max_seats = verified_license.payload().max_seats;
+        if !active_subjects.contains(claims.subject.as_str())
+            && (active_subjects.len() as u64) >= max_seats
+        {
+            let err = LicenseError::QuotaExceeded {
+                resource: "seats",
+                active: active_subjects.len() as u64,
+                limit: max_seats,
+            };
+            let _ = exporter.append_governance_event(
+                now_ms,
+                &claims.subject,
+                &audit_scope,
+                "oidc-login",
+                "host-deny-license",
+            );
+            return Err(err.to_string());
+        }
+
         let serial = state.next_cert_serial;
         state.next_cert_serial = state.next_cert_serial.saturating_add(1);
         let sanitized_sub = sanitize_identity_label(&claims.subject);
@@ -850,7 +901,7 @@ fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {
     decode_fixed_hex::<48>(&first.scope_digest_hex, "scope_digest_hex")
 }
 
-fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
+pub(super) fn load_service_config_json(appliance_dir: &Path) -> Result<Value, String> {
     let path = appliance_dir.join("service-config.json");
     let bytes = fs::read(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|err| format!("parse {}: {err}", path.display()))

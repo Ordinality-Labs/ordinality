@@ -304,14 +304,15 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed
 
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules";
+  ord help revsets     Complete revset syntax, operators, and all 24 functions
+  ord help templates   Complete log template placeholders, combinators, and styling rules";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
 
 SYMBOLS
-  @                     Working-copy revision in the current view
+  @                     Working-copy revision in the current workspace
+  <workspace>@          Working-copy revision of the named workspace (e.g. default@)
   <branch>              Local branch name (exact match takes priority over operators/aliases)
   tag:<name>            Explicit tag lookup
   remote:<name>         Explicit remote-tracking branch (also refs/remotes/<name>)
@@ -322,7 +323,7 @@ SYMBOLS
   <alias>               Revset alias defined under revset-alias.<name>
 
 PARENT OFFSETS
-  rev-                  First parent (repeatable: @--, main-)
+  rev-                  First parent (repeatable: @--, main-, default@-)
   rev~N                 Walk N first-parents (N >= 1, e.g. @~2, main~3)
   rev^ / rev^N          1-indexed parent selector (N >= 1, e.g. @^2 for second merge parent)
 
@@ -331,17 +332,27 @@ OPERATORS (highest to lowest precedence)
   A..B                  Revisions reachable from B that are not ancestors of A
   ..B                   Ancestors of B (inclusive)
   A..                   Revisions reachable from any head that are not ancestors of A
+  A::B                  Inclusive DAG range: descendants of A that are also ancestors of B
+  ::B                   Ancestors of B (inclusive, equivalent to ancestors(B))
+  A::                   Descendants of A (inclusive, equivalent to descendants(A))
   A & B                 Set intersection
   A ~ B                 Set difference (in A and not in B)
   A | B                 Set union
 
-FUNCTIONS (17 built-in)
-  all()                 All revisions reachable from @, branches, tags, and remotes
+FUNCTIONS (24 built-in)
+  all()                 All revisions reachable from @, workspaces, branches, tags, and remotes
   heads([x])            Heads of x (or of all() when omitted)
+  roots(x)              Roots of x (revisions in x with no parent in x)
   ancestors(x)          x and all of its ancestors
   descendants(x)        x and all of its descendants
   children(x)           Direct children of revisions in x
   parents(x)            Direct parents of revisions in x
+  fork_point(x)         Common ancestor head(s) (merge base) of all revisions in x
+  working_copies()      Working-copy revisions across all workspaces
+  trunk()               Default trunk branch (configurable via revset.trunk)
+  mutable()             Revisions not in immutable() (equivalent to all() ~ immutable())
+  immutable()           Ancestors of trunk, tags, and remotes (configurable via revset.immutable_heads)
+  bookmarks([pattern])  Revisions pointed to by local branches (optionally matching pattern/glob)
   conflicts()           Revisions whose tree contains conflict entries
   files(path)           Revisions that changed repository-relative path
   diff_contains(p[,f])  Revisions whose diff matches regex p (optionally restricted to path f)
@@ -354,10 +365,15 @@ FUNCTIONS (17 built-in)
   after(date)           Revisions at or after date (YYYY-MM-DD, RFC 3339 UTC, 7d, 2h, today, yesterday, now)
   before(date)          Revisions at or before date
 
+CONFIGURATION
+  revset.trunk            Override trunk() revset (default: origin/main..trunk or local main..trunk)
+  revset.immutable_heads  Override immutable() head set (default: trunk, tags, and remote branches)
+
 EXAMPLES
-  ord log -r 'main..@'
-  ord log -r 'ancestors(@) & author(alice)'
-  ord log -r 'heads() | conflicts()'
+  ord log -r 'trunk()..@'
+  ord log -r 'working_copies() | ::default@'
+  ord log -r 'mutable() & ancestors(@)'
+  ord log -r 'fork_point(main | @)::main'
   ord log -r 'after(7d) & files(crates/pqvcs-cli/src/revset.rs)'
 ";
 
@@ -368,21 +384,38 @@ USAGE
   ord log -T '<TEMPLATE>'
   ord config set log.template '<TEMPLATE>'
 
-PLACEHOLDERS (14 canonical + 4 shorthands)
-  {change_id}           Full 32-character Change_ID (shortest-unique prefix highlighted)
-  {change_id_short}     Short 8-character Change_ID prefix (shorthand: {change})
-  {revision}            Full hex Revision digest (shorthand: {commit_id})
-  {revision_short}      Short 12-character Revision hex prefix (shorthand: {rev})
-  {time}                Timestamp (relative age on TTY or --time=relative; UTC otherwise)
-  {signer}              Signer label (you / agent / other device)
-  {description}         Escaped revision description (shorthand: {desc})
-  {branches}            Comma-separated escaped local branch names
-  {tags}                Comma-separated escaped tag names
-  {git}                 Mapped 12-character Git commit hex, if colocated
-  {git_author}          Escaped observed Git author, if any
-  {git_committer}       Escaped observed Git committer, if any
-  {op_tag}              Operation tag (rescue / run closed), if any
-  {working_copy}        '@' for the working-copy revision, empty otherwise
+PLACEHOLDERS (20 canonical + 4 shorthands)
+  {change_id}              Full 32-character Change_ID (shortest-unique prefix highlighted)
+  {change_id_short}        Short 8-character Change_ID prefix (shorthand: {change})
+  {revision}               Full hex Revision digest (shorthand: {commit_id})
+  {revision_short}         Short 12-character Revision hex prefix (shorthand: {rev})
+  {time}                   Timestamp (relative age on TTY or --time=relative; UTC otherwise)
+  {signer}                 Signer label (you / agent / other device)
+  {description}            Escaped revision description (shorthand: {desc})
+  {description_first_line} First line of escaped revision description
+  {branches}               Comma-separated escaped local branch names
+  {tags}                   Comma-separated escaped tag names
+  {git}                    Mapped 12-character Git commit hex, if colocated
+  {git_author}             Escaped observed Git author, if any
+  {git_committer}          Escaped observed Git committer, if any
+  {op_tag}                 Operation tag (rescue / run closed), if any
+  {working_copy}           '@' for the working-copy revision, empty otherwise
+  {conflict}               'conflict' when the revision tree contains conflicts, empty otherwise
+  {empty}                  'empty' when the revision has no tree changes, empty otherwise
+  {immutable}              'immutable' when the revision is in immutable(), empty otherwise
+  {parents}                Space-separated short parent revision hex prefixes
+  {workspaces}             Comma-separated escaped <workspace>@ names at this revision
+
+EXPRESSION COMBINATORS
+  Templates may be written as '{placeholder}' strings, as top-level combinator
+  expressions, or with combinators embedded inside '{...}':
+  if(cond, then[, else])   Render 'then' when cond is non-empty, otherwise 'else' (or '')
+  separate(sep, a, b, ...) Join non-empty rendered arguments with sep
+  label(style, expr)       Apply semantic ANSI style to expr (warning, conflict, error, ok,
+                           working_copy, dim, branch, header, bold, timestamp, change_id,
+                           revision_id, added, modified, deleted)
+  truncate_end(width, expr) Truncate expr to at most width visible characters
+  a ++ b / !expr           Concatenate expressions / negate truthiness in expression context
 
 ESCAPES
   {{ / }}               Literal '{' or '}'
@@ -398,7 +431,9 @@ STYLING & COLOR
 
 EXAMPLES
   ord log -T '{working_copy} {change_id_short} {time} {branches} {description}'
-  ord log --no-graph -T '{change} {rev} {signer} {desc}'
+  ord log -T 'if(empty, \"(empty)\", description_first_line)'
+  ord log -T 'separate(\" \", change_id_short, label(\"warning\", conflict), truncate_end(50, description_first_line))'
+  ord log --no-graph -T '{change} {workspaces} {if(immutable, \"[imm]\", \"[mut]\")} {description_first_line}'
 ";
 
 /// Returns the built-in topic text when `args` (excluding argv[0]) invoke

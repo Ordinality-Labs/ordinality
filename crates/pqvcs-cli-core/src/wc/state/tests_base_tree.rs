@@ -183,3 +183,130 @@ fn flat_entries_from_wc_records_omits_pending_removals() {
         Some(&entry(EntryKind::Conflict, 3))
     );
 }
+
+#[test]
+fn extended_summary_flags_round_trip_and_legacy_fallback() {
+    use std::path::Path;
+
+    let tree = id(55);
+
+    // Clean records produce FLAG_EXTENDED_SUMMARY with max path length encoded.
+    let mut clean = WcState::new(10);
+    clean
+        .records
+        .insert(b"dir/clean.txt".to_vec(), normal_rec(1, None));
+    let clean_flags = clean.summary_flags_from_records(false);
+    clean.set_base_tree(Some(tree.clone()), clean_flags);
+    assert!(clean.has_extended_summary());
+    assert!(!clean.has_conflicts());
+    assert!(!clean.has_submodules());
+    assert!(!clean.has_unmaterialized());
+    assert!(!clean.has_pending());
+    assert!(!clean.may_have_portability_warnings(Path::new("/tmp/repo")));
+    // Moving the repo under a root that pushes base_units + max_len > 260
+    // conservatively triggers a portability scan.
+    let deep_root = format!("/{}", "a".repeat(250));
+    assert!(clean.may_have_portability_warnings(Path::new(&deep_root)));
+    let encoded = clean.encode().unwrap();
+    assert_eq!(WcState::decode(&encoded).unwrap(), clean);
+
+    // Legacy summary_flags without FLAG_EXTENDED_SUMMARY conservatively fall back.
+    let mut legacy = clean.clone();
+    legacy.set_base_tree(Some(tree.clone()), 0);
+    assert!(!legacy.has_extended_summary());
+    assert!(legacy.has_unmaterialized());
+    assert!(legacy.has_pending());
+    assert!(legacy.may_have_portability_warnings(Path::new("/tmp/repo")));
+    let legacy_encoded = legacy.encode().unwrap();
+    let legacy_decoded = WcState::decode(&legacy_encoded).unwrap();
+    assert!(!legacy_decoded.has_extended_summary());
+    assert!(legacy_decoded.has_unmaterialized());
+    assert!(legacy_decoded.has_pending());
+    assert!(legacy_decoded.may_have_portability_warnings(Path::new("/tmp/repo")));
+
+    // Unmaterialized, pending (including wanted: None), conflict, submodule, and
+    // tree-intrinsic portability issues all set their respective flags.
+    let mut flagged = WcState::new(20);
+    flagged.records.insert(
+        b"unmat.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: entry(EntryKind::File, 2),
+                reason: b"not UTF-8".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    flagged.records.insert(
+        b"pending_rm.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: None,
+                disk: id(3),
+                reason: super::reason::IN_USE.to_vec(),
+            },
+            size: 5,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    flagged.records.insert(
+        b"sub".to_vec(),
+        WcRecord {
+            state: PathState::Normal(entry(EntryKind::Submodule, 4)),
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    flagged.records.insert(
+        b"conflict.txt".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: id(5),
+                written: None,
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    flagged
+        .records
+        .insert(b"CON.txt".to_vec(), normal_rec(6, None));
+    let flags = flagged.summary_flags_from_records(false);
+    flagged.set_base_tree(Some(tree.clone()), flags);
+    assert!(flagged.has_extended_summary());
+    assert!(flagged.has_unmaterialized());
+    assert!(flagged.has_pending());
+    assert!(flagged.has_submodules());
+    assert!(flagged.has_conflicts());
+    assert!(flagged.may_have_portability_warnings(Path::new("/a")));
+    let flagged_encoded = flagged.encode().unwrap();
+    assert_eq!(WcState::decode(&flagged_encoded).unwrap(), flagged);
+
+    // Case-clash siblings set FLAG_HAS_PORTABILITY_ISSUES.
+    let mut clash = WcState::new(30);
+    clash
+        .records
+        .insert(b"Readme.md".to_vec(), normal_rec(7, None));
+    clash
+        .records
+        .insert(b"readme.md".to_vec(), normal_rec(8, None));
+    let clash_flags = clash.summary_flags_from_records(false);
+    clash.set_base_tree(Some(tree.clone()), clash_flags);
+    assert!(clash.may_have_portability_warnings(Path::new("/a")));
+
+    // Saturated path length (>= 255 bytes) conservatively triggers portability scan.
+    let mut long_path = WcState::new(40);
+    let rel = format!("{}/{}/file.txt", "d".repeat(120), "e".repeat(130));
+    long_path
+        .records
+        .insert(rel.into_bytes(), normal_rec(9, None));
+    let long_flags = long_path.summary_flags_from_records(false);
+    long_path.set_base_tree(Some(tree), long_flags);
+    assert!(long_path.has_extended_summary());
+    assert!(long_path.may_have_portability_warnings(Path::new("/a")));
+}
