@@ -49,6 +49,46 @@ fn fast_path_matches_exact_commands() {
         match_fast_path(&os_args(&["-V"])),
         Some(fast_path(FastPathCommand::Version, false, &[], None))
     );
+    for (flagged_version, expected_no_pager, expected_color) in [
+        (&["--no-pager", "--version"][..], true, None),
+        (&["--no-pager", "-V"], true, None),
+        (
+            &["--color=never", "--version"],
+            false,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--color=auto", "--version"],
+            false,
+            Some(ColorChoice::Auto),
+        ),
+        (&["--color=always", "-V"], false, Some(ColorChoice::Always)),
+        (
+            &["--color", "never", "--version"],
+            false,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--no-pager", "--color=never", "--version"],
+            true,
+            Some(ColorChoice::Never),
+        ),
+        (
+            &["--color=never", "--no-pager", "-V"],
+            true,
+            Some(ColorChoice::Never),
+        ),
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(flagged_version)),
+            Some(FastPath {
+                no_pager: expected_no_pager,
+                color: expected_color,
+                ..fast_path(FastPathCommand::Version, false, &[], None)
+            }),
+            "args={flagged_version:?}"
+        );
+    }
     assert_eq!(
         match_fast_path(&os_args(&["version", "--json"])),
         Some(fast_path(FastPathCommand::Version, true, &[], None))
@@ -452,6 +492,14 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["-R", ".", "--version"],
         &["--version", "--extra"],
         &["-V", "--extra"],
+        &["--no-pager", "--no-pager", "--version"],
+        &["--color=invalid", "--version"],
+        &["--color", "invalid", "--version"],
+        &["--color=never", "--color=always", "--version"],
+        &["--color", "--version"],
+        &["--no-pager", "--version", "--extra"],
+        &["--no-pager"],
+        &["--color=never"],
         &["-C"],
         &["-R"],
         &["--repository"],
