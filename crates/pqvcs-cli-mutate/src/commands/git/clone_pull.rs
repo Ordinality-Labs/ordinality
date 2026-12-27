@@ -222,7 +222,7 @@ pub(super) fn clone_repo(
     if ctx.is_json() {
         let _ = git.run_clone(ctx.external_dir(), &git_args)?;
     } else {
-        git.run_clone_interactive(ctx.external_dir(), &git_args)?;
+        git.run_clone_interactive(ctx.external_dir(), &git_args, ctx.stdin_is_interactive())?;
     }
 
     let init_ctx = if ctx.is_json() {
@@ -358,7 +358,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if ctx.is_json() {
         let _ = git.run(&fetch_args, b"")?;
     } else {
-        git.run_interactive(&fetch_args)?;
+        git.run_interactive(&fetch_args, ctx.stdin_is_interactive())?;
     }
 
     let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
