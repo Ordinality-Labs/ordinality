@@ -58,14 +58,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
     if ctx.is_json() {
         let out = match &args.path {
-            None => {
-                if crate::git::colocate::is_colocated(&repo)
-                    && let Ok(idx) = super::open_index_read_only(&repo)
-                {
-                    crate::git::import::warn_if_git_stale(&repo, &idx);
-                }
-                key_report_json(&repo)?
-            }
+            None => key_report_json(&repo)?,
             Some(path) => path_report_json(&repo, ctx, path, args.revision.as_deref(), limit)?,
         };
         return write_stdout(ctx, &out);
@@ -73,10 +66,11 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let text = match &args.path {
         None => {
-            if crate::git::colocate::is_colocated(&repo)
+            if !presentation.is_quiet()
+                && crate::git::colocate::is_colocated(&repo)
                 && let Ok(idx) = super::open_index_read_only(&repo)
             {
-                crate::git::import::warn_if_git_stale(&repo, &idx);
+                super::warn_if_git_stale(ctx, &repo, &idx);
             }
             key_report(&repo, presentation.style())?
         }
@@ -146,7 +140,6 @@ fn path_report_json(
         repo.config().case_insensitive,
     )?;
     let idx = super::open_index_read_only(repo)?;
-    crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing = Listing::open_with_presentation(
         repo,
         &idx,
@@ -334,7 +327,7 @@ fn path_report(
         repo.config().case_insensitive,
     )?;
     let idx = super::open_index_read_only(repo)?;
-    crate::git::import::warn_if_git_stale(repo, &idx);
+    super::warn_if_git_stale(ctx, repo, &idx);
     let mut listing = Listing::open_with_presentation(
         repo,
         &idx,

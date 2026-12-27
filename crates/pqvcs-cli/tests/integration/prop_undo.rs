@@ -362,7 +362,7 @@ fn do_save(
     let expected: SaveResult = model.save();
     let message = format!("case {case} step {step}");
     run_ok(
-        ord.run(["save", "--allow-empty", "-m", message.as_str()]),
+        ord.run_in_process(["save", "--allow-empty", "-m", message.as_str()]),
         "ord save",
     );
     let context = format!("save at case {case} step {step}");
@@ -416,7 +416,7 @@ fn do_restore(
         args.push(String::from_utf8(path.clone()).unwrap());
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_ok(ord.run(arg_refs), "ord restore");
+    run_ok(ord.run_in_process(arg_refs), "ord restore");
     sync_model(ord, model, op_ids, view_ids, &expected, context);
 }
 
@@ -435,7 +435,7 @@ fn do_plain_undo(
         OpKind::Undo,
         "the model produced no undo Operation"
     );
-    run_ok(ord.run(["undo"]), "ord undo");
+    run_ok(ord.run_in_process(["undo"]), "ord undo");
     let context = format!("plain undo at case {case} step {step}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
     assert_objects_preserved(&before, ord, &context);
@@ -480,7 +480,7 @@ fn do_op_undo(
     let before = object_inventory(&ord.work());
     let positions = model.undo_op(target);
     run_ok(
-        ord.run(["undo", "--op", target_hex.as_str()]),
+        ord.run_in_process(["undo", "--op", target_hex.as_str()]),
         "ord undo --op",
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");
@@ -621,14 +621,14 @@ fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let holder = OrdHarness::key_holder(&format!("prop-undo-keys-s{shard}"));
+    let holder = common::shared_keys();
     let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
     let cases_with_redo = std::sync::atomic::AtomicUsize::new(0);
     common::run_parallel(
         &cases,
         |case| format!("undo property case seed {case} failed"),
         |&case| {
-            if run_case(case, &holder, &agent_secret) {
+            if run_case(case, holder, &agent_secret) {
                 cases_with_redo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(())

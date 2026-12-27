@@ -826,7 +826,8 @@ fn resolve_rejects_conflict_root_junction_and_skips_nested_junctions() {
     );
     let flat = inspect(&ord, |repo, idx| {
         let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
+        let change =
+            Change::decode(&repo.store().get(view.default_working_copy()).unwrap()).unwrap();
         flat_tree(repo.store(), &change.tree)
     });
     assert!(

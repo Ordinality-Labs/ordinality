@@ -29,7 +29,7 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
 use pqvcs_cli_test_support::git::{cat_file_batch, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ord_ok, sync_records};
+use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process, sync_records};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -242,7 +242,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
               [gc]\n\tauto = 0\n",
         )
         .unwrap();
-    ord_ok(ord, &["init", "--no-git"]);
+    ok_ord_in_process(ord, &["init", "--no-git"]);
 
     let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
     let sentinel = writer
@@ -901,7 +901,7 @@ impl ExportTemplates {
             let (protected, observed) = setup(ord, false);
             assert!(observed.is_none());
             let mut oracle = Oracle::new(ord, false, protected, observed);
-            ord_ok(ord, &["git", "sync"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
             oracle.check("initial sync");
             write_static_fixtures(ord);
             unseeded_state = Some(oracle.into_state());
@@ -912,7 +912,7 @@ impl ExportTemplates {
                 let (protected, observed) = setup(ord, true);
                 assert!(observed.is_some());
                 let mut oracle = Oracle::new(ord, true, protected, observed);
-                ord_ok(ord, &["git", "sync"]);
+                ok_ord_in_process(ord, &["git", "sync"]);
                 oracle.check("initial sync");
                 write_static_fixtures(ord);
                 seeded_state = Some(oracle.into_state());
@@ -947,7 +947,7 @@ fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
     let mut oracle = Oracle::from_state(&ord, state);
 
     fs::write(ord.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
-    ord_ok(&ord, &["save", "-m", "first"]);
+    ok_ord_in_process(&ord, &["save", "-m", "first"]);
     let anchor = oracle.check("first save").unwrap();
 
     let mut story_in_parent = true;
@@ -957,7 +957,7 @@ fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
         edit(&ord, position, input);
         match step {
             Save => {
-                ord_ok(&ord, &["save", "--allow-empty", "-m", "next"]);
+                ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "next"]);
                 story_in_parent = ord.work().join(STORY).exists();
             }
             Restore => {
@@ -967,11 +967,11 @@ fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
                 } else {
                     "stable/keep.txt"
                 };
-                ord_ok(&ord, &["restore", "--from", "@-", path]);
+                ok_ord_in_process(&ord, &["restore", "--from", "@-", path]);
             }
             Move => {
                 move_branches(&ord, &anchor, input & 1 == 0);
-                ord_ok(&ord, &["status"]);
+                ok_ord_in_process(&ord, &["status"]);
             }
         }
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
@@ -990,7 +990,7 @@ fn run_case_with_setup(
 ) {
     let state = {
         let mut oracle = Oracle::new(&ord, seeded, protected, observed);
-        ord_ok(&ord, &["git", "sync"]);
+        ok_ord_in_process(&ord, &["git", "sync"]);
         oracle.check("initial sync");
         write_static_fixtures(&ord);
         oracle.into_state()

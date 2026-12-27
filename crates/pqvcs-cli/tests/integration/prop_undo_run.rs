@@ -8,6 +8,7 @@
 //! closes dead runs, and performs the undo and checkout.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -416,7 +417,10 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     });
 
     edit_work(&ord, &scenario.first_agent, &scenario.device);
-    run_ok(ord.run(["status"]), "ord status with active lock held");
+    run_ok(
+        ord.run_in_process(["status"]),
+        "ord status with active lock held",
+    );
     model.record(OpKind::Device, &scenario.device);
     let interleaved = sync_model(&ord, &scenario.device, "interleaved device status");
     let [snapshot] = appended(&started, &interleaved) else {
@@ -426,11 +430,14 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
 
     edit_work(&ord, &scenario.device, &scenario.saved);
     run_ok(
-        ord.command(["save", "--allow-empty", "-m", "undo run property"])
-            .env(AGENT_RUN_VAR, &run_hex)
-            .env(AGENT_KEY_VAR, agent_secret_text)
-            .output()
-            .unwrap(),
+        ord.run_in_process_with_env(
+            &ord.work(),
+            ["save", "--allow-empty", "-m", "undo run property"],
+            &[
+                (AGENT_RUN_VAR, Some(OsStr::new(&run_hex))),
+                (AGENT_KEY_VAR, Some(OsStr::new(agent_secret_text))),
+            ],
+        ),
         "agent-signed ord save",
     );
     model.record(OpKind::Agent, &scenario.saved);
@@ -469,7 +476,10 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
         }
         Ending::Dead => {
             drop(live.take());
-            run_ok(ord.run(["status"]), "ord status after wrapper death");
+            run_ok(
+                ord.run_in_process(["status"]),
+                "ord status after wrapper death",
+            );
             model.record(OpKind::RunClosed, &scenario.after);
             let closed = sync_model(&ord, &scenario.after, "dead run closure");
             let [close] = appended(&saved, &closed) else {
@@ -494,7 +504,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
-        ord.run(["undo", "--run", &run_hex, "--yes"]),
+        ord.run_in_process(["undo", "--run", &run_hex, "--yes"]),
         "ord undo --run",
     );
     drop(live);
@@ -560,14 +570,14 @@ fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let holder = OrdHarness::key_holder(&format!("prop-undo-run-keys-s{shard}"));
+    let holder = common::shared_keys();
     let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
     let agent_secret_text = agent_secret.to_text().unwrap();
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
         |&case| {
-            run_case(case, &holder, &agent_secret, agent_secret_text.as_str());
+            run_case(case, holder, &agent_secret, agent_secret_text.as_str());
             Ok(())
         },
     )
