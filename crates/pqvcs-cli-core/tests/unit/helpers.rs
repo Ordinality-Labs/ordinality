@@ -1,7 +1,9 @@
 #![allow(unused_imports)]
 use pqvcs_cli_core::helpers::{
-    prefix_eq, read_bounded, strip_repo_prefix, strip_windows_verbatim_prefix,
-    strip_windows_verbatim_wide,
+    classify_metadata, classify_metadata_at, classify_path, dir_usage_no_follow,
+    is_real_dir_metadata, is_symlink_or_reparse, prefix_eq, read_bounded,
+    remove_dir_tree_no_follow, strip_repo_prefix, strip_windows_verbatim_prefix,
+    strip_windows_verbatim_wide, FsEntryKind,
 };
 use std::ffi::OsStr;
 use std::fs;
@@ -276,4 +278,117 @@ fn strip_windows_verbatim_prefix_simplifies_canonicalized_path() {
         "canonicalized path should have verbatim prefix stripped: {text}"
     );
     assert_eq!(std::fs::canonicalize(simplified.as_ref()).unwrap(), canon);
+}
+
+#[test]
+fn classify_dir_usage_and_remove_tree_handle_real_entries_and_missing_paths() {
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let base = f.repo.root();
+    let tree = base.join("tree");
+    let nested = tree.join("sub");
+    fs::create_dir_all(&nested).unwrap();
+    let file_a = tree.join("a.bin");
+    let file_b = nested.join("b.bin");
+    fs::write(&file_a, b"hello").unwrap();
+    fs::write(&file_b, b"world!").unwrap();
+
+    assert_eq!(classify_path(&tree).unwrap(), Some(FsEntryKind::RealDir));
+    assert_eq!(classify_path(&file_a).unwrap(), Some(FsEntryKind::RealFile));
+    assert_eq!(classify_path(&base.join("missing")).unwrap(), None);
+    assert!(!is_symlink_or_reparse(
+        &fs::symlink_metadata(&tree).unwrap()
+    ));
+
+    assert_eq!(dir_usage_no_follow(&tree).unwrap(), (11, 2));
+    assert_eq!(dir_usage_no_follow(&base.join("missing")).unwrap(), (0, 0));
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 11);
+    assert!(!tree.exists());
+    assert_eq!(remove_dir_tree_no_follow(&tree).unwrap(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn classify_dir_usage_and_remove_tree_do_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external = base.join("external");
+    fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("secret.txt");
+    fs::write(&external_file, b"do-not-delete").unwrap();
+
+    let tree = base.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("local.txt"), b"1234").unwrap();
+    let link = tree.join("ext-link");
+    symlink(&external, &link).unwrap();
+
+    let link_meta = fs::symlink_metadata(&link).unwrap();
+    assert_eq!(classify_metadata(&link_meta), FsEntryKind::Symlink);
+    assert!(is_symlink_or_reparse(&link_meta));
+    assert!(!is_real_dir_metadata(&link_meta));
+
+    assert_eq!(dir_usage_no_follow(&tree).unwrap(), (4, 1));
+    assert_eq!(dir_usage_no_follow(&link).unwrap(), (0, 0));
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 4);
+    assert!(!tree.exists());
+    assert!(
+        external_file.exists(),
+        "symlink target must not be deleted by remove_dir_tree_no_follow"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn classify_dir_usage_and_remove_tree_do_not_follow_windows_junctions() {
+    use std::process::Command;
+
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let base = f.repo.root();
+    let external = base.join("external");
+    fs::create_dir_all(&external).unwrap();
+    let external_file = external.join("secret.txt");
+    fs::write(&external_file, b"do-not-delete").unwrap();
+
+    let tree = base.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("local.txt"), b"1234").unwrap();
+    let junction = tree.join("ext-junction");
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&external)
+        .output()
+        .unwrap();
+    if !output.status.success() {
+        return;
+    }
+
+    let j_meta = fs::symlink_metadata(&junction).unwrap();
+    assert_eq!(
+        classify_metadata_at(&junction, &j_meta),
+        FsEntryKind::ReparsePoint
+    );
+    assert_eq!(
+        classify_path(&junction).unwrap(),
+        Some(FsEntryKind::ReparsePoint)
+    );
+    assert!(is_symlink_or_reparse(&j_meta));
+    assert!(!is_real_dir_metadata(&j_meta));
+
+    assert_eq!(dir_usage_no_follow(&tree).unwrap(), (4, 1));
+    assert_eq!(dir_usage_no_follow(&junction).unwrap(), (0, 0));
+
+    let removed = remove_dir_tree_no_follow(&tree).unwrap();
+    assert_eq!(removed, 4);
+    assert!(!tree.exists());
+    assert!(
+        external_file.exists(),
+        "junction target must not be deleted by remove_dir_tree_no_follow"
+    );
 }

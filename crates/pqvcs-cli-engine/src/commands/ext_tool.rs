@@ -189,49 +189,18 @@ pub fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> Stri
 }
 
 /// Searches `PATH` in order for the first installed preset from [`PRESET_NAMES`].
+#[doc(hidden)]
 pub fn detect_installed_preset() -> Option<&'static str> {
-    let path_var = crate::env::var_os("PATH")?;
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
     PRESET_NAMES
         .iter()
         .copied()
-        .find(|&preset| dirs.iter().any(|dir| is_executable_in_dir(dir, preset)))
-}
-
-#[cfg(unix)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let candidate = dir.join(program);
-    fs::metadata(&candidate)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
-}
-
-#[cfg(windows)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let direct = dir.join(program);
-    if fs::metadata(&direct).is_ok_and(|meta| meta.is_file()) {
-        return true;
-    }
-    let pathext = crate::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
-    for ext in pathext.split(';').filter(|e| !e.is_empty()) {
-        let candidate = dir.join(format!("{program}{ext}"));
-        if fs::metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(not(any(unix, windows)))]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let candidate = dir.join(program);
-    fs::metadata(&candidate).is_ok_and(|meta| meta.is_file())
+        .find(|&preset| crate::executable::find_on_path(OsStr::new(preset)).is_some())
 }
 
 /// Splits a command template into tokens without invoking a shell.
 /// Supports single quotes, double quotes, and backslash escapes before quotes,
 /// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
-pub fn tokenize_template(input: &str, env_var: &str) -> Result<Vec<String>, CliError> {
+pub(crate) fn tokenize_template(input: &str, env_var: &str) -> Result<Vec<String>, CliError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;

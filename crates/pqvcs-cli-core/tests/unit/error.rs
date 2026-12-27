@@ -1,4 +1,5 @@
 #![allow(unused_imports)]
+use pqvcs_cli_core::error::InvalidPathReason;
 use pqvcs_cli_core::CliError;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -224,4 +225,36 @@ fn verify_error_includes_actionable_recovery_hint() {
     assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
     assert!(shown.contains("ord bugreport"), "{shown}");
     assert_eq!(err.stable_kind(), "verification_failed");
+}
+
+#[test]
+fn diff_tool_diagnostic_hints_tool_and_env_without_resolve_list() {
+    let err = CliError::DiffTool("unknown diff tool 'bogus'".to_owned());
+    assert_eq!(err.stable_kind(), "diff_tool_error");
+    let diag = err.diagnostic();
+    assert_eq!(diag.summary, "unknown diff tool 'bogus'");
+    let hint = diag
+        .hint
+        .as_deref()
+        .expect("DiffTool error should have hint");
+    assert!(hint.contains("--tool"), "{hint}");
+    assert!(hint.contains("ORD_DIFFTOOL"), "{hint}");
+    assert!(
+        !hint.contains("ord resolve --list"),
+        "DiffTool error hint must not mention 'ord resolve --list': {hint}"
+    );
+    let rendered = diag.render_terminal();
+    assert!(!rendered.contains("ord resolve --list"), "{rendered}");
+}
+
+#[test]
+fn invalid_path_escapes_control_bytes_and_has_stable_kind() {
+    let err = CliError::invalid_path("../evil\x1b[31m\n.rs", InvalidPathReason::OutsideRepository);
+    let shown = err.to_string();
+    assert_eq!(
+        shown,
+        "../evil\\x1b[31m\\x0a.rs: path is outside the repository"
+    );
+    assert!(!shown.contains(['\n', '\x1b']));
+    assert_eq!(err.stable_kind(), "invalid_path");
 }

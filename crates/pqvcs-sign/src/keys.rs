@@ -365,10 +365,21 @@ pub(crate) fn select_signer_with_env_and_mode(
                 }
             }
             KeyUri::Pkcs11 {
-                token, object, raw, ..
+                token,
+                object,
+                slot_id,
+                module_path,
+                raw,
             } => {
-                let signer = Pkcs11Signer::open(token.as_deref(), &object, &raw, &env)
-                    .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                let signer = Pkcs11Signer::open_with_options(
+                    token.as_deref(),
+                    &object,
+                    slot_id.as_deref(),
+                    module_path.as_deref(),
+                    &raw,
+                    &env,
+                )
+                .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
                 SelectedSigner {
                     signer: Box::new(signer),
                     source: KeySource::Pkcs11(raw),
@@ -379,6 +390,8 @@ pub(crate) fn select_signer_with_env_and_mode(
                 key_id,
                 raw,
             } => {
+                let has_helper = env("PQVCS_KMS_HELPER").is_some_and(|v| !v.is_empty());
+                let has_mock = env("PQVCS_KMS_MOCK_DIR").is_some_and(|v| !v.is_empty());
                 let signer: Box<dyn SignerBackend> = if let Some(ep) =
                     env(KMS_ENDPOINT_VAR).filter(|v| !v.is_empty())
                 {
@@ -392,6 +405,14 @@ pub(crate) fn select_signer_with_env_and_mode(
                     Box::new(HttpsKmsSigner::open(
                         &ep_str, &provider, &key_id, &raw, ca_bundle, bearer,
                     )?)
+                } else if has_helper || has_mock {
+                    let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
+                        .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                    Box::new(kms)
+                } else if matches!(provider.as_str(), "aws" | "gcp" | "azure") {
+                    crate::cloud_kms::open_native_cloud_kms(
+                        &provider, &key_id, &raw, ca_bundle, &env,
+                    )?
                 } else {
                     let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
                         .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
@@ -920,76 +941,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
     }
 }
 
-#[cfg(not(all(debug_assertions, unix)))]
-fn load_existing_laptop_key_metadata(
-    store: &KeyStore,
-    entry: &str,
-) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
-    store.load_metadata_confirmed(entry)
-}
-
-#[cfg(all(debug_assertions, unix))]
-fn load_existing_laptop_key_metadata(
-    store: &KeyStore,
-    entry: &str,
-) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
-    if take_confirm_durability_fault(store.dir()) {
-        if store.load_metadata(entry)?.is_some() {
-            return Err(KeyStoreError::PublicationUncertain {
-                entry: entry.to_owned(),
-                dir: store.dir().to_path_buf(),
-                source: io::Error::other("injected directory flush failure"),
-            });
-        }
-        return Ok(None);
-    }
-    store.load_metadata_confirmed(entry)
-}
-
-#[cfg(not(all(debug_assertions, unix)))]
-fn load_confirmed_laptop_key(
-    store: &KeyStore,
-    entry: &str,
-) -> Result<Option<KeyPair>, KeyStoreError> {
-    store.load_confirmed_key_pair(entry)
-}
-
-#[cfg(all(debug_assertions, unix))]
-fn load_confirmed_laptop_key(
-    store: &KeyStore,
-    entry: &str,
-) -> Result<Option<KeyPair>, KeyStoreError> {
-    if take_confirm_durability_fault(store.dir()) {
-        return Err(KeyStoreError::PublicationUncertain {
-            entry: entry.to_owned(),
-            dir: store.dir().to_path_buf(),
-            source: io::Error::other("injected directory flush failure"),
-        });
-    }
-    store.load_confirmed_key_pair(entry)
-}
-
-#[cfg(all(debug_assertions, unix))]
-thread_local! {
-    static CONFIRM_FAULTS: std::cell::RefCell<std::collections::VecDeque<PathBuf>> =
-        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-}
-
 #[cfg(all(debug_assertions, unix))]
 #[doc(hidden)]
-pub fn fail_next_confirm_durability(dir: impl Into<PathBuf>) {
-    CONFIRM_FAULTS.with(|faults| faults.borrow_mut().push_back(dir.into()));
-}
-
-#[cfg(all(debug_assertions, unix))]
-#[doc(hidden)]
-pub fn take_confirm_durability_fault(dir: &Path) -> bool {
-    CONFIRM_FAULTS.with(|faults| {
-        let mut faults = faults.borrow_mut();
-        let Some(index) = faults.iter().position(|target| target == dir) else {
-            return false;
-        };
-        faults.remove(index);
-        true
-    })
-}
+pub use crate::keys_durability::{fail_next_confirm_durability, take_confirm_durability_fault};
+use crate::keys_durability::{load_confirmed_laptop_key, load_existing_laptop_key_metadata};

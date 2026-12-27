@@ -1,4 +1,5 @@
-use pqvcs_sign::git_signer::{armor_signature, dearmor_signature, PGP_BEGIN, PGP_END};
+use pqvcs_sign::git_signer::{armor_signature, dearmor_signature, StatusSink, PGP_BEGIN, PGP_END};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn armor_and_dearmor_round_trip() {
@@ -13,4 +14,54 @@ fn armor_and_dearmor_round_trip() {
 #[test]
 fn dearmor_rejects_missing_block() {
     assert!(dearmor_signature("not a signature").is_err());
+}
+
+#[test]
+fn status_sink_batches_lines_in_order_and_flushes_once() {
+    let chunks = Arc::new(Mutex::new(Vec::new()));
+    let mut sink = StatusSink::with_recorder(Arc::clone(&chunks));
+    sink.write_line("[GNUPG:] NEWSIG");
+    sink.write_line("[GNUPG:] GOODSIG 0123456789ABCDEF alice");
+    sink.write_line("[GNUPG:] VALIDSIG 0123456789ABCDEF 2026-01-01 0 0 4 0 22 10 00");
+    sink.write_line("[GNUPG:] TRUST_ULTIMATE 0 pgp");
+
+    assert!(chunks.lock().unwrap().is_empty());
+
+    sink.flush();
+    drop(sink);
+
+    let recorded = chunks.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        String::from_utf8(recorded[0].clone()).unwrap(),
+        "[GNUPG:] NEWSIG\n\
+         [GNUPG:] GOODSIG 0123456789ABCDEF alice\n\
+         [GNUPG:] VALIDSIG 0123456789ABCDEF 2026-01-01 0 0 4 0 22 10 00\n\
+         [GNUPG:] TRUST_ULTIMATE 0 pgp\n"
+    );
+}
+
+#[test]
+fn status_sink_drop_flushes_on_early_return() {
+    let chunks = Arc::new(Mutex::new(Vec::new()));
+    {
+        let mut sink = StatusSink::with_recorder(Arc::clone(&chunks));
+        sink.write_line("[GNUPG:] NEWSIG");
+        sink.write_line("[GNUPG:] BADSIG 0000000000000000 pqvcs-sign");
+        assert!(chunks.lock().unwrap().is_empty());
+    }
+    let recorded = chunks.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        String::from_utf8(recorded[0].clone()).unwrap(),
+        "[GNUPG:] NEWSIG\n[GNUPG:] BADSIG 0000000000000000 pqvcs-sign\n"
+    );
+}
+
+#[test]
+fn status_sink_none_discards_without_buffering() {
+    let mut sink = StatusSink::open(None).unwrap();
+    sink.write_line("[GNUPG:] NEWSIG");
+    assert!(sink.buf.is_empty());
+    sink.flush();
 }

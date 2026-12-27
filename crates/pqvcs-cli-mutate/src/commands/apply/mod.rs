@@ -2,7 +2,7 @@
 //! application with read-only `--check`/`--dry-run`, agent scope enforcement,
 //! `--3way` conflict fallback, `--save`, and `--json`.
 
-pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, hunk, parser};
+pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, parser};
 mod plan;
 
 use std::collections::BTreeSet;
@@ -35,6 +35,7 @@ use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::record;
 use crate::repo::LockMode;
+use crate::term::Style;
 use crate::wc::checkout;
 
 use self::parser::{parse_patch, FilePatch};
@@ -77,8 +78,9 @@ pub struct ApplyArgs {
     pub patches: Vec<PathBuf>,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileOutcomeStatus {
+pub enum FileOutcomeStatus {
     Created,
     Modified,
     Deleted,
@@ -100,23 +102,25 @@ impl FileOutcomeStatus {
     }
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-struct FileOutcome {
-    path: Vec<u8>,
-    old_path: Option<Vec<u8>>,
-    status: FileOutcomeStatus,
-    hunks: usize,
-    binary: bool,
+pub struct FileOutcome {
+    pub path: Vec<u8>,
+    pub old_path: Option<Vec<u8>>,
+    pub status: FileOutcomeStatus,
+    pub hunks: usize,
+    pub binary: bool,
 }
 
+#[doc(hidden)]
 #[derive(Debug)]
-struct ApplyPlan {
-    current: Change,
-    target_tree: ObjectId,
-    files: Vec<FileOutcome>,
-    conflicts: Vec<Vec<u8>>,
-    hunks_applied: usize,
-    hunks_conflicted: usize,
+pub struct ApplyPlan {
+    pub current: Change,
+    pub target_tree: ObjectId,
+    pub files: Vec<FileOutcome>,
+    pub conflicts: Vec<Vec<u8>>,
+    pub hunks_applied: usize,
+    pub hunks_conflicted: usize,
 }
 
 /// Applies one or more unified diff patches to the working copy.
@@ -352,7 +356,13 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         })
     } else {
-        let output = render_apply_human("applied", args, &plan, saved_change_id.as_deref());
+        let output = render_apply_human(
+            "applied",
+            args,
+            &plan,
+            saved_change_id.as_deref(),
+            ctx.presentation().style(),
+        );
         write_stdout(ctx, &output)
     };
 
@@ -396,7 +406,7 @@ fn apply_dry_run(
             } else {
                 "would apply"
             };
-            render_apply_human(verb, args, &plan, None)
+            render_apply_human(verb, args, &plan, None, ctx.presentation().style())
         };
         write_stdout(ctx, &output)
     })
@@ -469,48 +479,85 @@ fn collect_target_paths(patches: &[FilePatch]) -> Vec<Vec<u8>> {
     seen.into_iter().collect()
 }
 
-fn render_apply_human(
+fn style_file_status(status: FileOutcomeStatus, style: Style) -> String {
+    let label = status.as_str();
+    match status {
+        FileOutcomeStatus::Created => style.added(label),
+        FileOutcomeStatus::Modified => style.modified(label),
+        FileOutcomeStatus::Deleted => style.deleted(label),
+        FileOutcomeStatus::Renamed | FileOutcomeStatus::Copied => style.kind_changed(label),
+        FileOutcomeStatus::Conflicted => style.conflict(label),
+    }
+}
+
+#[doc(hidden)]
+pub fn render_apply_human(
     verb: &str,
     args: &ApplyArgs,
     plan: &ApplyPlan,
     saved_change_id: Option<&str>,
+    style: Style,
 ) -> String {
     let mut out = String::new();
     let count = plan.files.len();
     let noun = if count == 1 { "file" } else { "files" };
-    if let Some(change_id) = saved_change_id {
-        let _ = writeln!(out, "{verb} patch to {count} {noun} (saved {change_id})");
-    } else if args.save {
-        let _ = writeln!(out, "{verb} patch to {count} {noun} (with --save)");
+    let styled_verb = if !plan.conflicts.is_empty() {
+        style.warning(verb)
+    } else if verb == "would apply" {
+        style.header(verb)
     } else {
-        let _ = writeln!(out, "{verb} patch to {count} {noun}");
+        style.ok(verb)
+    };
+    if let Some(change_id) = saved_change_id {
+        let _ = writeln!(
+            out,
+            "{styled_verb} patch to {count} {noun} (saved {})",
+            style.change_id_unique(change_id)
+        );
+    } else if args.save {
+        let _ = writeln!(
+            out,
+            "{styled_verb} patch to {count} {noun} {}",
+            style.dim("(with --save)")
+        );
+    } else {
+        let _ = writeln!(out, "{styled_verb} patch to {count} {noun}");
     }
     for file in &plan.files {
         let label = match &file.old_path {
-            Some(old) => format!("{} -> {}", escape(old), escape(&file.path)),
-            None => escape(&file.path),
+            Some(old) => format!(
+                "{} -> {}",
+                style.path(&escape(old)),
+                style.path(&escape(&file.path))
+            ),
+            None => style.path(&escape(&file.path)),
         };
+        let status = style_file_status(file.status, style);
         if file.binary {
-            let _ = writeln!(out, "  {} {} (binary)", file.status.as_str(), label);
+            let _ = writeln!(out, "  {status} {label} {}", style.dim("(binary)"));
         } else {
-            let _ = writeln!(
-                out,
-                "  {} {} ({} {})",
-                file.status.as_str(),
-                label,
+            let detail = format!(
+                "({} {})",
                 file.hunks,
                 if file.hunks == 1 { "hunk" } else { "hunks" }
             );
+            let _ = writeln!(out, "  {status} {label} {}", style.dim(&detail));
         }
     }
     if !plan.conflicts.is_empty() {
         let _ = writeln!(
             out,
-            "conflicts ({}) recorded; run 'ord resolve --list' to inspect and resolve:",
-            plan.conflicts.len()
+            "{} {}",
+            style.conflict(&format!("conflicts ({}) recorded;", plan.conflicts.len())),
+            style.dim("run 'ord resolve --list' to inspect and resolve:")
         );
         for path in &plan.conflicts {
-            let _ = writeln!(out, "  conflict {}", escape(path));
+            let _ = writeln!(
+                out,
+                "  {} {}",
+                style.conflict("conflict"),
+                style.path(&escape(path))
+            );
         }
     }
     out

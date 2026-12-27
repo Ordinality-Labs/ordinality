@@ -2,9 +2,10 @@
 use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_cli_engine::commands::{open_index_read_only, BridgeContext, RunContext};
 use pqvcs_cli_inspect::commands::status::{
-    changed_paths, collect_status, crlf, parked_git_ref, pending_index_update, render_git_section,
-    render_status, revision_full, revision_prefix, status_attributes, status_json, GitObservation,
-    LazyStatusAttributes, LineEndings, PathChange, PathChangeKind, StatusReport,
+    bisect, changed_paths, collect_status, crlf, parked_git_ref, pending_index_update,
+    render_git_section, render_status, revision_full, revision_prefix, status_attributes,
+    status_json, status_render, GitObservation, LazyStatusAttributes, LineEndings, PathChange,
+    PathChangeKind, StatusReport,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
@@ -491,6 +492,7 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
         parent: Some(revision_full(&revision)),
         parent_prefix: Some(revision_prefix(&revision)),
         git: Some((observation, view)),
+        bisect: None,
         changes: vec![
             PathChange {
                 path: b"added.txt".to_vec(),
@@ -632,6 +634,7 @@ fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
         parent: Some(revision_full(&revision)),
         parent_prefix: Some(revision_prefix(&revision)),
         git: Some((observation, view)),
+        bisect: None,
         changes: vec![],
         conflicts: vec![],
         unmaterialized: vec![],

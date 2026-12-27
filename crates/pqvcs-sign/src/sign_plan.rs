@@ -131,8 +131,7 @@ pub(crate) fn build_claims(p: &Plan<'_>, args: &SignArgs) -> Claims {
     claims
 }
 
-#[doc(hidden)]
-pub fn verify_options<'a>(
+pub(crate) fn verify_options<'a>(
     p: &'a Plan<'a>,
     args: &'a SignArgs,
     pins: &'a [pqvcs_kernel::crypto::KeyId],

@@ -1,15 +1,14 @@
 use clap::Command as ClapCommand;
 use clap::{Args, CommandFactory, FromArgMatches};
 use pqvcs_sign::cli::{
-    build_scoped_command, match_fast_path, parse_cli_from, scan_stage_one, validate_cli, Cli,
-    FastPath, KeyChild, KeyDispatch, StageOneMatch, TopCommand,
+    build_scoped_command, build_shallow_top_level_command, is_top_level_help_request,
+    parse_cli_from, scan_stage_one, validate_cli, Cli, KeyChild, KeyDispatch, StageOneMatch,
+    TopCommand,
 };
-use pqvcs_sign::keys::{KeyArgs, KeyBaseArgs, ProfileArg};
-use pqvcs_sign::output::OutputMode;
+use pqvcs_sign::keys::{KeyArgs, KeyBaseArgs};
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -77,294 +76,6 @@ fn assert_parse_matches_full_cli(args: &[&str]) {
             );
         }
     }
-}
-
-#[test]
-fn fast_path_matches_version_variants_in_any_order() {
-    assert_eq!(
-        match_fast_path(&os_args(&["--version"])),
-        Some(FastPath::Version(OutputMode::Human))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V"])),
-        Some(FastPath::Version(OutputMode::Human))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "--json"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--json", "--version"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "--json"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--json", "-V"])),
-        Some(FastPath::Version(OutputMode::Json))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "-q"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-q", "--version"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--version", "--quiet"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--quiet", "--version"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "-q"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-q", "-V"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["-V", "--quiet"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-    assert_eq!(
-        match_fast_path(&os_args(&["--quiet", "-V"])),
-        Some(FastPath::Version(OutputMode::Quiet))
-    );
-}
-
-#[test]
-fn fast_path_matches_plain_key_variants_in_valid_positions() {
-    assert_eq!(
-        match_fast_path(&os_args(&["key"])),
-        Some(FastPath::Key {
-            mode: OutputMode::Human,
-            key_file: None,
-            profile: None,
-        })
-    );
-    for args in [&["key", "--json"][..], &["--json", "key"]] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Json,
-                key_file: None,
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "-q"][..],
-        &["-q", "key"],
-        &["key", "--quiet"],
-        &["--quiet", "key"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Quiet,
-                key_file: None,
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "--key-file", "/tmp/ci.key", "--json"][..],
-        &["--json", "key", "--key-file=/tmp/ci.key"],
-        &["key", "--json", "--key-file=/tmp/ci.key"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Json,
-                key_file: Some(PathBuf::from("/tmp/ci.key")),
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-    for args in [
-        &["key", "--profile", "strict", "--key-file", "k.txt", "-q"][..],
-        &["--quiet", "key", "--key-file=k.txt", "--profile=strict"],
-        &["key", "-q", "--profile=strict", "--key-file", "k.txt"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Quiet,
-                key_file: Some(PathBuf::from("k.txt")),
-                profile: Some(ProfileArg::Strict),
-            }),
-            "args={args:?}"
-        );
-    }
-    assert_eq!(
-        match_fast_path(&os_args(&["key", "--profile=default"])),
-        Some(FastPath::Key {
-            mode: OutputMode::Human,
-            key_file: None,
-            profile: Some(ProfileArg::Default),
-        })
-    );
-}
-
-#[test]
-fn fast_path_matches_version_and_key_with_color() {
-    for (args, expected) in [
-        (&["--version", "--color", "never"][..], OutputMode::Human),
-        (&["--color=always", "--version"], OutputMode::Human),
-        (&["-V", "--color", "auto"], OutputMode::Human),
-        (&["--color=never", "-V", "--json"], OutputMode::Json),
-        (
-            &["--json", "--version", "--color", "always"],
-            OutputMode::Json,
-        ),
-        (&["--color", "auto", "-q", "--version"], OutputMode::Quiet),
-        (&["--quiet", "--color=never", "-V"], OutputMode::Quiet),
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Version(expected)),
-            "args={args:?}"
-        );
-    }
-
-    for args in [
-        &["key", "--color", "never"][..],
-        &["--color=always", "key"],
-        &["--color", "auto", "key"],
-        &["key", "--color=auto"],
-    ] {
-        assert_eq!(
-            match_fast_path(&os_args(args)),
-            Some(FastPath::Key {
-                mode: OutputMode::Human,
-                key_file: None,
-                profile: None,
-            }),
-            "args={args:?}"
-        );
-    }
-
-    assert_eq!(
-        match_fast_path(&os_args(&[
-            "--color",
-            "never",
-            "--json",
-            "key",
-            "--key-file",
-            "k.txt",
-            "--profile",
-            "strict",
-        ])),
-        Some(FastPath::Key {
-            mode: OutputMode::Json,
-            key_file: Some(PathBuf::from("k.txt")),
-            profile: Some(ProfileArg::Strict),
-        })
-    );
-}
-
-#[test]
-fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
-    for args in [
-        &[][..],
-        &["-h"],
-        &["--help"],
-        &["--version", "--help"],
-        &["--version", "--json", "--quiet"],
-        &["--version", "--json", "-q"],
-        &["-V", "--json", "-q"],
-        &["--version", "--version"],
-        &["-V", "--version"],
-        &["-Vq"],
-        &["--json"],
-        &["--quiet"],
-        &["--version", "key"],
-        &["key", "--version"],
-        &["key", "-h"],
-        &["key", "--help"],
-        &["--help", "key"],
-        &["key", "--json", "--quiet"],
-        &["--json", "key", "-q"],
-        &["-q", "key", "--json"],
-        &["--json", "key", "--json"],
-        &["-q", "key", "--quiet"],
-        &["key", "-q", "-q"],
-        &["--key-file", "k.txt", "key"],
-        &["--key-file=k.txt", "key"],
-        &["--profile", "strict", "key"],
-        &["--profile=strict", "key"],
-        &["key", "--key-file"],
-        &["key", "--key-file="],
-        &["key", "--key-file", "-h"],
-        &["key", "--key-file=-h"],
-        &["key", "--key-file", "a", "--key-file", "b"],
-        &["key", "--key-file=a", "--key-file=b"],
-        &["key", "--profile"],
-        &["key", "--profile="],
-        &["key", "--profile", "unknown"],
-        &["key", "--profile=STRICT"],
-        &["key", "--profile", "default", "--profile=strict"],
-        &["--color", "never"],
-        &["--version", "--color"],
-        &["--version", "--color="],
-        &["--version", "--color", "invalid"],
-        &["--version", "--color=NEVER"],
-        &["--version", "--color", "never", "--color=auto"],
-        &["key", "--color"],
-        &["key", "--color="],
-        &["key", "--color", "invalid"],
-        &["key", "--color=ALWAYS"],
-        &["--color", "never", "key", "--color=auto"],
-        &["key", "--color=never", "--color=always"],
-        &["key", "--signer-backend", "software"],
-        &["key", "--key-uri", "file:///tmp/k"],
-        &["key", "--ca-bundle", "/tmp/ca.pem"],
-        &["key", "--", "--json"],
-        &["key", "rotate"],
-        &["key", "revoke"],
-        &["key", "attest-oidc"],
-        &["--json", "key", "rotate"],
-        &["key", "--unknown"],
-        &["key", "extra"],
-        &[
-            "key",
-            "--json",
-            "--key-file",
-            "a",
-            "--profile",
-            "strict",
-            "--extra",
-        ],
-        &["sign", "file.bin"],
-    ] {
-        assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn fast_path_rejects_non_utf8_arg() {
-    use std::os::unix::ffi::OsStrExt;
-    let bad = OsStr::from_bytes(b"\xff").to_os_string();
-    assert_eq!(
-        match_fast_path(&[OsString::from("--version"), bad.clone()]),
-        None
-    );
-    assert_eq!(match_fast_path(&[OsString::from("key"), bad.clone()]), None);
-    assert_eq!(
-        match_fast_path(&[OsString::from("key"), OsString::from("--key-file"), bad]),
-        None
-    );
 }
 
 #[test]
@@ -447,6 +158,23 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Sign,
                 key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "sign", "--help"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "help", "sign"],
+            StageOneMatch {
+                top: TopCommand::Sign,
+                key_dispatch: None,
+                via_help: true,
             },
         ),
         (
@@ -454,6 +182,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Verify,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -461,6 +190,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Inspect,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -475,6 +205,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::SetupCi,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -482,6 +213,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Keygen,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -489,6 +221,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::GitSigner,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -496,6 +229,31 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::BaseOnly),
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "key", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::HelpSummary),
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "help", "key"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::HelpSummary),
+                via_help: true,
+            },
+        ),
+        (
+            &["pqvcs-sign", "key", "help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::HelpSummary),
+                via_help: true,
             },
         ),
         (
@@ -503,6 +261,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::BaseOnly),
+                via_help: false,
             },
         ),
         (
@@ -516,6 +275,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::BaseOnly),
+                via_help: false,
             },
         ),
         (
@@ -531,6 +291,31 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "key", "rotate", "--help"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: false,
+            },
+        ),
+        (
+            &["pqvcs-sign", "help", "key", "rotate"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: true,
+            },
+        ),
+        (
+            &["pqvcs-sign", "key", "help", "rotate"],
+            StageOneMatch {
+                top: TopCommand::Key,
+                key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: true,
             },
         ),
         (
@@ -547,6 +332,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::Revoke)),
+                via_help: false,
             },
         ),
         (
@@ -554,6 +340,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::AttestOidc)),
+                via_help: false,
             },
         ),
     ];
@@ -568,7 +355,7 @@ fn stage_one_matches_all_top_and_nested_key_subcommands_and_global_flags() {
 }
 
 #[test]
-fn stage_one_falls_back_for_help_version_unknowns_and_separators() {
+fn stage_one_falls_back_for_top_help_version_unknowns_and_separators() {
     for args in [
         &["pqvcs-sign"][..],
         &["pqvcs-sign", "-h"],
@@ -583,12 +370,9 @@ fn stage_one_falls_back_for_help_version_unknowns_and_separators() {
         &["pqvcs-sign", "--color", "-h", "key"],
         &["pqvcs-sign", "no-such-command"],
         &["pqvcs-sign", "help"],
-        &["pqvcs-sign", "help", "inspect"],
-        &["pqvcs-sign", "key", "-h"],
-        &["pqvcs-sign", "key", "--help"],
-        &["pqvcs-sign", "key", "--json", "--help"],
-        &["pqvcs-sign", "key", "--help", "rotate"],
-        &["pqvcs-sign", "key", "help"],
+        &["pqvcs-sign", "help", "no-such-command"],
+        &["pqvcs-sign", "help", "key", "unknown-child"],
+        &["pqvcs-sign", "key", "help", "unknown-child"],
         &["pqvcs-sign", "key", "unknown-child"],
         &["pqvcs-sign", "key", "--unknown"],
         &["pqvcs-sign", "key", "--key-file"],
@@ -596,6 +380,32 @@ fn stage_one_falls_back_for_help_version_unknowns_and_separators() {
         &["pqvcs-sign", "key", "--"],
     ] {
         assert_eq!(scan_stage_one(&os_args(args)), None, "args={args:?}");
+    }
+
+    let shallow = build_shallow_top_level_command();
+    assert_eq!(count_subcommands(&shallow), TopCommand::ALL.len());
+    for sub in shallow.get_subcommands() {
+        assert_eq!(count_subcommands(sub), 0, "sub={:?}", sub.get_name());
+        assert_eq!(sub.get_arguments().count(), 0, "sub={:?}", sub.get_name());
+    }
+    for yes in [
+        &["pqvcs-sign"][..],
+        &["pqvcs-sign", "-h"],
+        &["pqvcs-sign", "--help"],
+        &["pqvcs-sign", "help"],
+        &["pqvcs-sign", "--color", "never", "--help"],
+        &["pqvcs-sign", "--json", "help"],
+    ] {
+        assert!(is_top_level_help_request(&os_args(yes)), "args={yes:?}");
+    }
+    for no in [
+        &["pqvcs-sign", "help", "sign"][..],
+        &["pqvcs-sign", "sign", "--help"],
+        &["pqvcs-sign", "--version"],
+        &["pqvcs-sign", "-V"],
+        &["pqvcs-sign", "--unknown", "--help"],
+    ] {
+        assert!(!is_top_level_help_request(&os_args(no)), "args={no:?}");
     }
 }
 
@@ -805,6 +615,21 @@ fn differential_parity_matches_full_cli_across_commands_flags_help_and_errors() 
             "ts.der",
         ],
         // Subcommand help and usage errors
+        vec!["help"],
+        vec!["help", "sign"],
+        vec!["help", "verify"],
+        vec!["help", "inspect"],
+        vec!["help", "key"],
+        vec!["help", "key", "rotate"],
+        vec!["help", "key", "revoke"],
+        vec!["help", "key", "attest-oidc"],
+        vec!["help", "setup-ci"],
+        vec!["help", "keygen"],
+        vec!["help", "git-signer"],
+        vec!["key", "help"],
+        vec!["key", "help", "rotate"],
+        vec!["key", "help", "revoke"],
+        vec!["key", "help", "attest-oidc"],
         vec!["sign", "--help"],
         vec!["sign", "-h"],
         vec!["verify", "--help"],
@@ -842,6 +667,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Sign,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -849,6 +675,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Sign,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -856,6 +683,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Verify,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -863,6 +691,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Inspect,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -870,6 +699,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::SetupCi,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -877,6 +707,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Keygen,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -884,6 +715,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::GitSigner,
                 key_dispatch: None,
+                via_help: false,
             },
         ),
         (
@@ -891,6 +723,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::Rotate)),
+                via_help: false,
             },
         ),
         (
@@ -898,6 +731,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::Revoke)),
+                via_help: false,
             },
         ),
         (
@@ -905,6 +739,7 @@ fn stage_one_matches_subcommand_help_and_renders_byte_identical_to_full_cli() {
             StageOneMatch {
                 top: TopCommand::Key,
                 key_dispatch: Some(KeyDispatch::Child(KeyChild::AttestOidc)),
+                via_help: false,
             },
         ),
     ];

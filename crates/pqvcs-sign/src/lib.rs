@@ -27,6 +27,8 @@ pub mod output;
 pub mod base64;
 #[doc(hidden)]
 pub mod cli;
+#[doc(hidden)]
+pub mod cloud_kms;
 pub mod display;
 #[doc(hidden)]
 pub mod error;
@@ -38,13 +40,18 @@ pub(crate) mod https_kms;
 #[doc(hidden)]
 pub mod json;
 pub mod keys;
+mod keys_durability;
 pub(crate) mod oidc;
 #[doc(hidden)]
 pub mod oidc_jwks;
 #[doc(hidden)]
+pub mod oidc_pkce;
+#[doc(hidden)]
 pub mod oidc_pool;
 #[doc(hidden)]
 pub mod regular_file;
+#[doc(hidden)]
+pub mod rekor;
 #[doc(hidden)]
 pub mod revocation;
 #[doc(hidden)]
@@ -54,6 +61,8 @@ pub mod setup_ci;
 pub mod sign;
 #[doc(hidden)]
 pub mod sign_plan;
+#[doc(hidden)]
+pub mod sshsig;
 pub mod tlog;
 #[doc(hidden)]
 pub mod verify;

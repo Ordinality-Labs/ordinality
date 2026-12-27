@@ -2,9 +2,55 @@
 
 use std::io::{self, Read};
 
+use pqvcs_kernel::chunk::{open_file, read_file};
+use pqvcs_kernel::history::EntryKind;
+
+use super::{LazyStatusAttributes, LineEndings};
+use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::config::GitConfig;
 use crate::git::convert::{self, Cleaned};
+use crate::wc::state::Entry;
+use crate::wc::tree::TreeCache;
+
+pub(super) fn classify_line_endings(
+    cache: &mut TreeCache<'_>,
+    path: &[u8],
+    old: &Entry,
+    new: &Entry,
+    git: Option<&mut LazyStatusAttributes<'_>>,
+) -> Result<LineEndings, CliError> {
+    let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
+    if !file_kind(old.kind) || !file_kind(new.kind) {
+        return Ok(LineEndings::No);
+    }
+    let store = cache.store();
+    let Ok(before) = open_file(store, &old.target) else {
+        return Ok(LineEndings::No);
+    };
+    let Ok(after) = open_file(store, &new.target) else {
+        return Ok(LineEndings::No);
+    };
+    if !lengths_compatible(before.total_length(), after.total_length()) {
+        return Ok(LineEndings::No);
+    }
+    if !readers_differ_only_in_crlf(before, after).unwrap_or(false) {
+        return Ok(LineEndings::No);
+    }
+    if let Some(lazy) = git
+        && let Some((attrs, config)) = lazy.get(store)?
+    {
+        let (Ok(before), Ok(after)) =
+            (read_file(store, &old.target), read_file(store, &new.target))
+        else {
+            return Ok(LineEndings::No);
+        };
+        if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
+            return Ok(LineEndings::GitIgnoresOnly);
+        }
+    }
+    Ok(LineEndings::Only)
+}
 
 /// Fixed stack buffer size used when streaming files in `ord status`.
 const STREAM_BUF_SIZE: usize = 8192;

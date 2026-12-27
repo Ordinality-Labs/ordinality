@@ -18,7 +18,7 @@ use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
 use crate::display::{escape, escape_controls, shell_quote};
-use crate::error::CliError;
+use crate::error::{CliError, InvalidPathReason};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;
@@ -168,6 +168,23 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("path not found: {}", escape(path)),
             "run 'ord status' or 'ord file list' to check tracked and working-copy paths",
         ),
+        CliError::InvalidPath { path, reason } => {
+            let hint = match reason {
+                InvalidPathReason::OutsideRepository => {
+                    "pass a path inside the repository root, or run the command from the target repository (or pass '-C <dir>')"
+                }
+                InvalidPathReason::InvalidUnicode => {
+                    "rename the file to valid UTF-8 or pass a valid Unicode path inside the repository"
+                }
+                InvalidPathReason::InvalidTreeEntryName => {
+                    "avoid reserved repository names (such as '.ord' or '.git'), NUL bytes, and overly long path components"
+                }
+                InvalidPathReason::RepositoryAlias => {
+                    "remove or rename components that alias '.ord' or '.git' under case or ignorable-character folding"
+                }
+            };
+            CliDiagnostic::with_hint(format!("{}: {reason}", escape_path(path)), hint)
+        }
         CliError::RestoreFromWorkingCopy => CliDiagnostic::with_hint(
             "cannot restore from the working copy (@)",
             "pass '--from @-' or omit '--from' to restore from the parent revision",
@@ -255,6 +272,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Resolve(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord resolve --list' to inspect current conflicts",
+        ),
+        CliError::DiffTool(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "pass '--tool <preset>', set ORD_DIFFTOOL, or run 'ord diff' without '--tool' for inline diff output",
         ),
         CliError::Integrate(msg) => CliDiagnostic::with_hint(
             msg.clone(),

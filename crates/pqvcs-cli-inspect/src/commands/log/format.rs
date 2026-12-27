@@ -257,7 +257,9 @@ pub(super) fn changed_git_refs(
         )
         .collect();
     refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
+    if previous.is_none_or(|sync| {
+        sync.head != current.head || sync.workspace_heads() != current.workspace_heads()
+    }) {
         let mut out = vec![b"HEAD".to_vec()];
         out.extend(refs);
         out

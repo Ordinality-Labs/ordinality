@@ -8,7 +8,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -22,6 +21,7 @@ use super::ext_tool::{
 pub const DIFFTOOL_ENV: &str = "ORD_DIFFTOOL";
 
 /// Temporary file paths passed to an external 2-way diff tool.
+#[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct DiffPaths {
     /// Left / old snapshot file.
@@ -32,6 +32,7 @@ pub struct DiffPaths {
 
 /// Resolves `--tool <tool>` and optional `$ORD_DIFFTOOL` into a concrete
 /// 2-way command and argument vector for `paths`.
+#[doc(hidden)]
 pub fn build_launch_spec(
     tool: &str,
     env_template: Option<&str>,
@@ -39,7 +40,7 @@ pub fn build_launch_spec(
 ) -> Result<LaunchSpec, CliError> {
     let trimmed = tool.trim();
     if trimmed.is_empty() {
-        return Err(CliError::Resolve(format!(
+        return Err(CliError::DiffTool(format!(
             "diff tool name cannot be empty; supported presets: {}, or use 'custom'/'env' with ${DIFFTOOL_ENV}",
             PRESET_NAMES.join(", ")
         )));
@@ -56,7 +57,7 @@ pub fn build_launch_spec(
             }
             return parse_template_spec(template, paths);
         }
-        return Err(CliError::Resolve(format!(
+        return Err(CliError::DiffTool(format!(
             "--tool {trimmed} requires ${DIFFTOOL_ENV} to be set (for example: ORD_DIFFTOOL='mytool $LOCAL $REMOTE')"
         )));
     }
@@ -65,7 +66,7 @@ pub fn build_launch_spec(
         return parse_template_spec(trimmed, paths);
     }
 
-    Err(CliError::Resolve(format!(
+    Err(CliError::DiffTool(format!(
         "unknown diff tool '{}'; supported presets: {}, or use 'custom'/'env' with ${DIFFTOOL_ENV}",
         escape(trimmed.as_bytes()),
         PRESET_NAMES.join(", ")
@@ -104,10 +105,13 @@ fn build_preset_spec(tool: &str, paths: &DiffPaths) -> Option<LaunchSpec> {
 }
 
 fn parse_template_spec(template: &str, paths: &DiffPaths) -> Result<LaunchSpec, CliError> {
-    let tokens = tokenize_template(template, DIFFTOOL_ENV)?;
+    let tokens = tokenize_template(template, DIFFTOOL_ENV).map_err(|err| match err {
+        CliError::Resolve(msg) => CliError::DiffTool(msg),
+        other => other,
+    })?;
     let (program_tok, arg_toks) = tokens
         .split_first()
-        .ok_or_else(|| CliError::Resolve(format!("${DIFFTOOL_ENV} command template is empty")))?;
+        .ok_or_else(|| CliError::DiffTool(format!("${DIFFTOOL_ENV} command template is empty")))?;
 
     let replacements: &[(&str, &OsStr)] = &[
         ("${LOCAL}", paths.left.as_os_str()),
@@ -212,7 +216,10 @@ pub fn run_diff_tool(
     left_bytes: &[u8],
     right_bytes: &[u8],
 ) -> Result<(), CliError> {
-    let tmp = TempToolDir::create("ord-diff")?;
+    let tmp = TempToolDir::create("ord-diff").map_err(|err| match err {
+        CliError::Resolve(msg) => CliError::DiffTool(msg),
+        other => other,
+    })?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
     let stem = stem.as_deref();
@@ -226,10 +233,12 @@ pub fn run_diff_tool(
     write_private_file(&paths.left, left_bytes)?;
     write_private_file(&paths.right, right_bytes)?;
 
-    let resolved_program = crate::executable::resolve_executable(&spec.program, None)
-        .unwrap_or_else(|| PathBuf::from(&spec.program));
-    let mut cmd = Command::new(&resolved_program);
-    crate::env::apply_to_command(&mut cmd);
+    let mut cmd = crate::executable::command_for_script(&spec.program, None).map_err(|source| {
+        CliError::DiffTool(format!(
+            "failed to launch diff tool '{}': {source}",
+            escape(spec.program.as_encoded_bytes())
+        ))
+    })?;
     cmd.args(&spec.args)
         .env("LOCAL", &paths.left)
         .env("REMOTE", &paths.right)
@@ -239,7 +248,7 @@ pub fn run_diff_tool(
         .env("ORD_DIFF_RIGHT", &paths.right);
 
     let status = cmd.status().map_err(|source| {
-        CliError::Resolve(format!(
+        CliError::DiffTool(format!(
             "failed to launch diff tool '{}': {source}",
             escape(spec.program.as_encoded_bytes())
         ))
@@ -250,7 +259,7 @@ pub fn run_diff_tool(
             Some(code) => format!("exit status {code}"),
             None => "terminated by signal".to_owned(),
         };
-        return Err(CliError::Resolve(format!(
+        return Err(CliError::DiffTool(format!(
             "diff tool '{}' failed for {} ({detail})",
             escape(tool.as_bytes()),
             escape(repo_path)

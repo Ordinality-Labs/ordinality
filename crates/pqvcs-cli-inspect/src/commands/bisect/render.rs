@@ -7,6 +7,7 @@ use super::super::RunContext;
 use super::{state, BisectOutput};
 use crate::error::CliError;
 use crate::json::{self, Json};
+use crate::term::Style;
 
 /// JSON payload schema string for all `ord bisect --json` responses.
 const BISECT_JSON_SCHEMA: &str = "pqvcs/bisect/v1";
@@ -15,106 +16,166 @@ pub(super) fn emit_output(output: &BisectOutput, ctx: &RunContext) -> Result<(),
     let rendered = if ctx.is_json() {
         render_json(output)
     } else {
-        render_text(output)
+        render_text(output, ctx.presentation().style())
     };
     print(&rendered, ctx)
 }
 
-fn render_text(out: &BisectOutput) -> String {
+#[doc(hidden)]
+pub fn render_text(out: &BisectOutput, style: Style) -> String {
     let mut s = String::new();
     match out.state_label {
         "inactive" => {
-            s.push_str("no bisect session is active\n");
+            let _ = writeln!(s, "{}", style.dim("no bisect session is active"));
         }
         "reset" => {
             if let Some(orig) = &out.original_revision {
                 let _ = writeln!(
                     s,
-                    "bisect reset: restored working copy to {} and removed {}",
-                    short_rev_id(orig),
-                    state::STATE_FILE
+                    "{} restored working copy to {} and removed {}",
+                    style.ok("bisect reset:"),
+                    style.revision_id_unique(&short_rev_id(orig)),
+                    style.dim(state::STATE_FILE)
                 );
             } else {
-                let _ = writeln!(s, "bisect reset: removed {}", state::STATE_FILE);
+                let _ = writeln!(
+                    s,
+                    "{} removed {}",
+                    style.ok("bisect reset:"),
+                    style.dim(state::STATE_FILE)
+                );
             }
         }
         "isolated" => {
             if let Some(culprit) = &out.culprit {
                 let _ = writeln!(
                     s,
-                    "first bad revision: {} (change {})",
-                    culprit.revision_prefix, culprit.change_id_prefix
+                    "{} {} (change {})",
+                    style.conflict("first bad revision:"),
+                    style.revision_id_unique(&culprit.revision_prefix),
+                    style.change_id_unique(&culprit.change_id_prefix)
                 );
-                let _ = writeln!(s, "  revision: {}", culprit.revision);
-                let _ = writeln!(s, "  change: {}", culprit.change_id);
+                let _ = writeln!(
+                    s,
+                    "  {} {}",
+                    style.header("revision:"),
+                    style.dim(&culprit.revision)
+                );
+                let _ = writeln!(
+                    s,
+                    "  {} {}",
+                    style.header("change:"),
+                    style.dim(&culprit.change_id)
+                );
                 if !culprit.description.is_empty() {
-                    let _ = writeln!(s, "  description: {}", culprit.description);
-                }
-                if let Some(key) = &culprit.signer_key_id {
                     let _ = writeln!(
                         s,
-                        "  signer: {} (verified: {})",
-                        key,
-                        if culprit.verified { "yes" } else { "no" }
+                        "  {} {}",
+                        style.header("description:"),
+                        culprit.description
+                    );
+                }
+                if let Some(key) = &culprit.signer_key_id {
+                    let verified = if culprit.verified {
+                        style.ok("yes")
+                    } else {
+                        style.conflict("no")
+                    };
+                    let _ = writeln!(
+                        s,
+                        "  {} {} (verified: {verified})",
+                        style.header("signer:"),
+                        style.dim(key),
                     );
                 }
                 if let Some(run_id) = &culprit.run_id {
                     if let Some(wl) = &culprit.workload {
-                        let _ = writeln!(s, "  agent run: {run_id} (workload: {wl})");
+                        let _ = writeln!(
+                            s,
+                            "  {} {} (workload: {wl})",
+                            style.header("agent run:"),
+                            style.signer_agent(run_id)
+                        );
                     } else {
-                        let _ = writeln!(s, "  agent run: {run_id}");
+                        let _ = writeln!(
+                            s,
+                            "  {} {}",
+                            style.header("agent run:"),
+                            style.signer_agent(run_id)
+                        );
                     }
                 }
                 if let Some(hint) = &culprit.undo_hint {
-                    let _ = writeln!(s, "  hint: run '{hint}' after 'ord bisect reset'");
+                    let line = format!("hint: run '{hint}' after 'ord bisect reset'");
+                    let _ = writeln!(s, "  {}", style.dim(&line));
                 }
-                s.push_str("run 'ord bisect reset' to return to your original working copy\n");
+                let _ = writeln!(
+                    s,
+                    "{}",
+                    style.dim("run 'ord bisect reset' to return to your original working copy")
+                );
             }
         }
         "ambiguous" => {
             let _ = writeln!(
                 s,
-                "bisect cannot narrow further: all remaining testable candidates were skipped ({} possible culprit revisions):",
+                "{} all remaining testable candidates were skipped ({} possible culprit revisions):",
+                style.warning("bisect cannot narrow further:"),
                 out.ambiguous_candidates.len()
             );
             for rev in &out.ambiguous_candidates {
-                let _ = writeln!(s, "  {}", short_rev_id(rev));
+                let _ = writeln!(s, "  {}", style.revision_id_unique(&short_rev_id(rev)));
             }
-            s.push_str("run 'ord bisect reset' to return to your original working copy\n");
+            let _ = writeln!(
+                s,
+                "{}",
+                style.dim("run 'ord bisect reset' to return to your original working copy")
+            );
         }
         _ => {
             if out.action == "status" {
-                s.push_str("bisect session in progress\n");
+                let _ = writeln!(s, "{}", style.header("bisect session in progress"));
                 if let Some(orig) = &out.original_revision {
-                    let _ = writeln!(s, "  original: {}", short_rev_id(orig));
+                    let _ = writeln!(
+                        s,
+                        "  {} {}",
+                        style.header("original:"),
+                        style.revision_id_unique(&short_rev_id(orig))
+                    );
                 }
                 if let Some(bad) = &out.bad {
-                    let _ = writeln!(s, "  bad: {}", short_rev_id(bad));
+                    let _ = writeln!(
+                        s,
+                        "  {} {}",
+                        style.conflict("bad:"),
+                        style.revision_id_unique(&short_rev_id(bad))
+                    );
                 }
                 if !out.good.is_empty() {
-                    let joined: Vec<String> = out.good.iter().map(|g| short_rev_id(g)).collect();
-                    let _ = writeln!(s, "  good: {}", joined.join(", "));
+                    let joined: Vec<String> = out
+                        .good
+                        .iter()
+                        .map(|g| style.revision_id_unique(&short_rev_id(g)))
+                        .collect();
+                    let _ = writeln!(s, "  {} {}", style.ok("good:"), joined.join(", "));
                 }
                 if !out.skipped.is_empty() {
-                    let joined: Vec<String> = out.skipped.iter().map(|k| short_rev_id(k)).collect();
-                    let _ = writeln!(s, "  skipped: {}", joined.join(", "));
+                    let joined: Vec<String> = out
+                        .skipped
+                        .iter()
+                        .map(|k| style.revision_id_unique(&short_rev_id(k)))
+                        .collect();
+                    let _ = writeln!(s, "  {} {}", style.warning("skipped:"), joined.join(", "));
                 }
             }
             if let Some(curr) = &out.current {
                 let desc = if curr.description.is_empty() {
-                    "(no description)"
+                    style.dim("(no description)")
                 } else {
-                    curr.description.as_str()
+                    curr.description.clone()
                 };
-                let _ = writeln!(
-                    s,
-                    "bisecting: {} testable {} left (~{} {} remaining)",
-                    out.remaining_candidates,
-                    if out.remaining_candidates == 1 {
-                        "revision"
-                    } else {
-                        "revisions"
-                    },
+                let est = format!(
+                    "(~{} {} remaining)",
                     out.estimated_steps,
                     if out.estimated_steps == 1 {
                         "step"
@@ -124,8 +185,22 @@ fn render_text(out: &BisectOutput) -> String {
                 );
                 let _ = writeln!(
                     s,
-                    "testing {} (change {}): {desc}",
-                    curr.revision_prefix, curr.change_id_prefix
+                    "{} {} testable {} left {}",
+                    style.header("bisecting:"),
+                    out.remaining_candidates,
+                    if out.remaining_candidates == 1 {
+                        "revision"
+                    } else {
+                        "revisions"
+                    },
+                    style.dim(&est),
+                );
+                let _ = writeln!(
+                    s,
+                    "{} {} (change {}): {desc}",
+                    style.header("testing"),
+                    style.revision_id_unique(&curr.revision_prefix),
+                    style.change_id_unique(&curr.change_id_prefix)
                 );
             }
         }

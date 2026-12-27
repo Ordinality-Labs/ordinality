@@ -1,0 +1,387 @@
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
+use pqvcs_cli_wc::wc::scan::helpers;
+use pqvcs_cli_wc::wc::scan::parallel::{
+    last_scan_bg_threads, run_panic_shutdown_probe, PARALLEL_MIN_ENTRIES,
+};
+use pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules_configured;
+
+use super::*;
+
+const FIXED_CHANGE_TIME: u64 = 1_700_000_000_000;
+
+fn scan_with_config(
+    f: &Fixture,
+    path_scope: &[Vec<u8>],
+    workers: usize,
+    min_entries: usize,
+) -> (RevisionScan, usize) {
+    let overlay = ScanOverlayStore::new(f.repo.store(), f.repo.config().hash);
+    let scan = scan_revision_with_store_and_rules_configured(
+        &f.repo,
+        &f.idx,
+        &[],
+        path_scope,
+        &[],
+        &overlay,
+        Some(FIXED_CHANGE_TIME),
+        GitWcRules::default(),
+        None,
+        true,
+        true,
+        None,
+        Some(workers),
+        min_entries,
+    )
+    .unwrap();
+    let bg = last_scan_bg_threads();
+    (scan, bg)
+}
+
+fn assert_scans_equivalent(serial: &RevisionScan, par: &RevisionScan) {
+    assert_eq!(
+        serial.changed, par.changed,
+        "changed view/revision mismatch"
+    );
+    assert_eq!(
+        serial.report.warnings, par.report.warnings,
+        "warning order/content mismatch"
+    );
+    assert_eq!(
+        serial.report.too_large, par.report.too_large,
+        "too_large mismatch"
+    );
+    assert_eq!(
+        serial.state.records, par.state.records,
+        "WcState records mismatch"
+    );
+    assert_eq!(
+        serial.snapshot_tree.as_ref().map(|s| &s.entries),
+        par.snapshot_tree.as_ref().map(|s| &s.entries),
+        "flattened snapshot tree mismatch"
+    );
+}
+
+#[test]
+fn parallel_matches_serial_across_gitignore_symlinks_submodules_conflicts_and_warnings() {
+    let mut f = setup();
+
+    // Seed baseline tracked files, a conflict, a submodule, and an unmaterialized record.
+    let submod_id = blob(&f, b"submod-commit-1");
+    let conflict_id = blob(&f, b"conflict-obj-1");
+    let conflict_written_id = blob(&f, b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n");
+    let unmat_id = blob(&f, b"unmat-content");
+
+    let a1_id = blob(&f, b"a1");
+    let kept_id = blob(&f, b"kept");
+    let nested_id = blob(&f, b"nested");
+    set_tree(
+        &mut f,
+        &[
+            (
+                "a/tracked.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: a1_id,
+                },
+            ),
+            (
+                "a/ignored_dir/kept.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: kept_id,
+                },
+            ),
+            (
+                "c_conflict.txt",
+                Entry {
+                    kind: EntryKind::Conflict,
+                    target: conflict_id.clone(),
+                },
+            ),
+            (
+                "m_submod",
+                Entry {
+                    kind: EntryKind::Submodule,
+                    target: submod_id,
+                },
+            ),
+            (
+                "u_unmat.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: unmat_id.clone(),
+                },
+            ),
+            (
+                "z_nested/tracked.txt",
+                Entry {
+                    kind: EntryKind::File,
+                    target: nested_id,
+                },
+            ),
+        ],
+    );
+
+    // Write nested `.gitignore` rules with negation and directory-only rules.
+    write(&f, ".gitignore", b"*.tmp\nignored_root/\n");
+    write(&f, "a/.gitignore", b"*.ign\n!important.ign\nignored_dir/\n");
+    write(&f, "b/.gitignore", b"*.log\n");
+
+    // Regular files (tracked, modified, untracked, ignored, negated).
+    write(&f, "a/tracked.txt", b"a1-modified");
+    write(&f, "a/drop.ign", b"ignored");
+    write(&f, "a/important.ign", b"re-included");
+    write(&f, "a/ignored_dir/kept.txt", b"kept");
+    write(&f, "a/ignored_dir/untracked.txt", b"should-ignore");
+    write(&f, "b/app.log", b"ignored-log");
+    write(&f, "b/src/main.rs", b"fn main() {}\n");
+    write(&f, "b/src/lib.rs", b"pub fn x() {}\n");
+    write(&f, "ignored_root/secret.txt", b"ignored");
+    write(&f, "scratch.tmp", b"ignored-tmp");
+
+    // Conflict file with unresolved markers, plus unmaterialized path on disk.
+    write(
+        &f,
+        "c_conflict.txt",
+        b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n",
+    );
+    write(&f, "u_unmat.txt", b"disk-override");
+
+    // Submodule dir and nested repository.
+    fs::create_dir_all(root(&f).join("m_submod/.git")).unwrap();
+    write(&f, "z_nested/tracked.txt", b"nested");
+    fs::create_dir_all(root(&f).join("z_nested/.git")).unwrap();
+
+    // Too-large untracked file.
+    let big = vec![b'x'; usize::try_from(DEFAULT_CAP.saturating_add(1)).unwrap()];
+    write(&f, "d_big/large.bin", &big);
+
+    // Symlink (regular and symlink-to-dir).
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink("src/main.rs", root(&f).join("b/link_main"));
+        let _ = std::os::unix::fs::symlink(root(&f).join("b/src"), root(&f).join("b/link_dir"));
+    }
+
+    // Set up WcState records for ConflictWritten and Unmaterialized.
+    let mut s = WcState::new(0);
+    s.records.insert(
+        b"c_conflict.txt".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: conflict_id,
+                written: Some(conflict_written_id),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    s.records.insert(
+        b"u_unmat.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: Entry {
+                    kind: EntryKind::File,
+                    target: unmat_id,
+                },
+                reason: reason::UNSUPPORTED_KIND.to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    s.save(&f.repo).unwrap();
+
+    // Unreadable directory (unix non-root).
+    #[cfg(unix)]
+    let unreadable_dir = {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = root(&f).join("e_unreadable");
+        fs::create_dir_all(&dir).unwrap();
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o000));
+        dir
+    };
+
+    let (serial, serial_bg) = scan_with_config(&f, &[], 1, 0);
+    let (par, par_bg) = scan_with_config(&f, &[], 4, 0);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&unreadable_dir, fs::Permissions::from_mode(0o755));
+    }
+
+    assert_eq!(serial_bg, 0);
+    assert!(
+        par_bg > 0,
+        "expected parallel scan to spawn background workers"
+    );
+    assert_scans_equivalent(&serial, &par);
+    assert!(!par.report.too_large.is_empty());
+    assert!(!par.report.warnings.is_empty());
+}
+
+#[test]
+fn broad_deeply_nested_and_flat_layouts_run_in_parallel_and_match_serial() {
+    // 1. Broad layout: 12 top-level directories x 25 files = 300 files.
+    let mut f_broad = setup();
+    for d in 0..12usize {
+        for i in 0..25usize {
+            write(
+                &f_broad,
+                &format!("dir_{d:02}/file_{i:02}.txt"),
+                format!("broad-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_broad);
+    // Modify two files so both fresh fast-path and dirty coordinator path run.
+    write(&f_broad, "dir_03/file_10.txt", b"edited-broad-1");
+    write(&f_broad, "dir_09/new_file.txt", b"new-broad-2");
+
+    let (serial_broad, serial_bg) = scan_with_config(&f_broad, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (par_broad, par_bg) = scan_with_config(&f_broad, &[], 4, PARALLEL_MIN_ENTRIES);
+    assert_eq!(serial_bg, 0);
+    assert!(par_bg > 0, "expected broad 300-file repo to spawn workers");
+    assert_scans_equivalent(&serial_broad, &par_broad);
+
+    // 2. Deeply nested layout: single top-level directory `root_only/l1/l2/l3/{m00..m11}` x 25 files = 300 files.
+    let mut f_deep = setup();
+    for d in 0..12usize {
+        for i in 0..25usize {
+            write(
+                &f_deep,
+                &format!("root_only/l1/l2/l3/m_{d:02}/file_{i:02}.txt"),
+                format!("deep-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_deep);
+    write(
+        &f_deep,
+        "root_only/l1/l2/l3/m_07/file_05.txt",
+        b"edited-deep",
+    );
+
+    let (serial_deep, _) = scan_with_config(&f_deep, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (par_deep, par_deep_bg) = scan_with_config(&f_deep, &[], 4, PARALLEL_MIN_ENTRIES);
+    assert!(
+        par_deep_bg > 0,
+        "expected deeply nested 300-file repo to spawn workers"
+    );
+    assert_scans_equivalent(&serial_deep, &par_deep);
+
+    // 3. Flat directory layout: 300 files in a single directory.
+    let mut f_flat = setup();
+    for i in 0..300usize {
+        write(
+            &f_flat,
+            &format!("flat_{i:03}.txt"),
+            format!("flat-{i}").as_bytes(),
+        );
+    }
+    let _ = snap(&mut f_flat);
+    write(&f_flat, "flat_150.txt", b"edited-flat");
+
+    let (serial_flat, _) = scan_with_config(&f_flat, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (par_flat, par_flat_bg) = scan_with_config(&f_flat, &[], 4, PARALLEL_MIN_ENTRIES);
+    assert!(
+        par_flat_bg > 0,
+        "expected flat 300-file repo to chunk and spawn workers"
+    );
+    assert_scans_equivalent(&serial_flat, &par_flat);
+}
+
+#[test]
+fn small_repo_and_narrow_path_scope_spawn_zero_background_threads() {
+    // 100-file repository stays strictly inline with zero background threads.
+    let mut f_small = setup();
+    for d in 0..10usize {
+        for i in 0..10usize {
+            write(
+                &f_small,
+                &format!("pkg_{d}/f_{i}.txt"),
+                format!("small-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_small);
+    let (serial_small, _) = scan_with_config(&f_small, &[], 1, PARALLEL_MIN_ENTRIES);
+    let (gated_small, bg_small) = scan_with_config(&f_small, &[], 4, PARALLEL_MIN_ENTRIES);
+    assert_eq!(
+        bg_small, 0,
+        "100-file repo must spawn zero background worker threads"
+    );
+    assert_scans_equivalent(&serial_small, &gated_small);
+
+    // Large 300-file repo with narrow path_scope stays strictly inline.
+    let mut f_large = setup();
+    for d in 0..12usize {
+        for i in 0..25usize {
+            write(
+                &f_large,
+                &format!("dir_{d:02}/file_{i:02}.txt"),
+                format!("large-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_large);
+    let scope = vec![b"dir_02".to_vec()];
+    let (serial_scoped, _) = scan_with_config(&f_large, &scope, 1, PARALLEL_MIN_ENTRIES);
+    let (gated_scoped, bg_scoped) = scan_with_config(&f_large, &scope, 4, PARALLEL_MIN_ENTRIES);
+    assert_eq!(
+        bg_scoped, 0,
+        "narrow path_scope walk must spawn zero background worker threads"
+    );
+    assert_scans_equivalent(&serial_scoped, &gated_scoped);
+}
+
+#[test]
+fn parallel_walk_preserves_symlink_metadata_log_and_file_open_count() {
+    let mut f = setup();
+    write(&f, ".gitignore", b"*.ign\n");
+    write(&f, "d2/.gitignore", b"*.tmp\n");
+    for d in 0..4usize {
+        write(&f, &format!("d{d}/keep.txt"), b"keep");
+        write(&f, &format!("d{d}/skip.ign"), b"skip");
+    }
+    let _ = snap(&mut f);
+    write(&f, "d2/keep.txt", b"modified");
+
+    helpers::set_symlink_metadata_log_state(Some(Vec::new()));
+    reset_file_open_count();
+    let (_, bg) = scan_with_config(&f, &[], 4, 0);
+    let opened = file_open_count();
+    let logged = helpers::take_symlink_metadata_log_state().unwrap_or_default();
+
+    assert!(bg > 0);
+    assert!(
+        opened >= 1,
+        "expected modified file open to be recorded on coordinator thread"
+    );
+    assert!(
+        logged.contains(&root(&f).join("d2").join(".gitignore")),
+        "expected symlink_metadata_log to include worker-statted .gitignore"
+    );
+    #[cfg(not(windows))]
+    assert!(
+        logged.contains(&root(&f).join("d2").join("keep.txt")),
+        "expected symlink_metadata_log to include worker-statted paths"
+    );
+    assert!(
+        !logged.contains(&root(&f).join("d2").join("skip.ign")),
+        "ignored untracked files must still skip symlink_metadata in parallel mode"
+    );
+}
+
+#[test]
+fn parallel_worker_panic_shuts_down_and_joins_cleanly() {
+    let err = run_panic_shutdown_probe(3)
+        .expect_err("worker panic probe must return an error without hanging");
+    assert!(
+        err.to_string().contains("panicked"),
+        "unexpected error: {err}"
+    );
+}

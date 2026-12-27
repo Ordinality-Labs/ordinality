@@ -23,6 +23,7 @@ fn run_scan(f: &Fixture, retain_snapshot_tree: bool) -> RevisionScan {
         None,
         true,
         retain_snapshot_tree,
+        None,
     )
     .unwrap()
 }
@@ -419,6 +420,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         None,
         false,
         true,
+        None,
     )
     .unwrap();
     assert!(clean.changed.is_none());
@@ -448,6 +450,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         None,
         true,
         true,
+        None,
     )
     .unwrap();
     assert!(edited.changed.is_some());
@@ -552,6 +555,7 @@ fn counting_store_asserts_zero_tree_reads_on_clean_ancestor_only_on_edit_and_fal
         None,
         false,
         true,
+        None,
     )
     .unwrap();
     assert!(empty_scan.changed.is_none());

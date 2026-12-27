@@ -16,6 +16,7 @@ use pqvcs_cli_wc::wc::scan::helpers::{
     scan_revision_with_store_and_rules, scan_revision_with_store_scoped, snapshot_with_rules,
     ReusableBufReader, RevisionScan, SYMLINK_METADATA_LOG,
 };
+use pqvcs_cli_wc::wc::scan::input::ScanInput;
 use pqvcs_cli_wc::wc::scan::old_tree::OldTree;
 use pqvcs_cli_wc::wc::scan::paths::{ancestors, keys_under, under};
 use pqvcs_cli_wc::wc::scan::paths::{
@@ -38,9 +39,7 @@ use pqvcs_kernel::KernelError;
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashSet};
 
-#[cfg(unix)]
-use crate::test_support::blob;
-use crate::test_support::{root, setup, snap_report as snap, write};
+use crate::test_support::{blob, root, setup, snap_report as snap, write};
 use pqvcs_cli_core::ops::test_support::Fixture;
 #[cfg(unix)]
 use pqvcs_cli_wc::wc::tree::build_tree;
@@ -97,7 +96,6 @@ fn file(content: &str) -> (EntryKind, Vec<u8>) {
     (EntryKind::File, content.as_bytes().to_vec())
 }
 
-#[cfg(unix)]
 fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
     let store = f.repo.store();
     let map: BTreeMap<Vec<u8>, Entry> = entries
@@ -984,4 +982,5 @@ fn scan_honors_ignore_case_from_git_wc_rules() {
     assert!(!entries_cs.contains_key("keep.log"));
 }
 
+mod parallel;
 mod scoped;

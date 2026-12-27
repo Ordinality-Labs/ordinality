@@ -155,9 +155,8 @@ pub struct BatchPlan<'a> {
 
 /// A signed and verified temporary `.pqsig` file ready to be linked or renamed
 /// into its final output path.
-#[doc(hidden)]
 #[allow(missing_debug_implementations)]
-pub struct StagedSignature {
+struct StagedSignature {
     tmp: PathBuf,
     digest: String,
     sig_bytes: Option<Vec<u8>>,
@@ -756,7 +755,7 @@ fn stage_chunk(
 }
 
 #[doc(hidden)]
-pub fn stage_one(
+fn stage_one(
     p: &Plan<'_>,
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,

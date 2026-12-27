@@ -479,7 +479,8 @@ fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
     let before_names = entries_before();
 
     let ctx = RunContext::resolve_from(&dir, &[], None).unwrap();
-    let prepared = prepare_tool_file(&ctx, &rev_id, true, b"a.txt").unwrap();
+    let prepared: pqvcs_cli_mutate::commands::resolve::PreparedToolFile =
+        prepare_tool_file(&ctx, &rev_id, true, b"a.txt").unwrap();
     assert_eq!(prepared.conflict_id, conflict_id);
     assert_eq!(prepared.base_bytes, b"base\n");
     assert_eq!(prepared.current_bytes, b"current\n");

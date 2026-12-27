@@ -14,7 +14,8 @@ pub(crate) mod git_notices;
 pub mod init;
 pub mod merge;
 pub mod rebase;
-pub(crate) mod reshape;
+#[doc(hidden)]
+pub mod reshape;
 pub mod resolve;
 pub mod restore;
 pub mod shelve;

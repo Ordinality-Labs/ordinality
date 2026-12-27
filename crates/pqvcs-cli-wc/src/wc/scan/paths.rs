@@ -4,6 +4,8 @@ use std::fs;
 use std::ops::Bound;
 use std::path::Path;
 
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
+
 use super::{
     is_hfs_repository_alias, join, list_dir, CliError, DomainTag, Encoder, NameFolding, ObjectId,
     ObjectStore,
@@ -87,8 +89,7 @@ pub fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> V
             let Ok(meta) = fs::symlink_metadata(&dir) else {
                 return path.to_vec();
             };
-            let ft = meta.file_type();
-            if !ft.is_dir() || ft.is_symlink() {
+            if classify_metadata(&meta) != FsEntryKind::RealDir {
                 return path.to_vec();
             }
         }

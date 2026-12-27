@@ -124,6 +124,12 @@ pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &Sta
             }
             None => obj.field_null("git"),
         }
+        match &status.bisect {
+            Some(bisect) => {
+                obj.field_object("bisect", |b| super::bisect::write_bisect_json(b, bisect));
+            }
+            None => obj.field_null("bisect"),
+        }
         obj.field_array("warnings", |arr| {
             for warning in &status.warnings {
                 arr.str(warning);

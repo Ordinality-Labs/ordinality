@@ -9,7 +9,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -316,10 +315,12 @@ pub fn run_merge_tool(
     write_private_file(&paths.other, other_bytes)?;
     write_private_file(&paths.output, initial_output)?;
 
-    let resolved_program = crate::executable::resolve_executable(&spec.program, None)
-        .unwrap_or_else(|| PathBuf::from(&spec.program));
-    let mut cmd = Command::new(&resolved_program);
-    crate::env::apply_to_command(&mut cmd);
+    let mut cmd = crate::executable::command_for_script(&spec.program, None).map_err(|source| {
+        CliError::Resolve(format!(
+            "failed to launch merge tool '{}': {source}",
+            escape(spec.program.as_encoded_bytes())
+        ))
+    })?;
     cmd.args(&spec.args)
         .env("BASE", &paths.base)
         .env("LOCAL", &paths.current)

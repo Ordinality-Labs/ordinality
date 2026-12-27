@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use pqvcs_cli_core::helpers::{classify_metadata, dir_usage_no_follow, FsEntryKind};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
@@ -190,7 +191,7 @@ fn gc_repo_with_key_store(
         operations
     };
 
-    let (metadata_bytes_before, metadata_files_before) = dir_usage(repo.dir())?;
+    let (metadata_bytes_before, metadata_files_before) = dir_usage_no_follow(repo.dir())?;
     let store = repo.store();
     let loose = store.list_loose_objects()?;
     let pack_snapshot = store.pack_index_snapshot()?;
@@ -403,7 +404,7 @@ fn gc_repo_with_key_store(
         store.remove_files(&discarded_paths)?
     };
 
-    let (metadata_bytes_after, metadata_files_after) = dir_usage(repo.dir())?;
+    let (metadata_bytes_after, metadata_files_after) = dir_usage_no_follow(repo.dir())?;
 
     Ok(GcSummary {
         dry_run: false,
@@ -710,66 +711,20 @@ fn list_aged_discarded_sidecars(
         };
         let eligible =
             keep_discarded_days == 0 || now_ms.saturating_sub(sidecar_ms) >= retention_ms;
-        if eligible
-            && entry
-                .file_type()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .is_file()
-        {
-            let len = entry
-                .metadata()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .len();
-            out.push((entry.path(), len));
+        if eligible {
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(CliError::Io { path, source }),
+            };
+            if classify_metadata(&meta) == FsEntryKind::RealFile {
+                out.push((path, meta.len()));
+            }
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
-}
-
-/// Recursively counts regular files and total bytes under `root`.
-fn dir_usage(root: &Path) -> Result<(u64, u64), CliError> {
-    let mut total_bytes: u64 = 0;
-    let mut total_files: u64 = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(CliError::Io { path: dir, source }),
-        };
-        for entry in entries {
-            let entry = entry.map_err(|source| CliError::Io {
-                path: dir.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            let ft = entry.file_type().map_err(|source| CliError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let len = entry
-                    .metadata()
-                    .map_err(|source| CliError::Io {
-                        path: path.clone(),
-                        source,
-                    })?
-                    .len();
-                total_bytes = total_bytes.saturating_add(len);
-                total_files = total_files.saturating_add(1);
-            }
-        }
-    }
-    Ok((total_bytes, total_files))
 }
 
 fn to_u64(n: usize) -> u64 {

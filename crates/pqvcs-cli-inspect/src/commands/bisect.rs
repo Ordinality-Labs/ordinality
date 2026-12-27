@@ -8,7 +8,8 @@
 #[doc(hidden)]
 pub mod dag;
 mod materialize;
-mod render;
+#[doc(hidden)]
+pub mod render;
 #[doc(hidden)]
 pub mod state;
 
@@ -24,7 +25,8 @@ use pqvcs_kernel::KernelError;
 use self::dag::{compute_plan, is_ancestor, BisectPlan, PlanOutcome};
 use self::materialize::{materialize_tree_diff, materialize_tree_full, IsolatedDir};
 use self::render::emit_output;
-use self::state::{BisectState, BisectStep, StepVerdict};
+pub(crate) use self::state::BisectState;
+use self::state::{BisectStep, StepVerdict};
 use super::integrate::{load_change, load_current_view, rev_prefix};
 use super::log::{hex_prefix, prefix, read_workload, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use super::verify;
@@ -126,47 +128,50 @@ pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError>
     }
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-struct CandidateSummary {
-    revision: String,
-    revision_prefix: String,
-    change_id: String,
-    change_id_prefix: String,
-    description: String,
+pub struct CandidateSummary {
+    pub revision: String,
+    pub revision_prefix: String,
+    pub change_id: String,
+    pub change_id_prefix: String,
+    pub description: String,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-struct CulpritReport {
-    revision: String,
-    revision_prefix: String,
-    change_id: String,
-    change_id_prefix: String,
-    description: String,
-    signer_key_id: Option<String>,
-    signer_key_prefix: Option<String>,
-    run_id: Option<String>,
-    run_id_prefix: Option<String>,
-    workload: Option<String>,
-    verified: bool,
-    undo_hint: Option<String>,
+pub struct CulpritReport {
+    pub revision: String,
+    pub revision_prefix: String,
+    pub change_id: String,
+    pub change_id_prefix: String,
+    pub description: String,
+    pub signer_key_id: Option<String>,
+    pub signer_key_prefix: Option<String>,
+    pub run_id: Option<String>,
+    pub run_id_prefix: Option<String>,
+    pub workload: Option<String>,
+    pub verified: bool,
+    pub undo_hint: Option<String>,
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-struct BisectOutput {
-    action: &'static str,
-    command_name: &'static str,
-    active: bool,
-    state_label: &'static str,
-    original_revision: Option<String>,
-    bad: Option<String>,
-    good: Vec<String>,
-    skipped: Vec<String>,
-    current: Option<CandidateSummary>,
-    remaining_candidates: usize,
-    estimated_steps: u64,
-    steps: Vec<BisectStep>,
-    culprit: Option<CulpritReport>,
-    ambiguous_candidates: Vec<String>,
+pub struct BisectOutput {
+    pub action: &'static str,
+    pub command_name: &'static str,
+    pub active: bool,
+    pub state_label: &'static str,
+    pub original_revision: Option<String>,
+    pub bad: Option<String>,
+    pub good: Vec<String>,
+    pub skipped: Vec<String>,
+    pub current: Option<CandidateSummary>,
+    pub remaining_candidates: usize,
+    pub estimated_steps: u64,
+    pub steps: Vec<BisectStep>,
+    pub culprit: Option<CulpritReport>,
+    pub ambiguous_candidates: Vec<String>,
 }
 
 fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {

@@ -20,6 +20,7 @@ mod prefs;
 mod repo;
 mod temp_name;
 mod test_tmp;
+mod tests_specific;
 mod tree_path;
 mod wc;
 #[cfg(windows)]

@@ -1,7 +1,9 @@
 #![allow(unused_imports)]
+use pqvcs_cli_core::error::InvalidPathReason;
 use pqvcs_cli_core::tree_path::{
     lookup_cached, lookup_in_store, path_matches_prefix, path_matches_prefix_components,
-    repo_names, resolve_path_filter,
+    paths_for_repo, repo_names, resolve_lexical, resolve_path_filter, LexicalResolve,
+    LexicalSegment,
 };
 use pqvcs_cli_core::wc::tree::TreeCache;
 use pqvcs_cli_core::CliError;
@@ -458,4 +460,318 @@ fn repo_names_accepts_windows_verbatim_and_flipped_drive_prefixes() {
             .join("escape.rs");
         assert!(repo_names(&plain_root, &plain_root, &escaped, true).is_err());
     }
+}
+
+#[test]
+fn resolve_lexical_handles_windows_drive_relative_root_relative_and_unnormalized_absolute() {
+    let segs = |parts: &[&'static str]| -> Vec<LexicalSegment<&'static str>> {
+        parts
+            .iter()
+            .map(|&s| match s {
+                "." => LexicalSegment::CurDir,
+                ".." => LexicalSegment::ParentDir,
+                other => LexicalSegment::Normal(other),
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "sub", "src", "main.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("c:"),
+            Some(b'c'),
+            false,
+            segs(&["..", "lib.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "lib.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&[]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "sub"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some(r"\\?\C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["..", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some(r"\\?\C:"),
+            segments: vec!["repo", "main.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("D:"),
+            Some(b'D'),
+            false,
+            segs(&["src", "main.rs"]),
+        ),
+        LexicalResolve::OtherDrive
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            None,
+            None,
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo", "sub"]),
+            Some("C:"),
+            Some(b'C'),
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some("C:"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some(r"\\server\share"),
+            None,
+            segs(&["repo", "sub"]),
+            Some(r"\\server\share"),
+            None,
+            true,
+            segs(&["other", "..", "repo", "src", "main.rs"]),
+        ),
+        LexicalResolve::Resolved {
+            prefix: Some(r"\\server\share"),
+            segments: vec!["repo", "src", "main.rs"],
+        }
+    );
+
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo"]),
+            Some("C:"),
+            Some(b'C'),
+            false,
+            segs(&["..", "..", "outside.rs"]),
+        ),
+        LexicalResolve::EscapedRoot
+    );
+    assert_eq!(
+        resolve_lexical(
+            Some("C:"),
+            Some(b'C'),
+            segs(&["repo"]),
+            None,
+            None,
+            true,
+            segs(&["..", "repo"]),
+        ),
+        LexicalResolve::EscapedRoot
+    );
+}
+
+#[test]
+fn repo_path_and_names_accept_unnormalized_absolute_and_validate_entries() {
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let root = f.repo.root();
+    let sub = root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    let unnormalized = root
+        .parent()
+        .unwrap()
+        .join("other")
+        .join("..")
+        .join(root.file_name().unwrap())
+        .join("src")
+        .join("main.rs");
+    assert_eq!(
+        repo_names(root, &sub, &unnormalized, false).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
+    assert_eq!(
+        paths_for_repo(&f.repo, &sub, &[unnormalized, PathBuf::from("..")]).unwrap(),
+        vec![b"src/main.rs".to_vec(), Vec::new()]
+    );
+
+    let err = repo_names(root, root, Path::new("../outside.rs"), false).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::InvalidPath {
+                reason: InvalidPathReason::OutsideRepository,
+                ..
+            }
+        ),
+        "expected InvalidPath::OutsideRepository, got {err:?}"
+    );
+    let diag = err.diagnostic();
+    assert!(diag.summary.contains("outside the repository"), "{diag:?}");
+    assert!(
+        !diag.hint.as_deref().unwrap_or("").contains("report a bug"),
+        "user path error must not show bug-report hint: {diag:?}"
+    );
+
+    for bad in [".ord", ".git", "dir/.ord/config", "ORD~1"] {
+        let err = repo_names(root, root, Path::new(bad), false).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CliError::InvalidPath {
+                    reason: InvalidPathReason::InvalidTreeEntryName,
+                    ..
+                }
+            ),
+            "expected InvalidTreeEntryName for {bad:?}, got {err:?}"
+        );
+    }
+
+    for alias in [".g\u{200c}it", ".o\u{feff}rd", "sub/.g\u{200c}it/config"] {
+        let err = repo_names(root, root, Path::new(alias), false).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CliError::InvalidPath {
+                    reason: InvalidPathReason::RepositoryAlias,
+                    ..
+                }
+            ),
+            "expected RepositoryAlias for {alias:?}, got {err:?}"
+        );
+    }
+
+    for (raw_path, reason, summary_needle, hint_needle) in [
+        (
+            "../other\x1b[31m\n.rs",
+            InvalidPathReason::OutsideRepository,
+            "outside the repository",
+            "inside the repository root",
+        ),
+        (
+            "bad-utf8",
+            InvalidPathReason::InvalidUnicode,
+            "not valid Unicode",
+            "UTF-8",
+        ),
+        (
+            ".ord/config",
+            InvalidPathReason::InvalidTreeEntryName,
+            "tree cannot hold",
+            ".ord",
+        ),
+        (
+            ".g\u{200c}it/config",
+            InvalidPathReason::RepositoryAlias,
+            "repository directory alias",
+            ".git",
+        ),
+    ] {
+        let diag = CliError::invalid_path(raw_path, reason).diagnostic();
+        assert!(diag.summary.contains(summary_needle), "{diag:?}");
+        assert!(!diag.summary.contains(['\x1b', '\n']), "{diag:?}");
+        let hint = diag.hint.as_deref().unwrap_or("");
+        assert!(hint.contains(hint_needle), "{diag:?}");
+        assert!(!hint.contains("report a bug"), "{diag:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn repo_names_accepts_windows_drive_relative_root_relative_and_unnormalized_absolute() {
+    let f = pqvcs_cli_core::ops::test_support::fixture();
+    let canon = std::fs::canonicalize(f.repo.root()).unwrap();
+    let canon_str = canon.to_str().unwrap();
+    let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
+    let plain_root = PathBuf::from(plain_str);
+    let sub = plain_root.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+
+    let drive = plain_str.chars().next().unwrap();
+    let without_drive = &plain_str[2..];
+
+    let drive_rel = PathBuf::from(format!("{drive}:main.rs"));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &drive_rel, false).unwrap(),
+        vec![b"sub".to_vec(), b"main.rs".to_vec()]
+    );
+    let lower_drive_rel = PathBuf::from(format!("{}:..\\lib.rs", drive.to_ascii_lowercase()));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &lower_drive_rel, false).unwrap(),
+        vec![b"lib.rs".to_vec()]
+    );
+
+    let root_rel = PathBuf::from(format!(r"{without_drive}\src\main.rs"));
+    assert_eq!(
+        repo_names(&plain_root, &sub, &root_rel, false).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
+
+    let unnormalized = plain_root
+        .parent()
+        .unwrap()
+        .join("other")
+        .join("..")
+        .join(plain_root.file_name().unwrap())
+        .join("src")
+        .join("main.rs");
+    assert_eq!(
+        repo_names(&plain_root, &sub, &unnormalized, false).unwrap(),
+        vec![b"src".to_vec(), b"main.rs".to_vec()]
+    );
 }

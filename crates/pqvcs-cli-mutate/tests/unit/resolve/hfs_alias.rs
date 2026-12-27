@@ -118,7 +118,8 @@ fn resolve_mark_resolved_rejects_hfs_repository_aliases_in_conflict_dir() {
         // Verify the conflict was not resolved or committed with the alias entry.
         let repo = Repo::open(&work.path, LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
-        let wc = load_working_copy(&repo, &idx).unwrap();
+        let wc: pqvcs_cli_mutate::commands::resolve::TargetRevision =
+            load_working_copy(&repo, &idx).unwrap();
         assert_eq!(
             wc.flat.get(b"dir".as_slice()).map(|e| e.kind),
             Some(EntryKind::Conflict),

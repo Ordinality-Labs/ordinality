@@ -22,7 +22,7 @@ mod manifest;
 #[doc(hidden)]
 pub mod manifest_format;
 
-use super::log::{device_algorithm, device_key, print};
+use super::log::{device_algorithm, device_key, prefix, HEX_PREFIX};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -30,6 +30,7 @@ use crate::helpers::read_bounded;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, ensure_signer_file, read_signer};
 use crate::repo::{LockMode, Repo};
+use crate::term::{shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::trust::{
     global_store_path, local_store_path, parse_key_id, validate_label, write_atomic, ScopeStore,
     TrustScope, TrustStore,
@@ -141,7 +142,11 @@ pub struct KeyRevokeArgs {
 
 /// Arguments of `ord key list`.
 #[derive(Debug, Default, Args)]
-pub struct KeyListArgs {}
+pub struct KeyListArgs {
+    /// Print full 96-character hex Key_IDs instead of 12-character prefixes.
+    #[arg(long)]
+    pub full: bool,
+}
 
 /// Arguments of `ord key label`.
 #[derive(Debug, Args)]
@@ -247,7 +252,7 @@ struct ListedKey {
     in_repository: bool,
 }
 
-fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
+fn list(args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = match ctx.open_repo(LockMode::Read) {
         Ok(repo) => Some(repo),
         Err(CliError::NoRepository) => None,
@@ -317,21 +322,43 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         });
     }
 
+    let style = ctx.presentation().style();
     if items.is_empty() {
-        return print("no keys found\n", ctx);
+        return ctx.print_human(&format!("{}\n", style.dim("no keys found")));
     }
 
+    let rows: Vec<(String, &ListedKey)> = items
+        .iter()
+        .map(|(id, item)| (hex::encode(id.as_bytes()), item))
+        .collect();
+    let key_unique = shortest_unique_prefixes(
+        rows.iter().map(|(id_hex, _)| id_hex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+
     let mut out = String::new();
-    for (id, item) in &items {
-        let id_hex = hex::encode(id.as_bytes());
-        let trust_word = if item.revoked {
-            "revoked"
-        } else if item.trusted {
-            "trusted"
+    for (id_hex, item) in &rows {
+        let displayed_id = if args.full {
+            id_hex.as_str()
         } else {
-            "untrusted"
+            prefix(id_hex, HEX_PREFIX)
+        };
+        let key_u = key_unique.get(id_hex).copied().unwrap_or(MIN_UNIQUE_PREFIX);
+        let id_styled = style.format_unique_prefix(displayed_id, key_u, Style::revision_id_unique);
+        let trust_styled = if item.revoked {
+            format!("{}  ", style.conflict("revoked"))
+        } else if item.trusted {
+            format!("{}  ", style.ok("trusted"))
+        } else {
+            style.warning("untrusted")
         };
         let scope_word = item.scope.as_str();
+        let scope_pad = " ".repeat(6usize.saturating_sub(scope_word.len()));
+        let scope_styled = if scope_word == "none" {
+            style.dim(scope_word)
+        } else {
+            scope_word.to_owned()
+        };
         let mut roles = Vec::new();
         if item.active_device {
             roles.push("device");
@@ -339,17 +366,22 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         if item.in_repository {
             roles.push("repo");
         }
-        let roles_str = if roles.is_empty() {
-            "-".to_owned()
+        let roles_styled = if roles.is_empty() {
+            style.dim("-")
         } else {
-            roles.join(",")
+            let joined = roles.join(",");
+            if item.active_device {
+                style.working_copy(&joined)
+            } else {
+                joined
+            }
         };
         let _ = write!(
             out,
-            "{id_hex}  {trust_word:<9}  {scope_word:<6}  {roles_str}"
+            "{id_styled}  {trust_styled}  {scope_styled}{scope_pad}  {roles_styled}"
         );
         if let Some(label) = &item.label {
-            let _ = write!(out, "  {}", escape(label.as_bytes()));
+            let _ = write!(out, "  {}", style.branch_badge(&escape(label.as_bytes())));
         }
         if item.revoked
             && let Some(reason) = &item.revocation_reason
@@ -358,7 +390,7 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         out.push('\n');
     }
-    print(&out, ctx)
+    ctx.print_paged(&out)
 }
 
 fn list_repo_signer_ids(repo: &Repo) -> Result<Vec<KeyId>, CliError> {
@@ -406,14 +438,15 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, true)?;
         "global"
     };
-    print(
-        &format!(
-            "labeled {} as {} ({scope_name})\n",
-            hex::encode(id.as_bytes()),
-            escape(args.label.as_bytes())
-        ),
-        ctx,
-    )
+    let style = ctx.presentation().style();
+    let id_hex = hex::encode(id.as_bytes());
+    ctx.print_human(&format!(
+        "{} {} as {} ({})\n",
+        style.ok("labeled"),
+        style.format_unique_prefix(&id_hex, MIN_UNIQUE_PREFIX, Style::revision_id_unique),
+        style.branch_badge(&escape(args.label.as_bytes())),
+        style.dim(scope_name),
+    ))
 }
 
 fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -470,15 +503,24 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         "global"
     };
 
+    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    let id_styled =
+        style.format_unique_prefix(&id_hex, MIN_UNIQUE_PREFIX, Style::revision_id_unique);
     let msg = match &args.label {
         Some(label) => format!(
-            "trusted {id_hex} ({}) ({scope_name})\n",
-            escape(label.as_bytes())
+            "{} {id_styled} ({}) ({})\n",
+            style.ok("trusted"),
+            style.branch_badge(&escape(label.as_bytes())),
+            style.dim(scope_name),
         ),
-        None => format!("trusted {id_hex} ({scope_name})\n"),
+        None => format!(
+            "{} {id_styled} ({})\n",
+            style.ok("trusted"),
+            style.dim(scope_name)
+        ),
     };
-    print(&msg, ctx)
+    ctx.print_human(&msg)
 }
 
 fn resolve_trust_target(
@@ -531,10 +573,14 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
-    print(
-        &format!("untrusted {} ({scope_name})\n", hex::encode(id.as_bytes())),
-        ctx,
-    )
+    let style = ctx.presentation().style();
+    let id_hex = hex::encode(id.as_bytes());
+    ctx.print_human(&format!(
+        "{} {} ({})\n",
+        style.warning("untrusted"),
+        style.format_unique_prefix(&id_hex, MIN_UNIQUE_PREFIX, Style::revision_id_unique),
+        style.dim(scope_name),
+    ))
 }
 
 fn write_stdout_bytes(ctx: &RunContext, bytes: &[u8]) -> Result<(), CliError> {
@@ -649,7 +695,7 @@ fn rotate(args: &KeyRotateArgs, ctx: &RunContext) -> Result<(), CliError> {
             hex::encode(prev_id.as_bytes())
         );
     }
-    print(&out, ctx)
+    ctx.print_human(&out)
 }
 
 fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -680,5 +726,5 @@ fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
         ),
         None => format!("revoked {id_hex} ({scope_name})\n"),
     };
-    print(&msg, ctx)
+    ctx.print_human(&msg)
 }

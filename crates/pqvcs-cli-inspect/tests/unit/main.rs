@@ -7,6 +7,7 @@
 )]
 
 mod bisect;
+mod bisect_render;
 mod bugreport;
 mod doctor;
 mod evolog;

@@ -18,9 +18,12 @@ use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
 mod clone_pull;
+#[doc(hidden)]
+pub mod setup_signing;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
+pub use setup_signing::SetupSigningArgs;
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]
@@ -43,6 +46,8 @@ pub enum GitCommand {
     Submodule(SubmoduleArgs),
     /// List every Git commit the Repository records, with its Revision.
     Mapping(MappingArgs),
+    /// Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing.
+    SetupSigning(SetupSigningArgs),
 }
 
 /// Arguments of `ord git colocate`.
@@ -170,6 +175,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Lfs(args) => git_lfs(args, ctx),
         GitCommand::Submodule(args) => git_submodule(args, ctx),
         GitCommand::Mapping(args) => mapping(args, ctx),
+        GitCommand::SetupSigning(args) => setup_signing::setup_signing(args, ctx),
     }
 }
 
