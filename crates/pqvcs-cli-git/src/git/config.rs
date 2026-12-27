@@ -16,8 +16,12 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+mod path_helpers;
 
-use self::cache_codec::path_from_bytes;
+use self::path_helpers::{
+    default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
+};
+
 #[doc(hidden)]
 pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
 
@@ -79,6 +83,9 @@ pub struct GitConfig {
     pub ref_storage: RefStorage,
     /// Whether sparse checkout is enabled in Git config.
     pub sparse_checkout: bool,
+    /// Configured partial-clone promisor remote (`extensions.partialclone` or
+    /// `remote.<name>.promisor = true`), if this repository is a partial clone.
+    pub partial_clone_remote: Option<Vec<u8>>,
     /// The explicit work tree setting, if present.
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
@@ -101,6 +108,14 @@ pub struct GitConfig {
     pub has_branch_upstream: bool,
 }
 
+impl GitConfig {
+    /// Returns `true` when this Git repository is configured as a partial-clone
+    /// promisor repository (`extensions.partialclone` or `remote.<name>.promisor`).
+    pub fn is_partial_clone(&self) -> bool {
+        self.partial_clone_remote.is_some()
+    }
+}
+
 /// Result of finding Git and reading its effective configuration in one
 /// `config-cache` validation pass.
 #[derive(Debug)]
@@ -114,6 +129,7 @@ pub enum FoundGitConfig {
 #[cfg(debug_assertions)]
 std::thread_local! {
     static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static READ_UNCACHED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(debug_assertions)]
@@ -126,6 +142,18 @@ pub fn reset_find_and_read_count() {
 #[doc(hidden)]
 pub fn find_and_read_count() -> usize {
     FIND_AND_READ_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_uncached_count() {
+    READ_UNCACHED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_uncached_count() -> usize {
+    READ_UNCACHED_CALLS.with(std::cell::Cell::get)
 }
 
 /// Finds a supported Git binary and reads the repository's effective Git
@@ -469,6 +497,8 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
+    #[cfg(debug_assertions)]
+    READ_UNCACHED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     check_repo_config_regular(
         git.common_dir(),
         super::colocate::is_colocated_at(git.work_tree()),
@@ -619,6 +649,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        partial_clone_remote: None,
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
@@ -691,6 +722,17 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
             config.ref_storage = parse_ref_storage(&entry.value)?;
         } else if key == b"core.sparsecheckout" {
             config.sparse_checkout = parse_entry_bool(entry)?;
+        } else if key == b"extensions.partialclone" {
+            if entry.has_value && !entry.value.is_empty() {
+                config.partial_clone_remote = Some(entry.value.clone());
+            }
+        } else if let Some(rest) = key.strip_prefix(b"remote.")
+            && let Some(remote_name) = rest.strip_suffix(b".promisor")
+            && !remote_name.is_empty()
+            && parse_entry_bool(entry)?
+            && config.partial_clone_remote.is_none()
+        {
+            config.partial_clone_remote = Some(remote_name.to_vec());
         } else if key == b"core.worktree" {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {
@@ -924,53 +966,6 @@ fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
     let rest = key.strip_prefix(b"filter.")?;
     let name = rest.strip_suffix(suffix)?;
     (!name.is_empty()).then_some(name)
-}
-
-/// The default global config-data file named by git-config(1).
-fn default_config_file(name: &str) -> Option<PathBuf> {
-    if let Some(xdg) =
-        pqvcs_cli_core::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty())
-    {
-        return Some(PathBuf::from(xdg).join("git").join(name));
-    }
-    home_dir().map(|home| home.join(".config").join("git").join(name))
-}
-
-/// Parses a pathname-valued setting. As in Git, an empty value disables the
-/// setting rather than naming the current directory.
-fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError> {
-    if entry.value.is_empty() {
-        Ok(None)
-    } else {
-        expand_tilde_path(&entry.value).map(Some)
-    }
-}
-
-/// Expands a leading `~/` in a configured path and converts it to a host path.
-fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~"
-        && let Some(home) = home_dir()
-    {
-        return Ok(home);
-    }
-    let rest = bytes
-        .strip_prefix(b"~/")
-        .or_else(|| bytes.strip_prefix(b"~\\"));
-    if let (Some(rest), Some(mut home)) = (rest, home_dir()) {
-        if !rest.is_empty() {
-            home.push(path_from_bytes(rest)?);
-        }
-        return Ok(home);
-    }
-    path_from_bytes(bytes)
-}
-
-/// The user's home directory for Git's default config paths.
-fn home_dir() -> Option<PathBuf> {
-    pqvcs_cli_core::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| pqvcs_cli_core::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
 }
 
 /// Verifies that `common_dir` is a real local directory and `common_dir/config`

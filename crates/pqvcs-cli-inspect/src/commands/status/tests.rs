@@ -31,6 +31,7 @@ pub(super) fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         has_branch_upstream: false,
+        partial_clone_remote: None,
     }
 }
 

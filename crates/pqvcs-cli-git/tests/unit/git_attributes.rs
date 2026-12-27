@@ -48,6 +48,7 @@ pub(crate) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
         lfs_storage: None,
         hooks_path: None,
         has_branch_upstream: false,
+        partial_clone_remote: None,
     }
 }
 

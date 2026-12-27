@@ -33,6 +33,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "config": "Local TOML configuration get/set/unset commands; non-UI settings utility.",
     "file": "Low-level file listing, search, and object inspection commands; non-UI utility.",
     "shelve": "Temporary local patch shelf commands; deferred until shelving UX is prioritized.",
+    "sparse": "Sparse-checkout working-copy path filter commands; filesystem-level CLI utility.",
     "stash": "Compatibility alias for temporary patch shelving; deferred alongside shelve.",
     "tag": "Release tag CRUD commands; low-level pointer management without a dedicated panel.",
     "workspace": "Multi-worktree directory management commands; filesystem-level CLI utility.",

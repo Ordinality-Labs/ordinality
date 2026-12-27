@@ -152,6 +152,7 @@ pub(super) fn export_once(
         };
     if stale_observation {
         if let Some(ctx) = ctx {
+            ctx.invalidate_after_export();
             ctx.set_git(git);
             ctx.set_config(cfg);
         }
@@ -350,6 +351,7 @@ pub(super) fn export_once(
             Ok(outcome) => outcome,
             Err(error) => {
                 if let Some(ctx) = ctx {
+                    ctx.invalidate_after_export();
                     ctx.set_git(git);
                     ctx.set_config(cfg);
                 }
@@ -598,6 +600,13 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier)?;
+            super::super::import::ref_state_cache::refresh_after_write(
+                repo,
+                idx,
+                self.git.git_dir(),
+                self.git.common_dir(),
+                self.cfg.object_format,
+            );
         }
         bridge.set_git(self.git);
         bridge.set_config(self.cfg);
