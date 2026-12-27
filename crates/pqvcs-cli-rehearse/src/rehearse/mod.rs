@@ -13,7 +13,6 @@ pub(crate) mod github;
 pub(crate) mod graph;
 pub(crate) mod groups;
 pub(crate) mod inventory;
-pub(crate) mod json_parse;
 pub(crate) mod package;
 pub(crate) mod package_render;
 pub(crate) mod pairs;
@@ -28,3 +27,7 @@ pub(crate) mod plan_types;
 pub(crate) mod render;
 pub(crate) mod types;
 pub(crate) mod waves;
+
+pub use self::capped::DEFAULT_CAP_BYTES;
+pub use self::pairs::rehearse_branch_against;
+pub use self::pairs_types::{BranchRehearsalReport, CandidateState, Completion, PairClass};

@@ -548,6 +548,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 [".github/workflows/bencher.yml"],
                 [
+                    "test_aws_lc_prefix",
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_required_checks",
@@ -630,6 +631,15 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (
                 ["scripts/guard_git.py"],
                 ["test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
+            ),
+            (
+                ["scripts/rust_lexer.py"],
+                [
+                    "test_check_cli_mldsa_cfg",
+                    "test_check_rust_static_guards",
+                    "test_rust_lexer",
+                    "test_visibility_ratchet",
+                ],
             ),
             (["scripts/privacy-guard.py"], ["test_githooks_guards", "test_privacy_guard"]),
             (["scripts/naming-guard.py"], ["test_githooks_guards", "test_naming_guard"]),

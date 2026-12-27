@@ -443,6 +443,48 @@ fn fast_path_uses_unix_fingerprint_with_subsecond_timestamps_and_falls_back_when
 }
 
 #[test]
+fn unix_fingerprint_settled_threshold_selects_margin_and_uses_max_timestamp() {
+    // Sub-second ctime_ns with whole-second mtime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 10_000_500_000),
+        Some(10_000_500_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Sub-second mtime_ns with whole-second nonzero ctime_ns uses 1 ms margin from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_250_000, 10_000_000_000),
+        Some(12_000_250_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // When mtime_ns > ctime_ns and both are sub-second, threshold is anchored to mtime_ns.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(15_000_750_000, 14_000_250_000),
+        Some(15_000_750_000 + FINGERPRINT_FAST_PATH_MARGIN_NS)
+    );
+    // Coarse whole-second timestamps fall back to FAST_PATH_MARGIN_NS (2 s) from max(mtime, ctime).
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, 11_000_000_000),
+        Some(11_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(12_000_000_000, 10_000_000_000),
+        Some(12_000_000_000 + FAST_PATH_MARGIN_NS)
+    );
+    // Zero ctime_ns falls back to FAST_PATH_MARGIN_NS (2 s) even if mtime_ns is sub-second.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_123_456, 0),
+        Some(10_000_123_456 + FAST_PATH_MARGIN_NS)
+    );
+    // Overflow returns None.
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(u64::MAX, 10_000_000_001),
+        None
+    );
+    assert_eq!(
+        unix_fingerprint_settled_threshold_ns(10_000_000_000, u64::MAX),
+        None
+    );
+}
+
+#[test]
 fn fingerprints_round_trip_and_reject_malformed_trailers() {
     let mut s = WcState::new(9_000);
     s.records.insert(
@@ -585,7 +627,7 @@ fn wc_records_lookup_mutation_range_and_delta_merge() {
     )));
 }
 
-fn populated_state(count: usize, written_ms: u64) -> WcState {
+pub(super) fn populated_state(count: usize, written_ms: u64) -> WcState {
     let mut s = WcState::new(written_ms);
     for i in 0..count {
         let path = format!("src/mod_{:04}/file_{:04}.rs", i / 50, i).into_bytes();

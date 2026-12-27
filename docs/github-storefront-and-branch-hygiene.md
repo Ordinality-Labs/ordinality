@@ -23,6 +23,44 @@ for `Ordinality-Labs/ordinality`:
 > descriptions that claim FIPS validation, CNSA 2.0 compliance, hardware-backed
 > keys, cryptographic certification, or frozen file formats.
 
+## Quick start: declarative sync CLI and maintainer-gated workflow
+
+Instead of running ad-hoc `gh api` shell commands manually, maintainers can
+preview and apply storefront settings, safe remote branch pruning, and stale
+or superseded `google-labs-stitch[bot]` pull request cleanup with one
+declarative, idempotent tool:
+
+```bash
+# 1. Read-only dry-run preview (default mode; performs zero mutations).
+python3 scripts/automation/storefront_sync.py --dry-run
+
+# 2. Apply repository settings (GitHub Pages build_type=workflow, pages.yml
+#    dispatch, HTTP 200 walkthrough verification, agent-first description,
+#    curated preview-honest topics, homepage update only after HTTP 200,
+#    Discussions, and delete_branch_on_merge).
+python3 scripts/automation/storefront_sync.py --apply
+
+# 3. Optional: also close stale/superseded bot PRs and prune approved safe
+#    merged/closed-PR stale-prefix branches (never touches main, protected
+#    branches, open PR refs, stitch/pr-assets, gh-pages, or entire/*).
+python3 scripts/automation/storefront_sync.py --apply \
+  --close-stale-bot-prs --stale-days 7 \
+  --prune-branches --approve-candidates
+```
+
+To run the same reconciliation from GitHub Actions with an explicit approval
+gate, trigger **Actions -> Storefront Sync & Hygiene Remediation**
+(`.github/workflows/storefront-sync.yml`, `workflow_dispatch`-only):
+
+1. The `plan` job always runs read-only (`--dry-run`) first and writes the
+   preview to the job summary and dry-run artifact.
+2. When `apply: true` is selected, the `apply` job pauses at the
+   `storefront-remediation` GitHub Environment gate until a maintainer
+   approves execution and uses the environment-scoped
+   `STOREFRONT_SYNC_TOKEN` secret.
+
+---
+
 ## Prerequisites
 
 - GitHub CLI (`gh`) authenticated as a repository administrator with `repo`
@@ -131,7 +169,7 @@ gh api repos/Ordinality-Labs/ordinality \
   --jq '{default_branch, description, homepage, has_pages, has_discussions, delete_branch_on_merge, topics}'
 
 gh api repos/Ordinality-Labs/ordinality/community/profile \
-  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name}'
+  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name, issue_template: .files.issue_template.html_url}'
 
 # Confirm live HTTP 200 responses for the hosted walkthrough and Discussions.
 curl -fsSI https://ordinality-labs.github.io/ordinality/ | head -n 1
@@ -147,7 +185,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md` detected on `main`
+- `"health_percentage": 100` with `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE.md` (for GitHub `/community/profile` parity), and the structured YAML/Markdown templates under `.github/ISSUE_TEMPLATE/` detected on `main`
 
 ---
 
@@ -155,13 +193,14 @@ Expected output confirms:
 
 ### Background inventory
 
-At the storefront audit snapshot, `origin` accumulated 670 remote branches
-(growing from 343+ in an earlier snapshot), primarily historical task and
-automation refs (`stitch/*`, `m4-task-*`, `m8/*`, `SCRUM-*`, `m4/*`, `devin/*`,
-`cursor/*`, `dependabot/*`). Because many pull requests were squash-merged into
-`main`, `git branch -r --merged origin/main` alone does not identify every
-merged branch; this runbook cross-checks live GitHub pull request state before
-classifying candidates.
+At the latest storefront audit snapshot, `origin` accumulated 1,313 remote
+branches (growing from 670 and 343+ in earlier snapshots), primarily historical
+task and automation refs (`1,057` `stitch/*`, `103` `m4-task-*`, `47` `m8/*`,
+`16` `SCRUM-*`, `10` `m4/*`, `6` `dependabot/*`, `4` `devin/*`, `4` `m5-task-*`,
+`2` `cursor/*`, and `64` other refs). Because many pull requests were
+squash-merged into `main`, `git branch -r --merged origin/main` alone does not
+identify every merged branch; this runbook cross-checks live GitHub pull request
+state before classifying candidates.
 
 ### Mandatory exclusions (never delete)
 
@@ -179,8 +218,8 @@ The dry-run audit must unconditionally exclude:
 ### Step 1: Read-only dry-run audit
 
 Run the following read-only audit into a temporary directory. It modifies no
-remote refs and produces `excluded.txt`, `candidates.txt`, and `review.tsv` for
-maintainer inspection.
+remote refs and produces `excluded.txt`, `candidates.txt`, and
+`manual-review.txt` for maintainer inspection.
 
 ```bash
 AUDIT_DIR="$(mktemp -d)"
@@ -343,11 +382,14 @@ To prevent future storefront regressions without granting CI any write scopes,
 - Remote branch count against the configurable threshold (default `50`),
   uploading a read-only dry-run branch candidate summary artifact when the
   threshold is exceeded
+- Open `google-labs-stitch[bot]` pull request backlog count against the
+  configurable threshold (default `25`)
 
 Run the audit locally (read-only):
 
 ```bash
 python3 scripts/automation/storefront_audit.py \
   --max-branches 50 \
+  --max-open-bot-prs 25 \
   --branch-report-dir /tmp/storefront-branch-report
 ```

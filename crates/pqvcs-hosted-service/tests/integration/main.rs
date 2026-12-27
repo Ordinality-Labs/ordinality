@@ -12,6 +12,7 @@ mod m8_collaboration;
 mod m8_daemon_tls;
 mod m8_functional_acceptance;
 mod m8_ingress;
+mod m8_license;
 mod m8_lifecycle;
 mod m8_operations;
 mod m8_operators;

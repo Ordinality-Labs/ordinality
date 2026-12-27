@@ -1,7 +1,43 @@
 use pqvcs_hosted_net::HostedScope;
 use serde_json::{json, Value};
 
-use super::common::{validate_frame_limit_bounds, RuntimeConfig};
+use super::common::{validate_frame_limit_bounds, CaseExecution, RuntimeConfig};
+
+pub(crate) const FOUR_ENDPOINT_TOPOLOGY_REFS: &[&str] = &[
+    "SVC-HOSTED-01",
+    "STORE-PG-01",
+    "BACKUP-CUSTODY-01",
+    "TELEMETRY-01",
+];
+
+pub(crate) const TWO_ENDPOINT_TOPOLOGY_REFS: &[&str] = &["SVC-HOSTED-01", "STORE-PG-01"];
+
+pub(crate) fn test_case(suite: &str, case_id: &str, topology_refs: &[&str]) -> Value {
+    json!({
+        "caseId": case_id,
+        "suite": suite,
+        "topologyRefs": topology_refs,
+        "assertions": [
+            {"id": "positive-exact-effect", "expect": "exact positive effect"}
+        ]
+    })
+}
+
+pub(crate) fn assert_unknown_case_fails_closed(
+    execute: fn(&Value, &Value, &RuntimeConfig) -> Result<CaseExecution, String>,
+    suite: &str,
+    case_id: &str,
+    topology_refs: &[&str],
+) {
+    let err = execute(
+        &test_case(suite, case_id, topology_refs),
+        &json!({}),
+        &empty_runtime(),
+    )
+    .expect_err("unknown suite case must fail closed");
+    assert!(err.starts_with("ERR_M8_ADAPTER_UNSUPPORTED"));
+    assert!(err.contains(case_id));
+}
 
 pub(crate) fn empty_runtime() -> RuntimeConfig {
     RuntimeConfig {
