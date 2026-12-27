@@ -1161,6 +1161,7 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
                     no_verify: false,
                     verbose: false,
                     patch: false,
+                    dry_run: false,
                     paths: Vec::new(),
                 },
             );
@@ -1168,7 +1169,6 @@ fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCa
         }
         _ => base.to_owned(),
     };
-
     generate_history(&ord, seed, base.to_owned(), setup_tip);
     let (freeze_before, objects) = freeze_with_objects(&ord);
     let oracle = Oracle {

@@ -21,6 +21,8 @@ pub mod admission;
 pub mod appliance;
 /// M8-2.3 encrypted intake and fail-closed production dispatch.
 pub mod ingress;
+/// Offline ML-DSA-87 signed commercial license verification and entitlement policy.
+pub mod license;
 
 pub mod operations;
 /// M8 independently operated witness rotation exchange and integration.
