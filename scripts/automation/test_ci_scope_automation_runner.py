@@ -684,6 +684,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["Cargo.toml"],
                 [
                     "test_ci_scope_workflow_contracts",
+                    "test_enterprise_license_manifests",
                     "test_repro_paths",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",

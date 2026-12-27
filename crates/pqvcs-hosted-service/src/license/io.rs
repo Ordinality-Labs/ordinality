@@ -10,6 +10,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use serde_json::{json, Value};
 
+use crate::appliance::{count_active_oidc_seats, load_iam_state};
+
 use super::{
     LicenseError, LicenseStatus, SignedApplianceLicense, VerifiedApplianceLicense,
     RENEWAL_INSTRUCTIONS,
@@ -55,6 +57,36 @@ pub fn load_and_verify_license(
     issuer_key_path: &Path,
 ) -> Result<VerifiedApplianceLicense, LicenseError> {
     let issuer_pk = load_issuer_public_key(issuer_key_path)?;
+    let signed = read_signed_license(license_path)?;
+    signed.verify(&issuer_pk)
+}
+
+/// Loads and cryptographically verifies an offline ML-DSA-87 license file
+/// strictly against a compiled-in or supplied set of pinned issuer root keys.
+///
+/// If `issuer_key_path` is provided, the key loaded from disk must match one of
+/// `pinned_roots`; otherwise verification fails closed with
+/// [`LicenseError::IssuerKeyMismatch`].
+pub fn load_and_verify_pinned_license(
+    license_path: &Path,
+    issuer_key_path: Option<&Path>,
+    pinned_roots: &[PublicKey],
+) -> Result<VerifiedApplianceLicense, LicenseError> {
+    let signed = read_signed_license(license_path)?;
+    if let Some(key_path) = issuer_key_path {
+        let issuer_pk = load_issuer_public_key(key_path)?;
+        if !pinned_roots
+            .iter()
+            .any(|root| root.alg() == SigAlgorithm::MlDsa87 && root == &issuer_pk)
+        {
+            return Err(LicenseError::IssuerKeyMismatch);
+        }
+        return signed.verify(&issuer_pk);
+    }
+    signed.verify_against_pinned_roots(pinned_roots)
+}
+
+fn read_signed_license(license_path: &Path) -> Result<SignedApplianceLicense, LicenseError> {
     let meta = fs::metadata(license_path).map_err(|err| {
         LicenseError::Io(format!(
             "cannot read license file {}: {err}",
@@ -73,8 +105,7 @@ pub fn load_and_verify_license(
             license_path.display()
         ))
     })?;
-    let signed = SignedApplianceLicense::decode_text(&text)?;
-    signed.verify(&issuer_pk)
+    SignedApplianceLicense::decode_text(&text)
 }
 
 /// Human- and machine-readable license status report produced by
@@ -91,8 +122,12 @@ pub struct LicenseInspectionReport {
     pub tenant_id_hex: Option<String>,
     /// License tier, if decoded.
     pub tier: Option<String>,
+    /// Current active OIDC seats in the appliance state, if inspected.
+    pub active_seats: Option<u64>,
     /// Maximum seats, if decoded.
     pub max_seats: Option<u64>,
+    /// Current active registered repositories in the appliance state, if inspected.
+    pub active_repos: Option<u64>,
     /// Maximum repositories, if decoded.
     pub max_repos: Option<u64>,
     /// Issue timestamp in UTC epoch milliseconds, if decoded.
@@ -141,6 +176,15 @@ impl LicenseInspectionReport {
             lines.push(format!("Tier:                       {tier}"));
         }
         if let (Some(seats), Some(repos)) = (self.max_seats, self.max_repos) {
+            if let (Some(active_seats), Some(active_repos)) = (self.active_seats, self.active_repos)
+            {
+                lines.push(format!(
+                    "Seats usage:                {active_seats}/{seats}"
+                ));
+                lines.push(format!(
+                    "Repositories usage:         {active_repos}/{repos}"
+                ));
+            }
             lines.push(format!(
                 "Limits:                     {seats} seats / {repos} repositories"
             ));
@@ -191,7 +235,9 @@ impl LicenseInspectionReport {
             "auditAndExportPermanentlyUnlocked": true,
             "tenantIdHex": self.tenant_id_hex,
             "tier": self.tier,
+            "activeSeats": self.active_seats,
             "maxSeats": self.max_seats,
+            "activeRepos": self.active_repos,
             "maxRepos": self.max_repos,
             "issuedAtMs": self.issued_at_ms,
             "issuedAtUtc": self.issued_at_ms.map(format_utc_ms),
@@ -208,11 +254,35 @@ impl LicenseInspectionReport {
 
 /// Inspects an offline license file against a pinned ML-DSA-87 issuer public
 /// key at `now_ms`, returning a full operator report without outbound network I/O.
+///
+/// If an `iam-state.json` exists alongside `license_path`, active seat and
+/// repository usage counts are automatically included in the report.
 pub fn inspect_license_file(
     license_path: &Path,
     issuer_key_path: &Path,
     now_ms: u64,
 ) -> LicenseInspectionReport {
+    inspect_license_file_with_usage(license_path, issuer_key_path, license_path.parent(), now_ms)
+}
+
+/// Inspects an offline license file against a pinned ML-DSA-87 issuer public
+/// key at `now_ms`, optionally loading active seat and repository usage from
+/// `appliance_dir/iam-state.json`.
+pub fn inspect_license_file_with_usage(
+    license_path: &Path,
+    issuer_key_path: &Path,
+    appliance_dir: Option<&Path>,
+    now_ms: u64,
+) -> LicenseInspectionReport {
+    let (active_seats, active_repos) = appliance_dir
+        .and_then(|dir| load_iam_state(dir).ok())
+        .map(|state| {
+            (
+                Some(count_active_oidc_seats(&state, now_ms)),
+                Some(state.repositories.len() as u64),
+            )
+        })
+        .unwrap_or((None, None));
     match load_and_verify_license(license_path, issuer_key_path) {
         Ok(verified) => {
             let p = verified.payload();
@@ -254,7 +324,9 @@ pub fn inspect_license_file(
                 enterprise_writes_unlocked: unlocked,
                 tenant_id_hex: Some(hex::encode(p.tenant_id)),
                 tier: Some(p.tier.as_str().to_owned()),
+                active_seats,
                 max_seats: Some(p.max_seats),
+                active_repos,
                 max_repos: Some(p.max_repos),
                 issued_at_ms: Some(p.issued_at_ms),
                 expires_at_ms: Some(p.expires_at_ms),
@@ -270,7 +342,9 @@ pub fn inspect_license_file(
             enterprise_writes_unlocked: false,
             tenant_id_hex: None,
             tier: None,
+            active_seats,
             max_seats: None,
+            active_repos,
             max_repos: None,
             issued_at_ms: None,
             expires_at_ms: None,

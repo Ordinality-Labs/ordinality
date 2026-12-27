@@ -27,6 +27,74 @@ use super::{
     random_bytes, write_file, ApplianceCa, DEFAULT_CANCEL_EXPORT_MS, DEFAULT_RETENTION_MS,
 };
 use crate::control_plane_audit::JsonlAuditExporter;
+use crate::license::{
+    load_and_verify_license, LicenseError, LicenseStatus, VerifiedApplianceLicense,
+};
+
+/// Counts distinct active (non-revoked and non-expired) OIDC subjects at `now_ms`.
+pub(crate) fn count_active_oidc_seats(state: &ApplianceIamState, now_ms: u64) -> u64 {
+    active_oidc_subjects(state, now_ms).len() as u64
+}
+
+fn active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BTreeSet<&str> {
+    state
+        .issued_credentials
+        .iter()
+        .filter(|cred| !cred.revoked && cred.expires_at_ms > now_ms)
+        .map(|cred| cred.subject.as_str())
+        .collect()
+}
+
+fn load_and_authorize_appliance_license(
+    appliance_dir: &Path,
+    expected_tenant: [u8; 16],
+    now_ms: u64,
+) -> Result<VerifiedApplianceLicense, LicenseError> {
+    let (license_path, issuer_path) = resolve_appliance_license_paths(appliance_dir);
+    if !license_path.is_file() || !issuer_path.is_file() {
+        return Err(LicenseError::Missing);
+    }
+    let verified = load_and_verify_license(&license_path, &issuer_path)?;
+    let payload = verified.payload();
+    if payload.tenant_id != expected_tenant {
+        return Err(LicenseError::TenantMismatch);
+    }
+    if !payload.tier.is_commercial_enterprise() {
+        return Err(LicenseError::InsufficientTier(payload.tier));
+    }
+    match verified.status_at(now_ms) {
+        LicenseStatus::Active | LicenseStatus::InGracePeriod { .. } => Ok(verified),
+        LicenseStatus::NotYetValid => Err(LicenseError::NotYetValid {
+            issued_at_ms: payload.issued_at_ms,
+        }),
+        LicenseStatus::Expired { grace_ends_at_ms } => Err(LicenseError::Expired {
+            expires_at_ms: payload.expires_at_ms,
+            grace_ends_at_ms,
+        }),
+    }
+}
+
+fn resolve_appliance_license_paths(appliance_dir: &Path) -> (PathBuf, PathBuf) {
+    let default_license = appliance_dir.join("license.txt");
+    let default_issuer = appliance_dir.join("keys").join("license-issuer.pub");
+    let Ok(svc_cfg) = load_service_config_json(appliance_dir) else {
+        return (default_license, default_issuer);
+    };
+    let Some(lic_obj) = svc_cfg.get("license").and_then(Value::as_object) else {
+        return (default_license, default_issuer);
+    };
+    let license_path = lic_obj
+        .get("file")
+        .and_then(Value::as_str)
+        .map(|rel| appliance_dir.join(rel))
+        .unwrap_or(default_license);
+    let issuer_path = lic_obj
+        .get("issuerPublicKeyFile")
+        .and_then(Value::as_str)
+        .map(|rel| appliance_dir.join(rel))
+        .unwrap_or(default_issuer);
+    (license_path, issuer_path)
+}
 
 /// Loads `iam-state.json` from `appliance_dir`.
 pub fn load_iam_state(appliance_dir: &Path) -> Result<ApplianceIamState, String> {
@@ -70,6 +138,20 @@ pub fn register_repository(
         .any(|r| r.repository_id_hex.eq_ignore_ascii_case(&repo_hex))
     {
         return Err(format!("repository `{repo_hex}` is already registered"));
+    }
+
+    let verified_license =
+        load_and_authorize_appliance_license(appliance_dir, team_id, opts.now_ms)
+            .map_err(|err| err.to_string())?;
+    let active_repos = state.repositories.len() as u64;
+    let max_repos = verified_license.payload().max_repos;
+    if active_repos >= max_repos {
+        return Err(LicenseError::QuotaExceeded {
+            resource: "repositories",
+            active: active_repos,
+            limit: max_repos,
+        }
+        .to_string());
     }
     let authority_journal_id = match opts.authority_journal_id {
         Some(v) => v,
@@ -406,6 +488,41 @@ pub fn exchange_oidc_token(
 
     let audit_scope =
         decode_fixed_hex::<48>(&authorized_repos[0].scope_digest_hex, "scope_digest_hex")?;
+
+    let team_id = decode_fixed_hex::<16>(&state.team_id_hex, "team_id_hex")?;
+    let verified_license =
+        match load_and_authorize_appliance_license(appliance_dir, team_id, now_ms) {
+            Ok(lic) => lic,
+            Err(err) => {
+                let _ = exporter.append_governance_event(
+                    now_ms,
+                    &claims.subject,
+                    &audit_scope,
+                    "oidc-login",
+                    "host-deny-license",
+                );
+                return Err(err.to_string());
+            }
+        };
+    let active_subjects = active_oidc_subjects(&state, now_ms);
+    let max_seats = verified_license.payload().max_seats;
+    if !active_subjects.contains(claims.subject.as_str())
+        && (active_subjects.len() as u64) >= max_seats
+    {
+        let err = LicenseError::QuotaExceeded {
+            resource: "seats",
+            active: active_subjects.len() as u64,
+            limit: max_seats,
+        };
+        let _ = exporter.append_governance_event(
+            now_ms,
+            &claims.subject,
+            &audit_scope,
+            "oidc-login",
+            "host-deny-license",
+        );
+        return Err(err.to_string());
+    }
 
     // Reload appliance CA and mint a short-lived client certificate bound to the OIDC subject.
     let ca_der = fs::read(appliance_dir.join("tls").join("ca.der"))

@@ -269,8 +269,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1901,
-        "sha384": "sha384:c911657c670dbf301becd102f8115788dfb42a170c53a8c314fad22c61c9af9a60565153167ed388ca7f3e9e24f3fcea",
+        "bytes": 1918,
+        "sha384": "sha384:b9657108edec76bc457de08d8963640faaa334eb3cfcaafd55e53630fa6cbe8562e00d5e31eaf46e7e004f3c1efe9a5e",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -314,8 +314,8 @@
         "path": "crates/pqvcs-m8-production-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1907,
-        "sha384": "sha384:ea409190df784a7d03af3d4d7e17531e0f08c038b22d25e6259ebae8683a8affa37584a1aed8f772abd65063ee4c00f9",
+        "bytes": 1924,
+        "sha384": "sha384:1b1f6638b72d884b3604622b32322815620e4526282cc9a51f965fdd24478b5c6c6a4ed6fc16bb8ff4fec718ec774f26",
         "notes": "integrator-owned manifest for pqvcs-m8-production-service"
       },
       {

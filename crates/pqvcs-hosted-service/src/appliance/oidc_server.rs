@@ -320,11 +320,12 @@ fn handle_http_connection<S: Read + Write>(
                     }),
                 ),
                 Err(err) => {
-                    let (code, reason) = if err.contains("host-deny-scope") {
-                        (403, "Forbidden")
-                    } else {
-                        (401, "Unauthorized")
-                    };
+                    let (code, reason) =
+                        if err.contains("host-deny-scope") || err.contains("ERR_LICENSE_") {
+                            (403, "Forbidden")
+                        } else {
+                            (401, "Unauthorized")
+                        };
                     write_http_json(stream, code, reason, &json!({"error": err}))
                 }
             }

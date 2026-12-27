@@ -13,6 +13,7 @@
 //!   mismatched, or expired past the grace window.
 
 mod io;
+mod vendor_roots;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -25,8 +26,10 @@ use pqvcs_server_hosted_runtime::hosted_scope::HostedOperation;
 
 use self::io::format_utc_ms;
 pub use self::io::{
-    current_time_ms, inspect_license_file, load_and_verify_license, LicenseInspectionReport,
+    current_time_ms, inspect_license_file, inspect_license_file_with_usage,
+    load_and_verify_license, load_and_verify_pinned_license, LicenseInspectionReport,
 };
+pub use self::vendor_roots::{is_pinned_vendor_issuer_key, pinned_vendor_issuer_keys};
 
 /// Exact text-file schema for offline appliance license files.
 const LICENSE_SCHEMA: &str = "pqvcs/appliance-license/v1";
@@ -215,6 +218,15 @@ pub enum LicenseError {
         /// End of grace window in epoch milliseconds.
         grace_ends_at_ms: u64,
     },
+    /// Active seat or repository usage has reached or exceeded the licensed quota.
+    QuotaExceeded {
+        /// Quota resource name (`"seats"` or `"repositories"`).
+        resource: &'static str,
+        /// Current active usage count.
+        active: u64,
+        /// Licensed maximum limit.
+        limit: u64,
+    },
 }
 
 impl LicenseError {
@@ -232,6 +244,7 @@ impl LicenseError {
             Self::EntitlementMissing(_) => "ERR_LICENSE_ENTITLEMENT_MISSING",
             Self::NotYetValid { .. } => "ERR_LICENSE_NOT_YET_VALID",
             Self::Expired { .. } => "ERR_LICENSE_EXPIRED",
+            Self::QuotaExceeded { .. } => "ERR_LICENSE_QUOTA_EXCEEDED",
         }
     }
 }
@@ -291,6 +304,15 @@ impl fmt::Display for LicenseError {
                 self.code(),
                 format_utc_ms(*expires_at_ms),
                 format_utc_ms(*grace_ends_at_ms)
+            ),
+            Self::QuotaExceeded {
+                resource,
+                active,
+                limit,
+            } => write!(
+                f,
+                "{}: licensed {resource} quota reached ({active}/{limit} active). {RENEWAL_INSTRUCTIONS}",
+                self.code()
             ),
         }
     }
@@ -492,6 +514,20 @@ impl SignedApplianceLicense {
             payload: self.payload.clone(),
             issuer_key_id: self.issuer_key_id,
         })
+    }
+
+    /// Cryptographically verifies the ML-DSA-87 signature against a set of
+    /// pinned issuer root public keys completely offline.
+    pub fn verify_against_pinned_roots(
+        &self,
+        pinned_roots: &[PublicKey],
+    ) -> Result<VerifiedApplianceLicense, LicenseError> {
+        let Some(matching_root) = pinned_roots.iter().find(|pk| {
+            pk.alg() == SigAlgorithm::MlDsa87 && *pk.key_id().as_bytes() == self.issuer_key_id
+        }) else {
+            return Err(LicenseError::IssuerKeyMismatch);
+        };
+        self.verify(matching_root)
     }
 
     /// Encodes the signed license into a canonical human-inspectable `key = value`
@@ -710,6 +746,28 @@ impl LicenseGate {
     /// read-only audit and export paths remain available.
     pub fn load_from_files(license_path: &Path, issuer_key_path: &Path) -> Self {
         match load_and_verify_license(license_path, issuer_key_path) {
+            Ok(verified) => Self::Verified(verified),
+            Err(err) => Self::Invalid(err),
+        }
+    }
+
+    /// Loads and cryptographically verifies a license file against the
+    /// compiled-in Ordinality Labs ML-DSA-87 vendor root key set, returning
+    /// `LicenseGate::Invalid` on failure so read-only audit and export paths
+    /// remain permanently available.
+    pub fn load_from_files_pinned(license_path: &Path, issuer_key_path: Option<&Path>) -> Self {
+        let roots = pinned_vendor_issuer_keys();
+        Self::load_from_files_with_roots(license_path, issuer_key_path, &roots)
+    }
+
+    /// Loads and cryptographically verifies a license file against an explicit
+    /// set of pinned ML-DSA-87 issuer root keys.
+    pub fn load_from_files_with_roots(
+        license_path: &Path,
+        issuer_key_path: Option<&Path>,
+        pinned_roots: &[PublicKey],
+    ) -> Self {
+        match load_and_verify_pinned_license(license_path, issuer_key_path, pinned_roots) {
             Ok(verified) => Self::Verified(verified),
             Err(err) => Self::Invalid(err),
         }

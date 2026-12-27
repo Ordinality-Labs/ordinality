@@ -26,6 +26,7 @@ fn bootstrap_provisions_valid_configs_and_signed_bundle() {
     let opts = BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     };
     let out = bootstrap_appliance(&opts).expect("bootstrap should succeed");
@@ -141,6 +142,7 @@ fn multi_repo_oidc_rbac_revocation_and_siem_audit_end_to_end() {
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
@@ -558,6 +560,7 @@ fn mixed_scope_unscoped_oidc_exchange_rejected_and_scoped_exchanges_isolated() {
         output_dir: dir.clone(),
         skip_db: true,
         repository_id: Some(repo_a_bytes),
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
@@ -726,6 +729,7 @@ fn oidc_server_rejects_overflowing_oversized_and_malformed_content_length() {
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
