@@ -170,7 +170,8 @@ fn render_done_conflict_hints_mention_interactive_resolve_and_show() {
             current: Some(entry),
             merged: None,
         }],
-        current_view: View::new_with_tags(id.clone(), Vec::new(), Vec::new()).unwrap(),
+        current_view: View::new_with_workspaces(id.clone(), Vec::new(), Vec::new(), Vec::new())
+            .unwrap(),
         current_change: Change {
             id: pqvcs_kernel::history::ChangeId::random().unwrap(),
             parents: Vec::new(),

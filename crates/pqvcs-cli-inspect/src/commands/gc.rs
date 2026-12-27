@@ -801,10 +801,11 @@ mod tests {
         let wc = id(b"wc");
         let branch = id(b"branch");
         let tag = id(b"tag");
-        let view = View::new_with_tags(
+        let view = View::new_with_workspaces(
             wc.clone(),
             vec![(b"main".to_vec(), branch.clone())],
             vec![(b"v1.0".to_vec(), tag.clone())],
+            Vec::new(),
         )
         .unwrap();
         let ctx = WalkContext::root((5, u64::MAX));

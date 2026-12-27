@@ -421,13 +421,7 @@ fn push_with_terminal_and_input(
         .with_store_batch(|batch| {
             let stashed_rev = batch.put(&stashed_change.encode()?)?;
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
             Ok((stashed_rev, new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
@@ -685,13 +679,7 @@ pub(crate) fn apply_or_pop(
     let (new_wc_rev, next_view) = repo
         .with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = View::new_with_workspaces(
-                view.working_copy.clone(),
-                view.branches().to_vec(),
-                view.tags().to_vec(),
-                view.workspaces().to_vec(),
-            )?
-            .with_workspace_revision(repo.workspace_name().as_bytes(), new_wc_rev.clone())?;
+            let next_view = repo.with_workspace_revision(&view, new_wc_rev.clone())?;
             Ok((new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;

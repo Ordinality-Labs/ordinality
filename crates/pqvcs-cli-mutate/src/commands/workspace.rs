@@ -306,7 +306,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         Vec::with_capacity(1usize.saturating_add(view.workspaces().len()));
     entries.push((
         Repo::DEFAULT_WORKSPACE_NAME.to_owned(),
-        view.working_copy.clone(),
+        view.default_working_copy().clone(),
         active_name == Repo::DEFAULT_WORKSPACE_NAME,
     ));
     for (name_bytes, rev) in view.workspaces() {

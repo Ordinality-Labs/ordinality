@@ -64,6 +64,7 @@ pub(super) fn compute_splice_rebase(
     placement: SplicePlacement,
 ) -> Result<Option<RebasePlan>, CliError> {
     let hash_alg = repo.config().hash;
+    let active_wc = repo.workspace_working_copy(view)?;
     let anchor = placement.anchor().clone();
     let anchor_change = load_change(store, &anchor)?;
 
@@ -73,7 +74,7 @@ pub(super) fn compute_splice_rebase(
         &mut cache,
         &anchor,
         &anchor_change,
-        &view.working_copy,
+        active_wc,
         "rebase onto",
     )?;
     if matches!(placement, SplicePlacement::Before(_)) {
@@ -83,7 +84,7 @@ pub(super) fn compute_splice_rebase(
                 &mut cache,
                 parent_id,
                 &parent_change,
-                &view.working_copy,
+                active_wc,
                 "rebase onto",
             )?;
         }
@@ -145,7 +146,7 @@ pub(super) fn compute_splice_rebase(
 
     for rev_id in &order {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &view.working_copy, "rebase")?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "rebase")?;
     }
 
     let now = SystemClock.now();

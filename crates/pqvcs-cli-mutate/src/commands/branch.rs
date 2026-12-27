@@ -419,12 +419,7 @@ fn set_branch(
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
         branches.push((name_bytes.to_vec(), target.clone()));
-        let next_view = View::new_with_workspaces(
-            view.working_copy.clone(),
-            branches,
-            view.tags().to_vec(),
-            view.workspaces().to_vec(),
-        )?;
+        let next_view = view.with_branches(branches)?;
         let target_change = load_change(repo.store(), &target)?;
         Ok((target, target_change, previous, next_view))
     })()
@@ -532,12 +527,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let mut branches = view.branches().to_vec();
         branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-        let next_view = View::new_with_workspaces(
-            view.working_copy.clone(),
-            branches,
-            view.tags().to_vec(),
-            view.workspaces().to_vec(),
-        )?;
+        let next_view = view.with_branches(branches)?;
         Ok((previous, was_active, before_head, next_view))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;

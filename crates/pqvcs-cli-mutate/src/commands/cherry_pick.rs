@@ -460,13 +460,9 @@ fn compute_cherry_pick(
         None
     };
 
-    let next_view = View::new_with_workspaces(
-        view.working_copy.clone(),
-        branches,
-        view.tags().to_vec(),
-        view.workspaces().to_vec(),
-    )?
-    .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
+    let next_view = view
+        .with_branches(branches)?
+        .with_workspace_revision(repo.workspace_name().as_bytes(), next_wc_id.clone())?;
 
     Ok(CherryPickPlan {
         old_wc_tree: wc_change.tree,
