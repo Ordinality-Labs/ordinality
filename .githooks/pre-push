@@ -665,7 +665,7 @@ classify_docs_static_modes() {
                     ;;
             esac
             case "$_path" in
-                README.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
+                README.md|docs/reference/cli-commands.md|docs/m2/README.md|docs/m3/README.md|docs/guides/agent-workflows.md|docs/guides/integration-and-conflicts.md|docs/guides/proofs-and-hosted.md|AGENTS.md|deploy/appliance/README.md|docs/onramp/README.md|actions/*/README.md|actions/*/action.yml|actions/*/action.yaml|crates/pqvcs-cli/src/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*)
                     run_cli_docs="true"
                     ;;
             esac
