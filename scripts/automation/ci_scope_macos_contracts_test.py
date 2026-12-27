@@ -126,7 +126,7 @@ class CiScopeMacosContractsMixin:
             self.assertNotIn("mold", macos_runner_body)
 
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true' || needs.scope.outputs.macos_specific == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true')",
             macos_build_body,
         )
         macos_tested_crates = (
@@ -293,8 +293,9 @@ class CiScopeMacosContractsMixin:
             ("pr_routine_clippy_pass", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("pr_routine_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("pr_routine_clippy_failed_fails", {"EVENT_NAME": "pull_request", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "failure", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_skipped_build_passes", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
             ("pr_cache_pruning_pass", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 0),
-            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
+            ("pr_cache_pruning_clippy_skipped_fails", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "skipped", "MACOS_CLIPPY_RESULT": "skipped", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("pr_cache_pruning_fail", {"EVENT_NAME": "pull_request", "SCOPE_CACHE_PRUNING": "true", "MACOS_BUILD_RESULT": "failure", "MACOS_CLIPPY_RESULT": "success", "MACOS_SHARD_RESULT": "skipped", "MACOS_EXTRA_CHECKS_RESULT": "skipped", "MACOS_SECONDARY_RESULT": "skipped"}, 1),
             ("pr_full_ci_pass", {"EVENT_NAME": "pull_request", "FULL_CI": "true"}, 0),
             ("pr_full_ci_skipped_fails", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "MACOS_SHARD_RESULT": "skipped"}, 1),
