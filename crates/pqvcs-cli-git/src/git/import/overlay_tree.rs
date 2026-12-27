@@ -117,6 +117,7 @@ pub fn convert_git_tree(
         reader,
         budget_cache: &mut caches.budget_cache,
         tree_cache: &mut caches.tree_cache,
+        attrs_loader: None,
         inherited: &[],
         scratch: &mut scratch,
         foreign: Vec::new(),

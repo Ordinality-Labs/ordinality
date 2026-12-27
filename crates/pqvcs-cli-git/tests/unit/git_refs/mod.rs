@@ -9,7 +9,6 @@ use pqvcs_kernel::git::{GitId, HeadState};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-#[cfg(unix)]
 use std::path::Path;
 
 use std::collections::BTreeSet;
@@ -196,6 +195,9 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         filter_required: std::collections::BTreeSet::new(),
         non_deterministic_filters: std::collections::BTreeSet::new(),
         partial_clone_remote: None,
+        branch_remotes: std::collections::BTreeMap::new(),
+        branch_merges: std::collections::BTreeMap::new(),
+        remote_fetches: std::collections::BTreeMap::new(),
     }
 }
 
@@ -344,10 +346,40 @@ fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], sto
     assert_eq!(dangling_commit, None);
 }
 
+#[cfg(windows)]
+fn batch_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map_or_else(|| text.clone(), str::to_owned)
+}
+
+fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> PathBuf {
+    let real_git = pqvcs_cli_git::git::binary::find_on_path().unwrap();
+    #[cfg(not(windows))]
+    let unix = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+        pqvcs_cli_git::git::binary::test_support::shell_quote(log_path),
+        pqvcs_cli_git::git::binary::test_support::shell_quote(&real_git),
+    );
+    #[cfg(not(windows))]
+    let windows = String::new();
+    #[cfg(windows)]
+    let unix = String::new();
+    #[cfg(windows)]
+    let windows = format!(
+        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        batch_path(log_path),
+        batch_path(&real_git),
+    );
+    pqvcs_cli_git::git::binary::test_support::fake_git(bin_dir, "git-wrap", &unix, &windows)
+}
+
 mod files_txn_tests;
 mod ignorecase_tests;
 mod loose_tag_tests;
+mod packed_head_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod plumbing_consolidation_tests;
 mod worktree_tests;
