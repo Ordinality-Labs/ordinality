@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-CompileOnly] [-FullWorkspace] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -57,6 +57,8 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$CompileOnly,
+    [switch]$FullWorkspace,
     [switch]$WithDebugInfo,
     [switch]$Worker,
     [switch]$CiBuild,
@@ -100,12 +102,11 @@ if ($ciModeCount -gt 1) {
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
 }
-if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) {
-    throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane."
-}
-if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) {
-    throw "-Worker cannot be combined with other mode flags."
-}
+if ($Quick -and ($CompileOnly -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) { throw "-Quick cannot be used with -CompileOnly, -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane." }
+if ($CompileOnly -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-CompileOnly cannot be combined with CI mode flags." }
+if ($FullWorkspace -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-FullWorkspace cannot be combined with CI mode flags." }
+if ($Worker -and ($Quick -or $CompileOnly -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-Worker cannot be combined with other mode flags." }
+$localWorkspaceArgs = if ($FullWorkspace) { @("--workspace") } else { @() }
 if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault")) -and -not $CiStatic) {
     throw "-ScopeFault and -ScopeNoDefault require -CiStatic."
 }
@@ -1133,22 +1134,15 @@ try {
     # `cargo test --doc --workspace` runs rustdoc even for crates with
     # `[lib] doctest = false`, so resolve the doctest-enabled workspace packages
     # from Cargo metadata and pass them explicitly.
-    function Invoke-DocTests {
+    function Invoke-DocTests([string[]]$ExtraArgs = @()) {
         $metadataJson = (cargo metadata --locked --no-deps --format-version 1 | Out-String)
-        if ($LASTEXITCODE -ne 0) {
-            return
-        }
+        if ($LASTEXITCODE -ne 0) { return }
         $metadata = $metadataJson | ConvertFrom-Json
         $doctestPkgArgs = @()
         foreach ($pkg in $metadata.packages) {
-            if (@($pkg.targets | Where-Object { $_.doctest -eq $true }).Count -gt 0) {
-                $doctestPkgArgs += "-p"
-                $doctestPkgArgs += $pkg.name
-            }
+            if (@($pkg.targets | Where-Object { $_.doctest -eq $true }).Count -gt 0) { $doctestPkgArgs += @("-p", $pkg.name) }
         }
-        if ($doctestPkgArgs.Count -eq 0) {
-            throw "No workspace packages have doctests enabled."
-        }
+        if ($doctestPkgArgs.Count -eq 0) { throw "No workspace packages have doctests enabled." }
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
             $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
             if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
@@ -1156,7 +1150,7 @@ try {
             }
             $writer = [IO.StreamWriter]::new($ActiveUnitsFile, $true, [Text.UTF8Encoding]::new($false))
             try {
-                cargo test @cargoWrapperArgs --locked --doc --message-format=json-render-diagnostics @doctestPkgArgs @featureArgs | ForEach-Object {
+                cargo test @cargoWrapperArgs --locked --doc --message-format=json-render-diagnostics @doctestPkgArgs @featureArgs @ExtraArgs | ForEach-Object {
                     $line = [string]$_
                     if ($line.StartsWith("{")) {
                         $writer.WriteLine($line)
@@ -1168,7 +1162,7 @@ try {
                 $writer.Dispose()
             }
         } else {
-            cargo test @cargoWrapperArgs --locked --doc @doctestPkgArgs @featureArgs
+            cargo test @cargoWrapperArgs --locked --doc @doctestPkgArgs @featureArgs @ExtraArgs
         }
     }
 
@@ -1986,7 +1980,7 @@ try {
             Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         } else {
-            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @localWorkspaceArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         }
 
@@ -2076,6 +2070,7 @@ try {
     $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
+    if ($CompileOnly) { $runFormat = $false; $runLegacyNames = $false; $runNoPathAttrs = $false; $runFileSizeRatchet = $false; $runVisibilityRatchet = $false; $runCargoDeny = $false }
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
     $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
 
@@ -2163,12 +2158,12 @@ try {
         }
 
         $localPreClippyExecSpecs = [System.Collections.Generic.List[object]]::new()
-        if (Test-StepEnabled "Format") {
+        if (-not $CompileOnly) { if (Test-StepEnabled "Format") {
             $prefix = Join-Path $localPreClippyTmpDir "fmt"
             $localStaticFmtReceiptPath = Join-Path $localPreClippyTmpDir "fmt-parity.json"
             $localPreClippyOrderedSteps.Add(@{ Name = "cargo fmt --check"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 7; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check_fmt.py", "--metadata-path", $localStaticMetadataPath, "--verify-parity", "--parity-receipt", $localStaticFmtReceiptPath) })
-        }
+        } }
         if ($runLegacyNames) {
             $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
@@ -2292,7 +2287,7 @@ try {
 
     $localClippyExit = 0
     if (Test-StepEnabled "ClippyDefault") {
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @localWorkspaceArgs --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     # Scope secondary feature passes to feature-affected targets: fault-injection
@@ -2343,18 +2338,10 @@ try {
                 $localPreClippyBgExit = $stepExit
             }
         }
-        if ($localClippyExit -ne 0) {
-            exit $localClippyExit
-        }
-        if ($localPreClippyBgExit -ne 0) {
-            exit $localPreClippyBgExit
-        }
-        if ($localPreClippyPoolFailed) {
-            exit 1
-        }
-    } elseif ($localClippyExit -ne 0) {
-        exit $localClippyExit
-    }
+        if ($localClippyExit -ne 0) { exit $localClippyExit }
+        if ($localPreClippyBgExit -ne 0) { exit $localPreClippyBgExit }
+        if ($localPreClippyPoolFailed) { exit 1 }
+    } elseif ($localClippyExit -ne 0) { exit $localClippyExit }
 
     function Invoke-BinaryConformanceSuites {
         $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
@@ -2833,23 +2820,30 @@ try {
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
         }
+    } elseif ($CompileOnly) {
+        if ($hasNextest) {
+            Step "cargo nextest run (compile only)" { cargo nextest run --locked --no-run @cargoWrapperArgs @localWorkspaceArgs @featureArgs }
+            Step "cargo nextest run (compile only, no default features)" { cargo nextest run --locked --no-run @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)' }
+            Step "cargo nextest run (compile only, fault-injection)" { cargo nextest run --locked --no-run @cargoWrapperArgs -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
+            Step "cargo nextest run (compile only, pqvcs-sign https-transport)" { cargo nextest run --locked --no-run @cargoWrapperArgs -p pqvcs-sign --features https-transport --lib --test integration }
+            Step "cargo nextest run (compile only, pqvcs-build-firewall provenance)" { cargo nextest run --locked --no-run @cargoWrapperArgs -p pqvcs-build-firewall --features provenance --test integration -E 'test(at_c20_provenance) | test(provenance_bounded_reads)' }
+        } else {
+            Step "cargo test --no-run" { cargo test @cargoWrapperArgs --locked --no-run @localWorkspaceArgs @featureArgs }
+            Step "cargo test --no-run (no default features)" { cargo test @cargoWrapperArgs --locked --no-run @interim --lib --test integration --test unit_backend --test backend_integration }
+            Step "cargo test --no-run (fault-injection)" { cargo test @cargoWrapperArgs --locked --no-run -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration }
+            Step "cargo test --no-run (pqvcs-sign https-transport)" { cargo test @cargoWrapperArgs --locked --no-run -p pqvcs-sign --features https-transport --lib --test integration }
+            Step "cargo test --no-run (pqvcs-build-firewall provenance)" { cargo test @cargoWrapperArgs --locked --no-run -p pqvcs-build-firewall --features provenance --test integration }
+        }
+        Step "cargo test --doc (compile only)" { Invoke-DocTests @("--", "--list") }
+        exit 0
     } elseif ($hasNextest) {
         # Extra caller-selected features are outside the canonical qualification
         # matrix. Quick mode also keeps a direct workspace lane because Quick
         # skips the feature-qualification adapter below.
         if ($Quick -or $featureArgs.Count -gt 0) {
-            $e5ExcludeArgs = @(
-                "--exclude", "pqvcs-server-admission",
-                "--exclude", "pqvcs-server-concealment",
-                "--exclude", "pqvcs-server-foundation",
-                "--exclude", "pqvcs-server-governance",
-                "--exclude", "pqvcs-server-hosted",
-                "--exclude", "pqvcs-server-identity",
-                "--exclude", "pqvcs-server-ops",
-                "--exclude", "pqvcs-server-proofs",
-                "--exclude", "pqvcs-server-qualification"
-            )
-            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            $e5ExcludeArgs = @("--exclude", "pqvcs-server-admission", "--exclude", "pqvcs-server-concealment", "--exclude", "pqvcs-server-foundation", "--exclude", "pqvcs-server-governance", "--exclude", "pqvcs-server-hosted", "--exclude", "pqvcs-server-identity", "--exclude", "pqvcs-server-ops", "--exclude", "pqvcs-server-proofs", "--exclude", "pqvcs-server-qualification")
+            $quickScopeArgs = if ($FullWorkspace) { @("--workspace") + $e5ExcludeArgs } else { @() }
+            Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @quickScopeArgs @featureArgs }
             if (Test-StepEnabled "E5") {
                 $e5AdapterArgs = @("--workspace-build")
                 $e5AdapterArgs += $nextestProfileArgs
@@ -2901,7 +2895,7 @@ try {
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) { Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS } }
     } else {
         Write-Host "==> cargo-nextest not found; falling back to cargo test" -ForegroundColor Yellow
-        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked --workspace @featureArgs }
+        Step-TestRun "cargo test" { cargo test @cargoWrapperArgs --locked @localWorkspaceArgs @featureArgs }
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {

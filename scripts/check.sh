@@ -2,8 +2,8 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
 # in step. Usage (from anywhere):
-#   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
-#   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
+#   scripts/check.sh [--with-debuginfo] [--compile-only] [--full-workspace] [features]
+#   scripts/check.sh [--with-debuginfo] [--full-workspace] --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
@@ -12,6 +12,7 @@
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
+#   --full-workspace pass --workspace on local checks (default targets Cargo.toml default-members)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -38,8 +39,7 @@ resolve_path() {
     fi
 }
 
-compile_only=
-with_debuginfo=
+compile_only=; full_workspace=; with_debuginfo=
 worker_tests=()
 ci_build=
 ci_static=
@@ -60,8 +60,8 @@ ci_static_scope_no_default="true"
 ci_static_scope_no_default_set=0
 positional=()
 
-while [[ "${1:-}" = --with-debuginfo ]]; do
-    with_debuginfo=1
+while [[ "${1:-}" = --with-debuginfo || "${1:-}" = --full-workspace ]]; do
+    [[ "$1" = --with-debuginfo ]] && with_debuginfo=1 || full_workspace=1
     shift
 done
 
@@ -80,14 +80,9 @@ else
                 echo "--worker cannot be combined with other mode flags." >&2
                 exit 2
                 ;;
-            --with-debuginfo)
-                with_debuginfo=1
-                shift
-                ;;
-            --compile-only)
-                compile_only=1
-                shift
-                ;;
+            --with-debuginfo) with_debuginfo=1; shift ;;
+            --compile-only) compile_only=1; shift ;;
+            --full-workspace) full_workspace=1; shift ;;
             --ci-build)
                 ci_build=1
                 shift
@@ -253,8 +248,10 @@ if [[ "$ci_mode_count" -gt 1 ]]; then
     exit 2
 fi
 if [[ -n "$compile_only" && "$ci_mode_count" -gt 0 ]]; then
-    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-doctests, --ci-lane, or --ci-shard." >&2
-    exit 2
+    echo "--compile-only cannot be combined with --ci-build, --ci-static, --ci-doctests, --ci-lane, or --ci-shard." >&2; exit 2
+fi
+if [[ -n "$full_workspace" && "$ci_mode_count" -gt 0 ]]; then
+    echo "--full-workspace cannot be combined with --ci-build, --ci-static, --ci-doctests, --ci-lane, or --ci-shard." >&2; exit 2
 fi
 if [[ -n "$ci_lane" ]]; then
     case "$ci_lane" in
@@ -318,6 +315,8 @@ nextest=(cargo nextest run --locked)
 if [[ -n "$compile_only" ]]; then
     nextest+=(--no-run)
 fi
+local_workspace_args=()
+[[ -n "$full_workspace" ]] && local_workspace_args=(--workspace)
 feature_args=()
 if [[ ${#positional[@]} -gt 0 && -n "${positional[0]}" ]]; then
     feature_args=(--features "pqvcs-kernel/${positional[0]}")
@@ -1412,7 +1411,7 @@ if (( ${#worker_tests[@]} )); then
     if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
         step_rc "cargo clippy" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
     else
-        step_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
+        step_rc "cargo clippy" cargo clippy --locked ${local_workspace_args[@]+"${local_workspace_args[@]}"} --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || worker_fg_rc=$?
     fi
 
     if [[ "$worker_fg_rc" -eq 0 ]]; then
@@ -1556,7 +1555,7 @@ local_static_jobs="$(bg_job_limit)"
 local_static_pid=$!
 
 local_fg_rc=0
-step_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || local_fg_rc=$?
+step_rc "cargo clippy" cargo clippy --locked ${local_workspace_args[@]+"${local_workspace_args[@]}"} --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || local_fg_rc=$?
 # Scope secondary feature passes to feature-affected targets: fault-injection
 # (pqvcs-cli-wc/git/cli), --no-default-features (mldsa-context-gated crates
 # pqvcs-kernel/sign/keystore unified in one Cargo call; CLI crates enforced by
@@ -1597,7 +1596,7 @@ if [[ "$local_static_bg_rc" -ne 0 ]]; then exit "$local_static_bg_rc"; fi
 # test's path.
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
-        step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "cargo nextest run (compile only)" "${nextest[@]}" ${local_workspace_args[@]+"${local_workspace_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
         step "cargo nextest run (compile only, no default features)" "${nextest[@]}" "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration -E 'test(backend_)'
         step "cargo nextest run (compile only, fault-injection)" "${nextest[@]}" -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
         step "cargo nextest run (compile only, pqvcs-sign https-transport)" "${nextest[@]}" -p pqvcs-sign --features https-transport --lib --test integration
@@ -1654,14 +1653,14 @@ if command -v cargo-nextest >/dev/null 2>&1; then
         fi
     fi
 elif [[ -n "$compile_only" ]]; then
-    step "cargo test --no-run" cargo test --locked --no-run --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo test --no-run" cargo test --locked --no-run ${local_workspace_args[@]+"${local_workspace_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
     step "cargo test --no-run (no default features)" cargo test --locked --no-run "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration
     step "cargo test --no-run (fault-injection)" cargo test --locked --no-run -p pqvcs-cli-core -p pqvcs-cli --features fault-injection --lib --test fault_integration
     step "cargo test --no-run (pqvcs-sign https-transport)" cargo test --locked --no-run -p pqvcs-sign --features https-transport --lib --test integration
     step "cargo test --no-run (pqvcs-build-firewall provenance)" cargo test --locked --no-run -p pqvcs-build-firewall --features provenance --test integration
 else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
-    step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step_tests "cargo test" cargo test --locked ${local_workspace_args[@]+"${local_workspace_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test unit_backend --test backend_integration backend_
     step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (pqvcs-sign https-transport)" cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration

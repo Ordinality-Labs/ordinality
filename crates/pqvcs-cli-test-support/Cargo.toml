@@ -10,6 +10,9 @@ license.workspace = true
 test = false
 doctest = false
 
+[features]
+proptest-helpers = ["dep:proptest"]
+
 [dependencies]
 # Keep default-features = false so --no-default-features builds never
 # re-enable mldsa-context through this dev-only support crate.
@@ -17,7 +20,7 @@ pqvcs-cli = { path = "../pqvcs-cli", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 hex.workspace = true
-proptest.workspace = true
+proptest = { workspace = true, optional = true }
 
 [lints]
 workspace = true

@@ -140,7 +140,7 @@ thiserror.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-pqvcs-cli-test-support.workspace = true
+pqvcs-cli-test-support = { workspace = true, features = ["proptest-helpers"] }
 proptest.workspace = true
 aws-lc-rs.workspace = true
 

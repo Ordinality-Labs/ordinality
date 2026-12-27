@@ -165,6 +165,10 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         full_log_text = worker_env_log.read_text(encoding="utf-8")
         self.assertNotIn("--worker", full_log_text)
         self.assertNotIn("-Worker", full_log_text)
+        self.assertTrue(
+            "--full-workspace" in full_log_text or "-FullWorkspace" in full_log_text,
+            full_log_text,
+        )
         _ = base_sha
 
     WORKER_EXPECTED_UNSCOPED_STATIC_CALLS = {
@@ -283,7 +287,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             f"fail-closed run must invoke all seven static checks unscoped: {static_calls}",
         )
         self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
-        self.assertTrue(any("clippy --locked --workspace --lib --bins --tests --examples" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("clippy --locked --lib --bins --tests --examples" in c for c in cargo_calls), cargo_calls)
+        self.assertFalse(any("clippy " in c and "--workspace" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("--features fault-injection" in c for c in cargo_calls), cargo_calls)
         self.assertTrue(any("--no-default-features" in c for c in cargo_calls), cargo_calls)
 

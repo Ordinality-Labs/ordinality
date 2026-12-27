@@ -814,6 +814,18 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
             calls_st,
         )
 
+        # 4. Local --compile-only omits --workspace by default and passes --workspace with --full-workspace.
+        proc_co, calls_co = run_sh(["--compile-only"])
+        self.assertEqual(proc_co.returncode, 0, proc_co.stdout + proc_co.stderr)
+        self.assertTrue(any(c[:1] == ["clippy"] and "--workspace" not in c and "-p" not in c for c in calls_co), calls_co)
+        self.assertTrue(any(c[:1] == ["nextest"] and "--no-run" in c and "--workspace" not in c and "-p" not in c for c in calls_co), calls_co)
+        self.assertFalse(any("--workspace" in c for c in calls_co), calls_co)
+
+        proc_fw, calls_fw = run_sh(["--compile-only", "--full-workspace"])
+        self.assertEqual(proc_fw.returncode, 0, proc_fw.stdout + proc_fw.stderr)
+        self.assertTrue(any(c[:1] == ["clippy"] and "--workspace" in c for c in calls_fw), calls_fw)
+        self.assertTrue(any(c[:1] == ["nextest"] and "--no-run" in c and "--workspace" in c for c in calls_fw), calls_fw)
+
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
         self.assertEqual(proc_fail.returncode, 101, proc_fail.stdout + proc_fail.stderr)

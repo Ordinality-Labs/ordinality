@@ -1058,9 +1058,9 @@ if [ "$rust" = "true" ]; then
         fi
     else
         if [ "$deps" = "true" ]; then
-            step_rc "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --examples -- -D warnings || clippy_rc=$?
+            step_rc "cargo clippy" cargo clippy --locked --lib --bins --tests --examples -- -D warnings || clippy_rc=$?
         else
-            step "cargo clippy" cargo clippy --locked --workspace --lib --bins --tests --examples -- -D warnings
+            step "cargo clippy" cargo clippy --locked --lib --bins --tests --examples -- -D warnings
         fi
     fi
 fi

@@ -306,7 +306,8 @@ class PreCommitHooksTest(
         self.assertFalse(rustfmt_log.exists())
         cargo_calls = cargo_log.read_text(encoding="utf-8")
         self.assertNotIn("fmt --all -- --check", cargo_calls)
-        self.assertIn("clippy --locked --workspace --lib --bins --tests --examples -- -D warnings", cargo_calls)
+        self.assertIn("clippy --locked --lib --bins --tests --examples -- -D warnings", cargo_calls)
+        self.assertNotIn("--workspace", cargo_calls)
 
     def test_pre_commit_excludes_deleted_rs_files_from_rustfmt(self):
         self.init_hook_repo()

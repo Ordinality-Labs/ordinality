@@ -76,7 +76,8 @@ class GitHooksGuardsTest(GitHooksTestBase):
         # existing Rust file for the targeted rustfmt invocation.
         self.assertIn("no staged .rs files; skipping rustfmt", pre_commit.stdout)
         self.assertNotIn("fmt --all -- --check", log_text)
-        self.assertIn("clippy --locked --workspace --lib --bins --tests --examples -- -D warnings", log_text)
+        self.assertIn("clippy --locked --lib --bins --tests --examples -- -D warnings", log_text)
+        self.assertNotIn("--workspace", log_text)
 
         git(self.repo, "commit", "-m", "move rust into docs")
         new_sha = git(self.repo, "rev-parse", "HEAD")
@@ -739,7 +740,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(check_log.exists())
-        self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))
+        self.assertIn("sh:--worker --lib --bins --tests", check_log.read_text(encoding="utf-8"))
 
         # Windows host: check.sh-only push skips check.ps1; check.ps1-only push runs pwsh check.ps1.
         write_uname("MINGW64_NT-10.0")
@@ -764,7 +765,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(check_log.exists())
-        self.assertIn("pwsh:scripts/check.ps1 -Worker --workspace", check_log.read_text(encoding="utf-8"))
+        self.assertIn("pwsh:scripts/check.ps1 -Worker --lib --bins --tests", check_log.read_text(encoding="utf-8"))
 
         # Omitted platform flags fail open to rust=true.
         write_uname("Linux")
@@ -782,7 +783,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(check_log.exists())
-        self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))
+        self.assertIn("sh:--worker --lib --bins --tests", check_log.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

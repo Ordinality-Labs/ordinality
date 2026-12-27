@@ -57,7 +57,8 @@ class PrePushZeroDiffTest(GitHooksTestBase):
                 res = self.run_hook(".githooks/pre-push", env, line, "origin")
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn("automation unit tests", res.stdout)
-                self.assertIn("--workspace", check_log.read_text(encoding="utf-8"))
+                self.assertIn("--lib --bins --tests", check_log.read_text(encoding="utf-8"))
+                self.assertNotIn("--workspace", check_log.read_text(encoding="utf-8"))
         # Verified zero-diff tag, annotated tag, new branch, and backward force-push fast-path cleanly.
         git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
         git(self.repo, "tag", "v0.1.0-light", base_sha)
@@ -113,6 +114,7 @@ class PrePushZeroDiffTest(GitHooksTestBase):
         self.assertEqual(multi.returncode, 0, multi.stdout + multi.stderr)
         self.assertNotIn("automation unit tests", multi.stdout)
         self.assertIn("--package pqvcs-server-ops", check_log.read_text(encoding="utf-8"))
+        self.assertNotIn("--lib --bins --tests", check_log.read_text(encoding="utf-8"))
         self.assertNotIn("--workspace", check_log.read_text(encoding="utf-8"))
         # Non-zero git diff exit code fails open instead of fast-pathing.
         diff_fail_bin = self.tmp_root / "diff_fail_bin"
@@ -123,4 +125,5 @@ class PrePushZeroDiffTest(GitHooksTestBase):
         res_err = self.run_hook(".githooks/pre-push", self.hook_env(diff_fail_bin, HOOK_TEST_CHECK_LOG=check_log), f"refs/tags/v0.1.0-light {base_sha} refs/tags/v0.1.0-light {ZERO_OID}\n", "origin")
         self.assertEqual(res_err.returncode, 0, res_err.stdout + res_err.stderr)
         self.assertIn("automation unit tests", res_err.stdout)
-        self.assertIn("--workspace", check_log.read_text(encoding="utf-8"))
+        self.assertIn("--lib --bins --tests", check_log.read_text(encoding="utf-8"))
+        self.assertNotIn("--workspace", check_log.read_text(encoding="utf-8"))

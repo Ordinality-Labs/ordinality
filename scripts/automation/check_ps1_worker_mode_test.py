@@ -258,7 +258,7 @@ class CheckPs1WorkerModeMixin:
         proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
-        self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
+        self.assertTrue(any(c[0] == "clippy" and "--workspace" not in c and "-p" not in c for c in calls), calls)
         self.assertTrue(any("fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
