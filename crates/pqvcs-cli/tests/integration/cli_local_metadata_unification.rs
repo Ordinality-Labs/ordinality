@@ -37,6 +37,10 @@ fn assert_ok(out: &std::process::Output, label: &str) {
     );
 }
 
+fn contains_rel_path(output: &str, rel: &str) -> bool {
+    output.contains(rel) || output.replace("\\\\", "/").replace('\\', "/").contains(rel)
+}
+
 fn find_first_object_file(dir: &Path) -> Option<PathBuf> {
     for entry in fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
@@ -301,7 +305,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
         assert_eq!(doc.status.code(), Some(1), "{rel}: doctor must exit 1");
         let doc_stdout = String::from_utf8(doc.stdout).unwrap();
         assert!(
-            doc_stdout.contains(rel),
+            contains_rel_path(&doc_stdout, rel),
             "{rel}: doctor stdout: {doc_stdout}"
         );
 
@@ -317,7 +321,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
             "{rel}: doctor --json: {doc_json_stdout}"
         );
         assert!(
-            doc_json_stdout.contains(rel),
+            contains_rel_path(&doc_json_stdout, rel),
             "{rel}: doctor --json missing file name: {doc_json_stdout}"
         );
 
@@ -327,7 +331,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
         assert_eq!(ver.status.code(), Some(1), "{rel}: verify must exit 1");
         let ver_stderr = String::from_utf8(ver.stderr).unwrap();
         assert!(
-            ver_stderr.contains(rel),
+            contains_rel_path(&ver_stderr, rel),
             "{rel}: verify stderr: {ver_stderr}"
         );
         assert!(
@@ -347,7 +351,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
             "{rel}: verify --json: {ver_json_stderr}"
         );
         assert!(
-            ver_json_stderr.contains(rel),
+            contains_rel_path(&ver_json_stderr, rel),
             "{rel}: verify --json missing file name: {ver_json_stderr}"
         );
 
@@ -356,7 +360,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
         assert_ok(&dry, &format!("{rel}: verify --repair --dry-run"));
         let dry_stdout = String::from_utf8(dry.stdout).unwrap();
         assert!(
-            dry_stdout.contains(rel),
+            contains_rel_path(&dry_stdout, rel),
             "{rel}: dry-run stdout: {dry_stdout}"
         );
 
@@ -371,7 +375,7 @@ fn doctor_verify_and_repair_dry_run_agree_on_every_corrupt_local_metadata_file()
             "{rel}: dry-run --json: {dry_json_stdout}"
         );
         assert!(
-            dry_json_stdout.contains(rel),
+            contains_rel_path(&dry_json_stdout, rel),
             "{rel}: dry-run --json missing file name: {dry_json_stdout}"
         );
 
