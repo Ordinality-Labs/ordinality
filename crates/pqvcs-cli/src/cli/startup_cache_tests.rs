@@ -1,14 +1,20 @@
+use std::ffi::OsString;
 use std::fs;
+use std::path::PathBuf;
 
 use pqvcs_cli_core::env::EnvGuard;
-use pqvcs_cli_core::prefs::{local_preferences_path, PrefKey};
+use pqvcs_cli_core::prefs::{global_preferences_path, local_preferences_path, PrefKey};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::{load_ui_preferences, run_in_process};
+use super::{
+    expand_cli_aliases_with_state, load_ui_preferences, run_in_process, StartupPrefsMode,
+    StartupState,
+};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigSetArgs};
 use crate::commands::OutputBuffer;
+use crate::term::ColorChoice;
 
 struct TempDir(std::path::PathBuf);
 
@@ -151,4 +157,197 @@ fn config_set_invalidates_cached_preferences_on_reused_run_context() {
     .unwrap();
     let out = String::from_utf8(stdout.take_bytes()).unwrap();
     assert_eq!(out.trim(), "8");
+}
+
+#[test]
+fn alias_expansion_reuses_startup_state_without_reloading_disk_prefs() {
+    let dir = TempDir::new("alias-reuse");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo_dir = repo.dir().to_path_buf();
+    drop(repo);
+
+    fs::write(
+        local_preferences_path(&repo_dir),
+        "alias.st = status\nui.color = always\ndiff.context = 6\n",
+    )
+    .unwrap();
+
+    let mut state = StartupState::new(Some(&repo_root));
+    let raw = vec![OsString::from("ord"), OsString::from("st")];
+    let expanded = expand_cli_aliases_with_state(&mut state, raw).unwrap();
+    assert_eq!(
+        expanded,
+        vec![OsString::from("ord"), OsString::from("status")]
+    );
+
+    // Mutate disk preferences after alias expansion; load_ui_preferences must
+    // reuse the cached StartupState without re-reading disk when (-C, -R) match.
+    fs::write(
+        local_preferences_path(&repo_dir),
+        "alias.st = status\nui.color = never\ndiff.context = 1\n",
+    )
+    .unwrap();
+
+    let startup = state.load_ui_preferences(&[], None, StartupPrefsMode::Repository);
+    assert_eq!(startup.ui_prefs.color, Some(ColorChoice::Always));
+    let ctx = startup
+        .resolved_ctx
+        .expect("resolved_ctx should be reused from alias expansion");
+    assert_eq!(
+        ctx.discover_repo_dir().unwrap().as_deref(),
+        Some(repo_dir.as_path())
+    );
+    let prefs = ctx.layered_preferences(Some(&repo_dir)).unwrap();
+    assert_eq!(
+        prefs.configured_get(&PrefKey::DiffContext).map(|(v, _)| v),
+        Some("6")
+    );
+}
+
+#[test]
+fn alias_expansion_with_change_dir_or_repository_invalidates_startup_cache() {
+    let dir = TempDir::new("alias-invalidate");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let repo_a = dir.0.join("repo-a");
+    let repo_b = dir.0.join("repo-b");
+    fs::create_dir_all(&repo_a).unwrap();
+    fs::create_dir_all(&repo_b).unwrap();
+    let a = Repo::init(&repo_a, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let a_dir = a.dir().to_path_buf();
+    drop(a);
+    let b = Repo::init(&repo_b, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let b_dir = b.dir().to_path_buf();
+    drop(b);
+
+    fs::write(
+        local_preferences_path(&a_dir),
+        format!(
+            "alias.go_c = -C {} config get diff.context\nalias.go_r = -R {} config get diff.context\nui.color = never\ndiff.context = 2\n",
+            repo_b.display(),
+            repo_b.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        local_preferences_path(&b_dir),
+        "ui.color = always\ndiff.context = 9\n",
+    )
+    .unwrap();
+
+    // Unit-level verification: -C introduced by alias invalidates cache and loads repo-b.
+    let mut state_c = StartupState::new(Some(&repo_a));
+    let expanded_c = expand_cli_aliases_with_state(
+        &mut state_c,
+        vec![OsString::from("ord"), OsString::from("go_c")],
+    )
+    .unwrap();
+    assert_eq!(
+        expanded_c,
+        vec![
+            OsString::from("ord"),
+            OsString::from("-C"),
+            repo_b.as_os_str().to_os_string(),
+            OsString::from("config"),
+            OsString::from("get"),
+            OsString::from("diff.context"),
+        ]
+    );
+    let startup_c = state_c.load_ui_preferences(
+        &[PathBuf::from(&repo_b)],
+        None,
+        StartupPrefsMode::Repository,
+    );
+    assert_eq!(startup_c.ui_prefs.color, Some(ColorChoice::Always));
+    let ctx_c = startup_c.resolved_ctx.unwrap();
+    assert_eq!(
+        ctx_c.discover_repo_dir().unwrap().as_deref(),
+        Some(b_dir.as_path())
+    );
+    assert_eq!(
+        ctx_c
+            .layered_preferences(Some(&b_dir))
+            .unwrap()
+            .configured_get(&PrefKey::DiffContext)
+            .map(|(v, _)| v),
+        Some("9")
+    );
+
+    // Unit-level verification: -R introduced by alias invalidates cache and loads repo-b.
+    let mut state_r = StartupState::new(Some(&repo_a));
+    let _ = expand_cli_aliases_with_state(
+        &mut state_r,
+        vec![OsString::from("ord"), OsString::from("go_r")],
+    )
+    .unwrap();
+    let startup_r =
+        state_r.load_ui_preferences(&[], Some(repo_b.as_path()), StartupPrefsMode::Repository);
+    assert_eq!(startup_r.ui_prefs.color, Some(ColorChoice::Always));
+    let ctx_r = startup_r.resolved_ctx.unwrap();
+    assert_eq!(
+        ctx_r.discover_repo_dir().unwrap().as_deref(),
+        Some(b_dir.as_path())
+    );
+
+    // End-to-end in-process verification for both -C and -R aliases.
+    let out_c = run_in_process(&repo_a, ["go_c"]);
+    assert_eq!(
+        out_c.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&out_c.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_c.stdout).trim(), "9");
+
+    let out_r = run_in_process(&repo_a, ["go_r"]);
+    assert_eq!(
+        out_r.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&out_r.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out_r.stdout).trim(), "9");
+
+    // Combining -C on command line with -R inside alias still reports conflict.
+    let out_conflict = run_in_process(&repo_a, ["-C", repo_a.to_str().unwrap(), "go_r"]);
+    assert_eq!(out_conflict.exit_code, 2);
+}
+
+#[test]
+fn global_only_startup_mode_skips_repo_discovery_and_reads_global_prefs() {
+    let dir = TempDir::new("global-only");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let global_path = global_preferences_path().unwrap();
+    fs::create_dir_all(global_path.parent().unwrap()).unwrap();
+    fs::write(&global_path, "ui.color = always\n").unwrap();
+
+    // Parent repo has corrupt local preferences and overrides ui.color = never.
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    fs::write(local_preferences_path(repo.dir()), "not valid prefs\n").unwrap();
+    drop(repo);
+
+    let mut state = StartupState::new(Some(&repo_root));
+    let startup = state.load_ui_preferences(&[], None, StartupPrefsMode::GlobalOnly);
+    assert_eq!(
+        startup.ui_prefs.color,
+        Some(ColorChoice::Always),
+        "GlobalOnly mode should load global user preferences and ignore repo-local preferences"
+    );
+    assert!(startup.resolved_ctx.is_some());
 }
