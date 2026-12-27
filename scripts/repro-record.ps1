@@ -282,9 +282,9 @@ $env:CARGO_TARGET_DIR = Join-Path $Work 'target'
 Push-Location $Work
 try {
   if ($Profile -eq 'release') {
-    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+    cargo build --release --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-sign/https-transport
   } else {
-    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+    cargo build --profile $Profile --locked -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-sign/https-transport
   }
   if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   $sha = { param($p) (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() }

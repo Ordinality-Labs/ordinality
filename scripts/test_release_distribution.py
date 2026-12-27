@@ -934,25 +934,20 @@ exit 1
             "windows-11-arm",
         ):
             self.assertIn(runner, release_text)
-        self.assertIn("SHA256SUMS", release_text)
-        self.assertIn("actions/attest-build-provenance@", release_text)
-        self.assertIn("subject-checksums: dist/SHA256SUMS", release_text)
-        self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", release_text)
-        self.assertIn("readelf -d", release_text)
-        self.assertIn("(RELR)", release_text)
-        self.assertIn("(RELRSZ)", release_text)
-        self.assertIn("readelf -SW", release_text)
-        self.assertIn(r"\.symtab", release_text)
-        self.assertIn(r"\.strtab", release_text)
-        self.assertIn("4456448", release_text)
+        for token in (
+            "SHA256SUMS", "actions/attest-build-provenance@", "subject-checksums: dist/SHA256SUMS",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
+            "readelf -SW", r"\.symtab", r"\.strtab",
+            "--features pqvcs-cli/hosted-client,pqvcs-sign/https-transport",
+            '"https_transport":true', '"https_transport":false',
+            "pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz", "4456448", "5505024",
+        ):
+            self.assertIn(token, release_text)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("build-from-source:", sign_text)
-        self.assertIn("fetch-release-binary.sh", sign_text)
-        self.assertIn("--allow-fallback", sign_text)
-        self.assertIn("steps.download.outputs.used-binary != 'true'", sign_text)
+        for token in ("build-from-source:", "--features https-transport", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
+            self.assertIn(token, sign_text)
         # Ensure INPUT_KEY is not passed to the Download step.
         download_block = sign_text.split("- name: Download and verify prebuilt pqvcs-sign", 1)[1].split(
             "- name: Resolve cache keys", 1
@@ -962,38 +957,28 @@ exit 1
         self.assertIn("env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN", download_block)
 
         verify_text = VERIFY_ACTION_YML.read_text(encoding="utf-8")
-        self.assertIn("build-from-source:", verify_text)
-        self.assertIn("fetch-release-binary.sh", verify_text)
-        self.assertIn("--allow-fallback", verify_text)
-        self.assertIn("steps.download.outputs.used-binary != 'true'", verify_text)
+        for token in ("build-from-source:", "fetch-release-binary.sh", "--allow-fallback", "steps.download.outputs.used-binary != 'true'"):
+            self.assertIn(token, verify_text)
 
         # Cargo.toml must keep publish = false.
-        cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-        self.assertIn("publish = false", cargo_toml)
+        self.assertIn("publish = false", (ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        # install-ord.sh and install-ord.ps1 source builds must enable pqvcs-sign/https-transport.
+        self.assertIn("pqvcs-sign/https-transport", INSTALL_SH.read_text(encoding="utf-8"))
 
         # install-ord.ps1 must support all 6 targets, -FromSource, -Version, SHA256SUMS,
         # prebuilt pqvcs-sign, and default gh attestation verification with -SkipAttestation.
         ps1_text = INSTALL_PS1.read_text(encoding="utf-8")
-        self.assertIn("[switch]$FromSource", ps1_text)
-        self.assertIn("[switch]$SkipAttestation", ps1_text)
-        self.assertIn('[string]$Version = "latest"', ps1_text)
-        self.assertIn("SHA256SUMS", ps1_text)
-        self.assertIn("Get-FileHash", ps1_text)
-        self.assertIn("Get-PrebuiltReleaseBinary 'pqvcs-sign'", ps1_text)
-        self.assertIn("Test-ArchiveAttestation", ps1_text)
-        self.assertIn("attestation verify", ps1_text)
-        self.assertIn("--repo", ps1_text)
-        for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
-            self.assertIn(secret, ps1_text)
-        for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "aarch64-pc-windows-msvc",
+        for token in (
+            "pqvcs-sign/https-transport", "[switch]$FromSource", "[switch]$SkipAttestation",
+            '[string]$Version = "latest"', "SHA256SUMS", "Get-FileHash",
+            "Get-PrebuiltReleaseBinary 'pqvcs-sign'", "Test-ArchiveAttestation",
+            "attestation verify", "--repo",
+            "PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin", "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc",
         ):
-            self.assertIn(target, ps1_text)
+            self.assertIn(token, ps1_text)
 
 
 if __name__ == "__main__":

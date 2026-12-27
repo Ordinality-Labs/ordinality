@@ -146,7 +146,7 @@ jobs:
             --target "$TARGET" \
             -p pqvcs-cli --bin ord \
             -p pqvcs-sign --bin pqvcs-sign \
-            --features pqvcs-cli/hosted-client
+            --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
 
       - name: Smoke-test release binaries
         shell: bash
@@ -168,6 +168,16 @@ jobs:
               ;;
           esac
           "$sign_bin" --version
+          sign_version_json="$("$sign_bin" --version --json)"
+          printf '%s\n' "$sign_version_json"
+          case "$sign_version_json" in
+            *'"schema":"ordinality.sign.v1"'*'"command":"version"'*'"ok":true'*'"product":"pqvcs-sign"'*'"https_transport":true'*)
+              ;;
+            *)
+              echo "::error::Unexpected pqvcs-sign --version --json output (expected https_transport:true)" >&2
+              exit 1
+              ;;
+          esac
           hosted_help="$("$ord_bin" hosted --help)"
           for sub in login policy-pull proof-push sync-status; do
             if ! grep -Fq "$sub" <<< "$hosted_help"; then
@@ -176,11 +186,11 @@ jobs:
             fi
           done
 
-      - name: Build air-gapped offline-only ord binary (Linux x86_64)
+      - name: Build air-gapped offline-only ord and pqvcs-sign binaries (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
@@ -189,12 +199,50 @@ jobs:
             --target "$TARGET" \
             --target-dir target-offline \
             -p pqvcs-cli --no-default-features --features mldsa-context --bin ord
+          cargo build --locked --profile release-dist \
+            --target "$TARGET" \
+            --target-dir target-offline \
+            -p pqvcs-sign --bin pqvcs-sign
           offline_bin="target-offline/${TARGET}/release-dist/ord"
+          offline_sign_bin="target-offline/${TARGET}/release-dist/pqvcs-sign"
           "$offline_bin" version --json
-          mkdir -p dist stage/ord-offline
+          "$offline_sign_bin" --version
+          offline_sign_json="$("$offline_sign_bin" --version --json)"
+          printf '%s\n' "$offline_sign_json"
+          case "$offline_sign_json" in
+            *'"schema":"ordinality.sign.v1"'*'"command":"version"'*'"ok":true'*'"product":"pqvcs-sign"'*'"https_transport":false'*)
+              ;;
+            *)
+              echo "::error::Unexpected offline pqvcs-sign --version --json output (expected https_transport:false)" >&2
+              exit 1
+              ;;
+          esac
+          for bin in "$offline_bin" "$offline_sign_bin"; do
+            dyn="$(readelf -d "$bin")"
+            if ! grep -Fq '(RELR)' <<< "$dyn" || ! grep -Fq '(RELRSZ)' <<< "$dyn"; then
+              echo "::error::Missing DT_RELR (RELR/RELRSZ) dynamic entries in ${bin}" >&2
+              printf '%s\n' "$dyn" >&2
+              exit 1
+            fi
+            secs="$(readelf -SW "$bin")"
+            if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
+              echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
+              printf '%s\n' "$secs" >&2
+              exit 1
+            fi
+          done
+          offline_sign_size="$(wc -c < "$offline_sign_bin")"
+          if [ "$offline_sign_size" -gt 4456448 ]; then
+            echo "::error::pqvcs-sign-offline release-dist binary size regression: ${offline_sign_size} bytes (limit 4456448)" >&2
+            exit 1
+          fi
+          mkdir -p dist stage/ord-offline stage/pqvcs-sign-offline
           cp "$offline_bin" LICENSE NOTICE stage/ord-offline/
           chmod 755 stage/ord-offline/ord
           tar -C stage/ord-offline -czf "dist/ord-offline-${TAG}-${TARGET}.tar.gz" ord LICENSE NOTICE
+          cp "$offline_sign_bin" LICENSE NOTICE stage/pqvcs-sign-offline/
+          chmod 755 stage/pqvcs-sign-offline/pqvcs-sign
+          tar -C stage/pqvcs-sign-offline -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign LICENSE NOTICE
 
       - name: Verify Linux ELF stripping, RELR packing, and size
         if: endsWith(matrix.target, '-unknown-linux-gnu')
@@ -218,8 +266,8 @@ jobs:
             fi
           done
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 4456448 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
+          if [ "$sign_size" -gt 5505024 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
             exit 1
           fi
 

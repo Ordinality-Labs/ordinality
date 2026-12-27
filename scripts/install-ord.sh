@@ -339,7 +339,7 @@ build_release_dist() {
 if [ "$from_source" -eq 1 ]; then
     build_pkgs=(-p pqvcs-cli)
     if [ "$with_sign" -eq 1 ] && [ -z "$source_sign_bin" ]; then
-        build_pkgs+=(-p pqvcs-sign)
+        build_pkgs+=(-p pqvcs-sign --features pqvcs-sign/https-transport)
     fi
     build_release_dist "${build_pkgs[@]}"
     source_bin="$root/target/release-dist/ord"

@@ -623,7 +623,12 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", text)
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
-        self.assertIn("4456448", text)
+        self.assertIn("pqvcs-sign/https-transport", text)
+        self.assertIn('"https_transport":true', text)
+        self.assertIn("5505024", text)
+
+        repro_ps1_text = (ROOT / "scripts" / "repro-record.ps1").read_text(encoding="utf-8")
+        self.assertIn("--features pqvcs-sign/https-transport", repro_ps1_text)
 
         dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
@@ -633,7 +638,9 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
         self.assertIn("readelf -SW", dockerfile_text)
+        self.assertIn("pqvcs-sign/https-transport", dockerfile_text)
         self.assertIn("4456448", dockerfile_text)
+        self.assertIn("5505024", dockerfile_text)
 
     def test_release_dist_profile_and_linux_elf_contracts(self) -> None:
         import shutil
@@ -681,7 +688,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             ).stdout
             self.assertIn("(RELR)", dyn)
             self.assertIn("(RELRSZ)", dyn)
-            self.assertLessEqual(sign_bin.stat().st_size, 4_456_448)
+            self.assertLessEqual(sign_bin.stat().st_size, 5_505_024)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")

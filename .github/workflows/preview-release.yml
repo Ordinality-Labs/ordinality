@@ -124,10 +124,13 @@ jobs:
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
               ;;
           esac
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
+          sign_json="$("./target/${TARGET}/release-dist/pqvcs-sign" --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
       - name: Verify Linux ELF stripping, RELR packing, and size
         shell: bash
         env:
@@ -149,8 +152,8 @@ jobs:
             fi
           done
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
-          if [ "$sign_size" -gt 4456448 ]; then
-            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
+          if [ "$sign_size" -gt 5505024 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 5505024)" >&2
             exit 1
           fi
       - name: Package Linux archives
@@ -211,10 +214,13 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
+          sign_json="$("./target/${TARGET}/release-dist/pqvcs-sign" --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
       - name: Package macOS archives
         shell: bash
         env:
@@ -262,9 +268,12 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
-          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
           ./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version
+          sign_json="$(./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version --json)"
+          printf '%s\n' "$sign_json"
+          grep -Fq '"https_transport":true' <<< "$sign_json"
       - name: Package Windows ARM64 archives
         shell: pwsh
         env:
@@ -354,6 +363,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'ord.exe --version failed' }
             & .\dist-windows\pqvcs-sign.exe --version
             if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign.exe --version failed' }
+            $signJson = (& .\dist-windows\pqvcs-sign.exe --version --json | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'pqvcs-sign.exe --version --json failed' }
+            Write-Host $signJson
+            if ($signJson -notlike '*"https_transport":true*') { throw "Expected https_transport:true in pqvcs-sign.exe --version --json, got: $signJson" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -578,6 +591,9 @@ jobs:
             .
           docker run --rm "${image}:${TAG}" ord --version
           docker run --rm "${image}:${TAG}" pqvcs-sign --version
+          container_sign_json="$(docker run --rm "${image}:${TAG}" pqvcs-sign --version --json)"
+          printf '%s\n' "$container_sign_json"
+          grep -Fq '"https_transport":true' <<< "$container_sign_json"
       - name: Push image to GHCR
         id: push
         if: needs.resolve.outputs.publish == 'true'

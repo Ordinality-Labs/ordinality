@@ -26,20 +26,29 @@ RUN CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,-z,pack-rel
         if [ "${ORD_OFFLINE_ONLY}" = "true" ]; then \
             cargo build --locked --profile release-dist -p pqvcs-cli --no-default-features --features mldsa-context --bin ord; \
             cargo build --locked --profile release-dist -p pqvcs-sign --bin pqvcs-sign; \
+            sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
+            printf "%s\n" "$sign_json"; \
+            printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":false" || { echo "Expected https_transport:false for ORD_OFFLINE_ONLY=true" >&2; exit 1; }; \
+            sign_limit=4456448; \
         else \
-            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client; \
-        fi \
-    ' \
-    && for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
-        dyn="$(readelf -d "$bin")"; \
-        printf '%s\n' "$dyn" | grep -Fq '(RELR)' || { echo "Missing DT_RELR (RELR) in $bin" >&2; printf '%s\n' "$dyn" >&2; exit 1; }; \
-        printf '%s\n' "$dyn" | grep -Fq '(RELRSZ)' || { echo "Missing DT_RELR (RELRSZ) in $bin" >&2; printf '%s\n' "$dyn" >&2; exit 1; }; \
-        secs="$(readelf -SW "$bin")"; \
-        printf '%s\n' "$secs" | grep -Eq '[[:space:]]\.symtab[[:space:]]' && { echo "Unstripped .symtab in $bin" >&2; exit 1; }; \
-        printf '%s\n' "$secs" | grep -Eq '[[:space:]]\.strtab[[:space:]]' && { echo "Unstripped .strtab in $bin" >&2; exit 1; }; \
-        true; \
-    done \
-    && [ "$(wc -c < target/release-dist/pqvcs-sign)" -le 4456448 ]
+            cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign --features pqvcs-cli/hosted-client,pqvcs-sign/https-transport; \
+            sign_json="$(target/release-dist/pqvcs-sign --version --json)"; \
+            printf "%s\n" "$sign_json"; \
+            printf "%s\n" "$sign_json" | grep -Fq "\"https_transport\":true" || { echo "Expected https_transport:true for standard container build" >&2; exit 1; }; \
+            sign_limit=5505024; \
+        fi; \
+        for bin in target/release-dist/ord target/release-dist/pqvcs-sign; do \
+            dyn="$(readelf -d "$bin")"; \
+            printf "%s\n" "$dyn" | grep -Fq "(RELR)" || { echo "Missing DT_RELR (RELR) in $bin" >&2; printf "%s\n" "$dyn" >&2; exit 1; }; \
+            printf "%s\n" "$dyn" | grep -Fq "(RELRSZ)" || { echo "Missing DT_RELR (RELRSZ) in $bin" >&2; printf "%s\n" "$dyn" >&2; exit 1; }; \
+            secs="$(readelf -SW "$bin")"; \
+            printf "%s\n" "$secs" | grep -Eq "[[:space:]]\.symtab[[:space:]]" && { echo "Unstripped .symtab in $bin" >&2; exit 1; }; \
+            printf "%s\n" "$secs" | grep -Eq "[[:space:]]\.strtab[[:space:]]" && { echo "Unstripped .strtab in $bin" >&2; exit 1; }; \
+            true; \
+        done; \
+        sign_size="$(wc -c < target/release-dist/pqvcs-sign)"; \
+        [ "$sign_size" -le "$sign_limit" ] || { echo "pqvcs-sign size regression: $sign_size > $sign_limit" >&2; exit 1; } \
+    '
 
 FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
