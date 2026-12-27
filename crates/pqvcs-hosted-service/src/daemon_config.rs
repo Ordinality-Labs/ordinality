@@ -19,6 +19,11 @@ use pqvcs_hosted_net::tls::{cert_digest, TlsIdentityMaterial, TlsServiceConfig, 
 use pqvcs_hosted_net::{HostedScope, PeerCredential, PeerRole, ServiceConfig, TransportError};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
+use crate::license::{
+    current_time_ms, daemon_required_entitlement, load_and_verify_license, LicenseError,
+    VerifiedApplianceLicense,
+};
+
 /// Exact configuration schema accepted by the three daemon binaries.
 pub const DAEMON_CONFIG_SCHEMA: &str = "pqvcs/m8-daemon-config/v1";
 /// Maximum configuration file bytes.
@@ -653,6 +658,9 @@ pub struct DaemonConfig {
     pub storage_dir: PathBuf,
     /// Loopback mTLS configuration.
     pub tls: DaemonTls,
+    /// Verified offline enterprise license when operating in self-hosted
+    /// appliance mode or when explicitly configured.
+    pub license: Option<VerifiedApplianceLicense>,
 }
 
 /// Loads a bounded text configuration and returns it with the directory used
@@ -668,6 +676,43 @@ pub fn load_text_config(path: &Path) -> Result<(TextConfig, PathBuf), DaemonErro
     Ok((parsed, root))
 }
 
+fn load_daemon_license(
+    parsed: &TextConfig,
+    root: &Path,
+    daemon: &str,
+    self_hosted_appliance: bool,
+) -> Result<Option<VerifiedApplianceLicense>, DaemonError> {
+    let license_file = parsed.optional_one("license.file")?;
+    let issuer_key_file = parsed.optional_one("license.issuer_public_key_file")?;
+    if !self_hosted_appliance && license_file.is_none() && issuer_key_file.is_none() {
+        return Ok(None);
+    }
+    let Some(license_rel) = license_file else {
+        let err = LicenseError::Missing;
+        return Err(DaemonError::new(err.code(), err.to_string()));
+    };
+    let Some(issuer_rel) = issuer_key_file else {
+        let err = LicenseError::Missing;
+        return Err(DaemonError::new(err.code(), err.to_string()));
+    };
+    let license_path = resolve(root, license_rel)?;
+    let issuer_path = resolve(root, issuer_rel)?;
+    let verified = load_and_verify_license(&license_path, &issuer_path)
+        .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
+    let check_time_ms = match parsed.optional_one("license.check_time_ms")? {
+        Some(raw) => raw
+            .parse::<u64>()
+            .map_err(|_| config_error("license.check_time_ms"))?,
+        None => current_time_ms(),
+    };
+    if let Some(entitlement) = daemon_required_entitlement(daemon) {
+        verified
+            .authorize_entitlement_at(None, entitlement, check_time_ms)
+            .map_err(|err| DaemonError::new(err.code(), err.to_string()))?;
+    }
+    Ok(Some(verified))
+}
+
 impl DaemonConfig {
     /// Loads and validates one daemon configuration.
     pub fn load(path: &Path, expected_daemon: &str) -> Result<Self, DaemonError> {
@@ -679,6 +724,12 @@ impl DaemonConfig {
         if daemon != expected_daemon {
             return Err(config_error("daemon"));
         }
+        let self_hosted_appliance = match parsed.optional_one("deployment_mode")? {
+            None | Some("m8-local") => false,
+            Some("self-hosted-single-tenant") => true,
+            Some(_) => return Err(config_error("deployment_mode")),
+        };
+        let license = load_daemon_license(&parsed, &root, daemon, self_hosted_appliance)?;
         let independence = DaemonIndependence::parse(&parsed)?;
         let storage_dir = resolve(&root, parsed.one("storage_dir")?)?;
         let tls = load_tls(&parsed, &root)?;
@@ -687,6 +738,7 @@ impl DaemonConfig {
             independence,
             storage_dir,
             tls,
+            license,
         })
     }
 }
