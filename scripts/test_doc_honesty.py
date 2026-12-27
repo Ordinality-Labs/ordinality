@@ -28,6 +28,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts import doc_honesty_appliance as _appliance
 from scripts.doc_honesty_scanner import (
     APPLE_SILICON_MACOS_RE,
     BUG_REPORT_TEMPLATE_REL_PATH,
@@ -670,6 +671,9 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 },
             }), encoding="utf-8")
             self.assertEqual(scan_repository(root), [])
+
+
+ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
 
 
 if __name__ == "__main__":

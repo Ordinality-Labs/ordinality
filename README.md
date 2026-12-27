@@ -361,7 +361,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
+| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
 
 ### Inspection and Git colocation
 
@@ -379,7 +379,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord pr` | List, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`list`, `view`, `create`, `review`, `merge`). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
-> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
+> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
 
 ## Important limitations
 

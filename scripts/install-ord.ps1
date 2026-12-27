@@ -5,7 +5,8 @@
 
 .DESCRIPTION
   By default, downloads the matching prebuilt GitHub Release archive, verifies
-  its SHA-256 digest against SHA256SUMS, checks `ord version --json`, and
+  its SHA-256 digest against SHA256SUMS and its GitHub build provenance
+  attestation via `gh attestation verify`, checks `ord version --json`, and
   installs it as both <prefix>/ord(.exe) and <prefix>/ordinality(.exe). Pass
   -FromSource to build target/release-dist/ord(.exe) locally, or -Bin PATH to
   install an existing local binary. `ordinality` is the explicit,
@@ -44,6 +45,10 @@
 .PARAMETER SignBin
   Install this already-built pqvcs-sign binary instead of building (implies -WithSign).
 
+.PARAMETER SkipAttestation
+  Bypass `gh attestation verify` build provenance checks for prebuilt downloads
+  (SHA-256 verification still applies).
+
 .PARAMETER Help
   Show usage help and exit.
 #>
@@ -57,6 +62,7 @@ param(
     [switch]$Upgrade,
     [switch]$WithSign,
     [string]$SignBin = "",
+    [switch]$SkipAttestation,
     [Alias('h')]
     [switch]$Help,
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -67,21 +73,23 @@ $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
     @"
-Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-Help]
+Usage: pwsh scripts/install-ord.ps1 [-Bin PATH | -FromSource] [-Version TAG] [-Prefix DIR] [-AliasOnly] [-Upgrade] [-WithSign] [-SignBin PATH] [-SkipAttestation] [-Help]
 
 Options:
-  -Bin PATH      Install this already-built ord binary instead of downloading.
-  -FromSource    Compile pqvcs-cli from the local repository instead of
-                 downloading a prebuilt GitHub Release archive.
-  -Version TAG   Release tag to download (default: latest).
-  -Prefix DIR    Installation directory (default: %LOCALAPPDATA%\Ordinality\bin on Windows, ~/.local/bin on POSIX).
-  -AliasOnly     Install only the explicit ``ordinality`` command, not ``ord``.
-  -Upgrade       Replace existing files only when they positively identify as
-                 Ordinality's ord or pqvcs-sign. Never replaces an unrelated or
-                 unidentified file.
-  -WithSign      Also install ``pqvcs-sign`` alongside ``ord``/``ordinality``.
-  -SignBin PATH  Install this already-built pqvcs-sign binary (implies -WithSign).
-  -Help, -h      Show this help.
+  -Bin PATH         Install this already-built ord binary instead of downloading.
+  -FromSource       Compile pqvcs-cli from the local repository instead of
+                    downloading a prebuilt GitHub Release archive.
+  -Version TAG      Release tag to download (default: latest).
+  -Prefix DIR       Installation directory (default: %LOCALAPPDATA%\Ordinality\bin on Windows, ~/.local/bin on POSIX).
+  -AliasOnly        Install only the explicit ``ordinality`` command, not ``ord``.
+  -Upgrade          Replace existing files only when they positively identify as
+                    Ordinality's ord or pqvcs-sign. Never replaces an unrelated or
+                    unidentified file.
+  -WithSign         Also install ``pqvcs-sign`` alongside ``ord``/``ordinality``.
+  -SignBin PATH     Install this already-built pqvcs-sign binary (implies -WithSign).
+  -SkipAttestation  Bypass ``gh attestation verify`` build provenance checks for
+                    prebuilt downloads (SHA-256 verification still applies).
+  -Help, -h         Show this help.
 "@
 }
 
@@ -401,6 +409,7 @@ function Initialize-ReleaseDownloadContext([string]$RequestedVersion) {
 
     $script:releaseDownloadContext = @{
         Info      = $info
+        Repo      = $repo
         Tag       = $tag
         BaseUrl   = $baseUrl
         StagePath = $stagePath
@@ -409,9 +418,51 @@ function Initialize-ReleaseDownloadContext([string]$RequestedVersion) {
     return $script:releaseDownloadContext
 }
 
+function Test-ArchiveAttestation([string]$ArchivePath, [string]$ArchiveName, [string]$Repo) {
+    if ($SkipAttestation) {
+        return
+    }
+    $ghCmd = Get-Command gh -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $ghCmd -or [string]::IsNullOrWhiteSpace($ghCmd.Source)) {
+        Exit-InstallFailure 'gh CLI is required for build provenance attestation verification; install gh (https://cli.github.com/), rerun with -FromSource, or pass -SkipAttestation to bypass provenance checks'
+    }
+
+    $savedEnv = @{}
+    foreach ($varName in @('PQVCS_SIGNING_KEY', 'INPUT_KEY', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')) {
+        if (Test-Path "Env:$varName") {
+            $savedEnv[$varName] = [Environment]::GetEnvironmentVariable($varName)
+            Remove-Item -Path "Env:$varName" -ErrorAction SilentlyContinue
+        }
+    }
+
+    $ghExit = 1
+    try {
+        $ghOutput = & {
+            $ErrorActionPreference = 'Continue'
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $ghCmd.Source attestation verify $ArchivePath --repo $Repo 2>&1
+        }
+        $ghExit = $LASTEXITCODE
+        foreach ($line in $ghOutput) {
+            if ($null -ne $line) {
+                [Console]::Error.WriteLine($line.ToString())
+            }
+        }
+    } finally {
+        foreach ($varName in $savedEnv.Keys) {
+            [Environment]::SetEnvironmentVariable($varName, $savedEnv[$varName])
+        }
+    }
+
+    if ($ghExit -ne 0) {
+        Exit-InstallFailure "GitHub build provenance attestation verification failed for $ArchiveName"
+    }
+}
+
 function Get-PrebuiltReleaseBinary([string]$Tool, [string]$RequestedVersion) {
     $ctx = Initialize-ReleaseDownloadContext $RequestedVersion
     $info = $ctx.Info
+    $repo = $ctx.Repo
     $tag = $ctx.Tag
     $baseUrl = $ctx.BaseUrl
     $stagePath = $ctx.StagePath
@@ -443,6 +494,8 @@ function Get-PrebuiltReleaseBinary([string]$Tool, [string]$RequestedVersion) {
     if ($actualSha -cne $expectedSha) {
         Exit-InstallFailure "SHA-256 checksum mismatch for ${archiveName}: expected $expectedSha, got $actualSha"
     }
+
+    Test-ArchiveAttestation $archivePath $archiveName $repo
 
     $extractDir = Join-Path $stagePath ("extract-$Tool")
     New-Item -ItemType Directory -Path $extractDir -Force | Out-Null

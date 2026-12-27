@@ -465,6 +465,59 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertNotIn("PQVCS_SIGNING_KEY:", step_body)
         self.assertIn("env -u PQVCS_SIGNING_KEY -u INPUT_KEY", step_body)
 
+    def test_latest_resolution_falls_back_to_published_prerelease(self) -> None:
+        install_sh = ROOT / "scripts" / "install-ord.sh"
+        fetch_sh = ROOT / "scripts" / "fetch-release-binary.sh"
+        fake_ord_payload = (
+            b'#!/bin/sh\n'
+            b'if [ "$1" = "version" ] && [ "$2" = "--json" ]; then\n'
+            b'    printf \'{"schema":"ordinality.cli.v1","command":"version","ok":true,"data":{"product":"Ordinality","binary":"ord","version":"0.1.0"}}\\n\'\n'
+            b'    exit 0\n'
+            b'fi\n'
+            b'exit 0\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock_root = tmp_path / "mock-gh"
+            dl_dir = mock_root / "Ordinality-Labs" / "ordinality" / "releases" / "download" / "v0.1.0-preview.1"
+            api_dir = mock_root / "repos" / "Ordinality-Labs" / "ordinality"
+            dl_dir.mkdir(parents=True)
+            api_dir.mkdir(parents=True)
+            build_mock_preview_archive(dl_dir, "v0.1.0-preview.1", "ord", payload=fake_ord_payload)
+            (api_dir / "releases").write_text(
+                '[{"tag_name":"v0.1.0-draft","draft":true,"prerelease":true},'
+                '{"tag_name":"v0.1.0-preview.1","draft":false,"prerelease":true}]\n',
+                encoding="utf-8",
+            )
+            server, base_url = start_file_server(mock_root)
+            try:
+                prefix = tmp_path / "prefix"
+                proc = subprocess.run(
+                    ["bash", str(install_sh), "--alias-only", "--skip-attestation", "--prefix", str(prefix)],
+                    env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "ORD_GITHUB_WEB_URL": base_url, "ORD_GITHUB_API_URL": base_url},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+                self.assertTrue((prefix / "ordinality").is_file())
+
+                gh_out = tmp_path / "gh-pre.out"
+                gh_out.write_text("", encoding="utf-8")
+                proc_fetch = subprocess.run(
+                    ["bash", str(fetch_sh), "--tool", "ord", "--dest", str(tmp_path / "dest"), "--version", "latest", "--verify-attestation", "false"],
+                    env={"PATH": "/usr/bin:/bin", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "GITHUB_OUTPUT": str(gh_out), "ORD_GITHUB_WEB_URL": base_url, "ORD_GITHUB_API_URL": base_url},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc_fetch.returncode, 0, proc_fetch.stderr)
+                outputs = dict(
+                    line.split("=", 1)
+                    for line in gh_out.read_text(encoding="utf-8").splitlines()
+                    if "=" in line
+                )
+                self.assertEqual(outputs["release-tag"], "v0.1.0-preview.1")
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
