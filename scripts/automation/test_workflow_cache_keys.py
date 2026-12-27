@@ -971,7 +971,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "path: ~/.cache/aws-lc-prefix",
             "scripts/aws-lc-prefix.py verify",
             "--allow-missing",
-            "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+            "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache.py', 'scripts/prune_target_cache_units.py') }}-",
             "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
             "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         ):
