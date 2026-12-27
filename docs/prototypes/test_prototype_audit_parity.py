@@ -7,17 +7,22 @@ import unittest
 from pathlib import Path
 
 try:
+    from docs.prototypes.prototype_audit import audit_walkthrough_pages
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
+    from prototype_audit import audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
+
+
+PROTOTYPES_DIR = Path(__file__).resolve().parent
 
 
 class PrototypeAuditParityTest(unittest.TestCase):
@@ -102,6 +107,51 @@ class PrototypeAuditParityTest(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(audit_distribution_honesty(proto_dir, repo_root=repo_root), [])
+
+    def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        self.assertIn('url=index.html#working-copy', home_html)
+        self.assertNotIn("ord-walkthrough-nav", home_html)
+
+        for name in ("HowItWorks.html", "TryIt.html"):
+            with self.subTest(page=name):
+                html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+                self.assertNotIn("ord-walkthrough-nav", html)
+                self.assertNotIn("ord-walkthrough-bar", html)
+                self.assertIn('data-prototype-disclosure="static-preview"', html)
+                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
+                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
+
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".ord-preview-banner:last-child", chrome_css)
+
+    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            valid_top = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="index.html#working-copy">Home</a>'
+                '<a href="HowItWorks.html">How It Works</a>'
+                '<a href="index.html">Unified Shell</a>'
+                '<a href="index.html#action-log">Action Log</a>'
+                '<a href="TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            (tmp / "HowItWorks.html").write_text(
+                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
+                encoding="utf-8",
+            )
+            (tmp / "TryIt.html").write_text(
+                '<a href="index.html#working-copy">Home</a>',
+                encoding="utf-8",
+            )
+            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
+
+            report = audit_walkthrough_pages(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["external_cdn_count"], 1)
+            self.assertGreaterEqual(report["nav_error_count"], 1)
+            self.assertGreaterEqual(report["disclosure_error_count"], 1)
 
 
 if __name__ == "__main__":
