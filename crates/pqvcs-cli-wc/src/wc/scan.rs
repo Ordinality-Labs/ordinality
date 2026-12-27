@@ -843,7 +843,7 @@ impl<'a> Scan<'a> {
             Err((path, error)) => {
                 self.kept.push(Vec::new());
                 self.warn(Warning::Unreadable {
-                    path: shown_path(root, &path, self.input.folding.case),
+                    path: shown_path(root, &path, self.input.folding),
                     error,
                 });
                 false
