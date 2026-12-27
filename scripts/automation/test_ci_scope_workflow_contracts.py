@@ -731,12 +731,12 @@ class CiScopeWorkflowContractsTest(
             "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
             "windows_shards": [1, 2, 3, 4, 5, 6, 7, 8],
-            "windows_pr_core_shards": [1, 2, 3],
+            "windows_pr_core_shards": [1, 2, 3, 4, 5, 6],
             "windows_fault_shards": [1, 2],
         }
         scope_scalar_outputs = {
             "windows_shard_count": "8",
-            "windows_pr_core_shard_count": "3",
+            "windows_pr_core_shard_count": "6",
             "windows_fault_shard_count": "2",
         }
         expanded: list[str] = []
