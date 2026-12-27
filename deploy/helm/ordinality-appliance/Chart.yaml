@@ -1,0 +1,19 @@
+apiVersion: v2
+name: ordinality-appliance
+description: Single-tenant self-hosted Ordinality governance appliance with PostgreSQL, mTLS 1.3, OIDC IAM, witness operators, backup custody, telemetry server, and SIEM JSONL audit export.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Ordinality-Labs/ordinality
+sources:
+  - https://github.com/Ordinality-Labs/ordinality
+keywords:
+  - ordinality
+  - pqvcs
+  - governance
+  - post-quantum
+  - oidc
+  - siem
+maintainers:
+  - name: Ordinality Labs
+    url: https://github.com/Ordinality-Labs/ordinality

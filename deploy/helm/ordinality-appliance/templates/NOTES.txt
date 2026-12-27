@@ -1,0 +1,36 @@
+Ordinality single-tenant self-hosted appliance deployed!
+
+Components:
+  - hosted-service:    {{ include "ordinality-appliance.fullname" . }}-hosted-service:{{ .Values.service.port }} (mTLS 1.3)
+  {{- if .Values.oidc.enabled }}
+  - oidc-exchange:     https://{{ include "ordinality-appliance.fullname" . }}-hosted-service:{{ .Values.service.oidcPort }}/v1/oidc/exchange
+  {{- end }}
+  {{- if .Values.postgres.enabled }}
+  - postgres:          {{ include "ordinality-appliance.fullname" . }}-postgres:{{ .Values.postgres.port }}
+  {{- end }}
+  {{- if .Values.witnessOperator.enabled }}
+  - witness-operator:  witness-operator-1:{{ .Values.witnessOperator.ports.witness1 }}, witness-operator-2:{{ .Values.witnessOperator.ports.witness2 }}
+  {{- end }}
+  {{- if .Values.backupCustody.enabled }}
+  - backup-custody:    {{ include "ordinality-appliance.fullname" . }}-backup-custody:{{ .Values.backupCustody.port }}
+  {{- end }}
+  {{- if .Values.telemetryServer.enabled }}
+  - telemetry-server:  {{ include "ordinality-appliance.fullname" . }}-telemetry-server:{{ .Values.telemetryServer.port }}
+  {{- end }}
+
+Next steps:
+  1. Wait for the bootstrap job to complete:
+     kubectl -n {{ .Release.Namespace }} wait --for=condition=complete job/{{ include "ordinality-appliance.fullname" . }}-bootstrap --timeout=180s
+
+  2. Extract the signed enrollment bundle:
+     kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "ordinality-appliance.fullname" . }}-hosted-service -c hosted-service -- \
+       cat /var/lib/ordinality/enrollment-bundle.txt > enrollment-bundle.txt
+
+  3. Enroll a developer repository and authenticate via OIDC:
+     ord hosted preview --from-bundle enrollment-bundle.txt
+     ord hosted enroll --from-bundle enrollment-bundle.txt --approve-digest <DIGEST>
+     ord hosted login --id-token-env ORD_OIDC_ID_TOKEN
+
+  4. Export SIEM JSONL audit logs at any time:
+     kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "ordinality-appliance.fullname" . }}-hosted-service -c hosted-service -- \
+       pqvcs-appliance audit-export --appliance-dir /var/lib/ordinality
