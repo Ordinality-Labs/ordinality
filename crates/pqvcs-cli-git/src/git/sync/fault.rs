@@ -219,7 +219,7 @@ pub mod process {
                     if start.elapsed() > PAUSE_LIMIT {
                         return Err(invalid("ORD_TEST_FAULT pause was never released"));
                     }
-                    thread::sleep(Duration::from_millis(10));
+                    thread::sleep(Duration::from_millis(2));
                 }
                 Ok(())
             }
