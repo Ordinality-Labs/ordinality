@@ -320,6 +320,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
+    "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_script_only_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_workers_contract_test.py": ("test_check_static_workers",),

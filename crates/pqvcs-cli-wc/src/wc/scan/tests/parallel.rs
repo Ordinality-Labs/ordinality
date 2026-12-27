@@ -1,6 +1,7 @@
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::parallel::{
-    last_scan_bg_threads, run_panic_shutdown_probe, PARALLEL_MIN_ENTRIES,
+    default_worker_budget, last_scan_bg_threads, reset_worker_budget_probe_count,
+    run_panic_shutdown_probe, worker_budget_probe_count, PARALLEL_MIN_ENTRIES,
 };
 
 use super::*;
@@ -372,6 +373,99 @@ fn parallel_walk_preserves_symlink_metadata_log_and_file_open_count() {
         !logged.contains(&root(&f).join("d2").join("skip.ign")),
         "ignored untracked files must still skip symlink_metadata in parallel mode"
     );
+}
+
+#[test]
+fn small_repos_narrow_scope_and_small_empty_repo_skip_default_worker_budget_probe() {
+    let scan_with_default_budget =
+        |f: &Fixture, path_scope: &[Vec<u8>]| -> (RevisionScan, usize, usize) {
+            let overlay = ScanOverlayStore::new(f.repo.store(), f.repo.config().hash);
+            reset_worker_budget_probe_count();
+            let scan = scan_revision_with_store_and_rules_configured(
+                &f.repo,
+                &f.idx,
+                &[],
+                path_scope,
+                &[],
+                &overlay,
+                Some(FIXED_CHANGE_TIME),
+                GitWcRules::default(),
+                None,
+                true,
+                true,
+                None,
+                None,
+                PARALLEL_MIN_ENTRIES,
+            )
+            .unwrap();
+            (scan, last_scan_bg_threads(), worker_budget_probe_count())
+        };
+
+    // 1. Small tracked repo (< 256 entries) skips default_worker_budget().
+    let mut f_small = setup();
+    for d in 0..5usize {
+        for i in 0..10usize {
+            write(
+                &f_small,
+                &format!("pkg_{d}/f_{i}.txt"),
+                format!("small-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_small);
+    let (_, bg_small, probes_small) = scan_with_default_budget(&f_small, &[]);
+    assert_eq!(bg_small, 0);
+    assert_eq!(
+        probes_small, 0,
+        "small tracked repo must not invoke default_worker_budget()"
+    );
+
+    // 2. Narrow scoped scan on a large 300-file repo skips default_worker_budget().
+    let mut f_large = setup();
+    for d in 0..12usize {
+        for i in 0..25usize {
+            write(
+                &f_large,
+                &format!("dir_{d:02}/file_{i:02}.txt"),
+                format!("large-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let _ = snap(&mut f_large);
+    let scope = vec![b"dir_02".to_vec()];
+    let (_, bg_scoped, probes_scoped) = scan_with_default_budget(&f_large, &scope);
+    assert_eq!(bg_scoped, 0);
+    assert_eq!(
+        probes_scoped, 0,
+        "narrow path_scope scan must not invoke default_worker_budget()"
+    );
+
+    // 3. Small empty (untracked) repo with few subdirectories skips default_worker_budget().
+    let f_empty = setup();
+    for d in 0..2usize {
+        for i in 0..5usize {
+            write(
+                &f_empty,
+                &format!("sub_{d}/f_{i}.txt"),
+                format!("empty-{d}-{i}").as_bytes(),
+            );
+        }
+    }
+    let (_, bg_empty, probes_empty) = scan_with_default_budget(&f_empty, &[]);
+    assert_eq!(bg_empty, 0);
+    assert_eq!(
+        probes_empty, 0,
+        "small empty repo must not invoke default_worker_budget()"
+    );
+
+    // 4. Large tracked repo (>= 256 entries) invokes default_worker_budget() lazily
+    // and spawns workers when the budget permits.
+    let (_, bg_large, probes_large) = scan_with_default_budget(&f_large, &[]);
+    assert_eq!(
+        probes_large, 1,
+        "large tracked repo must probe default_worker_budget() once"
+    );
+    assert_eq!(bg_large, default_worker_budget().saturating_sub(1));
 }
 
 #[test]

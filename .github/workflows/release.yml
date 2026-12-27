@@ -180,10 +180,14 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          if [[ -z "${TAG:-}" ]]; then
+            echo "::error::Release TAG must be non-empty before packaging ord-offline archive" >&2
+            exit 1
+          fi
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
           cargo build --locked --profile release-dist \
             --target "$TARGET" \
@@ -414,7 +418,8 @@ jobs:
 
   publish_appliance_image:
     name: build and publish self-hosted appliance image
-    needs: publish
+    needs: [resolve, package, publish]
+    if: always() && !cancelled() && needs.resolve.result == 'success' && needs.package.result == 'success' && (needs.publish.result == 'success' || (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -427,34 +432,10 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Resolve appliance image metadata
-        id: meta
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          set -euo pipefail
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            tag="$REF_NAME"
-            publish="true"
-          else
-            tag="${INPUT_TAG:-v0.0.0-dev}"
-            if [[ "$INPUT_DRY_RUN" == "false" && -n "$INPUT_TAG" ]]; then
-              publish="true"
-            else
-              publish="false"
-            fi
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-
       - name: Build and smoke-test self-hosted appliance image
         shell: bash
         env:
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -470,12 +451,12 @@ jobs:
 
       - name: Push appliance image to GHCR
         id: push
-        if: steps.meta.outputs.publish == 'true'
+        if: needs.resolve.outputs.publish == 'true'
         shell: bash
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_ACTOR: ${{ github.actor }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           image="ghcr.io/ordinality-labs/ordinality-appliance"
@@ -488,7 +469,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Attest appliance container provenance
-        if: steps.meta.outputs.publish == 'true' && steps.push.outputs.digest != ''
+        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/ordinality-labs/ordinality-appliance
