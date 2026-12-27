@@ -847,6 +847,7 @@ class CheckFmtUnitTests(unittest.TestCase):
                 "scripts/privacy-guard.py",
                 "scripts/naming-guard.py",
                 "scripts/check-action-pins.py",
+                "scripts/update-third-party-notice.py",
                 "scripts/automation/run_tests.py",
             ):
                 p = repo / rel
