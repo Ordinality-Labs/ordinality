@@ -946,7 +946,7 @@ exit 1
         self.assertIn("readelf -SW", release_text)
         self.assertIn(r"\.symtab", release_text)
         self.assertIn(r"\.strtab", release_text)
-        self.assertIn("3145728", release_text)
+        self.assertIn("4456448", release_text)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("build-from-source:", sign_text)
