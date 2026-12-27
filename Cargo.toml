@@ -180,6 +180,7 @@ strip = "none"
 
 [profile.release-dist]
 inherits = "release"
+strip = "symbols"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -188,8 +189,11 @@ panic = "abort"
 # size in distribution builds while keeping hot compute crates (`pqvcs-kernel`,
 # `pqvcs-keystore`, `pqvcs-proof-verifier`, `aws-lc-rs`, `aws-lc-sys`,
 # `fastcdc`, `crc32c`, `lz4_flex`) at the default `opt-level = 3`.
+# Binary crates with per-package overrides must repeat `strip = "symbols"` so
+# Cargo does not fall back to `strip = "debuginfo"` and retain `.symtab`/`.strtab`.
 [profile.release-dist.package.pqvcs-cli]
 opt-level = "s"
+strip = "symbols"
 
 [profile.release-dist.package.pqvcs-cli-core]
 opt-level = "s"
@@ -226,11 +230,21 @@ opt-level = "s"
 
 [profile.release-dist.package.pqvcs-sign]
 opt-level = "s"
+strip = "symbols"
 
 [profile.release-dist.package.clap]
 opt-level = "s"
 
+[profile.release-dist.package.clap_builder]
+opt-level = "s"
+
 [profile.release-dist.package.clap_complete]
+opt-level = "s"
+
+[profile.release-dist.package.anstream]
+opt-level = "s"
+
+[profile.release-dist.package.anstyle]
 opt-level = "s"
 
 # Workspace dev builds keep debug assertions and overflow checks active and

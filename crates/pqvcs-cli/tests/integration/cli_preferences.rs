@@ -1110,9 +1110,7 @@ fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_repo
         stdout(&list)
     );
 
-    // Clean up on the fresh repo with `ord restore secret.txt`.
-    assert_eq!(ord.run(["restore", "secret.txt"]).status.code(), Some(0));
-
+    assert!(!ord.work().join("secret.txt").exists());
     // Unrelated non-zero child exit leaving an out-of-scope file must still report on end_run.
     let unrelated = ord.run([
         "agent",
@@ -1126,6 +1124,7 @@ fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_repo
     assert_eq!(unrelated.status.code(), Some(1));
     let uerr = stderr(&unrelated);
     assert_eq!(uerr.matches("out of delegation scope").count(), 1, "{uerr}");
+    assert!(!ord.work().join("secret.txt").exists());
 }
 
 #[test]
