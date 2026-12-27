@@ -20,6 +20,14 @@ README_MD = REPO_ROOT / "README.md"
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
 
 try:
+    from docs.prototypes.prototype_docs_audit import (
+        CLI_SCAN_EXTENSIONS,
+        PROTOTYPE_TEXT_EXTENSIONS,
+        audit_distribution_honesty,
+        audit_readme_anchors,
+        collect_prototype_files,
+        github_heading_slugs,
+    )
     from docs.prototypes.prototype_live_audit import (
         audit_live_prototype_execution,
         check_proof_verify_trust_anchors,
@@ -28,6 +36,14 @@ try:
         extract_tryit_quickstart_sequences,
     )
 except ModuleNotFoundError:
+    from prototype_docs_audit import (  # type: ignore[import-not-found,no-redef]
+        CLI_SCAN_EXTENSIONS,
+        PROTOTYPE_TEXT_EXTENSIONS,
+        audit_distribution_honesty,
+        audit_readme_anchors,
+        collect_prototype_files,
+        github_heading_slugs,
+    )
     from prototype_live_audit import (  # type: ignore[import-not-found,no-redef]
         audit_live_prototype_execution,
         check_proof_verify_trust_anchors,
@@ -47,9 +63,6 @@ CLI_COMMAND_DIRS: tuple[Path, ...] = (
     REPO_ROOT / "crates" / "pqvcs-cli-proof" / "src" / "commands",
     REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "commands",
 )
-
-PROTOTYPE_TEXT_EXTENSIONS = (".html", ".js", ".css", ".md")
-CLI_SCAN_EXTENSIONS = (".html", ".js", ".md")
 
 HOME_STAGING_PATTERNS = (
     ("git_stage_hunk_label", re.compile(r"\b(?:Un)?Stage\s+Hunk\b", re.IGNORECASE)),
@@ -86,23 +99,18 @@ _NON_COMMAND_ORD_SECOND_TOKENS = frozenset({
     "prototype", "prototypes", "repository", "repositories", "repo", "operation", "operations",
     "output", "outputs", "snapshot", "snapshots", "working", "local", "proofs", "receipt",
     "change", "changes", "tree", "graph", "bridge", "colocation", "colocated", "syntax",
-    "unknown-cmd",
+    "unknown-cmd", "signers", "runs", "history", "metadata", "policy",
 })
-
-
-def collect_prototype_files(
-    prototype_dir: Path,
-    extensions: tuple[str, ...] = PROTOTYPE_TEXT_EXTENSIONS,
-) -> list[Path]:
-    """Recursively collect non-Python prototype asset files under prototype_dir."""
-    if not prototype_dir.is_dir():
-        return []
-    files = [
-        path
-        for path in prototype_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in extensions
-    ]
-    return sorted(files, key=lambda path: path.relative_to(prototype_dir).as_posix())
+_PROSE_ORD_STOP_RE = re.compile(
+    r"\s+(?:or|and|to|for|with|from|into|below|above|in|on|at|as|if|when|while|before|after|"
+    r"without|instead|then|that|which|completed|finished|succeeded|failed|"
+    r"output|command|commands|Resolve|to\s+clear)\b"
+    r"|\s+[\u2014(]|\s+--\s+|`|[.,;:?!)]+(?:\s|$)"
+)
+_DYNAMIC_SUBCMD_PARENTS = frozenset({
+    "agent", "branch", "config", "file", "git", "hosted", "key", "op", "pr",
+    "proof", "rehearse", "shelve", "stash", "tag", "workspace",
+})
 
 
 def _strip_rust_comments(text: str) -> str:
@@ -632,7 +640,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
         cleaned = cleaned.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
         cleaned = re.sub(r"\$\{[^}]+\}", "PLACEHOLDER", cleaned)
         for segment in re.split(r"\s*(?:&&|;|\|)\s*", cleaned):
-            seg = segment.strip()
+            seg = re.sub(r"\s+#.*$", "", segment).strip()
             if not re.match(r"^ord\s+", seg):
                 continue
             seg = seg.rstrip(".,;:)").strip()
@@ -699,10 +707,15 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 stripped = line.strip()
                 if re.match(r"^(?:\$\s*)?ord\s+", stripped):
                     record(base_line + offset, stripped)
-        for m in re.finditer(r"""<span\b[^>]*class\s*=\s*(["'])[^"']*\bcode-chip\b[^"']*\1[^>]*>(.*?)</span>""", text, flags=re.DOTALL | re.IGNORECASE):
+        for m in re.finditer(
+            r"""<span\b[^>]*\bclass\s*=\s*(["'])[^"']*\bcode-chip\b[^"']*\1[^>]*>(.*?)</span>""",
+            text,
+            flags=re.DOTALL | re.IGNORECASE,
+        ):
+            base_line = text.count("\n", 0, m.start()) + 1
             inner = re.sub(r"<[^>]+>", "", m.group(2)).strip()
             if re.match(r"^(?:\$\s*)?ord\s+", inner):
-                record(text.count("\n", 0, m.start()) + 1, inner)
+                record(base_line, inner)
         js_lit_re = re.compile(r"""'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`""")
         for sm in re.finditer(r"<script\b[^>]*>(.*?)</script>", text, flags=re.DOTALL | re.IGNORECASE):
             script_base = text.count("\n", 0, sm.start()) + 1
@@ -728,16 +741,23 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 raw_lit = lm.group(1) if lm.group(1) is not None else (lm.group(2) if lm.group(2) is not None else lm.group(3))
                 if not raw_lit or "ord " not in raw_lit:
                     continue
-                if re.match(r"^(?:\$\s*)?ord\s+", raw_lit):
+                after = line[lm.end() :].lstrip()
+                before = line[: lm.start()].rstrip()
+                stripped_lit = raw_lit.strip()
+                if re.match(r"^(?:\$\s*)?ord\s+", stripped_lit):
                     candidate = raw_lit
-                    after, before = line[lm.end() :].lstrip(), line[: lm.start()].rstrip()
-                    tokens_so_far = re.sub(r"^\$\s*", "", candidate).split()
+                    if "<" in candidate and ">" in candidate:
+                        candidate = re.sub(r"<[^>]+>", "", candidate)
+                    tokens_so_far = re.sub(r"^\$\s*", "", candidate.strip()).split()
                     ends_with_flag = bool(tokens_so_far and tokens_so_far[-1].startswith("-"))
-                    if candidate.endswith(" ") and (
-                        (after.startswith("+") and (ends_with_flag or len(tokens_so_far) >= 3))
-                        or (ends_with_flag and (before.endswith("indexOf(") or before.endswith("startsWith(")))
+                    if candidate.endswith(" ") and after.startswith("+"):
+                        if len(tokens_so_far) == 2 and tokens_so_far[1] in _DYNAMIC_SUBCMD_PARENTS:
+                            continue
+                        candidate = candidate + "PLACEHOLDER"
+                    elif candidate.endswith(" ") and ends_with_flag and (
+                        before.endswith("indexOf(") or before.endswith("startsWith(")
                     ):
-                        candidate += "PLACEHOLDER"
+                        candidate = candidate + "PLACEHOLDER"
                     record(line_no, candidate)
                 elif re.search(r"(?:commands|try|executed|usage)\s*:\s*(?:\$\s*)?ord\s+|\s\|\s+ord\s+", raw_lit, flags=re.IGNORECASE):
                     first_line = raw_lit.split("\\n", 1)[0]
@@ -747,6 +767,16 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                             seg = re.sub(r"\s*\([^)]*\)\s*$", "", om.group(0)).strip()
                             for expanded in _expand_help_brackets(seg):
                                 record(line_no, expanded)
+                else:
+                    clean_lit = re.sub(r"<[^>]+>", " ", raw_lit) if ("<" in raw_lit and ">" in raw_lit) else raw_lit
+                    for pm in re.finditer(r"(?<![A-Za-z0-9_.-])(?:\$\s*)?(ord\s+[a-z][a-z0-9-]*[^\n]*)", clean_lit):
+                        frag = pm.group(1)
+                        stop = _PROSE_ORD_STOP_RE.search(frag)
+                        if stop:
+                            frag = frag[: stop.start()]
+                        frag = frag.strip()
+                        if frag and "[" not in frag and "<" not in frag:
+                            record(line_no, frag)
 
     elif ext == ".md":
         in_fence = False
@@ -880,75 +910,6 @@ def validate_ord_command(
             return f"missing required positional argument for `ord {sub_name}` in `{command}`"
 
     return None
-
-
-def github_heading_slugs(markdown_text: str) -> set[str]:
-    """Generate GitHub-style heading anchor slugs from a Markdown document."""
-    slugs: set[str] = set()
-    counts: dict[str, int] = {}
-    in_fence = False
-    for line in markdown_text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
-        if not match:
-            continue
-        heading = match.group(1)
-        heading = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", heading)
-        heading = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
-        heading = re.sub(r"`([^`]+)`", r"\1", heading)
-        heading = re.sub(r"<[^>]+>", "", heading)
-        heading = heading.strip().lower()
-        slug = re.sub(r"[^\w\s-]", "", heading, flags=re.UNICODE)
-        slug = slug.replace(" ", "-")
-        if not slug:
-            continue
-        seen_count = counts.get(slug, 0)
-        counts[slug] = seen_count + 1
-        final_slug = slug if seen_count == 0 else f"{slug}-{seen_count}"
-        slugs.add(final_slug)
-    return slugs
-
-
-_README_ANCHOR_URL_RE = re.compile(
-    r"https://github\.com/Ordinality-Labs/ordinality(?:/blob/[^#\"'\s)]+/README\.md)?#([A-Za-z0-9_.-]+)"
-)
-
-
-def audit_readme_anchors(
-    prototype_dir: Path = PROTOTYPE_DIR,
-    readme_path: Path = README_MD,
-) -> dict[str, object]:
-    """Validate GitHub README.md fragment links in prototype files against real README headings."""
-    if not readme_path.exists():
-        raise FileNotFoundError(f"README not found for anchor audit: {readme_path}")
-    valid_slugs = github_heading_slugs(readme_path.read_text(encoding="utf-8"))
-    errors: list[dict[str, object]] = []
-    checked_count = 0
-
-    for path in collect_prototype_files(prototype_dir, CLI_SCAN_EXTENSIONS):
-        rel = path.relative_to(prototype_dir).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for m in _README_ANCHOR_URL_RE.finditer(text):
-            checked_count += 1
-            slug = m.group(1)
-            if slug.lower() not in valid_slugs:
-                line_no = text.count("\n", 0, m.start()) + 1
-                errors.append({
-                    "file": rel, "line": line_no, "anchor": slug,
-                    "url": m.group(0), "error": f"dead README.md anchor `#{slug}` in `{m.group(0)}`",
-                })
-
-    return {
-        "passed": len(errors) == 0,
-        "checked_anchor_count": checked_count,
-        "error_count": len(errors),
-        "errors": errors,
-    }
 
 
 def audit_cli_commands(

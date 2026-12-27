@@ -105,7 +105,7 @@ ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json
 
 ### Verifying proofs in GitHub Actions
 
-To verify `.ocp` proof bundles automatically on pull requests using a cached source build of `ord`, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). Pin the action to a full 40-character commit SHA from this repository (this preview is source-only with no published release binaries, release tags, or GitHub Marketplace listings, and the action is tested on Linux runners only).
+To verify `.ocp` proof bundles automatically on pull requests, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). By default, the action downloads and verifies a prebuilt `ord` release or preview binary against `SHA256SUMS` (falling back to `SHA256SUMS.txt` for earlier `v0.1.0-preview.N` tags) and GitHub build provenance attestations, or builds from source when `build-from-source: "true"` is set. Pin the action to a full 40-character commit SHA from this repository (this remains an early developer preview with no numbered stable release or GitHub Marketplace listings; CI exercises the action on Linux and Apple Silicon macOS `macos-15` runners).
 
 ---
 
