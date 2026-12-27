@@ -13,13 +13,15 @@ use super::writer::publish_index_file;
 use super::{
     byte_to_alg, list_index_files, list_orphaned_packs, load_index, read_u32_be, read_u64_be,
     IndexEntry, PackSummary, PackVersion, COMP_LZ4, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW,
-    COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, MAX_DELTA_CHAIN_DEPTH,
-    OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_MAGIC, PACK_MAGIC_V1, TRAILER_LEN,
+    COMP_OFS_DELTA_ZSTD, COMP_RAW, COMP_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+    MAX_DELTA_CHAIN_DEPTH, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_MAGIC_V1,
+    PACK_MAGIC_V2, PACK_MAGIC_V3, TRAILER_LEN,
 };
 use crate::error::KernelError;
 use crate::hash::ObjectId;
 use crate::regular_file;
 use crate::store::fs::MAX_OBJECT_LEN;
+use crate::store::zstd_codec;
 
 /// Classification of a pack index health issue under `<root>/objects/packs/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +88,8 @@ pub fn inspect_pack_indexes(packs_dir: &Path) -> Result<Vec<PackIndexIssue>, Ker
     Ok(issues)
 }
 
-/// Validates an entire `.pack` file (`ORDPACK\x01` or `ORDPACK\x02`) and
-/// atomically publishes a deterministic, sorted `.idx` file beside it.
+/// Validates an entire `.pack` file (`ORDPACK\x01`, `ORDPACK\x02`, or `ORDPACK\x03`)
+/// and atomically publishes a deterministic, sorted `.idx` file beside it.
 ///
 /// Verifies the header, every sequential entry frame and per-entry CRC32C,
 /// bounded intra-pack delta chains, reconstructed object digests, exact
@@ -121,7 +123,8 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
 
     let version = match header.get(..8) {
         Some(m) if m == PACK_MAGIC_V1.as_slice() => PackVersion::V1,
-        Some(m) if m == PACK_MAGIC.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V2.as_slice() => PackVersion::V2,
+        Some(m) if m == PACK_MAGIC_V3.as_slice() => PackVersion::V3,
         _ => return Err(pack_file_err(pack_path, "invalid pack magic")),
     };
     let alg = header
@@ -338,11 +341,31 @@ fn decode_sequential_entry(
             }
             Ok((decompressed, 0))
         }
-        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => {
-            if version != PackVersion::V2 {
+        COMP_ZSTD => {
+            if version != PackVersion::V3 {
                 return Err(pack_file_err(
                     pack_path,
-                    format!("delta entry found in v1 pack at offset {entry_offset}"),
+                    format!("Zstd entry found in non-v3 pack at offset {entry_offset}"),
+                ));
+            }
+            let decompressed = zstd_codec::decompress_exact_io(payload, uncompressed_usize)
+                .map_err(|_| {
+                    pack_file_err(
+                        pack_path,
+                        format!("Zstd decompression failed at offset {entry_offset}"),
+                    )
+                })?;
+            Ok((decompressed, 0))
+        }
+        COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
+            let allowed = match comp {
+                COMP_OFS_DELTA_ZSTD => version == PackVersion::V3,
+                _ => matches!(version, PackVersion::V2 | PackVersion::V3),
+            };
+            if !allowed {
+                return Err(pack_file_err(
+                    pack_path,
+                    format!("delta entry mode {comp} disallowed at offset {entry_offset}"),
                 ));
             }
             let (base_offset, delta_bytes) =
@@ -459,20 +482,29 @@ fn decode_delta_payload(
                 format!("truncated LZ4 delta payload at offset {entry_offset}"),
             )
         })?;
-        let decompressed =
-            lz4_flex::block::decompress(compressed_delta, raw_delta_len).map_err(|_| {
+        if comp == COMP_OFS_DELTA_ZSTD {
+            zstd_codec::decompress_exact_io(compressed_delta, raw_delta_len).map_err(|_| {
                 pack_file_err(
                     pack_path,
-                    format!("LZ4 delta decompression failed at offset {entry_offset}"),
+                    format!("Zstd delta decompression failed at offset {entry_offset}"),
                 )
-            })?;
-        if decompressed.len() != raw_delta_len {
-            return Err(pack_file_err(
-                pack_path,
-                format!("LZ4 delta length mismatch at offset {entry_offset}"),
-            ));
+            })?
+        } else {
+            let out =
+                lz4_flex::block::decompress(compressed_delta, raw_delta_len).map_err(|_| {
+                    pack_file_err(
+                        pack_path,
+                        format!("LZ4 delta decompression failed at offset {entry_offset}"),
+                    )
+                })?;
+            if out.len() != raw_delta_len {
+                return Err(pack_file_err(
+                    pack_path,
+                    format!("LZ4 delta length mismatch at offset {entry_offset}"),
+                ));
+            }
+            out
         }
-        decompressed
     };
     Ok((base_offset, delta_bytes))
 }
@@ -560,7 +592,37 @@ fn reconstruct_base_at(
                 base_cache.insert(0, cur_offset, Arc::clone(&arc));
                 break arc;
             }
-            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 if version == PackVersion::V2 => {
+            COMP_ZSTD if version == PackVersion::V3 => {
+                let decompressed = zstd_codec::decompress_exact_io(&payload, uncompressed_usize)
+                    .map_err(|_| {
+                        pack_file_err(
+                            pack_path,
+                            format!("ancestor Zstd decompression failed at offset {cur_offset}"),
+                        )
+                    })?;
+                let arc = Arc::new(decompressed);
+                base_cache.insert(0, cur_offset, Arc::clone(&arc));
+                break arc;
+            }
+            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4
+                if matches!(version, PackVersion::V2 | PackVersion::V3) =>
+            {
+                if chain.len() >= MAX_DELTA_CHAIN_DEPTH {
+                    return Err(pack_file_err(
+                        pack_path,
+                        format!("ancestor delta chain exceeds maximum at offset {cur_offset}"),
+                    ));
+                }
+                let (base_offset, delta_bytes) =
+                    decode_delta_payload(pack_path, cur_offset, comp, &payload)?;
+                chain.push(Pending {
+                    entry_offset: cur_offset,
+                    expected_len: uncompressed_usize,
+                    delta_bytes,
+                });
+                cur_offset = base_offset;
+            }
+            COMP_OFS_DELTA_ZSTD if version == PackVersion::V3 => {
                 if chain.len() >= MAX_DELTA_CHAIN_DEPTH {
                     return Err(pack_file_err(
                         pack_path,
