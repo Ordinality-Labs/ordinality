@@ -291,6 +291,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks_pre_push",
     ),
     "scripts/automation/githooks_rustfmt_test.py": ("test_githooks_pre_commit",),
+    "scripts/automation/naming_guard_pre_push_test.py": ("test_naming_guard",),
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,

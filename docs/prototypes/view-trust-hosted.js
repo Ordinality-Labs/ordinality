@@ -16,6 +16,7 @@
     var renderAgentGuardrails = ctx.renderAgentGuardrails;
     var renderOpDiffEvolog = ctx.renderOpDiffEvolog;
     var switchView = ctx.switchView;
+    var syncSelectOptions = ctx.syncSelectOptions || function () {};
 
     /* ── View 8: Key Trust & Blame Rendering ──────────────────────────────── */
 
@@ -103,8 +104,17 @@
       });
 
       /* Blame Table */
-      var lines = kt.blameFiles[state.selectedBlameFile] || kt.blameFiles['src/auth/token.rs'];
-      document.getElementById('blame-file-select').value = state.selectedBlameFile;
+      var blameKeys = Object.keys(kt.blameFiles);
+      var lines = kt.blameFiles[state.selectedBlameFile] || kt.blameFiles[blameKeys[0]] || [];
+      syncSelectOptions(
+        document.getElementById('blame-file-select'),
+        blameKeys.map(function (f) { return { value: f, label: f }; }),
+        state.selectedBlameFile
+      );
+      var blameCmdEl = document.getElementById('blame-file-cmd');
+      if (blameCmdEl) {
+        blameCmdEl.textContent = 'ord blame ' + state.selectedBlameFile + ' --json';
+      }
       document.getElementById('blame-file-summary').textContent =
         state.selectedBlameFile +
         ' \u00b7 ' +
@@ -191,10 +201,15 @@
       });
 
       /* Provenance Summary */
+      var provKeys = Object.keys(kt.provenanceByRevset);
       var prov =
         kt.provenanceByRevset[state.selectedProvenanceRevset] ||
-        kt.provenanceByRevset['main..@'];
-      document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
+        kt.provenanceByRevset[provKeys[0]];
+      syncSelectOptions(
+        document.getElementById('provenance-revset-select'),
+        provKeys.map(function (r) { return { value: r, label: r }; }),
+        state.selectedProvenanceRevset
+      );
       var provBody = document.getElementById('provenance-summary-body');
       preserveFocus(provBody, function () {
         provBody.innerHTML =
@@ -630,7 +645,11 @@
       });
 
       /* Policy Release Import Pane */
-      document.getElementById('hosted-release-select').value = release.id;
+      syncSelectOptions(
+        document.getElementById('hosted-release-select'),
+        hp.policyReleases.map(function (r) { return { value: r.id, label: r.id }; }),
+        release.id
+      );
       var releaseMetaEl = document.getElementById('hosted-release-meta');
       preserveFocus(releaseMetaEl, function () {
         releaseMetaEl.innerHTML =
