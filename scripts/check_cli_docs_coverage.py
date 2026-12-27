@@ -22,35 +22,21 @@ from typing import NamedTuple
 
 try:
     from scripts.cli_docs_parity import (
-        ACTION_PARITY_NAMES,
-        ACTION_TABLE_ROW_RE,
-        YAML_ITEM_RE,
-        YAML_SECTION_RE,
-        check_action_manifests_against_readmes,
-        check_duplicate_guide_headings,
-        check_extra_cli_docs,
-        check_guide_subcommands_and_flags,
-        check_pqvcs_sign_docs,
-        extract_action_readme_io,
-        extract_action_yaml_io,
+        ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
+        build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
+        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
+        extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
-        load_clap_cli_schema,
+        load_clap_cli_schema, load_clap_cli_schema_details,
     )
 except ModuleNotFoundError:
     from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
-        ACTION_PARITY_NAMES,
-        ACTION_TABLE_ROW_RE,
-        YAML_ITEM_RE,
-        YAML_SECTION_RE,
-        check_action_manifests_against_readmes,
-        check_duplicate_guide_headings,
-        check_extra_cli_docs,
-        check_guide_subcommands_and_flags,
-        check_pqvcs_sign_docs,
-        extract_action_readme_io,
-        extract_action_yaml_io,
+        ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
+        build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
+        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
+        extract_action_readme_io, extract_action_yaml_io,
         extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
-        load_clap_cli_schema,
+        load_clap_cli_schema, load_clap_cli_schema_details,
     )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -650,7 +636,11 @@ def extract_onramp_documented_surface(
     return global_longs, global_shorts, command_sections
 
 
-def check_onramp_and_actions_parity(root: Path = ROOT) -> list[str]:
+def check_onramp_and_actions_parity(
+    root: Path = ROOT,
+    *,
+    sign_surface: tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]] | None = None,
+) -> list[str]:
     """Verify 100% doc parity for pqvcs-sign CLI and GitHub Actions (sign, verify-proof)."""
     errors: list[str] = []
     sign_src_dir = root / "crates" / "pqvcs-sign" / "src"
@@ -661,7 +651,9 @@ def check_onramp_and_actions_parity(root: Path = ROOT) -> list[str]:
     elif not onramp_readme.is_file():
         errors.append(f"pqvcs-sign CLI guide not found: {onramp_readme.as_posix()}")
     else:
-        global_longs, global_shorts, cmd_flags = extract_pqvcs_sign_surface(sign_src_dir)
+        global_longs, global_shorts, cmd_flags = (
+            sign_surface if sign_surface is not None else extract_pqvcs_sign_surface(sign_src_dir)
+        )
         doc_global_longs, doc_global_shorts, doc_cmds = extract_onramp_documented_surface(
             onramp_readme.read_text(encoding="utf-8")
         )
@@ -758,8 +750,6 @@ def check_coverage_details(
     for guide in missing_guides:
         errors.append(f"Expected public user guide is missing: {guide.as_posix()}")
 
-    main_rs_text = main_rs.read_text(encoding="utf-8")
-    cli_commands = extract_cli_commands(main_rs_text)
     resolved_commands_dir = (
         commands_dir
         if commands_dir is not None
@@ -769,18 +759,26 @@ def check_coverage_details(
             else main_rs.parent / "commands"
         )
     )
-    visible_surface, hidden_commands = extract_visible_cli_surface(
-        main_rs_text,
-        commands_dir=resolved_commands_dir,
-    )
-
-    present_guides = tuple(g for g in guides if g.is_file())
-    documented = extract_documented_commands(present_guides, root=root)
-
     resolved_cmd_dirs = _resolve_command_source_dirs(resolved_commands_dir)
     ord_global_flags, ord_commands = load_clap_cli_schema(
         (main_rs,), resolved_cmd_dirs
     )
+    cli_commands = [name for name, spec in ord_commands.items() if not spec.is_alias]
+    hidden_commands = {
+        name for name, spec in ord_commands.items() if spec.hidden and not spec.is_alias
+    }
+    visible_surface = {
+        name: [
+            sub
+            for sub, sspec in spec.subcommands.items()
+            if not sspec.hidden and not sspec.is_alias
+        ]
+        for name, spec in ord_commands.items()
+        if not spec.hidden and not spec.is_alias
+    }
+
+    present_guides = tuple(g for g in guides if g.is_file())
+    documented = extract_documented_commands(present_guides, root=root)
     errors.extend(check_duplicate_guide_headings(present_guides, root, ord_commands))
     errors.extend(
         check_guide_subcommands_and_flags(
@@ -807,8 +805,29 @@ def check_coverage_details(
         if onramp_readme is not None
         else (ONRAMP_README if root.resolve() == ROOT.resolve() else None)
     )
+    parsed_sign_surface: tuple[list[str], list[str], dict[str, tuple[list[str], list[str]]]] | None = None
     if resolved_sign_src is not None and resolved_onramp is not None:
-        errors.extend(check_pqvcs_sign_docs(resolved_sign_src, resolved_onramp, root))
+        if resolved_sign_src.is_file():
+            sign_entry: Sequence[Path] = (resolved_sign_src,)
+            sign_dirs: Sequence[Path] = ()
+        else:
+            sign_entry = tuple(
+                p for p in (resolved_sign_src / "cli" / "mod.rs", resolved_sign_src / "main.rs") if p.is_file()
+            )
+            sign_dirs = (resolved_sign_src,)
+        sign_global_flags, sign_commands, sign_glongs, sign_gshorts = load_clap_cli_schema_details(
+            sign_entry, sign_dirs
+        )
+        errors.extend(
+            check_pqvcs_sign_docs(
+                resolved_sign_src,
+                resolved_onramp,
+                root,
+                sign_schema=(sign_global_flags, sign_commands),
+            )
+        )
+        if resolved_sign_src.resolve() == (root / "crates" / "pqvcs-sign" / "src").resolve():
+            parsed_sign_surface = build_sign_surface(sign_commands, sign_glongs, sign_gshorts)
 
     guide_list = ", ".join(
         g.resolve().relative_to(root.resolve()).as_posix()
@@ -912,7 +931,7 @@ def check_coverage_details(
         else include_onramp_and_actions
     )
     if run_onramp_checks:
-        errors.extend(check_onramp_and_actions_parity(root=root))
+        errors.extend(check_onramp_and_actions_parity(root=root, sign_surface=parsed_sign_surface))
 
     return CoverageResult(
         cli_commands=cli_commands,

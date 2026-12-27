@@ -7,19 +7,22 @@ import unittest
 from pathlib import Path
 
 try:
-    from docs.prototypes.prototype_audit import audit_live_prototype_execution
+    from docs.prototypes.prototype_audit import audit_walkthrough_pages
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
 except ModuleNotFoundError:
-    from prototype_audit import audit_live_prototype_execution  # type: ignore[import-not-found,no-redef]
+    from prototype_audit import audit_walkthrough_pages  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
         extract_ord_commands_from_text,
     )
+
+
+PROTOTYPES_DIR = Path(__file__).resolve().parent
 
 
 class PrototypeAuditParityTest(unittest.TestCase):
@@ -105,82 +108,50 @@ class PrototypeAuditParityTest(unittest.TestCase):
             )
             self.assertEqual(audit_distribution_honesty(proto_dir, repo_root=repo_root), [])
 
-    def test_live_execution_runner_isolated_pass_and_failure_reporting(self) -> None:
+    def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
+        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
+        self.assertIn('url=index.html#working-copy', home_html)
+        self.assertNotIn("ord-walkthrough-nav", home_html)
+
+        for name in ("HowItWorks.html", "TryIt.html"):
+            with self.subTest(page=name):
+                html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+                self.assertNotIn("ord-walkthrough-nav", html)
+                self.assertNotIn("ord-walkthrough-bar", html)
+                self.assertIn('data-prototype-disclosure="static-preview"', html)
+                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
+                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
+
+        chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".ord-preview-banner:last-child", chrome_css)
+
+    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            repo_root = tmp / "repo"
-            scripts_dir = repo_root / "scripts"
-            proto_dir = tmp / "prototypes"
-            scripts_dir.mkdir(parents=True)
-            proto_dir.mkdir()
-
-            stub_ord = tmp / "fake-ord"
-            stub_ord.write_text(
-                "#!/usr/bin/env bash\n"
-                "set -euo pipefail\n"
-                'if [ "${1-}" = "version" ]; then echo \'{"schema":"ordinality.cli.v1"}\'; exit 0; fi\n'
-                'if [ "${1-}" = "init" ]; then touch .ord_inited; exit 0; fi\n'
-                'if [ "${1-}" = "save" ]; then touch .ord_saved; exit 0; fi\n'
-                'if [ "${1-}" = "agent" ] && [ "${2-}" = "list" ]; then echo "deadbeef  ended  now"; exit 0; fi\n'
-                'if [ "${1-}" = "agent" ]; then exit 0; fi\n'
-                'if [ "${1-}" = "undo" ] || [ "${1-}" = "git" ] || [ "${1-}" = "status" ]; then exit 0; fi\n'
-                'if [ "${1-}" = "proof" ] && [ "${2-}" = "create" ]; then\n'
-                '  if [ -f .ord_saved ]; then echo "ord: nothing to save" >&2; exit 1; fi\n'
-                "  exit 0\n"
-                "fi\n"
-                'if [ "${1-}" = "proof" ] && [ "${2-}" = "verify" ]; then exit 0; fi\n'
-                "exit 2\n",
+            valid_top = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="index.html#working-copy">Home</a>'
+                '<a href="HowItWorks.html">How It Works</a>'
+                '<a href="index.html">Unified Shell</a>'
+                '<a href="index.html#action-log">Action Log</a>'
+                '<a href="TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            (tmp / "HowItWorks.html").write_text(
+                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
                 encoding="utf-8",
             )
-            stub_ord.chmod(0o755)
-
-            stub_installer = scripts_dir / "install-ord.sh"
-            stub_installer.write_text(
-                "#!/usr/bin/env bash\n"
-                "set -euo pipefail\n"
-                'prefix=""\n'
-                'bin_path=""\n'
-                'while [ "$#" -gt 0 ]; do\n'
-                '  case "$1" in\n'
-                '    --prefix) prefix="$2"; shift ;;\n'
-                '    --bin) bin_path="$2"; shift ;;\n'
-                "  esac\n"
-                "  shift\n"
-                "done\n"
-                '[ -n "$prefix" ] || { echo "missing --prefix" >&2; exit 1; }\n'
-                '[ -n "$bin_path" ] || { echo "missing --bin" >&2; exit 1; }\n'
-                'cp "$bin_path" "$prefix/ordinality"\n'
-                'chmod +x "$prefix/ordinality"\n',
+            (tmp / "TryIt.html").write_text(
+                '<a href="index.html#working-copy">Home</a>',
                 encoding="utf-8",
             )
-            stub_installer.chmod(0o755)
+            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
 
-            good_tryit = (
-                "<pre>scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>\n"
-                "<script>\n"
-                "var qsRaw = {\n"
-                "  install: 'git clone https://example.invalid/repo.git\\ncargo build --release\\n./target/release/ord version --json',\n"
-                "  cli: 'ord init\\nord agent --name coder -- sh -c \\'true\\'\\nord agent list && ord undo --run <run-prefix> --dry-run',\n"
-                "  proof: 'ord init\\nprintf \"hi\\\\n\" > NOTES.md && ord proof create -m \"checkpoint\" --output bundle.ocp\\nord proof verify --trust-anchors .ord/signers bundle.ocp'\n"
-                "};\n"
-                "</script>\n"
-            )
-            (proto_dir / "TryIt.html").write_text(good_tryit, encoding="utf-8")
-            pass_report = audit_live_prototype_execution(stub_ord, prototype_dir=proto_dir, repo_root=repo_root)
-            self.assertTrue(pass_report["passed"], pass_report)
-            self.assertGreaterEqual(pass_report["executed_step_count"], 7)
-
-            bad_tryit = good_tryit.replace(
-                "proof: 'ord init\\nprintf \"hi\\\\n\" > NOTES.md && ord proof create",
-                "proof: 'ord init\\nord save -m \"checkpoint\"\\nord proof create",
-            )
-            (proto_dir / "TryIt.html").write_text(bad_tryit, encoding="utf-8")
-            fail_report = audit_cli_commands(proto_dir, exec_ord_bin=stub_ord, repo_root=repo_root)
-            self.assertFalse(fail_report["passed"])
-            self.assertTrue(
-                any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
-                fail_report,
-            )
+            report = audit_walkthrough_pages(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["external_cdn_count"], 1)
+            self.assertGreaterEqual(report["nav_error_count"], 1)
+            self.assertGreaterEqual(report["disclosure_error_count"], 1)
 
 
 if __name__ == "__main__":
