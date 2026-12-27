@@ -104,6 +104,7 @@ fn sample_cache() -> Cache {
             size: 1,
             mtime_ns: 2,
         },
+        git_dir: PathBuf::from("/tmp/example/.git"),
         files: Vec::new(),
         candidates: Vec::new(),
         home: None,
@@ -134,6 +135,7 @@ fn sample_cache() -> Cache {
             non_deterministic_filters: std::collections::BTreeSet::new(),
             lfs_storage: None,
             hooks_path: None,
+            partial_clone_remote: None,
         },
     }
 }

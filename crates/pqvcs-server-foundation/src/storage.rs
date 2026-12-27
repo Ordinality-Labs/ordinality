@@ -266,6 +266,16 @@ pub trait StorageFs {
     /// the adapter root.
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure>;
 
+    /// Durably synchronizes multiple directories.
+    ///
+    /// The default implementation loops over [`StorageFs::sync_dir`].
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        for path in paths {
+            self.sync_dir(path)?;
+        }
+        Ok(())
+    }
+
     /// Lists stored object paths matching `prefix` (all stored paths when
     /// `prefix` is [`StoragePath::root`]), returning at most `max_entries`
     /// paths in deterministic [`StoragePath`] order.
@@ -465,6 +475,13 @@ impl<T: StorageFs> StorageFs for BoundedStorageFs<T> {
         self.inner.sync_dir(path)
     }
 
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        for path in paths {
+            self.check_path(path)?;
+        }
+        self.inner.sync_dirs(paths)
+    }
+
     fn list_prefix(
         &mut self,
         prefix: &StoragePath,
@@ -540,6 +557,10 @@ impl<T: StorageFs + ?Sized> StorageFs for &mut T {
 
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         (**self).sync_dir(path)
+    }
+
+    fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+        (**self).sync_dirs(paths)
     }
 
     fn list_prefix(

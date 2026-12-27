@@ -23,7 +23,7 @@ use pqvcs_cli_test_support::fixture::ord_store_snapshot;
 use pqvcs_cli_test_support::{inspect, load_change, load_view, OrdHarness, Rng};
 
 fn run_stdout(ord: &OrdHarness, args: &[&str]) -> String {
-    let out = ord.run(args);
+    let out = ord.run_in_process(args);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -43,7 +43,7 @@ fn prop_undo_revision_preserves_independent_edits_and_matches_dry_run() {
     let mut rng = Rng::new(0x5EED_0352_u64);
 
     for case in 0..12 {
-        let ord = OrdHarness::new(&format!("prop-undo-rev-{case}"));
+        let ord = OrdHarness::shared(&format!("prop-undo-rev-{case}"));
         run_stdout(&ord, &["init", "--no-git"]);
 
         // Seed 3 base files.
