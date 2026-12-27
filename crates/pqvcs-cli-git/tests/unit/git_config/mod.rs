@@ -769,7 +769,7 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
     env.remove("ORD_GIT");
-    env.set("PATHEXT", ".EXE;.CMD");
+    env.set("PATHEXT", ".EXE;.BAT;.CMD");
     env.set("MSYSTEM", "UCRT64");
 
     let repo = init_repos(&root);
@@ -818,7 +818,7 @@ fn executable_selection_env_changes_invalidate_config_cache() {
         read_cache_valid(&repo).unwrap().is_some(),
         "harmless PATH change while ORD_GIT selects the same binary should still hit config-cache"
     );
-    env.set("PATHEXT", ".COM;.EXE;.CMD");
+    env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     assert!(
         read_cache_valid(&repo).unwrap().is_some(),
         "harmless PATHEXT change while ORD_GIT selects the same binary should still hit config-cache"
@@ -832,7 +832,7 @@ fn executable_selection_env_changes_invalidate_config_cache() {
     // 2. PATH-based discovery (ORD_GIT unset):
     fs::remove_file(&marker).unwrap();
     env.remove("ORD_GIT");
-    env.set("PATHEXT", ".EXE;.CMD");
+    env.set("PATHEXT", ".EXE;.BAT;.CMD");
     env.set("MSYSTEM", "UCRT64");
     env.set("PATH", &bin_dir);
     let path_git = Git::find(&root).unwrap();
