@@ -16,8 +16,9 @@ use super::super::{
 #[cfg(debug_assertions)]
 use super::{batch_get_hook, stage_write_hook};
 use super::{
-    check_object_len, create_temp, object_too_large, publish_immutable_object, read_object,
-    record_missing_parents, run_fs_sync_tasks, sync_dir, sync_dirs, FsStore, FsSyncTask,
+    check_object_len, create_temp, existing_loose_object_is_valid, object_too_large,
+    publish_immutable_object, read_object, record_missing_parents, run_fs_sync_tasks, sync_dir,
+    sync_dirs, FsStore, FsSyncTask,
 };
 #[cfg(all(debug_assertions, target_os = "linux"))]
 use super::{sync_data_hook, syncfs_hook};
@@ -151,7 +152,7 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let (staged, mut touched_dirs, mut parents) = {
+        let (staged, mut touched_dirs, parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
                 return Ok(());
@@ -180,25 +181,9 @@ impl<'a> FsStoreBatch<'a> {
             }
         };
 
-        // Phase 1: make all staged file payloads durable before publishing any
-        // content-addressed entry via rename.
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {}
-            Err(e) if is_syncfs_unsupported(&e) => {
-                let (published_count, published_bytes) =
-                    finish_targeted_linux(staged, touched_dirs, parents)?;
-                self.store
-                    .record_loose_objects_added(published_count, published_bytes);
-                return Ok(());
-            }
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(e.into());
-            }
-        }
-
-        // Phase 2: publish all staged files and make all renamed entries and
-        // lazily created parent directories durable in a second syncfs barrier.
+        // Publish all staged files and flush their payloads, directory entries,
+        // and lazily created parent directories in a single syncfs barrier.
+        let mut published_targets = Vec::with_capacity(staged.len());
         let mut published_count: u64 = 0;
         let mut published_bytes: u64 = 0;
         let mut iter = staged.into_iter();
@@ -215,6 +200,7 @@ impl<'a> FsStoreBatch<'a> {
                 cleanup_staged(iter);
                 return Err(e.into());
             }
+            published_targets.push(target);
             published_count = published_count.saturating_add(1);
             published_bytes = published_bytes.saturating_add(len);
             touched_dirs.insert(dir);
@@ -227,12 +213,7 @@ impl<'a> FsStoreBatch<'a> {
                 Ok(())
             }
             Err(e) if is_syncfs_unsupported(&e) => {
-                let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
-                sync_dirs(dirs)?;
-                parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-                for parent in &parents {
-                    sync_dir(parent)?;
-                }
+                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
                 self.store
                     .record_loose_objects_added(published_count, published_bytes);
                 Ok(())
@@ -243,13 +224,14 @@ impl<'a> FsStoreBatch<'a> {
 
     /// Flushes this batch together with an external same-filesystem staging
     /// publisher (such as Git loose objects on the same mount) using a single
-    /// two-phase `syncfs(2)` barrier pair on Linux.
+    /// `syncfs(2)` barrier on Linux.
     ///
     /// Returns `Ok(true)` if both this batch and `publish_extra` were flushed
-    /// via two-phase `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
-    /// (`ENOSYS`/`EPERM`) and only this batch was flushed via targeted
-    /// `sync_data` + `sync_dir` (in which case `publish_extra` was not called
-    /// and the caller should flush its own writer independently).
+    /// via `syncfs(2)`, or `Ok(false)` if `syncfs(2)` is unsupported
+    /// (`ENOSYS`/`EPERM`), in which case `publish_extra` has already run and
+    /// this batch's published objects and directories have been flushed via
+    /// targeted `sync_data` + `sync_dir` (the caller must flush its own
+    /// published items independently).
     #[cfg(target_os = "linux")]
     pub fn finish_with_same_mount_publish<E, F>(
         self,
@@ -260,7 +242,7 @@ impl<'a> FsStoreBatch<'a> {
         E: From<KernelError>,
         F: FnOnce() -> Result<(), E>,
     {
-        let (staged, mut touched_dirs, mut parents) = {
+        let (staged, mut touched_dirs, parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() && !has_extra {
                 return Ok(true);
@@ -283,27 +265,10 @@ impl<'a> FsStoreBatch<'a> {
             }
         };
 
-        // Phase 1: make all staged file payloads across both stores durable
-        // before publishing any entry.
-        match syncfs_dir(&objects_dir) {
-            Ok(()) => {}
-            Err(e) if is_syncfs_unsupported(&e) => {
-                if !staged.is_empty() {
-                    let (published_count, published_bytes) =
-                        finish_targeted_linux(staged, touched_dirs, parents)?;
-                    self.store
-                        .record_loose_objects_added(published_count, published_bytes);
-                }
-                return Ok(false);
-            }
-            Err(e) => {
-                cleanup_staged(staged);
-                return Err(KernelError::from(e).into());
-            }
-        }
-
-        // Phase 2: publish all staged native objects and external same-mount
-        // objects, then issue one final syncfs barrier.
+        // Publish all staged native objects and external same-mount items,
+        // then issue one syncfs barrier to make all payloads, directory
+        // entries, and created parent directories durable together.
+        let mut published_targets = Vec::with_capacity(staged.len());
         let mut published_count: u64 = 0;
         let mut published_bytes: u64 = 0;
         let mut iter = staged.into_iter();
@@ -320,6 +285,7 @@ impl<'a> FsStoreBatch<'a> {
                 cleanup_staged(iter);
                 return Err(KernelError::from(e).into());
             }
+            published_targets.push(target);
             published_count = published_count.saturating_add(1);
             published_bytes = published_bytes.saturating_add(len);
             touched_dirs.insert(dir);
@@ -336,12 +302,7 @@ impl<'a> FsStoreBatch<'a> {
                 Ok(true)
             }
             Err(e) if is_syncfs_unsupported(&e) => {
-                let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
-                sync_dirs(dirs).map_err(KernelError::from)?;
-                parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-                for parent in &parents {
-                    sync_dir(parent).map_err(KernelError::from)?;
-                }
+                sync_published_targeted_linux(published_targets, touched_dirs, parents)?;
                 self.store
                     .record_loose_objects_added(published_count, published_bytes);
                 Ok(false)
@@ -401,19 +362,23 @@ impl<'a> FsStoreBatch<'a> {
         };
 
         let dir_existed = if known_dir { true } else { dir.try_exists()? };
+        let mut replacing_corrupt_loose = false;
         if dir_existed && target.try_exists()? {
-            if !known_dir {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.known_dirs.insert(dir);
+            if existing_loose_object_is_valid(&target, &id)? {
+                if !known_dir {
+                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.known_dirs.insert(dir);
+                }
+                return Ok(id);
             }
-            return Ok(id);
+            replacing_corrupt_loose = true;
         }
 
         let (pack_snapshot, loaded_snapshot) = match cached_snapshot {
             Some(snapshot) => (snapshot, false),
             None => (self.store.pack_index_snapshot()?, true),
         };
-        if pack_snapshot.contains(&id)? {
+        if !replacing_corrupt_loose && pack_snapshot.contains(&id)? {
             if loaded_snapshot || (dir_existed && !known_dir) {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.pack_snapshot.is_none() {
@@ -786,6 +751,28 @@ impl ObjectStore for FsStoreBatch<'_> {
             self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_published_targeted_linux(
+    published_targets: Vec<PathBuf>,
+    touched_dirs: HashSet<PathBuf>,
+    mut parents: Vec<PathBuf>,
+) -> Result<(), KernelError> {
+    if !published_targets.is_empty() {
+        let sync_tasks: Vec<FsSyncTask> = published_targets
+            .into_iter()
+            .map(FsSyncTask::TempPath)
+            .collect();
+        run_fs_sync_tasks(sync_tasks)?;
+    }
+    let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
+    sync_dirs(dirs)?;
+    parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+    for parent in &parents {
+        sync_dir(parent)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

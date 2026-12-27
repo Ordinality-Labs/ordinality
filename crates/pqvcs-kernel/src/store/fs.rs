@@ -884,6 +884,20 @@ pub mod synced {
     }
 }
 
+/// Returns `Ok(true)` if `path` exists as a regular loose object file whose
+/// bytes verify against `id`. Returns `Ok(false)` if the file vanished or its
+/// bytes fail hash verification (for example, a zero-length or torn file left
+/// behind after an unclean shutdown), so the caller can atomically replace it.
+pub(super) fn existing_loose_object_is_valid(path: &Path, id: &ObjectId) -> io::Result<bool> {
+    match read_object(path) {
+        Ok(bytes) => Ok(loose::decode_loose_bytes(id, bytes)
+            .and_then(|canonical| verified(id, canonical))
+            .is_ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl ObjectStore for FsStore {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         let encoded_len = u64::try_from(encoded.len()).map_err(|_| object_too_large())?;
@@ -891,7 +905,12 @@ impl ObjectStore for FsStore {
         check_object(encoded)?;
         let id = ObjectId::of_encoded(self.alg, encoded);
         let path = self.object_path(&id);
-        if !path.try_exists()? && !self.pack_contains(&id)? {
+        if path.try_exists()? {
+            if !existing_loose_object_is_valid(&path, &id)? {
+                let disk_bytes = loose::encode_loose_bytes(encoded);
+                write_atomically(&path, &disk_bytes)?;
+            }
+        } else if !self.pack_contains(&id)? {
             // Two writers racing on the same new object both rename identical
             // bytes into place, so the result is the same either way.
             let disk_bytes = loose::encode_loose_bytes(encoded);
