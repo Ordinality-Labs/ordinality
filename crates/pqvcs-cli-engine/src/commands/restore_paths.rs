@@ -10,6 +10,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
 #[cfg(test)]
 use pqvcs_kernel::store::ObjectStore;
+#[cfg(test)]
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
@@ -147,15 +148,11 @@ impl RestoreResolver {
                     &resolved,
                     folding,
                 )? {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "ambiguous path differing only in case; pass the exact spelling",
-                    )));
+                    return Err(CliError::AmbiguousPath(path.to_vec()));
                 }
                 Ok(resolved)
             }
-            _ => Err(CliError::Kernel(KernelError::InvalidParams(
-                "ambiguous path differing only in case; pass the exact spelling",
-            ))),
+            _ => Err(CliError::AmbiguousPath(path.to_vec())),
         }
     }
 

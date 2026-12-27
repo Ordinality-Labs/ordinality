@@ -322,9 +322,11 @@ cat "{caches_file.as_posix()}"
         setup_action = (ROOT / "actions" / "setup-rust-build-env" / "action.yml").read_text(encoding="utf-8")
         direct_export_count = text.count("uses: ./actions/export-gha-cache-env")
         shared_env_count = text.count("uses: ./actions/setup-rust-build-env")
-        total_sccache_jobs = direct_export_count + shared_env_count
+        disabled_shared_sccache_count = text.count('enable-sccache: "false"')
+        total_sccache_jobs = direct_export_count + shared_env_count - disabled_shared_sccache_count
         self.assertEqual(shared_env_count, 9)
-        self.assertGreaterEqual(total_sccache_jobs, 14)
+        self.assertEqual(disabled_shared_sccache_count, 2)
+        self.assertGreaterEqual(total_sccache_jobs, 11)
         self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), direct_export_count)
         self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), direct_export_count)
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 0)
@@ -339,7 +341,26 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(setup_action.count(expected_rw_expr), 2)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), total_sccache_jobs)
-        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
+        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
+        for static_job in ("linux_static", "windows_static"):
+            job_match = re.search(
+                rf"^  {re.escape(static_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {static_job}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertIn('RUSTC_WRAPPER: ""', job_body)
+            if static_job == "linux_static":
+                self.assertIn('enable-sccache: "false"', job_body)
+            for forbidden in (
+                "Restore sccache cache",
+                "Configure sccache",
+                "uses: ./actions/export-gha-cache-env",
+                "run: sccache --show-stats",
+            ):
+                self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
 
@@ -382,8 +403,12 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
                 "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
-                "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
-                "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-hosted", "pqvcs-server-hosted-lifecycle", "pqvcs-server-hosted-ops",
+                "pqvcs-server-hosted-runtime", "pqvcs-server-identity", "pqvcs-server-ops",
+                "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
+                "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
+                "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
+                "pqvcs-server-qualification", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(
@@ -548,6 +573,25 @@ cat "{caches_file.as_posix()}"
         for family in ("sentry-sidecar", "cargo-registry-packed", "aws-lc-prefix"):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+
+    def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job macos_clippy")
+        assert job_match is not None
+        job_body = job_match.group(1)
+        for forbidden in (
+            "actions/setup-ci-tools",
+            "Restore sccache cache",
+            "actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "sccache --show-stats",
+        ):
+            self.assertNotIn(forbidden, job_body)
 
 
 if __name__ == "__main__":

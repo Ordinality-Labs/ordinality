@@ -115,7 +115,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/nightly.yml": ("test_setup_rust_build_env", "test_workflow_cache_keys"),
     ".github/workflows/release.yml": ("test_setup_rust_build_env", "test_workflow_cache_keys"),
-    ".github/workflows/preview-release.yml": ("test_setup_rust_build_env", "test_workflow_cache_keys"),
+    ".github/workflows/preview-release.yml": (
+        "test_ci_scope_workflow_contracts",
+        "test_setup_rust_build_env",
+        "test_workflow_cache_keys",
+    ),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
@@ -352,6 +356,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (".github/workflows/", ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys")),
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("deploy/appliance/", ("test_ci_runner",)),

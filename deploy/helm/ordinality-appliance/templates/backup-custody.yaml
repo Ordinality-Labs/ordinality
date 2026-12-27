@@ -1,0 +1,86 @@
+{{- if .Values.backupCustody.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-backup-custody
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-custody
+spec:
+  type: ClusterIP
+  ports:
+    - name: backup
+      port: {{ .Values.backupCustody.port }}
+      targetPort: backup
+      protocol: TCP
+  selector:
+    {{- include "ordinality-appliance.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-custody
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ordinality-appliance.fullname" . }}-backup-custody
+  labels:
+    {{- include "ordinality-appliance.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup-custody
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ordinality-appliance.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backup-custody
+  template:
+    metadata:
+      labels:
+        {{- include "ordinality-appliance.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backup-custody
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: backup-custody
+          image: {{ include "ordinality-appliance.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          command:
+            - /usr/local/bin/pqvcs-hosted-service
+            - daemon
+            - backup-custody
+            - --config
+            - /var/lib/ordinality/daemons/backup.conf
+          ports:
+            - name: backup
+              containerPort: {{ .Values.backupCustody.port }}
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: backup
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: backup
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.backupCustody.resources | nindent 12 }}
+          volumeMounts:
+            - name: appliance-state
+              mountPath: /var/lib/ordinality
+      volumes:
+        - name: appliance-state
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "ordinality-appliance.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+{{- end }}

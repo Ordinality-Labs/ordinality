@@ -125,8 +125,9 @@ jobs:
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
               ;;
           esac
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
           "./target/${TARGET}/release-dist/ord" --version
+          "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
       - name: Verify Linux ELF stripping, RELR packing, and size
         shell: bash
@@ -216,8 +217,9 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign --features pqvcs-cli/hosted-client
           "./target/${TARGET}/release-dist/ord" --version
+          "./target/${TARGET}/release-dist/ord" hosted --help | grep -Fq "login"
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
       - name: Package macOS archives
         shell: bash
@@ -493,7 +495,7 @@ jobs:
           cat > "$notes_file" <<EOF
           # Ordinality ${TAG} (Early Developer Preview)
 
-          > **Early developer preview.** Ordinality is local-first preview software under active development—no server, no daemon, and no multi-user landing service. File formats are drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
+          > **Early developer preview.** Ordinality is offline-first by default—all local CLI commands run with zero network calls unless explicitly enrolled in an optional single-tenant self-hosted appliance (\`deploy/appliance/README.md\`). File formats are drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
 
           ## Preview binaries
 
@@ -515,6 +517,14 @@ jobs:
           docker run --rm -it ghcr.io/ordinality-labs/ordinality:${TAG}
           # or latest preview tag:
           docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
+          \`\`\`
+
+          ## Self-hosted appliance container (GHCR)
+
+          \`\`\`bash
+          docker pull ghcr.io/ordinality-labs/ordinality-appliance:${TAG}
+          # or latest preview tag:
+          docker pull ghcr.io/ordinality-labs/ordinality-appliance:preview
           \`\`\`
 
           ## GitHub Actions pinning
@@ -605,5 +615,59 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/ordinality-labs/ordinality
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  publish_appliance_container:
+    name: build and publish GHCR self-hosted appliance container
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Build and smoke-test appliance container
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ordinality-labs/ordinality-appliance"
+          docker build \
+            -f deploy/appliance/Dockerfile \
+            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
+            --label "org.opencontainers.image.version=${TAG}" \
+            -t "${image}:${TAG}" \
+            -t "${image}:preview" \
+            .
+          docker run --rm --entrypoint /usr/local/bin/pqvcs-appliance "${image}:${TAG}" --help
+      - name: Push appliance image to GHCR
+        id: push
+        if: needs.resolve.outputs.publish == 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_ACTOR: ${{ github.actor }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/ordinality-labs/ordinality-appliance"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          docker push "${image}:${TAG}"
+          docker push "${image}:preview"
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "${image}:${TAG}" | awk -F'@' '{print $2}')"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Attest appliance container provenance
+        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/ordinality-labs/ordinality-appliance
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
