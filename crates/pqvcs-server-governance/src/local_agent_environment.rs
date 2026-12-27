@@ -24,7 +24,7 @@
 
 #![warn(missing_docs)]
 
-use std::fmt;
+use std::{borrow::Cow, collections::BTreeSet, fmt};
 
 use zeroize::Zeroizing;
 
@@ -1112,12 +1112,12 @@ fn validate_executable_path(
             ));
         }
     }
+    let mut seen = BTreeSet::new();
     for (index, entry) in entries.iter().enumerate() {
-        if entries
-            .iter()
-            .take(index)
-            .any(|prior| path_eq(platform, prior, entry))
-        {
+        if !seen.insert(match platform {
+            Platform::Posix => Cow::Borrowed(entry.as_slice()),
+            Platform::Windows => Cow::Owned(normalize_windows_path(entry)),
+        }) {
             return Err(EnvironmentError::new(
                 EnvironmentErrorKind::DuplicatePath,
                 "essentials.executablePath",
