@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::error::ToolError;
 use crate::output::{BatchOut, OutputMode};
 use crate::tlog::{
-    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic_nosync,
-    VerifiedTlogProof, TLOG_URL_VAR,
+    default_tlog_proof_path, preflight_tlog_url, submit_statement_to_tlog,
+    write_tlog_proof_atomic_nosync, VerifiedTlogProof, TLOG_URL_VAR,
 };
 
 use super::{sync_dir_for_publish, SignArgs};
@@ -29,16 +29,20 @@ pub(super) fn resolve_tlog_url(
     args: &SignArgs,
     env: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<String>, ToolError> {
-    if let Some(url) = &args.tlog_url {
-        return Ok(Some(url.clone()));
+    let resolved = if let Some(url) = &args.tlog_url {
+        Some(url.clone())
+    } else {
+        match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
+            Some(v) => Some(v.into_string().map_err(|_| {
+                ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))
+            })?),
+            None => None,
+        }
+    };
+    if let Some(url) = resolved.as_deref() {
+        preflight_tlog_url(url)?;
     }
-    match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
-        Some(v) => v
-            .into_string()
-            .map(Some)
-            .map_err(|_| ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))),
-        None => Ok(None),
-    }
+    Ok(resolved)
 }
 
 fn submit_one_tlog(

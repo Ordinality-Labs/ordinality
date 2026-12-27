@@ -39,6 +39,9 @@ impl HttpsKmsSigner {
         bearer_token: Option<Zeroizing<String>>,
     ) -> Result<Self, ToolError> {
         let base = endpoint.trim_end_matches('/');
+        crate::https::HttpsUrl::parse(base).map_err(|e| {
+            ToolError::SignerBackend(format!("invalid PQVCS_KMS_ENDPOINT '{endpoint}': {e}"))
+        })?;
         let pk_url = format!("{base}/v1/keys/{provider}/{key_id_path}");
         let resp = https_get_utf8(
             &pk_url,
@@ -46,7 +49,20 @@ impl HttpsKmsSigner {
             ca_bundle,
             bearer_token.as_deref().map(String::as_str),
         )
-        .map_err(|e| ToolError::SignerBackend(format!("cloud-kms public key fetch failed: {e}")))?;
+        .map_err(|e| {
+            #[cfg(not(feature = "https-transport"))]
+            {
+                let _ = e;
+                ToolError::SignerBackend(crate::https::https_transport_disabled_error(
+                    "cloud-kms HTTPS transport (PQVCS_KMS_ENDPOINT)",
+                    Some("or configure PQVCS_KMS_HELPER for an external helper"),
+                ))
+            }
+            #[cfg(feature = "https-transport")]
+            {
+                ToolError::SignerBackend(format!("cloud-kms public key fetch failed: {e}"))
+            }
+        })?;
         let root = parse_json(&resp).map_err(|e| {
             ToolError::SignerBackend(format!("cloud-kms public key response invalid JSON: {e}"))
         })?;

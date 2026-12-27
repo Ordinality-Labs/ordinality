@@ -12,14 +12,23 @@ fn version_line() -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+fn expected_https_transport_status() -> &'static str {
+    if cfg!(feature = "https-transport") {
+        "https-transport: enabled"
+    } else {
+        "https-transport: disabled"
+    }
+}
+
 #[cfg(feature = "mldsa-context")]
 #[test]
 fn version_reports_a_default_build() {
     assert_eq!(
         version_line(),
         format!(
-            "pqvcs-sign {} (default build; signs with id-MLDSA87-ECDSA-P384-SHA512)\n",
-            env!("CARGO_PKG_VERSION")
+            "pqvcs-sign {} (default build; signs with id-MLDSA87-ECDSA-P384-SHA512; {})\n",
+            env!("CARGO_PKG_VERSION"),
+            expected_https_transport_status(),
         )
     );
 }
@@ -31,8 +40,9 @@ fn version_reports_an_interim_build() {
         version_line(),
         format!(
             "pqvcs-sign {} (interim build; signs with pqvcs-interim-MLDSA87-ECDSA-P384-SHA512; \
-             can't verify RFC 10073 signatures)\n",
-            env!("CARGO_PKG_VERSION")
+             can't verify RFC 10073 signatures; {})\n",
+            env!("CARGO_PKG_VERSION"),
+            expected_https_transport_status(),
         )
     );
 }

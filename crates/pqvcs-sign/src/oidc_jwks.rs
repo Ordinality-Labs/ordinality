@@ -161,9 +161,20 @@ impl JwksResolver {
             None,
         )
         .map_err(|e| {
-            ToolError::OidcVerification(format!(
-                "OIDC discovery fetch failed for '{discovery_url}': {e}"
-            ))
+            #[cfg(not(feature = "https-transport"))]
+            {
+                let _ = e;
+                ToolError::OidcVerification(crate::https::https_transport_disabled_error(
+                    "online OIDC discovery",
+                    Some("for offline verification, pass --oidc-jwks or --offline"),
+                ))
+            }
+            #[cfg(feature = "https-transport")]
+            {
+                ToolError::OidcVerification(format!(
+                    "OIDC discovery fetch failed for '{discovery_url}': {e}"
+                ))
+            }
         })?;
 
         let root = parse_json(&discovery_text).map_err(|e| {
@@ -199,9 +210,20 @@ impl JwksResolver {
         let jwks_text =
             https_get_utf8(jwks_uri, MAX_OIDC_FILE_LEN, self.ca_bundle.as_deref(), None).map_err(
                 |e| {
-                    ToolError::OidcVerification(format!(
-                        "OIDC JWKS fetch failed for '{jwks_uri}': {e}"
-                    ))
+                    #[cfg(not(feature = "https-transport"))]
+                    {
+                        let _ = e;
+                        ToolError::OidcVerification(crate::https::https_transport_disabled_error(
+                            "online OIDC JWKS fetch",
+                            Some("for offline verification, pass --oidc-jwks or --offline"),
+                        ))
+                    }
+                    #[cfg(feature = "https-transport")]
+                    {
+                        ToolError::OidcVerification(format!(
+                            "OIDC JWKS fetch failed for '{jwks_uri}': {e}"
+                        ))
+                    }
                 },
             )?;
         let jwks = OfflineJwks::parse(&jwks_text).map_err(|reason| {

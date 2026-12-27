@@ -136,8 +136,8 @@ fn build_tls_config_caches_per_ca_bundle_and_invalidates_on_change() {
 fn disabled_https_transport_fails_closed_with_feature_guidance() {
     let get_err = https_get_utf8("https://example.com/jwks", 1024, None, None).unwrap_err();
     assert!(get_err.contains("--features https-transport"), "{get_err}");
-    assert!(get_err.contains("--oidc-jwks"), "{get_err}");
-    assert!(get_err.contains("--offline"), "{get_err}");
+    assert!(!get_err.contains("--oidc-jwks"), "{get_err}");
+    assert!(!get_err.contains("--offline"), "{get_err}");
 
     let post_err =
         https_post_json_utf8("https://example.com/v1/entries", "{}", 1024, None, None).unwrap_err();
@@ -145,4 +145,6 @@ fn disabled_https_transport_fails_closed_with_feature_guidance() {
         post_err.contains("--features https-transport"),
         "{post_err}"
     );
+    assert!(!post_err.contains("--oidc-jwks"), "{post_err}");
+    assert!(!post_err.contains("--offline"), "{post_err}");
 }
