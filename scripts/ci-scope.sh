@@ -199,7 +199,7 @@ classify_paths() {
                     macos_rust=true
                     path_rust=true
                     ;;
-                .github/workflows/*|.github/actions/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|actions/*|docs/*|examples/ci/*|examples/parallel-agents-demo/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|sidecars/ord-tui/*|rustfmt.toml|clippy.toml|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/*|LICENSE*|NOTICE|.gitignore|.ignore|.spannercgignore|.mergify.yml) ;;
+                .github/workflows/*|.github/actions/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|actions/*|docs/*|examples/ci/*|examples/parallel-agents-demo/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|rustfmt.toml|clippy.toml|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/*|LICENSE*|NOTICE|.gitignore|.ignore|.spannercgignore|.mergify.yml) ;;
                 crates/pqvcs-server-sim/*|crates/pqvcs-bench/*|crates/pqvcs-e5-test-adapter/*|crates/pqvcs-feature-qualification-adapter/*|crates/pqvcs-nextest-adapter-common/*|crates/pqvcs-evidence-gate-adapter/*) ;;
                 *)
                     if [[ ! "$path" =~ ^crates/[^/]+/tests/ ]]; then
