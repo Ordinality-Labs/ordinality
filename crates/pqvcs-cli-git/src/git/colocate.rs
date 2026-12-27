@@ -44,6 +44,38 @@ pub struct ResolvedGitDirs {
     pub is_linked_worktree: bool,
 }
 
+impl ResolvedGitDirs {
+    /// Returns the shared `common_dir/info/exclude` path.
+    pub fn info_exclude_path(&self) -> PathBuf {
+        self.common_dir.join("info").join("exclude")
+    }
+
+    /// Returns the shared `common_dir/config` path.
+    pub fn config_path(&self) -> PathBuf {
+        self.common_dir.join("config")
+    }
+
+    /// Returns the shared `common_dir/hooks` directory path.
+    pub fn hooks_dir(&self) -> PathBuf {
+        self.common_dir.join("hooks")
+    }
+
+    /// Returns the per-worktree `git_dir/info/sparse-checkout` path.
+    pub fn sparse_checkout_path(&self) -> PathBuf {
+        self.git_dir.join("info").join("sparse-checkout")
+    }
+
+    /// Returns the per-worktree `git_dir/index` path.
+    pub fn index_path(&self) -> PathBuf {
+        self.git_dir.join("index")
+    }
+
+    /// Returns the per-worktree `git_dir/HEAD` path.
+    pub fn head_path(&self) -> PathBuf {
+        self.git_dir.join("HEAD")
+    }
+}
+
 /// Checks that `path` is owned by the current user on Unix.
 #[cfg(unix)]
 fn check_git_owner(path: &Path, meta: &fs::Metadata) -> Result<(), CliError> {
@@ -406,6 +438,10 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
 
 /// A Git configuration colocation refuses (Requirement 4.5), checked before
 /// any history probe by both [`preflight_init`] and [`colocate`].
+///
+/// Partial-clone promisor repositories (`extensions.partialclone` or
+/// `remote.<name>.promisor = true`) are accepted; `LazyCatFile`'s
+/// `GIT_NO_LAZY_FETCH=1` promisor guard avoids unguarded per-blob network stalls.
 #[derive(Debug, Clone, Copy)]
 enum UnsupportedLayout {
     Bare,
