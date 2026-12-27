@@ -22,14 +22,23 @@ use super::{load, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
 /// Lazily initializes a [`CatFile`] reader configured with
 /// `--no-replace-objects`, reading loose and packed objects in-process and only
 /// starting a `git --no-replace-objects cat-file --batch` child as a fallback.
+///
+/// When `cfg` indicates a partial-clone promisor repository, the fallback
+/// child runs with `GIT_NO_LAZY_FETCH=1` so unguarded per-blob network stalls
+/// are prevented and missing promisor objects fail fast with recovery guidance.
 pub(super) struct LazyCatFile<'a> {
     git: &'a Git,
+    cfg: &'a GitConfig,
     reader: Option<CatFile>,
 }
 
 impl<'a> LazyCatFile<'a> {
-    pub(super) fn new(git: &'a Git) -> Self {
-        Self { git, reader: None }
+    pub(super) fn new(git: &'a Git, cfg: &'a GitConfig) -> Self {
+        Self {
+            git,
+            cfg,
+            reader: None,
+        }
     }
 
     pub(super) fn get_mut(&mut self) -> Result<&mut CatFile, CliError> {
@@ -37,9 +46,79 @@ impl<'a> LazyCatFile<'a> {
             Some(ref mut reader) => Ok(reader),
             None => Ok(self
                 .reader
-                .insert(CatFile::start_without_replacements(self.git)?)),
+                .insert(CatFile::start_without_replacements_guarded(
+                    self.git, self.cfg,
+                )?)),
         }
     }
+}
+
+/// Checks whether any objects reachable from `commits` are missing locally in
+/// a partial-clone promisor repository and, if so, attempts a single batched
+/// `git fetch` from the configured promisor remote rather than allowing
+/// per-blob lazy fetches. Fails fast with clear recovery guidance when offline.
+pub(super) fn ensure_promisor_objects_batched(
+    git: &Git,
+    cfg: &GitConfig,
+    commits: &[pqvcs_kernel::git::GitId],
+) -> Result<(), CliError> {
+    if !cfg.is_partial_clone() || commits.is_empty() {
+        return Ok(());
+    }
+    let commit_hexes: Vec<String> = commits.iter().map(|id| hex::encode(id.bytes())).collect();
+    let mut rev_list_args: Vec<&std::ffi::OsStr> = vec![
+        std::ffi::OsStr::new("rev-list"),
+        std::ffi::OsStr::new("--objects"),
+        std::ffi::OsStr::new("--missing=print"),
+        std::ffi::OsStr::new("--no-walk"),
+    ];
+    for hex_id in &commit_hexes {
+        rev_list_args.push(std::ffi::OsStr::new(hex_id.as_str()));
+    }
+    let output = git.run_no_lazy_fetch(&rev_list_args, b"")?;
+    let mut missing: Vec<String> = Vec::new();
+    for line in output.split(|&b| b == b'\n') {
+        if let Some(rest) = line.strip_prefix(b"?")
+            && let Ok(oid_str) = std::str::from_utf8(rest)
+        {
+            let trimmed = oid_str.trim();
+            if !trimmed.is_empty() {
+                missing.push(trimmed.to_owned());
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let remote = cfg
+        .partial_clone_remote
+        .as_deref()
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .unwrap_or_else(|| "origin".to_owned());
+    for chunk in missing.chunks(200) {
+        let mut fetch_args: Vec<&std::ffi::OsStr> = vec![
+            std::ffi::OsStr::new("fetch"),
+            std::ffi::OsStr::new("--no-tags"),
+            std::ffi::OsStr::new("--no-write-fetch-head"),
+            std::ffi::OsStr::new(remote.as_str()),
+        ];
+        for oid in chunk {
+            fetch_args.push(std::ffi::OsStr::new(oid.as_str()));
+        }
+        if let Err(err) = git.run(&fetch_args, b"") {
+            return Err(CliError::Git {
+                command: "fetch".to_owned(),
+                status: None,
+                stderr: format!(
+                    "partial-clone repository is missing {} promisor object(s) from remote '{remote}' \
+                     and batch fetch failed ({err}); reconnect and run 'git fetch --refetch {remote}' \
+                     or 'ord git fetch' to materialize missing objects",
+                    missing.len()
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Commit-import and working-copy checkout caches, initialized on demand only

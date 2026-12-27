@@ -1,0 +1,207 @@
+use std::fs;
+use std::thread;
+use std::time::Duration;
+
+use pqvcs_cli_core::ops::test_support::{fixture, init};
+use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+use pqvcs_cli_git::git::colocate;
+use pqvcs_cli_git::git::import::ref_state_cache::{
+    ref_state_cache_hit_count, ref_state_cache_miss_count, reset_ref_state_cache_counts,
+};
+use pqvcs_cli_git::git::import::{has_pending_import, import};
+use pqvcs_cli_git::git::refs;
+
+use super::{git, init_git, root};
+
+/// Waits past the sub-second racy-timestamp quantum (1 ms on Unix, 50 ms on
+/// Windows) and re-runs a write-side no-op `import` so `.ord/git/ref-state-cache`
+/// is guaranteed to be settled for deterministic cache-hit assertions.
+fn settle_ref_state_cache(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+}
+
+#[test]
+fn warm_100_loose_refs_hits_ref_state_cache_with_zero_scans_and_detects_all_mutations() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "initial\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    // Create 100 loose branches (including nested directories), tags, and remote refs.
+    for i in 0..80 {
+        git(&repo_root, &["branch", &format!("b-{i:03}")]);
+    }
+    for i in 0..10 {
+        git(&repo_root, &["branch", &format!("nested/dir/b-{i:02}")]);
+    }
+    for i in 0..5 {
+        git(&repo_root, &["tag", &format!("v0.{i}")]);
+    }
+    let head_sha = String::from_utf8(git(&repo_root, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    for i in 0..5 {
+        git(
+            &repo_root,
+            &[
+                "update-ref",
+                &format!("refs/remotes/origin/r-{i}"),
+                &head_sha,
+            ],
+        );
+    }
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    assert!(
+        cache_path.is_file(),
+        "ref-state-cache must be written on sync"
+    );
+    let cache_before = fs::read(&cache_path).unwrap();
+
+    // Warm read-only check hits ref-state-cache with 0 loose-ref scans and does not mutate cache.
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+    assert_eq!(fs::read(&cache_path).unwrap(), cache_before);
+
+    // 1. Creating a new loose branch invalidates cache and detects drift.
+    git(&repo_root, &["branch", "brand-new"]);
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+
+    // Resync and settle.
+    settle_ref_state_cache(&mut f);
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 0);
+
+    // 2. Deleting a nested loose branch invalidates cache and detects drift.
+    git(&repo_root, &["branch", "-D", "nested/dir/b-00"]);
+    reset_ref_state_cache_counts();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+
+    settle_ref_state_cache(&mut f);
+
+    // 3. Creating a tag invalidates cache and detects drift.
+    git(&repo_root, &["tag", "v9.9"]);
+    reset_ref_state_cache_counts();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+
+    settle_ref_state_cache(&mut f);
+
+    // 4. Updating a remote ref invalidates cache and detects drift.
+    fs::write(repo_root.join("file.txt"), "second\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "second"]);
+    let second_sha = String::from_utf8(git(&repo_root, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    settle_ref_state_cache(&mut f);
+
+    git(
+        &repo_root,
+        &["update-ref", "refs/remotes/origin/r-0", &second_sha],
+    );
+    reset_ref_state_cache_counts();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+
+    settle_ref_state_cache(&mut f);
+
+    // 5. Moving HEAD (switching branch) invalidates cache and detects drift.
+    git(&repo_root, &["checkout", "-q", "b-000"]);
+    reset_ref_state_cache_counts();
+    assert!(has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+}
+
+#[test]
+fn corrupt_and_racy_ref_state_cache_fall_back_without_mutating_ord() {
+    let mut f = fixture();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root(&f));
+    init_git(&f);
+    let repo_root = root(&f);
+
+    fs::write(repo_root.join("file.txt"), "hello\n").unwrap();
+    git(&repo_root, &["add", "file.txt"]);
+    git(&repo_root, &["commit", "-qm", "initial"]);
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    settle_ref_state_cache(&mut f);
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let valid_bytes = fs::read(&cache_path).unwrap();
+
+    // 1. Bad magic falls back cleanly without mutating the file.
+    let mut bad_magic = valid_bytes.clone();
+    bad_magic[0] ^= 0xff;
+    fs::write(&cache_path, &bad_magic).unwrap();
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+    assert_eq!(fs::read(&cache_path).unwrap(), bad_magic);
+
+    // 2. Bad version byte falls back cleanly.
+    let mut bad_version = valid_bytes.clone();
+    bad_version[7] = 99;
+    fs::write(&cache_path, &bad_version).unwrap();
+    reset_ref_state_cache_counts();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+
+    // 3. Truncated cache falls back cleanly.
+    fs::write(&cache_path, &valid_bytes[..12]).unwrap();
+    reset_ref_state_cache_counts();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_miss_count(), 1);
+
+    // 4. Racy timestamp: rewrite `written_ns` (bytes 8..16) to 0 (or older than
+    //    entry mtime) and recompute digest to verify racy guard forces fallback.
+    let mut racy = valid_bytes.clone();
+    let digest_len = f.repo.config().hash.len();
+    let payload_len = racy.len() - digest_len;
+    // Set written_ns to 1 (strictly less than every file/dir mtime_ns).
+    racy[8..16].copy_from_slice(&1u64.to_le_bytes());
+    let new_digest = f.repo.config().hash.digest(&racy[..payload_len]);
+    racy[payload_len..].copy_from_slice(&new_digest);
+    fs::write(&cache_path, &racy).unwrap();
+
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    assert!(!has_pending_import(&f.repo, &f.idx).unwrap());
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::files_state_scan_count(), 1);
+    // Read-only check must not overwrite the racy cache file.
+    assert_eq!(fs::read(&cache_path).unwrap(), racy);
+}
