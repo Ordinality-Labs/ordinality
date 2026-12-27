@@ -14,6 +14,7 @@ mod git;
 mod hash;
 mod history;
 mod json;
+mod json_parse;
 mod log_envelope;
 mod log_frames;
 mod merkle;

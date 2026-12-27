@@ -35,18 +35,22 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
     let id_refs: Vec<&ObjectId> = all_ids.iter().collect();
     assert_eq!(store.get_batch(&id_refs).unwrap(), all_bytes);
 
-    // FsStore::get_batch captures 1 snapshot and stats only packs_dir (1 dir stat, 0 .idx stats).
+    // FsStore::get_batch captures 1 snapshot, stats only packs_dir (1 dir stat, 0 .idx stats),
+    // and executes 0 loose probes for packed objects.
     let cache = store.pack_cache();
     let dir_before = cache.dir_stat_count();
     let idx_before = cache.index_stat_count();
     let total_before = cache.metadata_stat_count();
+    let loose_before = store.loose_probe_count();
     assert_eq!(store.get_batch(&id_refs).unwrap(), all_bytes);
     assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
     assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 1);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 0);
 
     // FsStoreBatch::get_batch with a mix of staged, loose, and packed objects also
-    // captures 1 snapshot and executes 1 dir stat and 0 .idx stats.
+    // captures 1 snapshot, executes 1 dir stat and 0 .idx stats, and probes loose storage
+    // only for the 1 loose object (0 loose probes for packed or staged objects).
     let loose_bytes = encoded_blob(b"batch-mixed-loose");
     let loose_id = store.put(&loose_bytes).unwrap();
     let batch = store.batch();
@@ -57,18 +61,30 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
     mixed_ids.push(&loose_id);
     mixed_ids.push(&staged_id);
     let mut mixed_expected = all_bytes.clone();
-    mixed_expected.push(loose_bytes);
-    mixed_expected.push(staged_bytes);
+    mixed_expected.push(loose_bytes.clone());
+    mixed_expected.push(staged_bytes.clone());
 
     let dir_before = cache.dir_stat_count();
     let idx_before = cache.index_stat_count();
     let total_before = cache.metadata_stat_count();
+    let loose_before = store.loose_probe_count();
     assert_eq!(batch.get_batch(&mixed_ids).unwrap(), mixed_expected);
     assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
     assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 1);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
 
-    // Stale snapshot miss still discovers an externally published pack via PackCache::get fallback.
+    // Small mixed batch exercises the inline PackReadSnapshot path in FsStoreBatch::get_batch.
+    let small_ids = vec![&all_ids[0], &loose_id, &staged_id];
+    let small_expected = vec![all_bytes[0].clone(), loose_bytes, staged_bytes];
+    let dir_before = cache.dir_stat_count();
+    let loose_before = store.loose_probe_count();
+    assert_eq!(batch.get_batch(&small_ids).unwrap(), small_expected);
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 1);
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
+
+    // Stale snapshot miss probes the loose path at most once before discovering
+    // an externally published pack via PackCache::get fallback.
     let stale_snapshot = cache.read_snapshot().unwrap();
     let external = FsStore::new(dir.path(), HashAlgorithm::Sha384);
     let ext_bytes = encoded_blob(b"externally-published-after-snapshot");
@@ -81,10 +97,12 @@ fn get_batch_shares_one_pack_snapshot_and_discovers_external_pack_on_miss() {
         .unwrap();
 
     assert!(stale_snapshot.get(&ext_id).unwrap().is_none());
+    let loose_before = store.loose_probe_count();
     assert_eq!(
         store.get_with_snapshot(&ext_id, &stale_snapshot).unwrap(),
         ext_bytes
     );
+    assert_eq!(store.loose_probe_count().saturating_sub(loose_before), 1);
 
     // Both FsStore::get_batch and FsStoreBatch::get_batch also read the externally published object.
     let mut with_ext_ids: Vec<&ObjectId> = all_ids.iter().collect();
