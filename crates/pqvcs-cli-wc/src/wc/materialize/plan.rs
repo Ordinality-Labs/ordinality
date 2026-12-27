@@ -88,20 +88,14 @@ fn collect_full_tree(
 ) -> Result<(), CliError> {
     budget.enter(tree, prefix)?;
     let losers = dir_clash_losers(tree, folding);
-    let to_prefetch: Vec<&ObjectId> = tree
+    let prefetch_ids: Vec<&ObjectId> = tree
         .entries()
         .iter()
         .enumerate()
-        .filter(|(idx, e)| {
-            !losers.contains(idx)
-                && e.kind == EntryKind::Directory
-                && !cache.is_inspected(&e.target)
-        })
-        .map(|(_, e)| &e.target)
+        .filter(|(idx, entry)| entry.kind == EntryKind::Directory && !losers.contains(idx))
+        .map(|(_, entry)| &entry.target)
         .collect();
-    if !to_prefetch.is_empty() {
-        cache.prefetch_objects(&to_prefetch);
-    }
+    cache.prefetch_trees(&prefetch_ids);
     let child_depth = depth.saturating_add(1);
     for (idx, entry) in tree.entries().iter().enumerate() {
         if losers.contains(&idx) || entry.kind == EntryKind::Submodule {
@@ -182,14 +176,14 @@ fn diff_trees_walk(
         BTreeSet::new()
     };
 
-    prefetch_diff_directories(
+    prefetch_diff_walk_children(
         cache,
         from,
         to,
-        &from_losers,
-        &to_losers,
         in_from_loser,
         in_to_loser,
+        &from_losers,
+        &to_losers,
     );
 
     let child_depth = depth.saturating_add(1);
@@ -280,16 +274,17 @@ fn diff_trees_walk(
     Ok(())
 }
 
-fn prefetch_diff_directories(
+#[allow(clippy::too_many_arguments)]
+fn prefetch_diff_walk_children(
     cache: &mut TreeCache<'_>,
     from: Option<&Tree>,
     to: Option<&Tree>,
-    from_losers: &BTreeSet<usize>,
-    to_losers: &BTreeSet<usize>,
     in_from_loser: bool,
     in_to_loser: bool,
+    from_losers: &BTreeSet<usize>,
+    to_losers: &BTreeSet<usize>,
 ) {
-    let mut to_prefetch: Vec<&ObjectId> = Vec::new();
+    let mut candidates: Vec<&ObjectId> = Vec::new();
     let mut from_iter = from
         .into_iter()
         .flat_map(|t| t.entries().iter().enumerate())
@@ -304,22 +299,18 @@ fn prefetch_diff_directories(
             (Some(&(fi, from_e)), Some(&(ti, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
-                    let from_is_loser = in_from_loser || from_losers.contains(&fi);
-                    if !from_is_loser
+                    if !(in_from_loser || from_losers.contains(&fi))
                         && from_e.kind == EntryKind::Directory
-                        && !cache.is_inspected(&from_e.target)
                     {
-                        to_prefetch.push(&from_e.target);
+                        candidates.push(&from_e.target);
                     }
                 }
                 Ordering::Greater => {
                     to_iter.next();
-                    let to_is_loser = in_to_loser || to_losers.contains(&ti);
-                    if !to_is_loser
+                    if !(in_to_loser || to_losers.contains(&ti))
                         && to_e.kind == EntryKind::Directory
-                        && !cache.is_inspected(&to_e.target)
                     {
-                        to_prefetch.push(&to_e.target);
+                        candidates.push(&to_e.target);
                     }
                 }
                 Ordering::Equal => {
@@ -333,33 +324,24 @@ fn prefetch_diff_directories(
                     match (from_is_loser, to_is_loser) {
                         (true, true) => {}
                         (true, false) => {
-                            if to_e.kind == EntryKind::Directory
-                                && !cache.is_inspected(&to_e.target)
-                            {
-                                to_prefetch.push(&to_e.target);
+                            if to_e.kind == EntryKind::Directory {
+                                candidates.push(&to_e.target);
                             }
                         }
                         (false, true) => {
-                            if from_e.kind == EntryKind::Directory
-                                && !cache.is_inspected(&from_e.target)
-                            {
-                                to_prefetch.push(&from_e.target);
+                            if from_e.kind == EntryKind::Directory {
+                                candidates.push(&from_e.target);
                             }
                         }
                         (false, false) => {
                             if from_e.kind == to_e.kind && from_e.target == to_e.target {
                                 continue;
                             }
-                            if from_e.kind == EntryKind::Directory
-                                && !cache.is_inspected(&from_e.target)
-                            {
-                                to_prefetch.push(&from_e.target);
+                            if from_e.kind == EntryKind::Directory {
+                                candidates.push(&from_e.target);
                             }
-                            if to_e.kind == EntryKind::Directory
-                                && to_e.target != from_e.target
-                                && !cache.is_inspected(&to_e.target)
-                            {
-                                to_prefetch.push(&to_e.target);
+                            if to_e.kind == EntryKind::Directory {
+                                candidates.push(&to_e.target);
                             }
                         }
                     }
@@ -367,30 +349,23 @@ fn prefetch_diff_directories(
             },
             (Some(&(fi, from_e)), None) => {
                 from_iter.next();
-                let from_is_loser = in_from_loser || from_losers.contains(&fi);
-                if !from_is_loser
+                if !(in_from_loser || from_losers.contains(&fi))
                     && from_e.kind == EntryKind::Directory
-                    && !cache.is_inspected(&from_e.target)
                 {
-                    to_prefetch.push(&from_e.target);
+                    candidates.push(&from_e.target);
                 }
             }
             (None, Some(&(ti, to_e))) => {
                 to_iter.next();
-                let to_is_loser = in_to_loser || to_losers.contains(&ti);
-                if !to_is_loser
-                    && to_e.kind == EntryKind::Directory
-                    && !cache.is_inspected(&to_e.target)
-                {
-                    to_prefetch.push(&to_e.target);
+                if !(in_to_loser || to_losers.contains(&ti)) && to_e.kind == EntryKind::Directory {
+                    candidates.push(&to_e.target);
                 }
             }
             (None, None) => break,
         }
     }
-    if !to_prefetch.is_empty() {
-        cache.prefetch_objects(&to_prefetch);
-    }
+
+    cache.prefetch_trees(&candidates);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -640,3 +615,6 @@ pub(super) fn reject_case_colliding_symlink_ancestors(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod prefetch_tests;

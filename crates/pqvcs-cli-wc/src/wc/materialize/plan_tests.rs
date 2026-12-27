@@ -72,8 +72,10 @@ fn plan_tree_diff_batches_source_and_target_directories_via_get_batch() {
             mk_file(&store, format!("new-{i}").as_bytes()),
         );
     }
-    from_map.insert(b"removed/deep/a.txt".to_vec(), mk_file(&store, b"rem"));
-    to_map.insert(b"added/deep/b.txt".to_vec(), mk_file(&store, b"add"));
+    from_map.insert(b"removed/deep_a/a.txt".to_vec(), mk_file(&store, b"rem-a"));
+    from_map.insert(b"removed/deep_b/b.txt".to_vec(), mk_file(&store, b"rem-b"));
+    to_map.insert(b"added/deep_a/a.txt".to_vec(), mk_file(&store, b"add-a"));
+    to_map.insert(b"added/deep_b/b.txt".to_vec(), mk_file(&store, b"add-b"));
 
     let from_id = build_tree(&store, &from_map).unwrap();
     let to_id = build_tree(&store, &to_map).unwrap();
@@ -95,8 +97,14 @@ fn plan_tree_diff_batches_source_and_target_directories_via_get_batch() {
         !tracking.batch_calls.borrow().is_empty(),
         "expected get_batch calls during plan_tree_diff"
     );
-    assert_eq!(diff.removals, vec![b"removed/deep/a.txt".to_vec()]);
-    assert_eq!(diff.writes.len(), 9);
+    assert_eq!(
+        diff.removals,
+        vec![
+            b"removed/deep_a/a.txt".to_vec(),
+            b"removed/deep_b/b.txt".to_vec(),
+        ]
+    );
+    assert_eq!(diff.writes.len(), 10);
 }
 
 #[test]
@@ -106,8 +114,12 @@ fn plan_tree_full_batches_directories_via_get_batch_and_preserves_error_order() 
     let mut map = BTreeMap::new();
     for i in 0..6 {
         map.insert(
-            format!("dir_{i:02}/nested/f.txt").into_bytes(),
-            mk_file(&store, format!("v{i}").as_bytes()),
+            format!("dir_{i:02}/nested_a/f.txt").into_bytes(),
+            mk_file(&store, format!("va{i}").as_bytes()),
+        );
+        map.insert(
+            format!("dir_{i:02}/nested_b/f.txt").into_bytes(),
+            mk_file(&store, format!("vb{i}").as_bytes()),
         );
     }
     let root_id = build_tree(&store, &map).unwrap();
@@ -119,7 +131,7 @@ fn plan_tree_full_batches_directories_via_get_batch_and_preserves_error_order() 
     };
 
     let entries = plan_tree_full(&tracking, &root_id, NameFolding::default()).unwrap();
-    assert_eq!(entries.len(), 6);
+    assert_eq!(entries.len(), 12);
     // Only the root tree is loaded via single get(); all child directories are batched.
     assert_eq!(tracking.single_gets.borrow().as_slice(), &[root_id]);
     assert!(

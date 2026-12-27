@@ -9,7 +9,19 @@
 - **Read-only by default**: Inspection panes invoke read-only commands (`ord status --no-snapshot --json`, `ord log --all --json`, `ord diff --json`, `ord blame --json`, `ord evolog --json`, `ord resolve --list --json`, `ord agent list --json`, `ord verify --json`, `ord rehearse plan --json`).
 - **Dry-run-first agent undo**: Pressing `u` on an agent run always runs `ord undo --run <id> --dry-run --json` first and displays the planned file actions in a confirmation modal before executing `ord undo --run <id> --yes --json`.
 
-## Build & Run
+## Install from GitHub Releases
+
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-tui-<tag>-<target>` archives for Linux (`x86_64`, `aarch64`), macOS (`aarch64`, `x86_64`), and Windows (`x86_64`, `aarch64`) alongside `SHA256SUMS` and GitHub build provenance attestations:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf ord-tui-<tag>-<target>.tar.gz
+./ord-tui -C /path/to/repo
+```
+
+On Windows, extract `ord-tui-<tag>-<target>.zip` and run `.\ord-tui.exe -C C:\path\to\repo`.
+
+## Build & Run from Source
 
 ```bash
 cargo build --manifest-path sidecars/ord-tui/Cargo.toml

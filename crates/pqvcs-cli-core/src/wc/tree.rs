@@ -687,6 +687,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dir_entries(tree.entries());
         let child_depth = depth.saturating_add(1);
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -781,6 +782,7 @@ impl<'a> TreeCache<'a> {
         F: FnMut(Vec<u8>, TreeDiffEntry),
     {
         budget.check_depth(depth)?;
+        self.prefetch_diff_trees(old, new);
         let child_depth = depth.saturating_add(1);
         let mut old_entries = old.entries().iter().peekable();
         let mut new_entries = new.entries().iter().peekable();
@@ -1258,6 +1260,7 @@ impl<'a> TreeCache<'a> {
         budget: &mut TreeBudget,
     ) -> Result<Option<TreeStats>, CliError> {
         budget.enter(tree, prefix)?;
+        self.prefetch_dir_entries(tree.entries());
         let mut stats = Some(TreeStats::default());
         for entry in tree.entries() {
             let path = join(prefix, &entry.name);
@@ -1573,6 +1576,7 @@ impl<'a> TreeCache<'a> {
             prefix.len(),
             tree.entries().iter().map(|entry| entry.name.len()),
         )?;
+        self.prefetch_dirs_not_excluded(tree, prefix, excluded_prefixes);
         let child_depth = depth.saturating_add(1);
         let mut has_leaf = false;
         for entry in tree.entries() {

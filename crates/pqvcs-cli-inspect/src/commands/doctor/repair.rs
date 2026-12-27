@@ -18,6 +18,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::{PackIndexIssue, PackIndexIssueKind};
 
 use super::super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
 use super::{collect_diagnostics, emit_report, DoctorArgs, DoctorSnapshot};
@@ -27,7 +28,7 @@ use crate::error::CliError;
 use crate::git::colocate;
 use crate::json::Json;
 use crate::ops::OpIndex;
-use crate::repo::{flush_dir, LockProbeStatus, Repo};
+use crate::repo::{flush_dir, LockMode, LockProbeStatus, Repo};
 
 const SHORT_ID_LEN: usize = 8;
 
@@ -51,6 +52,11 @@ enum PlannedRepair {
         ws_dir: PathBuf,
         recorded_root: String,
     },
+    RebuildPackIndex {
+        pack_path: PathBuf,
+        idx_path: PathBuf,
+        reason: String,
+    },
 }
 
 impl PlannedRepair {
@@ -64,6 +70,10 @@ impl PlannedRepair {
             Self::MissingLinkedWorkspace { ws_id, .. } => {
                 format!("workspace:{}", short_hex(ws_id))
             }
+            Self::RebuildPackIndex { idx_path, .. } => idx_path
+                .file_name()
+                .map(|name| format!(".ord/objects/packs/{}", escape(name.as_encoded_bytes())))
+                .unwrap_or_else(|| escape(idx_path.as_os_str().as_encoded_bytes())),
         }
     }
 
@@ -73,6 +83,7 @@ impl PlannedRepair {
             Self::StaleAgentRunLock { .. } => "stale_agent_run_lock",
             Self::StaleGitLock { .. } => "stale_git_lock",
             Self::MissingLinkedWorkspace { .. } => "missing_linked_workspace",
+            Self::RebuildPackIndex { .. } => "rebuild_pack_index",
         }
     }
 
@@ -89,6 +100,15 @@ impl PlannedRepair {
             Self::MissingLinkedWorkspace { ws_id, .. } => {
                 format!("prune missing linked workspace metadata .ord/workspaces/{ws_id}")
             }
+            Self::RebuildPackIndex {
+                pack_path,
+                idx_path,
+                reason,
+            } => format!(
+                "verify {} and rebuild {} ({reason})",
+                escape(pack_path.as_os_str().as_encoded_bytes()),
+                escape(idx_path.as_os_str().as_encoded_bytes()),
+            ),
         }
     }
 
@@ -243,9 +263,15 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     };
 
     let lock_status = snapshot.lock_status.unwrap_or(LockProbeStatus::Available);
-    let plan = match (open_index_read_only(repo), snapshot.orphan_report.as_ref()) {
-        (Ok(idx), Some(report)) => build_repair_plan(repo, &idx, lock_status, report),
-        _ => RepairPlan::default(),
+    let plan = match open_index_read_only(repo) {
+        Ok(idx) => build_repair_plan(
+            repo,
+            &idx,
+            lock_status,
+            snapshot.orphan_report.as_ref(),
+            &snapshot.pack_index_issues,
+        ),
+        Err(_) => plan_pack_index_repairs(lock_status, &snapshot.pack_index_issues),
     };
 
     if args.dry_run {
@@ -284,8 +310,13 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     let mut repaired = Vec::new();
     let mut skipped = plan.skipped;
     let planned = plan.repairable.clone();
+    let mut pack_repairs = Vec::new();
 
     for item in &plan.repairable {
+        if matches!(item, PlannedRepair::RebuildPackIndex { .. }) {
+            pack_repairs.push(item.clone());
+            continue;
+        }
         match apply_repair(item, repo)? {
             ApplyOutcome::Repaired => {
                 repaired.push(AppliedItem {
@@ -304,9 +335,23 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
         }
     }
 
-    // Drop the initial non-blocking Repo handle before re-running the trailing
-    // read-only doctor scan so no shared lock handle is carried over.
+    // Drop the initial non-blocking Repo handle before acquiring a write lock
+    // for pack index rebuilds or re-running the trailing read-only doctor scan.
     drop(snapshot);
+
+    if !pack_repairs.is_empty() {
+        let write_repo = ctx.open_repo(LockMode::Write)?;
+        for item in &pack_repairs {
+            if let PlannedRepair::RebuildPackIndex { pack_path, .. } = item {
+                write_repo.store().rebuild_pack_index(pack_path)?;
+                repaired.push(AppliedItem {
+                    id: item.id(),
+                    kind: item.kind(),
+                    action: item.action(),
+                });
+            }
+        }
+    }
 
     let after: DoctorSnapshot = collect_diagnostics(ctx);
     let summary = RepairSummary {
@@ -319,11 +364,49 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     emit_report(ctx, &after, Some(&summary), args.strict)
 }
 
+fn plan_pack_index_repairs(
+    lock_status: LockProbeStatus,
+    pack_index_issues: &[PackIndexIssue],
+) -> RepairPlan {
+    let mut plan = RepairPlan::default();
+    add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
+    plan
+}
+
+fn add_pack_index_repairs(
+    plan: &mut RepairPlan,
+    lock_status: LockProbeStatus,
+    pack_index_issues: &[PackIndexIssue],
+) {
+    for issue in pack_index_issues {
+        let reason = match &issue.kind {
+            PackIndexIssueKind::CorruptIndex { reason } => reason.clone(),
+            PackIndexIssueKind::MissingIndex => "missing pack index".to_owned(),
+        };
+        let item = PlannedRepair::RebuildPackIndex {
+            pack_path: issue.pack_path.clone(),
+            idx_path: issue.idx_path.clone(),
+            reason,
+        };
+        if lock_status == LockProbeStatus::WriterActive {
+            plan.skipped.push(SkippedItem {
+                id: item.id(),
+                reason: "refused: active ord writer holds .ord/lock".to_owned(),
+                next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
+                    .to_owned(),
+            });
+        } else {
+            plan.repairable.push(item);
+        }
+    }
+}
+
 fn build_repair_plan(
     repo: &Repo,
     idx: &OpIndex,
     lock_status: LockProbeStatus,
-    report: &OrphanReport,
+    report: Option<&OrphanReport>,
+    pack_index_issues: &[PackIndexIssue],
 ) -> RepairPlan {
     let mut plan = RepairPlan::default();
     let mut handled_ids: HashSet<String> = HashSet::new();
@@ -341,9 +424,11 @@ fn build_repair_plan(
         }
         LockProbeStatus::WriterActive => {
             let next = report
-                .items
-                .iter()
-                .find(|i| i.class == OrphanClass::StaleLockOrRoot && i.id == ".ord/lock")
+                .and_then(|r| {
+                    r.items
+                        .iter()
+                        .find(|i| i.class == OrphanClass::StaleLockOrRoot && i.id == ".ord/lock")
+                })
                 .map_or_else(
                     || {
                         "wait for the active process to finish, or retry with --lock-timeout"
@@ -515,15 +600,17 @@ fn build_repair_plan(
             }
             let id = format!("workspace:{}", short_hex(&ws_id));
             if let Some(reason) = orphan::detect_foreign_path(recorded, cfg!(windows)) {
-                let next = report.items.iter().find(|i| i.id == id).map_or_else(
-                    || {
-                        format!(
-                            "open this repository on the OS matching '{}'",
-                            escape(recorded.as_bytes())
-                        )
-                    },
-                    |i| i.recovery.next_line(),
-                );
+                let next = report
+                    .and_then(|r| r.items.iter().find(|i| i.id == id))
+                    .map_or_else(
+                        || {
+                            format!(
+                                "open this repository on the OS matching '{}'",
+                                escape(recorded.as_bytes())
+                            )
+                        },
+                        |i| i.recovery.next_line(),
+                    );
                 handled_ids.insert(id.clone());
                 plan.skipped.push(SkippedItem {
                     id,
@@ -557,28 +644,33 @@ fn build_repair_plan(
         }
     }
 
-    // 6. Any remaining non-auto-repairable orphan items.
-    for item in &report.items {
-        if handled_ids.contains(&item.id) {
-            continue;
-        }
-        plan.skipped.push(SkippedItem {
-            id: item.id.clone(),
-            reason: format!(
-                "not auto-repaired by doctor ({}): {}",
-                item.class.label(),
-                item.summary
-            ),
-            next: item.recovery.next_line(),
-        });
-    }
+    // 6. Corrupt or missing pack indexes (rebuilt under LockMode::Write).
+    add_pack_index_repairs(&mut plan, lock_status, pack_index_issues);
 
-    if let WorkingCopyMetadataStatus::Error(ref msg) = report.metadata_status {
-        plan.skipped.push(SkippedItem {
-            id: "working_copy_cache".to_owned(),
-            reason: format!("not auto-repaired by doctor: {msg}"),
-            next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
-        });
+    // 7. Any remaining non-auto-repairable orphan items.
+    if let Some(report) = report {
+        for item in &report.items {
+            if handled_ids.contains(&item.id) {
+                continue;
+            }
+            plan.skipped.push(SkippedItem {
+                id: item.id.clone(),
+                reason: format!(
+                    "not auto-repaired by doctor ({}): {}",
+                    item.class.label(),
+                    item.summary
+                ),
+                next: item.recovery.next_line(),
+            });
+        }
+
+        if let WorkingCopyMetadataStatus::Error(ref msg) = report.metadata_status {
+            plan.skipped.push(SkippedItem {
+                id: "working_copy_cache".to_owned(),
+                reason: format!("not auto-repaired by doctor: {msg}"),
+                next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
+            });
+        }
     }
 
     plan
@@ -764,6 +856,7 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
                 Err(source) => Err(CliError::io(ws_dir, source)),
             }
         }
+        PlannedRepair::RebuildPackIndex { .. } => Ok(ApplyOutcome::Repaired),
     }
 }
 

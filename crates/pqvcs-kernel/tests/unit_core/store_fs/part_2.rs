@@ -328,11 +328,11 @@ fn pack_cache_preserves_error_parity_on_corrupt_index_and_pack() {
     for _ in 0..2 {
         assert!(matches!(
             store_idx.get(&id1),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            Err(KernelError::PackIndex { ref path, .. }) if *path == summary1.idx_path
         ));
         assert!(matches!(
             store_idx.pack_contains(&id1),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            Err(KernelError::PackIndex { ref path, .. }) if *path == summary1.idx_path
         ));
     }
     assert_eq!(store_idx.pack_cache().index_load_count(), 0);
@@ -423,7 +423,7 @@ fn in_place_corrupt_cached_index_is_detected_by_fs_store() {
     // Explicit revalidation re-stats cached `.idx` files and detects in-place corruption.
     assert!(matches!(
         store.revalidate_pack_cache(),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        Err(KernelError::PackIndex { ref path, .. }) if *path == summary.idx_path
     ));
 }
 
@@ -603,7 +603,7 @@ fn pack_first_reads_avoid_loose_probes_and_loose_fallback_avoids_force_rescan() 
 
 #[test]
 fn corrupt_pack_and_index_do_not_fall_back_to_loose_copies() {
-    // Corrupt .idx returns InvalidData even when a valid loose copy still exists.
+    // Corrupt .idx returns PackIndex even when a valid loose copy still exists.
     let dir_idx = TestDir::new("fs-pack-first-corrupt-idx-with-loose");
     let store_idx = FsStore::new(dir_idx.path(), HashAlgorithm::Sha384);
     let b1 = encoded_blob(b"corrupt-idx-with-loose-copy");
@@ -617,15 +617,15 @@ fn corrupt_pack_and_index_do_not_fall_back_to_loose_copies() {
 
     assert!(matches!(
         store_idx.get(&id1),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        Err(KernelError::PackIndex { ref path, .. }) if *path == summary1.idx_path
     ));
     assert!(matches!(
         store_idx.contains(&id1),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        Err(KernelError::PackIndex { ref path, .. }) if *path == summary1.idx_path
     ));
     assert!(matches!(
         store_idx.get_batch(&[&id1, &id1]),
-        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        Err(KernelError::PackIndex { ref path, .. }) if *path == summary1.idx_path
     ));
 
     // Corrupt .pack entry returns Integrity even when a valid loose copy still exists.
