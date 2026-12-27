@@ -23,6 +23,37 @@ impl Drop for MetadataLogGuard {
     }
 }
 
+/// Sets `mtime` 10s in the past on all regular files under `dir` (skipping
+/// `.ord` and `.git`) and waits 5ms so both `FAST_PATH_MARGIN_NS` (2s, used on
+/// Windows and coarse-timestamp filesystems) and `FINGERPRINT_FAST_PATH_MARGIN_NS`
+/// (1ms, used on Unix with sub-second `ctime`) are satisfied immediately.
+fn backdate_tree(dir: &std::path::Path) {
+    fn walk(dir: &std::path::Path, past: std::time::SystemTime) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            if name == ".ord" || name == ".git" {
+                continue;
+            }
+            let path = entry.path();
+            let ft = entry.file_type().unwrap();
+            if ft.is_dir() {
+                walk(&path, past);
+            } else if ft.is_file() {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(past)
+                    .unwrap();
+            }
+        }
+    }
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    walk(dir, past);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}
+
 #[test]
 fn parallel_scan_preserves_deterministic_warning_and_too_large_ordering() {
     fn populate(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
@@ -110,7 +141,7 @@ fn parallel_scan_and_verify_isolate_nested_gitignore_scopes_across_threads() {
         write(&f, &format!("{dir}/src.rs"), b"fn main() {}");
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    backdate_tree(&root(&f));
     let r = snap(&mut f);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 
@@ -136,20 +167,21 @@ fn parallel_scan_and_verify_isolate_nested_gitignore_scopes_across_threads() {
 
     // Parallel verify_wc_matches_state must honor the exact same nested .gitignore scopes.
     let saved = state(&f);
-    let meta = fs::symlink_metadata(root(&f).join("pkg_00/src.rs")).unwrap();
-    let has_subsec = !crate::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
-    if has_subsec {
-        assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    let rec = saved.records.get(&b"pkg_00/src.rs"[..]).unwrap();
+    assert!(
+        saved.is_fresh(rec, rec.size, rec.mtime_ns, None),
+        "record must satisfy non-fingerprint FAST_PATH_MARGIN_NS (Windows path)"
+    );
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 
-        // Adding an ignored file in a nested subdir still verifies as clean.
-        write(&f, "pkg_00/extra.tmp", b"ignored");
-        write(&f, "pkg_01/extra.log", b"ignored");
-        assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    // Adding an ignored file in a nested subdir still verifies as clean.
+    write(&f, "pkg_00/extra.tmp", b"ignored");
+    write(&f, "pkg_01/extra.log", b"ignored");
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 
-        // Adding an unignored file in a nested subdir triggers early-exit false.
-        write(&f, "pkg_07/new.rs", b"untracked");
-        assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
-    }
+    // Adding an unignored file in a nested subdir triggers early-exit false.
+    write(&f, "pkg_07/new.rs", b"untracked");
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 }
 
 #[cfg(unix)]
@@ -205,7 +237,7 @@ fn parallel_scan_and_verify_handle_large_flat_directory_and_dirty_edits() {
         );
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    backdate_tree(&root(&f));
     reset_file_open_count();
     let r1 = snap(&mut f);
     assert!(r1.warnings.is_empty(), "{:?}", r1.warnings);
@@ -216,36 +248,37 @@ fn parallel_scan_and_verify_handle_large_flat_directory_and_dirty_edits() {
         "FILE_OPEN_COUNT accounting must stay accurate on the main thread"
     );
 
-    let meta = fs::symlink_metadata(root(&f).join("file_0000.txt")).unwrap();
-    let has_subsec = !crate::wc::state::mtime_ns(&meta).is_multiple_of(1_000_000_000);
-    if has_subsec {
-        let saved = state(&f);
-        reset_file_open_count();
-        let r2 = snap(&mut f);
-        assert!(r2.op.is_none());
-        assert_eq!(file_open_count(), 0);
-        assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    let saved = state(&f);
+    let rec = saved.records.get(&b"file_0000.txt"[..]).unwrap();
+    assert!(
+        saved.is_fresh(rec, rec.size, rec.mtime_ns, None),
+        "record must satisfy non-fingerprint FAST_PATH_MARGIN_NS (Windows path)"
+    );
+    reset_file_open_count();
+    let r2 = snap(&mut f);
+    assert!(r2.op.is_none());
+    assert_eq!(file_open_count(), 0);
+    assert!(verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 
-        // Modify 2 files, delete 1, add 1.
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        write(&f, "file_0010.txt", b"v2-modified-10");
-        write(&f, "file_0250.txt", b"v2-modified-250");
-        fs::remove_file(root(&f).join("file_0100.txt")).unwrap();
-        write(&f, "file_0300.txt", b"v1-new-300");
+    // Modify 2 files, delete 1, add 1.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    write(&f, "file_0010.txt", b"v2-modified-10");
+    write(&f, "file_0250.txt", b"v2-modified-250");
+    fs::remove_file(root(&f).join("file_0100.txt")).unwrap();
+    write(&f, "file_0300.txt", b"v1-new-300");
 
-        assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
+    assert!(!verify_wc_matches_state(&f.repo, &saved, &GitWcRules::default()).unwrap());
 
-        reset_file_open_count();
-        let r3 = snap(&mut f);
-        assert!(r3.op.is_some());
-        assert_eq!(file_open_count(), 3);
-        let t = tree(&f);
-        assert_eq!(t.len(), 300);
-        assert_eq!(t["file_0010.txt"], file("v2-modified-10"));
-        assert_eq!(t["file_0250.txt"], file("v2-modified-250"));
-        assert!(!t.contains_key("file_0100.txt"));
-        assert_eq!(t["file_0300.txt"], file("v1-new-300"));
-    }
+    reset_file_open_count();
+    let r3 = snap(&mut f);
+    assert!(r3.op.is_some());
+    assert_eq!(file_open_count(), 3);
+    let t = tree(&f);
+    assert_eq!(t.len(), 300);
+    assert_eq!(t["file_0010.txt"], file("v2-modified-10"));
+    assert_eq!(t["file_0250.txt"], file("v2-modified-250"));
+    assert!(!t.contains_key("file_0100.txt"));
+    assert_eq!(t["file_0300.txt"], file("v1-new-300"));
 }
 
 #[test]
@@ -261,7 +294,7 @@ fn parallel_wc_scan_and_verify_latency_benchmark() {
     fn bench_case(label: &str, populate: impl FnOnce(&pqvcs_cli_core::ops::test_support::Fixture)) {
         let mut f = setup();
         populate(&f);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        backdate_tree(&root(&f));
         let r = snap(&mut f);
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let saved = state(&f);
