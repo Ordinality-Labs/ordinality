@@ -580,10 +580,20 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
                     "github.run_id": "5002",
                 }
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
-                self.assertNotEqual(
-                    wf_concurrency.eval_group(config.group, ctx_a),
-                    wf_concurrency.eval_group(config.group, ctx_b),
-                )
+                if event_name == "push":
+                    self.assertEqual(
+                        wf_concurrency.eval_group(config.group, ctx_a),
+                        "repro-refs/heads/main",
+                    )
+                    self.assertEqual(
+                        wf_concurrency.eval_group(config.group, ctx_b),
+                        "repro-refs/heads/main",
+                    )
+                else:
+                    self.assertNotEqual(
+                        wf_concurrency.eval_group(config.group, ctx_a),
+                        wf_concurrency.eval_group(config.group, ctx_b),
+                    )
 
 
 if __name__ == "__main__":
