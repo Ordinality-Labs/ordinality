@@ -133,5 +133,4 @@ pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) 
 }
 
 #[cfg(test)]
-#[path = "probe_tests.rs"]
 pub(in crate::wc::checkout) mod checkout_probe;
