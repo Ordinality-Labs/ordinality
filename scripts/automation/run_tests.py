@@ -87,13 +87,19 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": ("test_storefront_sync", "test_workflow_permissions"),
-    ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
+    ".github/workflows/storefront-drift.yml": (
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/storefront-sync.yml": (
         "test_check_action_pins",
         "test_storefront_sync",
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
+    "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
     ".github/workflows/refresh-windows-shard-weights.yml": (
@@ -313,7 +319,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
     ),
-    "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/storefront_audit.py": (
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+    ),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),

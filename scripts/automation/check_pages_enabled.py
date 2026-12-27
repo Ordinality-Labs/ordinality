@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Read-only GitHub Pages availability check for .github/workflows/pages.yml.
+
+Queries ``GET /repos/{owner}/{repo}`` using read-only permissions
+(``contents: read`` or anonymous public GET) and reports whether
+``has_pages`` is ``true``. When GitHub Pages is disabled, this script writes
+``pages_enabled=false`` to ``$GITHUB_OUTPUT`` and appends a clear notice to
+``$GITHUB_STEP_SUMMARY`` so ``pages.yml`` skips deployment cleanly without
+failing on ``main``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    from scripts.automation import storefront_audit
+except ModuleNotFoundError:
+    import storefront_audit  # type: ignore[no-redef]
+
+DEFAULT_REPO = storefront_audit.DEFAULT_REPO
+DEFAULT_API_URL = storefront_audit.DEFAULT_API_URL
+
+
+def is_pages_enabled(repo_data: dict[str, Any]) -> bool:
+    """Return True only when GitHub reports ``has_pages: true``."""
+    return repo_data.get("has_pages") is True
+
+
+def format_disabled_summary(repo: str) -> str:
+    """Build a GitHub step summary notice when Pages is disabled."""
+    return "\n".join(
+        [
+            f"### GitHub Pages deployment skipped ({repo})",
+            "",
+            "GitHub Pages is currently disabled for this repository (`has_pages: false`).",
+            "Prototype audit and unit tests succeeded; skipping `actions/configure-pages`,",
+            "artifact upload, and Pages deployment so pushes to `main` stay green.",
+            "",
+            "To enable GitHub Pages with GitHub Actions (`build_type: workflow`), run",
+            "`.github/workflows/storefront-sync.yml` (`apply: true`) or follow",
+            "`docs/github-storefront-and-branch-hygiene.md`.",
+            "",
+        ]
+    )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Read-only check for whether GitHub Pages is enabled on a repository "
+            "(strictly GET /repos/{owner}/{repo})."
+        )
+    )
+    parser.add_argument(
+        "--repo",
+        default=DEFAULT_REPO,
+        help=f"GitHub repository in owner/name format (default: {DEFAULT_REPO}).",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get("GITHUB_API_URL", DEFAULT_API_URL),
+        help=f"GitHub REST API base URL (default: {DEFAULT_API_URL}).",
+    )
+    parser.add_argument(
+        "--token-env",
+        default=None,
+        help="Optional environment variable to read the GitHub token from.",
+    )
+    parser.add_argument(
+        "--github-output",
+        type=Path,
+        default=None,
+        help="Optional GitHub Actions output file ($GITHUB_OUTPUT) to write pages_enabled=true|false.",
+    )
+    parser.add_argument(
+        "--step-summary",
+        type=Path,
+        default=None,
+        help="Optional Markdown file ($GITHUB_STEP_SUMMARY) to append a skip notice when disabled.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    base = args.api_url.rstrip("/")
+
+    try:
+        token = storefront_audit.resolve_token(args.token_env, allow_anonymous=True)
+        repo_data, _ = storefront_audit.github_api_get_json(
+            f"{base}/repos/{args.repo}",
+            token=token,
+        )
+    except storefront_audit.StorefrontAuditError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    if not isinstance(repo_data, dict):
+        print(
+            f"ERROR: unexpected GitHub API response type for {args.repo}: {type(repo_data).__name__}",
+            file=sys.stderr,
+        )
+        return 1
+
+    enabled = is_pages_enabled(repo_data)
+    output_value = "true" if enabled else "false"
+
+    if args.github_output is not None:
+        args.github_output.parent.mkdir(parents=True, exist_ok=True)
+        with args.github_output.open("a", encoding="utf-8") as fh:
+            fh.write(f"pages_enabled={output_value}\n")
+
+    if enabled:
+        print(f"GitHub Pages is enabled for {args.repo} (has_pages=true).")
+    else:
+        notice = format_disabled_summary(args.repo)
+        if args.step_summary is not None:
+            args.step_summary.parent.mkdir(parents=True, exist_ok=True)
+            with args.step_summary.open("a", encoding="utf-8") as fh:
+                fh.write(notice + "\n")
+        print(
+            f"GitHub Pages is disabled for {args.repo} (has_pages=false); "
+            "skipping Pages configuration and deployment cleanly."
+        )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
