@@ -145,15 +145,19 @@ pub(super) fn format_push_json(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_clone_json(
     command: &str,
     url: &str,
     root: &std::path::Path,
     branch: Option<&str>,
     depth: Option<u32>,
+    filter: Option<&str>,
+    sparse: bool,
+    single_branch: bool,
     recursive: bool,
 ) -> String {
-    json::success_stream(command, 320, |w| {
+    json::success_stream(command, 384, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_CLONE_JSON_SCHEMA);
             obj.field_str("url", url);
@@ -166,6 +170,12 @@ pub(super) fn format_clone_json(
                 Some(d) => obj.field_u64("depth", u64::from(d)),
                 None => obj.field_null("depth"),
             }
+            match filter {
+                Some(f) => obj.field_str("filter", f),
+                None => obj.field_null("filter"),
+            }
+            obj.field_bool("sparse", sparse);
+            obj.field_bool("single_branch", single_branch);
             obj.field_bool("recursive", recursive);
             obj.field_bool("colocated", true);
         });
