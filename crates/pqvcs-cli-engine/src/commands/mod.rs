@@ -250,6 +250,22 @@ use crate::error::CliError;
 use crate::keys::{KeyStoreProvider, SignerProvider, VerifiedKeyStore};
 use crate::ops::OpIndex;
 pub use crate::ops::{open_index_read_only, open_index_write};
+
+/// Replays `.ord/oplog` from byte 0 without consulting `.ord/opindex.cache`,
+/// for read-only repository diagnostics such as `ord doctor` that must verify
+/// every frame in `.ord/oplog` without mutating `.ord/oplog` or
+/// `.ord/opindex.cache`.
+pub fn open_index_read_only_uncached(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only_uncached(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        pqvcs_cli_core::helpers::write_warning(&format!(
+            "the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        ));
+    }
+    Ok(idx)
+}
 use crate::repo::Repo;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
