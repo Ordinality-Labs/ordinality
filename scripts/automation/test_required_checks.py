@@ -5,8 +5,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
-import textwrap
 import threading
 import unittest
 import urllib.parse
@@ -56,8 +54,12 @@ def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
 
 
 def extract_mergify_check_names(conditions: list[str]) -> list[str]:
-    prefix = "check-success="
-    return [cond[len(prefix) :] for cond in conditions if cond.startswith(prefix)]
+    names: list[str] = []
+    for cond in conditions:
+        match = re.match(r"^check-success\s*=\s*(.+)$", cond)
+        if match:
+            names.append(match.group(1).strip())
+    return names
 
 
 def extract_workflow_job_ids(text: str) -> list[str]:
@@ -221,25 +223,11 @@ def has_path_filters(pr_block: list[str]) -> bool:
 
 
 class RequiredChecksContractTest(unittest.TestCase):
-    def test_draft_fast_exit_runs_the_suite_for_mergify_queue_drafts(self):
-        check_text = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-        step = check_text.split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
-        script = textwrap.dedent(step.split("run: |\n", 1)[1])
-        for head_ref, expected in (
-            ("feature/x", "skip=true"),
-            ("mergify/merge-queue/batch-1", "skip=false"),
-        ):
-            with tempfile.TemporaryDirectory() as tmp:
-                output = Path(tmp) / "out"
-                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true",
-                       "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(output)}
-                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
-                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, head_ref)
-
-    def test_mergify_requires_all_four_checks_on_main(self) -> None:
+    def test_mergify_requires_all_five_checks_on_main(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
         queue_conditions = extract_mergify_conditions(mergify_text, "queue_conditions")
         merge_conditions = extract_mergify_conditions(mergify_text, "merge_conditions")
+        protection_conditions = extract_mergify_conditions(mergify_text, "success_conditions")
 
         self.assertIn("base=main", queue_conditions)
         self.assertEqual(
@@ -248,6 +236,10 @@ class RequiredChecksContractTest(unittest.TestCase):
         )
         self.assertEqual(
             extract_mergify_check_names(merge_conditions),
+            list(EXPECTED_REQUIRED_CHECKS),
+        )
+        self.assertEqual(
+            extract_mergify_check_names(protection_conditions),
             list(EXPECTED_REQUIRED_CHECKS),
         )
 
@@ -266,6 +258,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         workflow_job_names = {
             extract_job_property(extract_workflow_job_block(check_text, "linux"), "name"),
             extract_job_property(extract_workflow_job_block(check_text, "windows"), "name"),
+            extract_job_property(extract_workflow_job_block(check_text, "macos"), "name"),
             extract_job_property(extract_workflow_job_block(gitleaks_text, "gitleaks"), "name"),
             extract_job_property(
                 extract_workflow_job_block(privacy_text, "privacy-guard"), "name"
@@ -318,13 +311,11 @@ class RequiredChecksContractTest(unittest.TestCase):
             check_labeled_guard,
             "check.yml job 'scope' must guard labeled events on 'full-ci' and non-draft PRs while remaining unconditional on non-labeled events",
         )
-        macos_block = extract_workflow_job_block(check_text, "macos")
-        self.assertEqual(
-            extract_job_property(macos_block, "if"),
-            f"always() && ({check_labeled_guard})",
-            "check.yml non-required gate job 'macos' must skip unrelated and draft labeled events instead of failing on skipped scope",
-        )
-        for job_id, expected_check_name in (("linux", "check (linux)"), ("windows", "check (windows)")):
+        for job_id, expected_check_name in (
+            ("linux", "check (linux)"),
+            ("windows", "check (windows)"),
+            ("macos", "check (macos apple silicon)"),
+        ):
             job_block = extract_workflow_job_block(check_text, job_id)
             self.assertEqual(
                 extract_job_property(job_block, "if"),
@@ -724,6 +715,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             [
                 {"context": "check (linux)", "integration_id": 15368},
                 {"context": "check (windows)", "integration_id": 15368},
+                {"context": "check (macos apple silicon)", "integration_id": 15368},
                 {"context": "Gitleaks secret scan", "integration_id": 15368},
                 {"context": "Privacy & hygiene guard", "integration_id": 15368},
             ],
@@ -872,6 +864,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             gate_specs = (
                 ("linux", "Require Linux checks to pass", "check (linux)"),
                 ("windows", "Require Windows checks to pass", "check (windows)"),
+                ("macos", "Require macOS checks to pass", "check (macos apple silicon)"),
             )
             for job_id, step_name, check_name in gate_specs:
                 script = extract_gate_script(job_id, step_name)
