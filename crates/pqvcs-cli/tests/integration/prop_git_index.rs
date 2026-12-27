@@ -558,6 +558,7 @@ fn rescue_order_child() {
             amend: false,
             verbose: false,
             patch: false,
+            dry_run: false,
             paths: Vec::new(),
         },
         &ctx,
