@@ -63,6 +63,7 @@ pub struct PreparedExportCommit {
     /// Durable `GitSyncRecord` object ID to record in the `GIT_EXPORT` operation.
     pub sync_id: ObjectId,
     actual_state: GitState,
+    derived_state: bool,
     interference: Interference,
     pending: bool,
 }
@@ -264,7 +265,7 @@ impl StagedSaveExport {
             .planned
             .head_for_workspace(ws_name)
             .unwrap_or(&self.planned.head);
-        let actual_state = resolve_actual_state(
+        let (actual_state, derived_state) = resolve_actual_state(
             &self.git,
             &self.cfg,
             &self.mapping,
@@ -298,6 +299,7 @@ impl StagedSaveExport {
         Ok(StagedApplyOutcome::ReadyForOplog(PreparedExportCommit {
             sync_id,
             actual_state,
+            derived_state,
             interference,
             pending,
         }))
@@ -329,12 +331,13 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier || cfg!(target_os = "linux"))?;
-            super::super::import::ref_state_cache::refresh_after_write(
+            super::super::import::ref_state_cache::refresh_after_write_with_settled(
                 repo,
                 idx,
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
+                !prepared.derived_state,
             );
         }
         bridge.set_git(self.git);
@@ -432,7 +435,7 @@ impl StagedSaveExport {
             .planned
             .head_for_workspace(ws_name)
             .unwrap_or(&self.planned.head);
-        let actual_state = resolve_actual_state(
+        let (actual_state, derived_state) = resolve_actual_state(
             &self.git,
             &self.cfg,
             &self.mapping,
@@ -467,12 +470,13 @@ impl StagedSaveExport {
             write_marker(repo, &self.marker)?;
         } else {
             remove_marker_coalesced(repo, self.defer_barrier || cfg!(target_os = "linux"))?;
-            super::super::import::ref_state_cache::refresh_after_write(
+            super::super::import::ref_state_cache::refresh_after_write_with_settled(
                 repo,
                 idx,
                 self.git.git_dir(),
                 self.git.common_dir(),
                 self.cfg.object_format,
+                !derived_state,
             );
         }
         bridge.set_git(self.git);
@@ -490,15 +494,18 @@ pub(super) fn resolve_actual_state(
     updates: &[RefUpdate],
     planned_ws_head: &HeadState,
     can_derive: bool,
-) -> Result<GitState, CliError> {
+) -> Result<(GitState, bool), CliError> {
     if can_derive {
         let derived = derive_post_export_state(observed, updates, planned_ws_head);
         let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
         if current_head == *planned_ws_head && current_commit.as_ref() == derived.head_commit() {
-            return Ok(derived);
+            return Ok((derived, true));
         }
     }
-    refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))
+    Ok((
+        refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+        false,
+    ))
 }
 
 /// Result of attempting to stage a colocated Git export inside `ord save`.
