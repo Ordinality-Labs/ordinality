@@ -874,7 +874,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn('default: "false"', cache_block.group(0))
         for token in (
             "crates/pqvcs-sign", "crates/pqvcs-kernel", "crates/pqvcs-keystore", "crates/pqvcs-path-guard",
-            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/pqvcs-sign",
+            "path: ${{ runner.temp }}/pqvcs-sign-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}",
             "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
         ):
             self.assertIn(token, sign_action_text)
