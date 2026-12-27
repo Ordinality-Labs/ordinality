@@ -111,26 +111,34 @@ def read_aws_lc_sys_dev_opt_level(cargo_toml: Path) -> str:
     return match.group(1).strip('"\'') if match else "default"
 
 
-def read_aws_lc_sys_no_jitter_entropy(cargo_config: Path) -> str:
-    env_override = os.environ.get("AWS_LC_SYS_NO_JITTER_ENTROPY")
+def _read_cargo_env_flag(cargo_config: Path, name: str, default: str = "0") -> str:
+    env_override = os.environ.get(name)
     if env_override is not None and env_override.strip() != "":
         return env_override.strip()
     if not cargo_config.is_file():
-        return "0"
+        return default
     text = cargo_config.read_text(encoding="utf-8")
     if tomllib is not None:
         data = tomllib.loads(text)
-        val = data.get("env", {}).get("AWS_LC_SYS_NO_JITTER_ENTROPY")
+        val = data.get("env", {}).get(name)
         if isinstance(val, dict):
             val = val.get("value")
         if val is not None and str(val).strip() != "":
             return str(val).strip()
-        return "0"
+        return default
     match = re.search(
-        r'(?ms)^\[env\]\s*\n(?:[^\[]*\n)*?AWS_LC_SYS_NO_JITTER_ENTROPY\s*=\s*"([^"]+)"',
+        rf'(?ms)^\[env\]\s*\n(?:[^\[]*\n)*?{re.escape(name)}\s*=\s*"([^"]+)"',
         text,
     )
-    return match.group(1).strip() if match else "0"
+    return match.group(1).strip() if match else default
+
+
+def read_aws_lc_sys_no_jitter_entropy(cargo_config: Path) -> str:
+    return _read_cargo_env_flag(cargo_config, "AWS_LC_SYS_NO_JITTER_ENTROPY", "0")
+
+
+def read_aws_lc_sys_small(cargo_config: Path) -> str:
+    return _read_cargo_env_flag(cargo_config, "AWS_LC_SYS_SMALL", "0")
 
 
 def _run_version_cmd(argv: list[str]) -> str | None:
@@ -216,12 +224,13 @@ def compute_cache_key(
         cargo_config if cargo_config is not None else cargo_toml.parent / ".cargo" / "config.toml"
     )
     no_jitter = read_aws_lc_sys_no_jitter_entropy(resolved_cargo_config)
+    small = read_aws_lc_sys_small(resolved_cargo_config)
     norm_os = normalize_os(runner_os)
     norm_arch = normalize_arch(runner_arch)
     cc_ver = compiler_version if compiler_version is not None else detect_compiler_version(norm_os)
     digest_input = (
         f"{PREFIX_SCHEMA_VERSION}|{norm_os}|{norm_arch}|{version}"
-        f"|opt={opt_level}|no_jitter={no_jitter}|{cc_ver}"
+        f"|opt={opt_level}|no_jitter={no_jitter}|small={small}|{cc_ver}"
     )
     cc_hash = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:16]
     key = f"aws-lc-prefix-{PREFIX_SCHEMA_VERSION}-{runner_os}-{runner_arch}-{version}-{cc_hash}"
@@ -230,6 +239,7 @@ def compute_cache_key(
         "version": version,
         "opt_level": opt_level,
         "no_jitter_entropy": no_jitter,
+        "small": small,
         "compiler_version": cc_ver,
         "compiler_hash": cc_hash,
     }
