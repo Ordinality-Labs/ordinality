@@ -306,3 +306,162 @@ fn parallel_replay_open_preserves_storage_error_and_corruption_precedence() {
         Err(KernelError::Corrupt { index: 25 })
     ));
 }
+
+fn build_replay_entries(count: usize, extra_bytes: impl Fn(usize) -> usize) -> Vec<StoredEntry> {
+    let alice = key();
+    let sample_rec = action(alice.key_id(), None, &[b"src/a"]);
+    let sample_signed = signed(&sample_rec, &alice);
+    let sample_payload =
+        pqvcs_kernel::record::Payload::<ActionRecord>::decode(&sample_signed.payload).unwrap();
+    let header = sample_payload.header;
+    let sig = sample_signed.signature;
+    let sig_hash = ALG.digest(sig.bytes());
+
+    let mut prev_entry_hash = ALG.zero();
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut rec = action(alice.key_id(), None, &[b"src/a"]);
+        rec.client_time = T0 + i as u64;
+        let pad_len = extra_bytes(i);
+        if pad_len > 0 {
+            rec.scope.paths.push(vec![b'x'; pad_len]);
+        }
+        let payload = pqvcs_kernel::record::Payload {
+            header: header.clone(),
+            record: rec,
+        }
+        .encode()
+        .unwrap();
+        let entry_id = ALG.digest(&payload);
+        let env = ServerEnvelope {
+            index: i as u64,
+            prev_entry_hash,
+            entry_id,
+            sig_hash: sig_hash.clone(),
+            server_time: T0 + i as u64,
+            identity_position: 1,
+            merge_record: None,
+        };
+        let envelope = env.encode().unwrap();
+        prev_entry_hash = ALG.digest(&envelope);
+        entries.push(StoredEntry {
+            envelope,
+            payload,
+            signature: sig.clone(),
+        });
+    }
+    entries
+}
+
+#[test]
+fn multi_batch_open_file_matches_open_and_reports_lowest_corrupt_across_batches() {
+    let count = 1100usize;
+    let clean = build_replay_entries(count, |_| 0);
+
+    let dir = TestDir::new("multi-batch-open-file");
+    let path = dir.path().join("repo.log");
+    let (mut fs, _) = FileLogStorage::open(&path).unwrap();
+    fs.append_batch(&clean).unwrap();
+    drop(fs);
+
+    let (reopened_fast, fast_report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(fast_report.discarded_tail_bytes, 0);
+    assert!(fast_report.sidecar.is_none());
+
+    let (storage, slow_report) = FileLogStorage::open(&path).unwrap();
+    let reopened_slow = ActionLog::open(storage, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(slow_report, fast_report);
+    assert_eq!(reopened_fast.len(), count as u64);
+    assert_eq!(reopened_fast.root().unwrap(), reopened_slow.root().unwrap());
+    for idx in [0u64, 1023, 1024, (count - 1) as u64] {
+        let env = reopened_slow.envelope(idx).unwrap();
+        assert_eq!(reopened_fast.index_of(&env.entry_id), Some(idx));
+        assert_eq!(
+            reopened_fast.get(idx).unwrap(),
+            reopened_slow.get(idx).unwrap()
+        );
+    }
+    drop(reopened_fast);
+    drop(reopened_slow);
+
+    let open_disk = |entries: &[StoredEntry], name: &str| {
+        let d = TestDir::new(name);
+        let p = d.path().join("repo.log");
+        let (mut s, _) = FileLogStorage::open(&p).unwrap();
+        s.append_batch(entries).unwrap();
+        drop(s);
+        ActionLog::open_file(&p, config(LogKind::Repo), clock().1).map(|_| ())
+    };
+
+    // Corruption at end of batch 1 (1023) AND in batch 2 (1050) -> reports 1023.
+    let mut across_batches = clean.clone();
+    let last_1023 = across_batches[1023].payload.len() - 1;
+    across_batches[1023].payload[last_1023] ^= 1;
+    across_batches[1050].envelope.push(0);
+    assert!(matches!(
+        open_disk(&across_batches, "multi-batch-corrupt-1023"),
+        Err(KernelError::Corrupt { index: 1023 })
+    ));
+
+    // Corruption at start of batch 2 (1024) AND later in batch 2 (1080) -> reports 1024.
+    let mut in_batch_two = clean.clone();
+    let last_1024 = in_batch_two[1024].payload.len() - 1;
+    in_batch_two[1024].payload[last_1024] ^= 1;
+    in_batch_two[1080].envelope.push(0);
+    assert!(matches!(
+        open_disk(&in_batch_two, "multi-batch-corrupt-1024"),
+        Err(KernelError::Corrupt { index: 1024 })
+    ));
+
+    // Sequential chain break at 1030 (tampered server_time in 1029) combined with
+    // a raw frame CRC failure at 1060 in the same parallel batch -> reports 1030.
+    let mut chain_before_crc = clean;
+    let time_last_byte = b"pqvcs/envelope/v1\0".len() + 8 + 3 * (4 + 48) + 7;
+    chain_before_crc[1029].envelope[time_last_byte] ^= 1;
+    let d = TestDir::new("multi-batch-chain-before-crc");
+    let p = d.path().join("repo.log");
+    let (mut s, _) = FileLogStorage::open(&p).unwrap();
+    s.append_batch(&chain_before_crc).unwrap();
+    drop(s);
+    // Flip a body byte inside frame 1060 so its CRC32C fails.
+    let mut raw = std::fs::read(&p).unwrap();
+    let mut off = 0usize;
+    for i in 0..=1060usize {
+        let len = u32::from_be_bytes(raw[off..off + 4].try_into().unwrap()) as usize;
+        if i == 1060 {
+            raw[off + 4] ^= 0xff;
+            break;
+        }
+        off += 4 + len + 4;
+    }
+    std::fs::write(&p, &raw).unwrap();
+    assert!(matches!(
+        ActionLog::open_file(&p, config(LogKind::Repo), clock().1),
+        Err(KernelError::Corrupt { index: 1030 })
+    ));
+}
+
+#[test]
+fn open_file_handles_single_frame_larger_than_batch_byte_budget() {
+    // Entry 1 has a 9 MiB intent, exceeding the 8 MiB batch byte budget.
+    let entries = build_replay_entries(3, |i| if i == 1 { 9 * 1024 * 1024 } else { 0 });
+
+    let dir = TestDir::new("oversized-single-frame");
+    let path = dir.path().join("repo.log");
+    let (mut fs, _) = FileLogStorage::open(&path).unwrap();
+    fs.append_batch(&entries).unwrap();
+    drop(fs);
+
+    let (reopened_fast, fast_report) =
+        ActionLog::open_file(&path, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(fast_report.discarded_tail_bytes, 0);
+    assert_eq!(reopened_fast.len(), 3);
+
+    let (storage, _) = FileLogStorage::open(&path).unwrap();
+    let reopened_slow = ActionLog::open(storage, config(LogKind::Repo), clock().1).unwrap();
+    assert_eq!(reopened_fast.root().unwrap(), reopened_slow.root().unwrap());
+    for i in 0..3u64 {
+        assert_eq!(reopened_fast.get(i).unwrap(), entries[i as usize]);
+    }
+}

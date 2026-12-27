@@ -1,17 +1,24 @@
-//! Fast-path argument matching for bare `--version` / `-V` and plain `key`
-//! invocations in `pqvcs-sign`, bypassing `clap` completely.
+//! Fast-path argument matching for hot `pqvcs-sign` invocations (`--version`,
+//! plain `key`, `inspect`, common `verify`, and standard Git `git-signer`),
+//! bypassing `clap` command construction completely.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use pqvcs_kernel::crypto::KeyId;
+
 use super::ColorChoice;
+use crate::git_signer::GitSignerArgs;
 use crate::keys::ProfileArg;
 use crate::output::OutputMode;
+use crate::verify::{parse_key_id, InspectArgs, VerifyArgs};
 
-/// Maximum number of CLI tokens (after `argv[0]`) that a fast-path
-/// invocation can contain: `key`, one of `--json`/`-q`/`--quiet`,
-/// `--color <WHEN>`, `--key-file <F>`, and `--profile <P>` (8 tokens total).
-const MAX_FAST_PATH_ARGS: usize = 8;
+/// Per-command maximum CLI token counts (after `argv[0]`) handled by the fast path.
+const MAX_VERSION_FAST_PATH_ARGS: usize = 5;
+const MAX_KEY_FAST_PATH_ARGS: usize = 8;
+const MAX_INSPECT_FAST_PATH_ARGS: usize = 6;
+const MAX_VERIFY_FAST_PATH_ARGS: usize = 512;
+const MAX_GIT_SIGNER_FAST_PATH_ARGS: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FastPath {
@@ -21,9 +28,21 @@ pub(super) enum FastPath {
         key_file: Option<PathBuf>,
         profile: Option<ProfileArg>,
     },
+    Inspect {
+        mode: OutputMode,
+        args: InspectArgs,
+    },
+    Verify {
+        mode: OutputMode,
+        args: Box<VerifyArgs>,
+    },
+    GitSigner {
+        mode: OutputMode,
+        args: Box<GitSignerArgs>,
+    },
 }
 
-fn parse_color_arg(val: &str) -> Option<ColorChoice> {
+pub(super) fn parse_color_arg(val: &str) -> Option<ColorChoice> {
     match val {
         "auto" => Some(ColorChoice::Auto),
         "always" => Some(ColorChoice::Always),
@@ -40,140 +59,141 @@ fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
     }
 }
 
-fn match_version_fast_path(args: &[OsString]) -> Option<OutputMode> {
-    let mut iter = args.iter();
-    let mut seen_version = false;
-    let mut seen_json = false;
-    let mut seen_quiet = false;
-    let mut seen_color = false;
+fn non_flag_value(val: &str) -> Option<&str> {
+    if val.is_empty() || val.starts_with('-') {
+        None
+    } else {
+        Some(val)
+    }
+}
 
-    while let Some(raw) = iter.next() {
-        let arg = raw.to_str()?;
+fn next_non_flag_value<'a>(iter: &mut std::slice::Iter<'a, OsString>) -> Option<&'a str> {
+    let val = iter.next()?.to_str()?;
+    non_flag_value(val)
+}
+
+fn parse_status_fd(val: &str) -> Option<u32> {
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    val.parse::<u32>().ok()
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct GlobalFlags {
+    seen_json: bool,
+    seen_quiet: bool,
+    seen_color: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GlobalFlagStep {
+    Consumed,
+    ConflictOrInvalid,
+    NotGlobal,
+}
+
+impl GlobalFlags {
+    fn try_consume(
+        &mut self,
+        arg: &str,
+        iter: &mut std::slice::Iter<'_, OsString>,
+    ) -> GlobalFlagStep {
         match arg {
-            "--version" | "-V" => {
-                if seen_version {
-                    return None;
-                }
-                seen_version = true;
-            }
             "--json" => {
-                if seen_json || seen_quiet {
-                    return None;
+                if self.seen_json || self.seen_quiet {
+                    return GlobalFlagStep::ConflictOrInvalid;
                 }
-                seen_json = true;
+                self.seen_json = true;
+                GlobalFlagStep::Consumed
             }
             "-q" | "--quiet" => {
-                if seen_quiet || seen_json {
-                    return None;
+                if self.seen_quiet || self.seen_json {
+                    return GlobalFlagStep::ConflictOrInvalid;
                 }
-                seen_quiet = true;
+                self.seen_quiet = true;
+                GlobalFlagStep::Consumed
             }
             "--color" => {
-                if seen_color {
-                    return None;
+                if self.seen_color {
+                    return GlobalFlagStep::ConflictOrInvalid;
                 }
-                let val = iter.next()?.to_str()?;
-                parse_color_arg(val)?;
-                seen_color = true;
+                let Some(val) = iter.next().and_then(|raw| raw.to_str()) else {
+                    return GlobalFlagStep::ConflictOrInvalid;
+                };
+                if parse_color_arg(val).is_none() {
+                    return GlobalFlagStep::ConflictOrInvalid;
+                }
+                self.seen_color = true;
+                GlobalFlagStep::Consumed
             }
             _ => {
-                let val = arg.strip_prefix("--color=")?;
-                if seen_color {
-                    return None;
+                let Some(val) = arg.strip_prefix("--color=") else {
+                    return GlobalFlagStep::NotGlobal;
+                };
+                if self.seen_color || parse_color_arg(val).is_none() {
+                    return GlobalFlagStep::ConflictOrInvalid;
                 }
-                parse_color_arg(val)?;
-                seen_color = true;
+                self.seen_color = true;
+                GlobalFlagStep::Consumed
             }
         }
     }
 
-    if !seen_version {
-        return None;
+    fn output_mode(self) -> OutputMode {
+        if self.seen_json {
+            OutputMode::Json
+        } else if self.seen_quiet {
+            OutputMode::Quiet
+        } else {
+            OutputMode::Human
+        }
     }
-    Some(if seen_json {
-        OutputMode::Json
-    } else if seen_quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    })
 }
 
-fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
-    let mut iter = args.iter();
-    let mut seen_key = false;
-    let mut seen_json = false;
-    let mut seen_quiet = false;
-    let mut seen_color = false;
+fn match_version_rest(
+    total_len: usize,
+    mut globals: GlobalFlags,
+    mut iter: std::slice::Iter<'_, OsString>,
+) -> Option<FastPath> {
+    if total_len > MAX_VERSION_FAST_PATH_ARGS {
+        return None;
+    }
+    while let Some(raw) = iter.next() {
+        let arg = raw.to_str()?;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid | GlobalFlagStep::NotGlobal => return None,
+        }
+    }
+    Some(FastPath::Version(globals.output_mode()))
+}
+
+fn match_key_rest(
+    total_len: usize,
+    mut globals: GlobalFlags,
+    mut iter: std::slice::Iter<'_, OsString>,
+) -> Option<FastPath> {
+    if total_len > MAX_KEY_FAST_PATH_ARGS {
+        return None;
+    }
     let mut key_file: Option<PathBuf> = None;
     let mut profile: Option<ProfileArg> = None;
 
     while let Some(raw) = iter.next() {
         let arg = raw.to_str()?;
-        if !seen_key {
-            match arg {
-                "key" => seen_key = true,
-                "--json" => {
-                    if seen_json || seen_quiet {
-                        return None;
-                    }
-                    seen_json = true;
-                }
-                "-q" | "--quiet" => {
-                    if seen_quiet || seen_json {
-                        return None;
-                    }
-                    seen_quiet = true;
-                }
-                "--color" => {
-                    if seen_color {
-                        return None;
-                    }
-                    let val = iter.next()?.to_str()?;
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                }
-                _ => {
-                    let val = arg.strip_prefix("--color=")?;
-                    if seen_color {
-                        return None;
-                    }
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                }
-            }
-            continue;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid => return None,
+            GlobalFlagStep::NotGlobal => {}
         }
 
         match arg {
-            "--json" => {
-                if seen_json || seen_quiet {
-                    return None;
-                }
-                seen_json = true;
-            }
-            "-q" | "--quiet" => {
-                if seen_quiet || seen_json {
-                    return None;
-                }
-                seen_quiet = true;
-            }
-            "--color" => {
-                if seen_color {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                parse_color_arg(val)?;
-                seen_color = true;
-            }
             "--key-file" => {
                 if key_file.is_some() {
                     return None;
                 }
-                let val = iter.next()?.to_str()?;
-                if val.is_empty() || val.starts_with('-') {
-                    return None;
-                }
+                let val = next_non_flag_value(&mut iter)?;
                 key_file = Some(PathBuf::from(val));
             }
             "--profile" => {
@@ -184,16 +204,11 @@ fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
                 profile = Some(parse_profile_arg(val)?);
             }
             _ => {
-                if let Some(val) = arg.strip_prefix("--color=") {
-                    if seen_color {
+                if let Some(val) = arg.strip_prefix("--key-file=") {
+                    if key_file.is_some() {
                         return None;
                     }
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                } else if let Some(val) = arg.strip_prefix("--key-file=") {
-                    if key_file.is_some() || val.is_empty() || val.starts_with('-') {
-                        return None;
-                    }
+                    let val = non_flag_value(val)?;
                     key_file = Some(PathBuf::from(val));
                 } else {
                     let val = arg.strip_prefix("--profile=")?;
@@ -206,32 +221,449 @@ fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
         }
     }
 
-    if !seen_key {
-        return None;
-    }
-    let mode = if seen_json {
-        OutputMode::Json
-    } else if seen_quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    };
     Some(FastPath::Key {
-        mode,
+        mode: globals.output_mode(),
         key_file,
         profile,
     })
 }
 
-/// Fast path for bare `--version` / `-V` and plain `key` invocations
-/// (optionally combined with `--json`, `-q`, `--quiet`, `--color`,
-/// `--key-file`, or `--profile`), bypassing `clap` completely.
-pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
-    if args.len() > MAX_FAST_PATH_ARGS {
+fn match_inspect_rest(
+    total_len: usize,
+    mut globals: GlobalFlags,
+    mut iter: std::slice::Iter<'_, OsString>,
+) -> Option<FastPath> {
+    if total_len > MAX_INSPECT_FAST_PATH_ARGS {
         return None;
     }
-    if let Some(mode) = match_version_fast_path(args) {
-        return Some(FastPath::Version(mode));
+    let mut signature: Option<PathBuf> = None;
+
+    while let Some(raw) = iter.next() {
+        let arg = raw.to_str()?;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid => return None,
+            GlobalFlagStep::NotGlobal => {}
+        }
+
+        let val = non_flag_value(arg)?;
+        if signature.is_some() {
+            return None;
+        }
+        signature = Some(PathBuf::from(val));
     }
-    match_key_fast_path(args)
+
+    Some(FastPath::Inspect {
+        mode: globals.output_mode(),
+        args: InspectArgs {
+            signature: signature?,
+        },
+    })
+}
+
+fn match_verify_rest(
+    total_len: usize,
+    mut globals: GlobalFlags,
+    mut iter: std::slice::Iter<'_, OsString>,
+) -> Option<FastPath> {
+    if total_len > MAX_VERIFY_FAST_PATH_ARGS {
+        return None;
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut keys: Vec<KeyId> = Vec::new();
+    let mut key_files: Vec<PathBuf> = Vec::new();
+    let mut sig: Option<PathBuf> = None;
+    let mut sig_dir: Option<PathBuf> = None;
+    let mut profile: Option<ProfileArg> = None;
+    let mut offline = false;
+
+    while let Some(raw) = iter.next() {
+        let arg = raw.to_str()?;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid => return None,
+            GlobalFlagStep::NotGlobal => {}
+        }
+
+        match arg {
+            "--key" => {
+                let val = iter.next()?.to_str()?;
+                keys.push(parse_key_id(val).ok()?);
+            }
+            "--key-file" => {
+                let val = next_non_flag_value(&mut iter)?;
+                key_files.push(PathBuf::from(val));
+            }
+            "--sig" => {
+                if sig.is_some() || sig_dir.is_some() {
+                    return None;
+                }
+                let val = next_non_flag_value(&mut iter)?;
+                sig = Some(PathBuf::from(val));
+            }
+            "--sig-dir" => {
+                if sig_dir.is_some() || sig.is_some() {
+                    return None;
+                }
+                let val = next_non_flag_value(&mut iter)?;
+                sig_dir = Some(PathBuf::from(val));
+            }
+            "--profile" => {
+                if profile.is_some() {
+                    return None;
+                }
+                let val = iter.next()?.to_str()?;
+                profile = Some(parse_profile_arg(val)?);
+            }
+            "--offline" => {
+                if offline {
+                    return None;
+                }
+                offline = true;
+            }
+            _ => {
+                if let Some(val) = arg.strip_prefix("--key=") {
+                    keys.push(parse_key_id(val).ok()?);
+                } else if let Some(val) = arg.strip_prefix("--key-file=") {
+                    key_files.push(PathBuf::from(non_flag_value(val)?));
+                } else if let Some(val) = arg.strip_prefix("--sig=") {
+                    if sig.is_some() || sig_dir.is_some() {
+                        return None;
+                    }
+                    sig = Some(PathBuf::from(non_flag_value(val)?));
+                } else if let Some(val) = arg.strip_prefix("--sig-dir=") {
+                    if sig_dir.is_some() || sig.is_some() {
+                        return None;
+                    }
+                    sig_dir = Some(PathBuf::from(non_flag_value(val)?));
+                } else if let Some(val) = arg.strip_prefix("--profile=") {
+                    if profile.is_some() {
+                        return None;
+                    }
+                    profile = Some(parse_profile_arg(val)?);
+                } else {
+                    files.push(PathBuf::from(non_flag_value(arg)?));
+                }
+            }
+        }
+    }
+
+    if files.is_empty() || (keys.is_empty() && key_files.is_empty()) {
+        return None;
+    }
+
+    Some(FastPath::Verify {
+        mode: globals.output_mode(),
+        args: Box::new(VerifyArgs {
+            files,
+            keys,
+            key_files,
+            oidc_issuer: None,
+            oidc_repo: None,
+            oidc_subject: None,
+            oidc_jwks: None,
+            oidc_attestation: None,
+            offline,
+            ca_bundle: None,
+            tlog_proof: None,
+            tlog_key: None,
+            tlog_root: None,
+            tsa_cert: None,
+            revocation_file: None,
+            revocation_authorities: Vec::new(),
+            sig,
+            sig_dir,
+            digest: None,
+            profile,
+            name: None,
+            repo: None,
+            revision: None,
+            tag: None,
+            run: None,
+        }),
+    })
+}
+
+fn match_git_signer_rest(
+    total_len: usize,
+    mut globals: GlobalFlags,
+    mut iter: std::slice::Iter<'_, OsString>,
+) -> Option<FastPath> {
+    if total_len > MAX_GIT_SIGNER_FAST_PATH_ARGS {
+        return None;
+    }
+    let mut detach_sign = false;
+    let mut sign = false;
+    let mut armor = false;
+    let mut local_user: Option<String> = None;
+    let mut verify = false;
+    let mut status_fd: Option<u32> = None;
+    let mut keyid_format: Option<String> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut batch = false;
+    let mut no_tty = false;
+    let mut verbose = false;
+    let mut yes = false;
+    let mut key_file: Option<PathBuf> = None;
+    let mut profile: Option<ProfileArg> = None;
+    let mut files: Vec<PathBuf> = Vec::new();
+
+    while let Some(raw) = iter.next() {
+        let arg = raw.to_str()?;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid => return None,
+            GlobalFlagStep::NotGlobal => {}
+        }
+
+        if arg == "-" {
+            files.push(PathBuf::from("-"));
+            continue;
+        }
+
+        match arg {
+            "--detach-sign" => {
+                if detach_sign {
+                    return None;
+                }
+                detach_sign = true;
+            }
+            "--sign" => {
+                if sign {
+                    return None;
+                }
+                sign = true;
+            }
+            "--armor" => {
+                if armor {
+                    return None;
+                }
+                armor = true;
+            }
+            "--local-user" => {
+                if local_user.is_some() {
+                    return None;
+                }
+                local_user = Some(next_non_flag_value(&mut iter)?.to_owned());
+            }
+            "--verify" => {
+                if verify {
+                    return None;
+                }
+                verify = true;
+            }
+            "--status-fd" => {
+                if status_fd.is_some() {
+                    return None;
+                }
+                let val = iter.next()?.to_str()?;
+                status_fd = Some(parse_status_fd(val)?);
+            }
+            "--keyid-format" => {
+                if keyid_format.is_some() {
+                    return None;
+                }
+                keyid_format = Some(next_non_flag_value(&mut iter)?.to_owned());
+            }
+            "--output" => {
+                if output.is_some() {
+                    return None;
+                }
+                output = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
+            }
+            "--batch" => {
+                if batch {
+                    return None;
+                }
+                batch = true;
+            }
+            "--no-tty" => {
+                if no_tty {
+                    return None;
+                }
+                no_tty = true;
+            }
+            "--verbose" => {
+                if verbose {
+                    return None;
+                }
+                verbose = true;
+            }
+            "--yes" => {
+                if yes {
+                    return None;
+                }
+                yes = true;
+            }
+            "--key-file" => {
+                if key_file.is_some() {
+                    return None;
+                }
+                key_file = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
+            }
+            "--profile" => {
+                if profile.is_some() {
+                    return None;
+                }
+                let val = iter.next()?.to_str()?;
+                profile = Some(parse_profile_arg(val)?);
+            }
+            _ => {
+                if let Some(val) = arg.strip_prefix("--local-user=") {
+                    if local_user.is_some() {
+                        return None;
+                    }
+                    local_user = Some(non_flag_value(val)?.to_owned());
+                } else if let Some(val) = arg.strip_prefix("--status-fd=") {
+                    if status_fd.is_some() {
+                        return None;
+                    }
+                    status_fd = Some(parse_status_fd(val)?);
+                } else if let Some(val) = arg.strip_prefix("--keyid-format=") {
+                    if keyid_format.is_some() {
+                        return None;
+                    }
+                    keyid_format = Some(non_flag_value(val)?.to_owned());
+                } else if let Some(val) = arg.strip_prefix("--output=") {
+                    if output.is_some() {
+                        return None;
+                    }
+                    output = Some(PathBuf::from(non_flag_value(val)?));
+                } else if let Some(val) = arg.strip_prefix("--key-file=") {
+                    if key_file.is_some() {
+                        return None;
+                    }
+                    key_file = Some(PathBuf::from(non_flag_value(val)?));
+                } else if let Some(val) = arg.strip_prefix("--profile=") {
+                    if profile.is_some() {
+                        return None;
+                    }
+                    profile = Some(parse_profile_arg(val)?);
+                } else if arg.starts_with("--") {
+                    return None;
+                } else if let Some(short_cluster) = arg.strip_prefix('-') {
+                    for (offset, ch) in short_cluster.char_indices() {
+                        match ch {
+                            'b' => {
+                                if detach_sign {
+                                    return None;
+                                }
+                                detach_sign = true;
+                            }
+                            's' => {
+                                if sign {
+                                    return None;
+                                }
+                                sign = true;
+                            }
+                            'a' => {
+                                if armor {
+                                    return None;
+                                }
+                                armor = true;
+                            }
+                            'v' => {
+                                if verbose {
+                                    return None;
+                                }
+                                verbose = true;
+                            }
+                            'u' => {
+                                if local_user.is_some() {
+                                    return None;
+                                }
+                                let rest =
+                                    short_cluster.get(offset.saturating_add(ch.len_utf8())..)?;
+                                let val = if rest.is_empty() {
+                                    next_non_flag_value(&mut iter)?
+                                } else {
+                                    non_flag_value(rest)?
+                                };
+                                local_user = Some(val.to_owned());
+                                break;
+                            }
+                            'o' => {
+                                if output.is_some() {
+                                    return None;
+                                }
+                                let rest =
+                                    short_cluster.get(offset.saturating_add(ch.len_utf8())..)?;
+                                let val = if rest.is_empty() {
+                                    next_non_flag_value(&mut iter)?
+                                } else {
+                                    non_flag_value(rest)?
+                                };
+                                output = Some(PathBuf::from(val));
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                } else {
+                    files.push(PathBuf::from(non_flag_value(arg)?));
+                }
+            }
+        }
+    }
+
+    Some(FastPath::GitSigner {
+        mode: globals.output_mode(),
+        args: Box::new(GitSignerArgs {
+            detach_sign,
+            sign,
+            armor,
+            local_user,
+            verify,
+            status_fd,
+            keyid_format,
+            output,
+            batch,
+            no_tty,
+            verbose,
+            yes,
+            key_file,
+            signer_backend: None,
+            key_uri: None,
+            ca_bundle: None,
+            profile,
+            pins: Vec::new(),
+            pins_file: None,
+            revocation_file: None,
+            revocation_authorities: Vec::new(),
+            format: None,
+            ssh_key: None,
+            pqsig_dir: None,
+            files,
+        }),
+    })
+}
+
+/// Fast path for bare `--version` / `-V`, plain `key`, `inspect`, common
+/// `verify`, and standard Git `git-signer` invocations, bypassing `clap`
+/// completely.
+pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+    if args.is_empty() || args.len() > MAX_VERIFY_FAST_PATH_ARGS {
+        return None;
+    }
+
+    let mut globals = GlobalFlags::default();
+    let mut iter = args.iter();
+
+    while let Some(raw) = iter.next() {
+        let arg = raw.to_str()?;
+        match globals.try_consume(arg, &mut iter) {
+            GlobalFlagStep::Consumed => continue,
+            GlobalFlagStep::ConflictOrInvalid => return None,
+            GlobalFlagStep::NotGlobal => match arg {
+                "--version" | "-V" => return match_version_rest(args.len(), globals, iter),
+                "key" => return match_key_rest(args.len(), globals, iter),
+                "inspect" => return match_inspect_rest(args.len(), globals, iter),
+                "verify" => return match_verify_rest(args.len(), globals, iter),
+                "git-signer" => return match_git_signer_rest(args.len(), globals, iter),
+                _ => return None,
+            },
+        }
+    }
+
+    None
 }
