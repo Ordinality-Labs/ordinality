@@ -1,7 +1,5 @@
 //! Library-backed repository builder (`Built`) for CLI integration tests.
 
-#![allow(dead_code)]
-
 use std::fs;
 
 use pqvcs_cli::keys::{delegation_path, Signer};

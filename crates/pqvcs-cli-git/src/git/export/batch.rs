@@ -1,17 +1,22 @@
 //! Batch-staging and coalesced flush helpers for Git export.
 
+use std::collections::HashMap;
+
 use pqvcs_cli_core::keys::{DynSignerRef, SignerProvider};
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::tree::{CachedTrees, TreeCache};
 use pqvcs_cli_core::CliError;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, View};
 
+use super::super::attributes::AttributesLoader;
 use super::super::binary::Git;
 use super::super::config::GitConfig;
+use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::mapping::Mapping;
-use super::super::objects::LooseWriter;
+use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
-use super::{load_from, stage_export_with_batch, ExportReport};
+use super::{load_from, plan_refs, planned, ExportReport, Exporter, Objects};
 use crate::bridge_context::DesiredHead;
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -71,9 +76,103 @@ pub(crate) fn export_with_config_and_head(
         desired_head,
         &batch,
         &view,
+        None,
     )?;
     flush_export_batch_and_writer(repo, git, batch, writer)?;
     Ok(report)
+}
+
+/// Stages all Git loose objects and Ordinality `GitCommitRecord` objects for
+/// `view` into the caller's `FsStoreBatch` and a returned `LooseWriter`,
+/// without flushing either yet so callers can coalesce durability barriers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_export_with_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    signer: &dyn SignerProvider,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
+    batch: &pqvcs_kernel::store::FsStoreBatch,
+    view: &View,
+    cached_trees: Option<CachedTrees>,
+) -> Result<(ExportReport, LooseWriter, Option<CatFile>), CliError> {
+    let observed = match observed {
+        Some(state) => state,
+        None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+    };
+    let mut report = ExportReport {
+        observed,
+        updates: Vec::new(),
+        head: None,
+        head_commit: None,
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let active_wc = repo.workspace_working_copy(view)?;
+    let wc: Change = load_from(batch, active_wc)?;
+    let tree_cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(batch, cached),
+        None => TreeCache::new(batch),
+    };
+    let mut exporter = Exporter {
+        objects: Objects {
+            repo,
+            store: batch,
+            tree_cache,
+            git,
+            cfg,
+            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
+            reader: None,
+            checker: None,
+        },
+        attrs_loader: AttributesLoader::new(repo, cfg),
+        scratch: AttributeScratch::new(repo, cfg),
+        filter_state: FilterState::load(repo),
+        driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
+        idx,
+        signer,
+        mapping,
+        resolved: HashMap::new(),
+        written: HashMap::new(),
+        commits: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for revision in wc
+        .parents
+        .iter()
+        .chain(view.branches().iter().map(|(_, id)| id))
+        .chain(view.tags().iter().map(|(_, id)| id))
+    {
+        exporter.resolve(revision, active_wc)?;
+    }
+    plan_refs(
+        repo,
+        idx,
+        mapping,
+        cfg,
+        view,
+        wc.parents.first(),
+        &exporter.resolved,
+        desired_head,
+        &mut report,
+    )?;
+    for revision in wc.parents.iter().skip(1) {
+        if let Err(reason) = planned(&exporter.resolved, revision)? {
+            report.warnings.push(format!(
+                "could not export working-copy parent {}: {reason}; restore the missing objects, then run 'ord git sync'",
+                hex::encode(revision.digest())
+            ));
+        }
+    }
+    exporter.filter_state.save_best_effort(repo);
+    report
+        .warnings
+        .extend(std::mem::take(&mut exporter.warnings));
+    report.commits = std::mem::take(&mut exporter.commits);
+    Ok((report, exporter.objects.writer, exporter.objects.reader))
 }
 
 /// Flushes an `FsStoreBatch` and a `LooseWriter` together, coalescing their

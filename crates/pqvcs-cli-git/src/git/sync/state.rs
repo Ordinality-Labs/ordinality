@@ -11,6 +11,8 @@ use crate::git::index::ResetTarget;
 use crate::git::refs::{GitState, RefError, RefUpdate};
 use crate::git::{git_unavailable_error, GitUnavailablePolicy};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::keys::SignerProvider;
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 
 pub(super) fn resolve_git_and_config(
@@ -407,4 +409,38 @@ pub(super) fn render_head(head: &HeadState) -> String {
         HeadState::Unborn(name) => format!("unborn {}", hex::encode(name)),
         HeadState::Detached(id) => format!("detached {}", hex::encode(id.bytes())),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn import_interference_if_needed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &dyn SignerProvider,
+    git: &Git,
+    cfg: &GitConfig,
+    source: Option<&GitState>,
+    actual: &GitState,
+    interference: &Interference,
+) -> Result<(), CliError> {
+    if !interference.any() {
+        return Ok(());
+    }
+    let logical = logical_sync_state(source, actual, interference);
+    let baseline = GitSyncRecord::new(
+        cfg.object_format,
+        logical.head,
+        logical.refs.into_iter().collect(),
+        Vec::new(),
+        Vec::new(),
+    )?;
+    let mut import_ctx = BridgeContext::default();
+    import_ctx.set_git(git.clone());
+    import_ctx.set_config(cfg.clone());
+    crate::git::import::import_with_baseline(
+        repo,
+        idx,
+        signer,
+        Some(&baseline),
+        Some(&mut import_ctx),
+    )
 }

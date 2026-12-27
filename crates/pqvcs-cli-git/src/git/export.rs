@@ -1,6 +1,7 @@
 //! Planning Git exports and constructing their objects.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
@@ -19,11 +20,10 @@ use super::convert::{self, AttributeScratch, Cleaned, FilterReusePolicy, FilterS
 use super::drift::{ref_for_branch, ref_for_tag};
 use super::mapping::Mapping;
 use super::objects::{
-    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source,
-    read_loose_stored_object, tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter,
-    NewCommit,
+    check_object_type, commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body,
+    CatFile, CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
-use super::refs::{self, GitState, RefUpdate};
+use super::refs::RefUpdate;
 use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
@@ -31,7 +31,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::conflict;
 use pqvcs_cli_core::wc::portable::fold_key;
-use pqvcs_cli_core::wc::tree::TreeBudget;
+use pqvcs_cli_core::wc::tree::{TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
 mod types;
@@ -54,94 +54,7 @@ pub fn export(
 mod batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
-pub(crate) use batch::flush_export_batch_and_writer;
-
-/// Stages all Git loose objects and Ordinality `GitCommitRecord` objects for
-/// `view` into the caller's `FsStoreBatch` and a returned `LooseWriter`,
-/// without flushing either yet so callers can coalesce durability barriers.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stage_export_with_batch(
-    repo: &Repo,
-    idx: &OpIndex,
-    signer: &dyn SignerProvider,
-    mapping: &Mapping,
-    git: &Git,
-    cfg: &GitConfig,
-    observed: Option<GitState>,
-    desired_head: Option<&DesiredHead>,
-    batch: &pqvcs_kernel::store::FsStoreBatch,
-    view: &View,
-) -> Result<(ExportReport, LooseWriter, Option<CatFile>), CliError> {
-    let observed = match observed {
-        Some(state) => state,
-        None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
-    };
-    let mut report = ExportReport {
-        observed,
-        updates: Vec::new(),
-        head: None,
-        head_commit: None,
-        commits: Vec::new(),
-        warnings: Vec::new(),
-    };
-    let active_wc = repo.workspace_working_copy(view)?;
-    let wc: Change = load_from(batch, active_wc)?;
-    let mut exporter = Exporter {
-        objects: Objects {
-            repo,
-            store: batch,
-            git,
-            cfg,
-            writer: LooseWriter::new(git.common_dir().join("objects"), cfg.object_format),
-            reader: None,
-            checker: None,
-        },
-        attrs_loader: AttributesLoader::new(repo, cfg),
-        scratch: AttributeScratch::new(repo, cfg),
-        filter_state: FilterState::load(repo),
-        driver_fingerprints: convert::compute_driver_fingerprints(repo.root(), cfg),
-        idx,
-        signer,
-        mapping,
-        resolved: HashMap::new(),
-        written: HashMap::new(),
-        commits: Vec::new(),
-        warnings: Vec::new(),
-    };
-    for revision in wc
-        .parents
-        .iter()
-        .chain(view.branches().iter().map(|(_, id)| id))
-        .chain(view.tags().iter().map(|(_, id)| id))
-    {
-        exporter.resolve(revision, active_wc)?;
-    }
-    plan_refs(
-        repo,
-        idx,
-        mapping,
-        cfg,
-        view,
-        wc.parents.first(),
-        &exporter.resolved,
-        desired_head,
-        &mut report,
-    )?;
-    for revision in wc.parents.iter().skip(1) {
-        if let Err(reason) = planned(&exporter.resolved, revision)? {
-            report.warnings.push(format!(
-                "could not export working-copy parent {}: {reason}; restore the missing objects, then run 'ord git sync'",
-                hex::encode(revision.digest())
-            ));
-        }
-    }
-    exporter.filter_state.save_best_effort(repo);
-    report
-        .warnings
-        .extend(std::mem::take(&mut exporter.warnings));
-    report.commits = std::mem::take(&mut exporter.commits);
-    Ok((report, exporter.objects.writer, exporter.objects.reader))
-}
+pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};
 
 fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
@@ -341,11 +254,14 @@ impl Exporter<'_> {
             .map_or(inherited, GitCommitRecord::foreign_entries);
         let attrs = self
             .attrs_loader
-            .load_in(self.objects.store, &change.tree)?;
+            .load_in_cached(&mut self.objects.tree_cache, &change.tree)?;
         let parent_attrs = parent
             .as_ref()
             .and_then(|parent| parent.ord.as_ref())
-            .map(|tree| self.attrs_loader.load_in(self.objects.store, tree))
+            .map(|tree| {
+                self.attrs_loader
+                    .load_in_cached(&mut self.objects.tree_cache, tree)
+            })
             .transpose()?;
         let current_snapshot = convert::snapshot_for_attrs(&attrs, &self.driver_fingerprints);
         let parent_snapshot = parent
@@ -493,6 +409,8 @@ pub struct Objects<'a> {
     #[doc(hidden)]
     pub store: &'a dyn ObjectStore,
     #[doc(hidden)]
+    pub tree_cache: TreeCache<'a>,
+    #[doc(hidden)]
     pub git: &'a Git,
     #[doc(hidden)]
     pub cfg: &'a GitConfig,
@@ -543,15 +461,6 @@ impl Objects<'_> {
             record_export_git_tree_read();
         }
         if let Some((kind, body)) = self.writer.read_staged(id)? {
-            return if kind == expected {
-                Ok(Some(body))
-            } else {
-                Err(CliError::GitData(
-                    "unexpected Git object type during export",
-                ))
-            };
-        }
-        if let Some((kind, body)) = read_loose_stored_object(self.git, id) {
             return if kind == expected {
                 Ok(Some(body))
             } else {
@@ -733,9 +642,9 @@ struct DirFrame<'f> {
     path: Vec<u8>,
     prefix: Vec<u8>,
     depth: usize,
-    tree: Tree,
+    tree: Rc<Tree>,
     tree_index: usize,
-    parent_ord: Tree,
+    parent_ord: Rc<Tree>,
     parent_git: BTreeMap<Vec<u8>, GitTreeEntry>,
     foreign: &'f [ForeignEntry],
     foreign_rest: &'f [ForeignEntry],
@@ -782,15 +691,14 @@ impl TreeBuilder<'_, '_> {
             .into_iter()
             .map(|entry| (entry.name.clone(), entry))
             .collect();
-        let parent_ord = parent
-            .and_then(|parent| parent.ord)
-            .map(|id| load_from::<Tree>(self.objects.store, &id))
-            .transpose()?
-            .unwrap_or_default();
-        let tree = ord
-            .map(|id| load_from::<Tree>(self.objects.store, id))
-            .transpose()?
-            .unwrap_or_default();
+        let parent_ord = match parent.and_then(|parent| parent.ord) {
+            Some(id) => self.objects.tree_cache.load(&id)?,
+            None => Rc::new(Tree::default()),
+        };
+        let tree = match ord {
+            Some(id) => self.objects.tree_cache.load(id)?,
+            None => Rc::new(Tree::default()),
+        };
         budget.enter(&tree, &path)?;
         Ok(EnterDir::Frame(DirFrame {
             parent_name,
@@ -835,8 +743,11 @@ impl TreeBuilder<'_, '_> {
             EnterDir::Frame(frame) => frame,
         };
         if let Some(ord_id) = ord {
-            self.attrs_loader
-                .validate_tree_budget(self.objects.store, ord_id, path)?;
+            self.attrs_loader.validate_tree_budget_cached(
+                &mut self.objects.tree_cache,
+                ord_id,
+                path,
+            )?;
         }
         let mut stack = vec![root];
         loop {

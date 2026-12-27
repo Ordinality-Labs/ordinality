@@ -127,7 +127,7 @@ jobs:
           cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
-      - name: Verify Linux ELF RELR packing
+      - name: Verify Linux ELF stripping, RELR packing, and size
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -140,7 +140,18 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+            secs="$(readelf -SW "$bin")"
+            if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
+              echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
+              printf '%s\n' "$secs" >&2
+              exit 1
+            fi
           done
+          sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
+          if [ "$sign_size" -gt 3145728 ]; then
+            echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 3145728)" >&2
+            exit 1
+          fi
       - name: Check ord binary size and ELF budget (Linux x86_64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
