@@ -381,3 +381,143 @@ fn at03_wrong_verified_pin_is_refused_without_overwriting_restore_head() {
         "wrong-pin restore must leave the durable restore head byte-for-byte unchanged"
     );
 }
+
+#[test]
+fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
+    use std::collections::BTreeMap;
+
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_foundation::storage::{
+        CreateExclusiveOutcome, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata,
+        StoragePath,
+    };
+
+    struct CountingSimFs {
+        inner: SimFs,
+        create_single_calls: usize,
+        create_batch_calls: usize,
+        sync_dirs_calls: Vec<Vec<StoragePath>>,
+        read_at_offset_zero: BTreeMap<StoragePath, usize>,
+        truncate_batch_outcomes: bool,
+    }
+
+    impl CountingSimFs {
+        fn new() -> Self {
+            Self {
+                inner: SimFs::new(),
+                create_single_calls: 0,
+                create_batch_calls: 0,
+                sync_dirs_calls: Vec::new(),
+                read_at_offset_zero: BTreeMap::new(),
+                truncate_batch_outcomes: false,
+            }
+        }
+        fn reset_counters(&mut self) {
+            self.create_single_calls = 0;
+            self.create_batch_calls = 0;
+            self.sync_dirs_calls.clear();
+            self.read_at_offset_zero.clear();
+        }
+    }
+
+    impl StorageFs for CountingSimFs {
+        fn read_at(
+            &mut self,
+            path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            if offset == 0 {
+                *self.read_at_offset_zero.entry(path.clone()).or_default() += 1;
+            }
+            self.inner.read_at(path, offset, buf)
+        }
+        fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            self.inner.stat(path)
+        }
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.create_single_calls += 1;
+            self.inner.create_exclusive(path, bytes)
+        }
+        fn create_exclusive_batch(
+            &mut self,
+            items: &[(&StoragePath, &[u8])],
+        ) -> Result<Vec<CreateExclusiveOutcome>, StorageFailure> {
+            self.create_batch_calls += 1;
+            let mut outcomes = self.inner.create_exclusive_batch(items)?;
+            if self.truncate_batch_outcomes {
+                outcomes.pop();
+            }
+            Ok(outcomes)
+        }
+        fn publish(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+            mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            self.inner.publish(path, bytes, mode)
+        }
+        fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+            self.inner.sync_dir(path)
+        }
+        fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+            self.sync_dirs_calls
+                .push(paths.iter().map(|p| (*p).clone()).collect());
+            self.inner.sync_dirs(paths)
+        }
+    }
+
+    let fixture = fixture();
+    let mut store = ClosureBackupStore::new(CountingSimFs::new(), paths());
+    let bundle_id = install_fixture(&mut store, &fixture);
+    let receipts = receipt_verifier(&fixture);
+    let verification = input(&fixture, &receipts, &[]);
+    store.storage_mut().reset_counters();
+
+    let outcome = store.restore_backup(&verification).expect("restore backup");
+    assert!(matches!(outcome, RestoreOutcome::Restored(_)));
+    assert_eq!(store.storage().create_single_calls, 0);
+    assert_eq!(store.storage().create_batch_calls, 1);
+    assert_eq!(store.storage().sync_dirs_calls.len(), 1);
+    let raw_path = paths()
+        .object_path(&bundle_id, &fixture.raw_item.original)
+        .expect("raw path");
+    let marker_path = paths()
+        .object_path(&bundle_id, &fixture.marker_item.original)
+        .expect("marker path");
+    assert_eq!(
+        store.storage().read_at_offset_zero.get(&raw_path).copied(),
+        Some(1),
+        "raw object must be read back exactly once"
+    );
+    assert_eq!(
+        store
+            .storage()
+            .read_at_offset_zero
+            .get(&marker_path)
+            .copied(),
+        Some(1),
+        "marker object must be read back exactly once"
+    );
+
+    // Mismatched outcomes.len() fails closed before restore_head publication.
+    let mut bad_store = ClosureBackupStore::new(CountingSimFs::new(), paths());
+    install_fixture(&mut bad_store, &fixture);
+    bad_store.storage_mut().truncate_batch_outcomes = true;
+    assert_eq!(
+        bad_store.restore_backup(&verification),
+        Err(ClosureBackupError::Storage(StorageFailure::Backend(
+            BackendError::new(BackendErrorKind::ProtocolViolation)
+        )))
+    );
+    assert!(bad_store
+        .storage()
+        .inner
+        .volatile_bytes(paths().restore_head())
+        .is_none());
+}

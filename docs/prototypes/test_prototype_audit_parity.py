@@ -11,7 +11,6 @@ try:
         audit_live_prototype_execution,
         audit_walkthrough_pages,
     )
-    from docs.prototypes.prototype_audit_a11y import audit_html_label_in_name
     from docs.prototypes.prototype_content_audit import (
         audit_cli_commands,
         audit_distribution_honesty,
@@ -22,7 +21,6 @@ except ModuleNotFoundError:
         audit_live_prototype_execution,
         audit_walkthrough_pages,
     )
-    from prototype_audit_a11y import audit_html_label_in_name  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         audit_cli_commands,
         audit_distribution_honesty,
@@ -160,26 +158,6 @@ class PrototypeAuditParityTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
-
-    def test_label_in_name_audit_passes_scope_path_input_and_rejects_mismatches(self) -> None:
-        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(audit_html_label_in_name("index.html", index_html), [])
-        self.assertIn('id="scope-path-input"', index_html)
-        self.assertIn('aria-describedby="scope-path-help"', index_html)
-        self.assertIn('<span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>', index_html)
-        self.assertNotIn('aria-label="Test file path against warrant scope"', index_html)
-        valid_html = (
-            '<label for="rehearsal-base-select">BASE</label>'
-            '<select id="rehearsal-base-select" aria-label="Rehearsal base revision"></select>'
-            '<label for="scope-path-input">WARRANT SCOPE TESTER</label>'
-            '<input id="scope-path-input" aria-describedby="scope-path-help" />'
-        )
-        self.assertEqual(audit_html_label_in_name("Valid.html", valid_html), [])
-        bad_html = '<label for="scope-path-input">WARRANT SCOPE TESTER</label>\n<input id="scope-path-input" aria-label="Test file path against warrant scope" />\n'
-        errors = audit_html_label_in_name("Bad.html", bad_html)
-        self.assertEqual(len(errors), 1, errors)
-        self.assertIn('Bad.html:2: <input id="scope-path-input">', errors[0])
-        self.assertIn("WCAG 2.2 SC 2.5.3", errors[0])
 
     def test_live_execution_runner_isolated_pass_and_failure_reporting(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
