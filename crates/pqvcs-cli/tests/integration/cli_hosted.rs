@@ -121,8 +121,8 @@ fn hosted_preview_discloses_exact_scope_and_writes_nothing() {
         "requested_grants = enrolled-reader,policy-publisher,witness-submitter,evidence-writer,evidence-reader,exporter\n",
         "transfer_choices = policy-distribution,witness-operations,evidence-retention\n",
         "evidence_classes = enrollment-metadata,policy-releases,accepted-proof-bytes,witness-evidence\n",
-        "retention_ms = 30000\n",
-        "cancellation_export_ms = 5000\n",
+        "retention_ms = 30s (30000 ms)\n",
+        "cancellation_export_ms = 5s (5000 ms)\n",
     ] {
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
