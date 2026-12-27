@@ -342,3 +342,68 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     test_case.assertEqual(found_restore_jobs, expected_restore_jobs)
     test_case.assertEqual(found_save_jobs, expected_save_jobs)
     test_case.assertEqual(found_cache_key_prefix_jobs, expected_cache_key_prefix_jobs)
+
+    # Also enforce the same AWS-LC prefix state contract on nightly.yml and bencher.yml.
+    for rel_path, expected_job, expect_save in (
+        (".github/workflows/nightly.yml", "tier4_rust", False),
+        (".github/workflows/bencher.yml", "bench", True),
+    ):
+        with test_case.subTest(workflow=rel_path, job=expected_job):
+            wf_text = (ROOT / rel_path).read_text(encoding="utf-8")
+            wf_jobs = wf_text.split("\njobs:\n", 1)[1]
+            wf_match = re.search(
+                rf"^  {re.escape(expected_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                wf_jobs,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(wf_match, f"{rel_path} missing job {expected_job}")
+            assert wf_match is not None
+            wf_body = wf_match.group(1)
+
+            aws_pos = wf_body.find("id: aws_lc_prefix")
+            restore_pos = wf_body.find("- name: Restore target cache")
+            test_case.assertNotEqual(aws_pos, -1, f"{rel_path}:{expected_job} missing id: aws_lc_prefix")
+            test_case.assertLess(aws_pos, restore_pos)
+
+            restore_match = re.search(
+                r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
+                wf_body,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(restore_match)
+            assert restore_match is not None
+            restore_body = restore_match.group(1)
+            primary_match = re.search(r"^\s+key:\s*(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE)
+            test_case.assertIsNotNone(primary_match)
+            assert primary_match is not None
+            test_case.assertRegex(primary_match.group(1), key_prefix_re)
+
+            restore_keys = re.findall(
+                r"^\s{12}(rust-target-.+?)\s*$", restore_body, flags=re.MULTILINE
+            )
+            test_case.assertGreaterEqual(len(restore_keys), 3)
+            for rk in restore_keys:
+                test_case.assertRegex(rk, key_prefix_re)
+
+            if expect_save:
+                for step_name in (
+                    "Prepare target cache pruning",
+                    "Prune stale target artifacts",
+                    "Save target cache",
+                ):
+                    step_match = re.search(
+                        rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
+                        wf_body,
+                        flags=re.MULTILINE | re.DOTALL,
+                    )
+                    test_case.assertIsNotNone(step_match, f"{rel_path}:{expected_job} missing {step_name}")
+                    assert step_match is not None
+                    step_if = next(
+                        (
+                            line.strip()
+                            for line in step_match.group(1).splitlines()
+                            if line.strip().startswith("if:")
+                        ),
+                        "",
+                    )
+                    test_case.assertIn(AWS_LC_PREFIX_VALID_GUARD, step_if)
