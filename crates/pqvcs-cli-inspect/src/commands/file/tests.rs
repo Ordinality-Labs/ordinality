@@ -1,3 +1,6 @@
+use std::ops::ControlFlow;
+
+use super::super::file_search::PatternMatcher;
 use super::*;
 
 #[test]
