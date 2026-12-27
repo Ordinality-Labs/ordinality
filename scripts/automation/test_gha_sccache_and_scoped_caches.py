@@ -449,7 +449,7 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_extra_checks", "macos_secondary"):
+        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_extra_checks", "macos_secondary"):
             expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
         for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
             expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
@@ -490,6 +490,24 @@ cat "{caches_file.as_posix()}"
         for family in ("sentry-sidecar", "cargo-registry-packed", "aws-lc-prefix"):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+
+    def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job macos_clippy")
+        assert job_match is not None
+        job_body = job_match.group(1)
+        for forbidden in (
+            "Restore sccache cache",
+            "actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "sccache --show-stats",
+        ):
+            self.assertNotIn(forbidden, job_body)
 
 
 if __name__ == "__main__":
