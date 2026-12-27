@@ -54,6 +54,10 @@ inputs:
     description: "true compiles `ord` from this repository's source instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits)."
     required: false
     default: "false"
+  build-profile:
+    description: "Cargo profile used when compiling `ord` from source (`release-dist` or `release`). Defaults to `release-dist`."
+    required: false
+    default: "release-dist"
   verify-attestation:
     description: "true verifies the downloaded release archive's GitHub build provenance attestation via gh attestation verify."
     required: false
@@ -93,6 +97,7 @@ runs:
         INPUT_JSON: ${{ inputs.json }}
         INPUT_CACHE: ${{ inputs.cache }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
 
@@ -140,8 +145,18 @@ runs:
       id: cache_keys
       if: inputs.cache == 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
+      env:
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
       run: |
         set -euo pipefail
+        build_profile="${INPUT_BUILD_PROFILE:-release-dist}"
+        case "$build_profile" in
+          release-dist|release) ;;
+          *)
+            echo "::error::build-profile must be release-dist or release, not '$build_profile'" >&2
+            exit 1
+            ;;
+        esac
         action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
         rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
         channel="$(tr -d '\r' < "$action_repo/rust-toolchain.toml" | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
@@ -194,15 +209,16 @@ runs:
         if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
           bin_name="ord.exe"
         fi
-        bin="$target/release-dist/$bin_name"
-        stamp_file="$target/release-dist/ord.cache-stamp"
-        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        bin="$target/$build_profile/$bin_name"
+        stamp_file="$target/$build_profile/ord.cache-stamp"
+        build_stamp="${build_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
           local_bin_hit="true"
         fi
         {
           echo "bin-name=$bin_name"
+          echo "build-profile=$build_profile"
           echo "toolchain-dir=$toolchain_dir"
           echo "toolchain-installed=$toolchain_installed"
           echo "toolchain-hash=$toolchain_hash"
@@ -217,8 +233,8 @@ runs:
       if: inputs.cache == 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}
-        key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        path: ${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}
+        key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
 
     - name: Restore pinned Rust toolchain cache
       id: toolchain_cache
@@ -240,6 +256,7 @@ runs:
       if: steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       env:
+        INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
         LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
         BUILD_STAMP: ${{ steps.cache_keys.outputs.build-stamp }}
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
@@ -247,12 +264,20 @@ runs:
         TOOLCHAIN_INSTALLED: ${{ steps.cache_keys.outputs.toolchain-installed }}
       run: |
         set -euo pipefail
+        build_profile="${INPUT_BUILD_PROFILE:-release-dist}"
+        case "$build_profile" in
+          release-dist|release) ;;
+          *)
+            echo "::error::build-profile must be release-dist or release, not '$build_profile'" >&2
+            exit 1
+            ;;
+        esac
         target="$RUNNER_TEMP/ord-verify-proof-target"
-        bin="$target/release-dist/ord"
+        bin="$target/$build_profile/ord"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
-        stamp_file="$target/release-dist/ord.cache-stamp"
+        stamp_file="$target/$build_profile/ord.cache-stamp"
         if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
           echo "Reusing local ord binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -272,7 +297,7 @@ runs:
           rustup toolchain install
         fi
         rm -f "$stamp_file"
-        cargo build --profile release-dist --locked -p pqvcs-cli --bin ord --target-dir "$target"
+        cargo build --profile "$build_profile" --locked -p pqvcs-cli --bin ord --target-dir "$target"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
@@ -309,7 +334,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: ${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}
+        path: ${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}
         key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Verify proof bundles offline
