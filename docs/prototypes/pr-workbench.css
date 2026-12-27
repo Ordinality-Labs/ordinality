@@ -1,0 +1,377 @@
+/* Dedicated PR Workbench, Working Copy Hunk Selection, and Git Bridge Clone/Pull Styles
+ * Flat zero-clutter visual system using tokens.css: no gradients, no box shadows, no backdrop blur, no animations.
+ */
+
+/* ── Pull Requests Workbench (3-Column 1280px Grid) ───────────────────── */
+
+.pr-workbench-grid {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) 300px;
+  gap: 16px;
+  align-items: start;
+}
+
+.pr-center-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.pr-forge-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.pr-forge-btn {
+  padding: 6px 8px;
+  min-height: 30px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-sans);
+  background: var(--panel);
+  color: var(--ink-secondary);
+  border: none;
+  cursor: pointer;
+  text-align: center;
+}
+
+.pr-forge-btn + .pr-forge-btn {
+  border-left: 1px solid var(--control-border);
+}
+
+.pr-forge-btn:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.pr-forge-btn[aria-pressed="true"] {
+  background: var(--cobalt);
+  color: var(--panel);
+  font-weight: 600;
+}
+
+.pr-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.pr-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  background: var(--panel);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+.pr-list-item:last-child {
+  border-bottom: none;
+}
+
+.pr-list-item:hover {
+  background: var(--surface);
+}
+
+.pr-list-item[aria-pressed="true"] {
+  background: var(--cobalt-tint);
+  border-left-color: var(--cobalt);
+}
+
+.pr-list-item-head {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.pr-list-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pr-stack-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-low);
+  color: var(--ink-secondary);
+}
+
+.pr-stack-pill.is-primary {
+  background: var(--accent-tint);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.pr-stack-pill.is-draft {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.pr-proof-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.pr-proof-tag.is-verified {
+  color: var(--ok);
+}
+
+.pr-rehearsal-strip {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--ok-tint);
+  border: 1px solid var(--ok-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ok);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pr-rehearsal-strip.is-warn {
+  background: var(--warn-tint);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+.pr-diff-hunk-bar {
+  padding: 6px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.pr-diff-lines {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 20px;
+  overflow-x: auto;
+}
+
+.pr-diff-line {
+  display: flex;
+  padding: 1px 12px;
+  color: var(--ink-secondary);
+}
+
+.pr-diff-line.is-add {
+  background: var(--add-bg);
+  color: var(--add-fg);
+}
+
+.pr-diff-line.is-del {
+  background: var(--del-bg);
+  color: var(--del-fg);
+}
+
+.pr-diff-num {
+  width: 36px;
+  flex-shrink: 0;
+  color: var(--line-num);
+  user-select: none;
+}
+
+.pr-diff-line.is-add .pr-diff-num {
+  color: var(--add-num);
+}
+
+.pr-diff-line.is-del .pr-diff-num {
+  color: var(--del-num);
+}
+
+.pr-diff-sign {
+  width: 14px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.pr-diff-code {
+  white-space: pre;
+}
+
+.pr-proof-row {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pr-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pr-option-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--target-size-min, 24px);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.pr-option-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--cobalt);
+  cursor: pointer;
+}
+
+.pr-review-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.pr-cli-preview-box {
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--cobalt);
+  word-break: break-all;
+}
+
+.pr-output-strip {
+  margin-top: 16px;
+}
+
+.pr-output-pre {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--ink);
+  overflow-x: auto;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+/* ── Working Copy Hunk Selection Bar & Checkboxes ─────────────────────── */
+
+.hunk-patch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.hunk-patch-summary {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.hunk-patch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.btn-patch-cmd {
+  min-height: var(--target-size-min, 24px);
+  padding: 3px 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.btn-patch-cmd:hover {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.hunk-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--target-size-min, 24px);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  margin-right: 4px;
+}
+
+.hunk-select-checkbox {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--cobalt);
+  cursor: pointer;
+}
+
+/* ── Git Bridge Clone / Pull Preview Row ──────────────────────────────── */
+
+.bridge-clone-pull-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+@media (max-width: 960px) {
+  .pr-workbench-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pr-review-grid,
+  .bridge-clone-pull-row {
+    grid-template-columns: 1fr;
+  }
+}
