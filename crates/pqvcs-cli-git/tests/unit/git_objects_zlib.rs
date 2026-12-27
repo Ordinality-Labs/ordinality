@@ -9,7 +9,8 @@ use pqvcs_cli_git::git::objects::zlib::{
     write_stored_zlib_unbuffered, MAX_LOOSE_INFLATE_COMPRESSED_BYTES,
 };
 use pqvcs_cli_git::git::objects::{
-    read_cat_file_response, take_cat_file_read_counts, take_cat_file_starts, CatFile, LooseWriter,
+    read_cat_file_response, take_cat_file_check_starts, take_cat_file_read_counts,
+    take_cat_file_starts, tree_body, CatFile, CatFileCheck, GitTreeEntry, LooseWriter,
 };
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::history::ChangeId;
@@ -509,4 +510,61 @@ fn cat_file_in_linked_worktree_resolves_loose_and_packed_replacement_refs_via_co
         Some((GitObjectType::Blob, blob_a_body))
     );
     assert_eq!(take_cat_file_starts(), 0);
+}
+
+#[test]
+fn cat_file_check_respects_replacement_refs_and_falls_back_to_git() {
+    let scratch = Scratch::new();
+    let git = init_git_repo(&scratch.0);
+    let objects = scratch.0.join(".git").join("objects");
+    let format = ObjectFormat::Sha1;
+    let writer = LooseWriter::new(objects, format);
+    let blob_id = writer.write(GitObjectType::Blob, b"original").unwrap();
+    let tree = tree_body(&[GitTreeEntry {
+        mode: 0o100644,
+        name: b"replaced".to_vec(),
+        id: blob_id.clone(),
+    }])
+    .unwrap();
+    let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
+    writer.flush().unwrap();
+
+    // Without replacement refs, loose object checks run in-process with zero spawns.
+    let _ = take_cat_file_check_starts();
+    let mut direct_checker = CatFileCheck::start(&git).unwrap();
+    assert_eq!(
+        direct_checker.check(&blob_id).unwrap(),
+        Some(GitObjectType::Blob)
+    );
+    assert_eq!(
+        take_cat_file_check_starts(),
+        0,
+        "loose object check without replacement refs should not spawn git cat-file --batch-check"
+    );
+    drop(direct_checker);
+
+    let replace_ref = format!("refs/replace/{}", hex::encode(blob_id.bytes()));
+    let tree_hex = hex::encode(tree_id.bytes());
+    git.run(
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(&replace_ref),
+            OsStr::new(&tree_hex),
+        ],
+        b"",
+    )
+    .unwrap();
+
+    let _ = take_cat_file_check_starts();
+    let mut checker = CatFileCheck::start(&git).unwrap();
+    assert_eq!(
+        checker.check(&blob_id).unwrap(),
+        Some(GitObjectType::Tree),
+        "CatFileCheck must honor refs/replace instead of returning the loose blob type"
+    );
+    assert_eq!(
+        take_cat_file_check_starts(),
+        1,
+        "replacement refs must disable loose shortcut and spawn git cat-file --batch-check"
+    );
 }
