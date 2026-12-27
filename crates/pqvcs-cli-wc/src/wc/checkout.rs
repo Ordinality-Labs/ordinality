@@ -2586,8 +2586,6 @@ impl<'a> Ctx<'a> {
                         temp,
                         dir_link: false,
                         state: PathState::Normal(e.clone()),
-                        #[cfg(windows)]
-                        metadata: None,
                     },
                     pending_sync,
                 })
@@ -2624,8 +2622,6 @@ impl<'a> Ctx<'a> {
                         temp,
                         dir_link,
                         state,
-                        #[cfg(windows)]
-                        metadata: None,
                     },
                     pending_sync,
                 })
@@ -2647,8 +2643,6 @@ impl<'a> Ctx<'a> {
                                 conflict: e.target.clone(),
                                 written: Some(id),
                             },
-                            #[cfg(windows)]
-                            metadata: None,
                         },
                         pending_sync,
                     })
@@ -2779,6 +2773,7 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
         prepared: PreparedWrite,
+        #[cfg(windows)] captured_metadata: Option<WindowsRecordMetadata>,
     ) -> Result<(), CliError> {
         let (abs, staged) = match prepared {
             PreparedWrite::Skip => return Ok(()),
@@ -2898,18 +2893,12 @@ impl<'a> Ctx<'a> {
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     if let Some(staged) = staged_guard.0.take() {
-                        #[cfg(windows)]
-                        let (st, present, captured_metadata) = match staged {
-                            Staged::Temp {
-                                state, metadata, ..
-                            } => (state, true, metadata),
-                            Staged::Absent { state } => (state, false, None),
-                        };
-                        #[cfg(not(windows))]
                         let (st, present) = match staged {
                             Staged::Temp { state, .. } => (state, true),
                             Staged::Absent { state } => (state, false),
                         };
+                        #[cfg(windows)]
+                        let captured_metadata = if present { captured_metadata } else { None };
                         self.set_record_with_metadata(
                             path,
                             st,

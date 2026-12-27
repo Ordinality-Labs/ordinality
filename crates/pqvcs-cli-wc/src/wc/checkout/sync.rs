@@ -34,7 +34,7 @@ use pqvcs_kernel::history::EntryKind;
 
 #[cfg(any(unix, test))]
 use super::is_real_dir;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 use super::Staged;
 #[cfg(windows)]
 use super::WindowsRecordMetadata;
@@ -951,19 +951,16 @@ impl<'a> Ctx<'a> {
         for (idx, (path, e)) in batch.iter().enumerate() {
             if let Some(prepared) = guard.0.pop_front() {
                 #[cfg(windows)]
-                let mut prepared = prepared;
-                #[cfg(windows)]
-                if let Some(meta) = synced_metadata.remove(&idx)
-                    && let PreparedWrite::Staged {
-                        staged: Staged::Temp { metadata, .. },
-                        ..
-                    } = &mut prepared
-                {
-                    *metadata = Some(meta);
-                }
+                let captured_metadata = synced_metadata.remove(&idx);
                 #[cfg(not(windows))]
                 let _ = idx;
-                self.commit_prepared_write(path, e, prepared)?;
+                self.commit_prepared_write(
+                    path,
+                    e,
+                    prepared,
+                    #[cfg(windows)]
+                    captured_metadata,
+                )?;
             }
             self.path_done()?;
         }

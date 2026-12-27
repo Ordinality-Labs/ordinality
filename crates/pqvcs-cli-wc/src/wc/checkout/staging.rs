@@ -19,8 +19,6 @@ pub(super) enum Staged {
         temp: PathBuf,
         dir_link: bool,
         state: PathState,
-        #[cfg(windows)]
-        metadata: Option<WindowsRecordMetadata>,
     },
     Absent {
         state: PathState,
@@ -92,6 +90,8 @@ impl<'a> Ctx<'a> {
     /// step 4).
     pub(super) fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
         let mut prepared = self.stage_write(path, e)?;
+        #[cfg(windows)]
+        let mut captured_metadata = None;
         if let PreparedWrite::Staged {
             abs,
             staged,
@@ -112,10 +112,16 @@ impl<'a> Ctx<'a> {
                 return Err(CliError::io(abs.as_path(), err));
             }
             #[cfg(windows)]
-            if let Staged::Temp { metadata, .. } = staged {
-                *metadata = captured;
+            {
+                captured_metadata = captured;
             }
         }
-        self.commit_prepared_write(path, e, prepared)
+        self.commit_prepared_write(
+            path,
+            e,
+            prepared,
+            #[cfg(windows)]
+            captured_metadata,
+        )
     }
 }

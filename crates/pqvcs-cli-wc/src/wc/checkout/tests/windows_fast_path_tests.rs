@@ -649,8 +649,13 @@ fn windows_checkout_captures_staged_handle_metadata_and_falls_back_for_symlinks_
         pending_sync: PendingSync::None,
     };
     checkout_probe::reset();
-    ctx.commit_prepared_write(b"absent_conflict.txt", &absent_conflict, absent_prepared)
-        .unwrap();
+    ctx.commit_prepared_write(
+        b"absent_conflict.txt",
+        &absent_conflict,
+        absent_prepared,
+        None,
+    )
+    .unwrap();
     let c_absent = checkout_probe::counts();
     assert_eq!(
         c_absent.windows_set_record_captured_hits, 0,
