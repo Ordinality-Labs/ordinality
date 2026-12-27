@@ -3,13 +3,16 @@
 //! Repairs only safe, deterministic issues:
 //! 1. Recreate a missing `.ord/lock` file.
 //! 2. Remove unheld stale `.ord/runs/<id>/active` locks not recorded in the oplog.
-//! 3. Remove confirmed stale colocated Git lock files (`.git/{index,HEAD,packed-refs}.lock`).
+//! 3. Remove stale Bridge-owned `.git/index.lock` files (carrying the
+//!    `ord-index-lock/v1` header) while `.ord/lock` is idle; foreign Git lock
+//!    files (`.git/{index,HEAD,packed-refs}.lock`) are never auto-deleted.
 //! 4. Prune missing native-path linked workspace entries under `.ord/workspaces/`.
 //!
 //! Refuses automatic repair for active writer contention (`LockProbeStatus::WriterActive`),
-//! foreign OS paths, missing primary roots, and non-deterministic orphan classes.
-//! Immediately re-verifies each lock probe before unlinking any lock file, then
-//! re-runs the read-only doctor scan after repairs complete.
+//! foreign Git lock files, foreign OS paths, missing primary roots, and
+//! non-deterministic orphan classes. Immediately re-verifies lock ownership and
+//! `.ord/lock` availability before unlinking any lock file, then re-runs the
+//! read-only doctor scan after repairs complete.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -25,6 +28,7 @@ use crate::commands::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::colocate;
+use crate::git::index::lock as git_index_lock;
 use crate::json::Json;
 use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockProbeStatus, Repo};
@@ -84,7 +88,7 @@ impl PlannedRepair {
                 short_hex(run_hex)
             ),
             Self::StaleGitLock { lock_name, .. } => {
-                format!("remove confirmed stale Git lock .git/{lock_name}")
+                format!("remove stale Bridge-owned Git lock .git/{lock_name}")
             }
             Self::MissingLinkedWorkspace { ws_id, .. } => {
                 format!("prune missing linked workspace metadata .ord/workspaces/{ws_id}")
@@ -243,10 +247,13 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
     };
 
     let lock_status = snapshot.lock_status.unwrap_or(LockProbeStatus::Available);
-    let plan = match (open_index_read_only(repo), snapshot.orphan_report.as_ref()) {
-        (Ok(idx), Some(report)) => build_repair_plan(repo, &idx, lock_status, report),
-        _ => RepairPlan::default(),
-    };
+    let idx_result = open_index_read_only(repo);
+    let plan = build_repair_plan(
+        repo,
+        idx_result.as_ref(),
+        lock_status,
+        snapshot.orphan_report.as_ref(),
+    );
 
     if args.dry_run {
         let summary = RepairSummary {
@@ -321,14 +328,14 @@ pub(super) fn run_fix(args: &DoctorArgs, ctx: &RunContext) -> Result<(), CliErro
 
 fn build_repair_plan(
     repo: &Repo,
-    idx: &OpIndex,
+    idx: Result<&OpIndex, &CliError>,
     lock_status: LockProbeStatus,
-    report: &OrphanReport,
+    report: Option<&OrphanReport>,
 ) -> RepairPlan {
     let mut plan = RepairPlan::default();
     let mut handled_ids: HashSet<String> = HashSet::new();
 
-    // 1. Repository lock (.ord/lock).
+    // 1. Repository lock (.ord/lock) — index-independent.
     match lock_status {
         LockProbeStatus::Available => {}
         LockProbeStatus::Missing => {
@@ -341,9 +348,11 @@ fn build_repair_plan(
         }
         LockProbeStatus::WriterActive => {
             let next = report
-                .items
-                .iter()
-                .find(|i| i.class == OrphanClass::StaleLockOrRoot && i.id == ".ord/lock")
+                .and_then(|r| {
+                    r.items
+                        .iter()
+                        .find(|i| i.class == OrphanClass::StaleLockOrRoot && i.id == ".ord/lock")
+                })
                 .map_or_else(
                     || {
                         "wait for the active process to finish, or retry with --lock-timeout"
@@ -361,58 +370,63 @@ fn build_repair_plan(
     }
 
     // 2. Unheld stale agent run lock files under `.ord/runs/<id>/active` not in oplog.
-    let known_run_hexes = collect_known_run_hexes(idx);
-    let runs_dir = repo.dir().join("runs");
-    if let Ok(entries) = fs::read_dir(&runs_dir) {
-        let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
-        for entry in entries.flatten() {
-            if let Some(run_hex) = entry.file_name().to_str() {
-                dirs.insert(run_hex.to_owned(), entry.path());
+    if let Ok(idx) = idx {
+        let known_run_hexes = collect_known_run_hexes(idx);
+        let runs_dir = repo.dir().join("runs");
+        if let Ok(entries) = fs::read_dir(&runs_dir) {
+            let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
+            for entry in entries.flatten() {
+                if let Some(run_hex) = entry.file_name().to_str() {
+                    dirs.insert(run_hex.to_owned(), entry.path());
+                }
             }
-        }
-        for (run_hex, run_dir) in dirs {
-            if known_run_hexes.contains(&run_hex) {
-                continue;
-            }
-            let active_path = run_dir.join("active");
-            let Ok(meta) = fs::symlink_metadata(&active_path) else {
-                continue;
-            };
-            let id = format!("runs/{}/active", short_hex(&run_hex));
-            if !meta.is_file() {
-                handled_ids.insert(id.clone());
-                plan.skipped.push(SkippedItem {
-                    id,
-                    reason: "refused: stale run lock path is not a regular file".to_owned(),
-                    next: format!("inspect '.ord/runs/{run_hex}/active' manually"),
-                });
-                continue;
-            }
-            if let Ok(file) = File::open(&active_path) {
-                match file.try_lock_shared() {
-                    Ok(()) => {
-                        drop(file);
-                        handled_ids.insert(id);
-                        plan.repairable.push(PlannedRepair::StaleAgentRunLock {
-                            run_hex,
-                            active_path,
-                        });
+            for (run_hex, run_dir) in dirs {
+                if known_run_hexes.contains(&run_hex) {
+                    continue;
+                }
+                let active_path = run_dir.join("active");
+                let Ok(meta) = fs::symlink_metadata(&active_path) else {
+                    continue;
+                };
+                let id = format!("runs/{}/active", short_hex(&run_hex));
+                if !meta.is_file() {
+                    handled_ids.insert(id.clone());
+                    plan.skipped.push(SkippedItem {
+                        id,
+                        reason: "refused: stale run lock path is not a regular file".to_owned(),
+                        next: format!("inspect '.ord/runs/{run_hex}/active' manually"),
+                    });
+                    continue;
+                }
+                if let Ok(file) = File::open(&active_path) {
+                    match file.try_lock_shared() {
+                        Ok(()) => {
+                            drop(file);
+                            handled_ids.insert(id);
+                            plan.repairable.push(PlannedRepair::StaleAgentRunLock {
+                                run_hex,
+                                active_path,
+                            });
+                        }
+                        Err(TryLockError::WouldBlock) => {
+                            handled_ids.insert(id.clone());
+                            plan.skipped.push(SkippedItem {
+                                id,
+                                reason: "refused: agent run lock is actively held".to_owned(),
+                                next: "wait for the active agent run to finish".to_owned(),
+                            });
+                        }
+                        Err(TryLockError::Error(_)) => {}
                     }
-                    Err(TryLockError::WouldBlock) => {
-                        handled_ids.insert(id.clone());
-                        plan.skipped.push(SkippedItem {
-                            id,
-                            reason: "refused: agent run lock is actively held".to_owned(),
-                            next: "wait for the active agent run to finish".to_owned(),
-                        });
-                    }
-                    Err(TryLockError::Error(_)) => {}
                 }
             }
         }
     }
 
-    // 3. Confirmed stale colocated Git lock files.
+    // 3. Colocated Git lock files — index-independent.
+    //    Only Bridge-owned `.git/index.lock` files (carrying `INDEX_LOCK_OWNER_MAGIC`)
+    //    are auto-repairable when `.ord/lock` is idle; foreign Git locks use
+    //    `O_CREAT | O_EXCL` without advisory locks and are never auto-removed.
     if colocate::is_colocated(repo)
         && let Ok(dot_git) = colocate::validate_dot_git(repo.root())
     {
@@ -422,17 +436,6 @@ fn build_repair_plan(
                 continue;
             };
             let id = format!(".git/{lock_name}");
-            if lock_status == LockProbeStatus::WriterActive {
-                handled_ids.insert(id.clone());
-                plan.skipped.push(SkippedItem {
-                    id,
-                    reason: "refused: active ord writer holds .ord/lock".to_owned(),
-                    next:
-                        "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
-                            .to_owned(),
-                });
-                continue;
-            }
             if !meta.is_file() {
                 handled_ids.insert(id.clone());
                 plan.skipped.push(SkippedItem {
@@ -442,29 +445,57 @@ fn build_repair_plan(
                 });
                 continue;
             }
-            if let Ok(file) = File::open(&lock_path) {
-                match file.try_lock_shared() {
-                    Ok(()) => {
-                        drop(file);
-                        handled_ids.insert(id);
-                        plan.repairable.push(PlannedRepair::StaleGitLock {
-                            lock_name,
-                            lock_path,
-                            dot_git: dot_git.clone(),
-                        });
+            if lock_name == "index.lock" {
+                match git_index_lock::is_owned_index_lock(&lock_path) {
+                    Ok(true) => {
+                        if lock_status == LockProbeStatus::WriterActive {
+                            handled_ids.insert(id.clone());
+                            plan.skipped.push(SkippedItem {
+                                id,
+                                reason: "refused: active ord writer holds .ord/lock".to_owned(),
+                                next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'".to_owned(),
+                            });
+                        } else {
+                            handled_ids.insert(id);
+                            plan.repairable.push(PlannedRepair::StaleGitLock {
+                                lock_name,
+                                lock_path,
+                                dot_git: dot_git.clone(),
+                            });
+                        }
                     }
-                    Err(TryLockError::WouldBlock) => {
+                    Ok(false) => {
                         handled_ids.insert(id.clone());
                         plan.skipped.push(SkippedItem {
                             id,
-                            reason: "refused: Git lock file is actively held".to_owned(),
+                            reason: "refused: foreign Git lock file is not owned by Ordinality and may be held by an active Git process".to_owned(),
                             next: format!(
-                                "wait for the active Git process to finish before removing '.git/{lock_name}'"
+                                "confirm no Git process is running, then delete '.git/{lock_name}'"
                             ),
                         });
                     }
-                    Err(TryLockError::Error(_)) => {}
+                    Err(err) => {
+                        handled_ids.insert(id.clone());
+                        plan.skipped.push(SkippedItem {
+                            id,
+                            reason: format!(
+                                "refused: could not verify ownership of Git lock file ({err})"
+                            ),
+                            next: format!(
+                                "confirm no Git process is running, then inspect '.git/{lock_name}' manually"
+                            ),
+                        });
+                    }
                 }
+            } else {
+                handled_ids.insert(id.clone());
+                plan.skipped.push(SkippedItem {
+                    id,
+                    reason: "refused: foreign Git lock file is not owned by Ordinality and may be held by an active Git process".to_owned(),
+                    next: format!(
+                        "confirm no Git process is running, then delete '.git/{lock_name}'"
+                    ),
+                });
             }
         }
     }
@@ -491,6 +522,25 @@ fn build_repair_plan(
                 .to_owned(),
         });
     }
+
+    if let Err(err) = idx {
+        plan.skipped.push(SkippedItem {
+            id: "oplog_index".to_owned(),
+            reason: format!("not auto-repaired by doctor: could not open oplog index ({err})"),
+            next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
+        });
+        return plan;
+    }
+
+    let Some(report) = report else {
+        plan.skipped.push(SkippedItem {
+            id: "orphan_scan".to_owned(),
+            reason: "not auto-repaired by doctor: repository orphan scan did not complete"
+                .to_owned(),
+            next: "run 'ord verify --repair --dry-run' or 'ord verify --repair'".to_owned(),
+        });
+        return plan;
+    };
 
     // 5. Linked workspace entries under `.ord/workspaces/`.
     let workspaces_dir = repo.dir().join("workspaces");
@@ -668,17 +718,25 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
             dot_git,
         } => {
             // Re-verify that no active ord writer acquired `.ord/lock` in the meantime.
-            if let Ok((_, LockProbeStatus::WriterActive)) =
-                Repo::open_read_only_nonblocking(repo.root())
-            {
-                return Ok(ApplyOutcome::SkippedRace {
-                    reason:
-                        "skipped: an active ord writer acquired .ord/lock before Git lock removal"
+            match Repo::open_read_only_nonblocking(repo.root()) {
+                Ok((_, LockProbeStatus::WriterActive)) => {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: "skipped: an active ord writer acquired .ord/lock before Git lock removal"
                             .to_owned(),
-                    next:
-                        "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
+                        next: "wait for the active ord process to finish, then re-run 'ord doctor --fix'"
                             .to_owned(),
-                });
+                    });
+                }
+                Ok((_, LockProbeStatus::Available | LockProbeStatus::Missing)) => {}
+                Err(err) => {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: format!(
+                            "skipped: could not re-verify .ord/lock before Git lock removal ({err})"
+                        ),
+                        next: "re-run 'ord doctor --fix' after verifying repository access"
+                            .to_owned(),
+                    });
+                }
             }
             let meta = match fs::symlink_metadata(lock_path) {
                 Ok(m) => m,
@@ -696,33 +754,39 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
                     next: format!("inspect '.git/{lock_name}' manually"),
                 });
             }
-            let file = File::open(lock_path).map_err(|source| CliError::io(lock_path, source))?;
-            match file.try_lock_shared() {
-                Ok(()) => {
-                    drop(file);
-                    match fs::remove_file(lock_path) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            return Ok(ApplyOutcome::SkippedRace {
-                                reason: format!("skipped: .git/{lock_name} was already removed"),
-                                next: "re-run 'ord doctor' to verify repository health".to_owned(),
-                            });
-                        }
-                        Err(source) => return Err(CliError::io(lock_path, source)),
-                    }
-                    let _ = flush_dir(dot_git);
-                    Ok(ApplyOutcome::Repaired)
+            // Re-verify immediately before removal that this is still a Bridge-owned
+            // `.git/index.lock` carrying `INDEX_LOCK_OWNER_MAGIC`.
+            if *lock_name != "index.lock" || !git_index_lock::is_owned_index_lock(lock_path)? {
+                if matches!(
+                    fs::symlink_metadata(lock_path),
+                    Err(ref e) if e.kind() == io::ErrorKind::NotFound
+                ) {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: format!("skipped: .git/{lock_name} was already removed"),
+                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
+                    });
                 }
-                Err(TryLockError::WouldBlock) => Ok(ApplyOutcome::SkippedRace {
+                return Ok(ApplyOutcome::SkippedRace {
                     reason: format!(
-                        "skipped: .git/{lock_name} was locked by another process before removal"
+                        "refused: .git/{lock_name} is no longer a Bridge-owned Ordinality lock file"
                     ),
                     next: format!(
-                        "wait for the active Git process to finish before removing '.git/{lock_name}'"
+                        "confirm no Git process is running, then delete '.git/{lock_name}'"
                     ),
-                }),
-                Err(TryLockError::Error(source)) => Err(CliError::io(lock_path, source)),
+                });
             }
+            match fs::remove_file(lock_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(ApplyOutcome::SkippedRace {
+                        reason: format!("skipped: .git/{lock_name} was already removed"),
+                        next: "re-run 'ord doctor' to verify repository health".to_owned(),
+                    });
+                }
+                Err(source) => return Err(CliError::io(lock_path, source)),
+            }
+            let _ = flush_dir(dot_git);
+            Ok(ApplyOutcome::Repaired)
         }
         PlannedRepair::MissingLinkedWorkspace {
             ws_id,

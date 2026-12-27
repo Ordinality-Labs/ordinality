@@ -2,11 +2,14 @@
 //! `.ord/lock` recovery in primary and secondary workspaces.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli_test_support::OrdHarness;
+
+const BRIDGE_INDEX_LOCK_CONTENT: &[u8] = b"ord-index-lock/v1\npid = 999999\nsequence = 1\n";
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -232,9 +235,9 @@ fn doctor_fix_dry_run_requires_yes_repairs_safe_classes_and_skips_foreign_paths(
     let stale_run_active = stale_run_dir.join("active");
     fs::write(&stale_run_active, b"").unwrap();
 
-    // 3. Stale colocated Git lock file.
+    // 3. Stale Bridge-owned colocated Git lock file.
     let git_lock = dot_git.join("index.lock");
-    fs::write(&git_lock, b"stale").unwrap();
+    fs::write(&git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
 
     // 4. Missing native-path linked workspace entry.
     let missing_ws_dir = ord_dir.join("workspaces").join("missingws");
@@ -260,6 +263,18 @@ fn doctor_fix_dry_run_requires_yes_repairs_safe_classes_and_skips_foreign_paths(
 
     let ord_before = snapshot_tree(&ord_dir);
     let git_before = snapshot_tree(&dot_git);
+
+    // Read-only `ord doctor` recommends `ord doctor --fix` for Bridge-owned `.git/index.lock`.
+    let scan_json = ord.run(["doctor", "--json"]);
+    assert_ok(&scan_json, "doctor --json with bridge-owned git lock");
+    let scan_json_stdout = String::from_utf8(scan_json.stdout).unwrap();
+    assert!(
+        scan_json_stdout.contains("\".git/index.lock\"")
+            && scan_json_stdout.contains("\"recovery_command\":\"ord doctor --fix\""),
+        "expected ord doctor --fix recovery command for Bridge-owned .git/index.lock:\n{scan_json_stdout}"
+    );
+    assert_eq!(ord_before, snapshot_tree(&ord_dir));
+    assert_eq!(git_before, snapshot_tree(&dot_git));
 
     // Dry-run human + JSON: lists all 4 planned repairs and the skipped foreign path, mutates nothing.
     let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
@@ -360,7 +375,7 @@ fn doctor_fix_refuses_active_writer_and_git_lock_under_contention() {
     assert_ok(&ord.run(["save", "-m", "initial"]), "save");
 
     let git_lock = ord.work().join(".git/index.lock");
-    fs::write(&git_lock, b"in-flight").unwrap();
+    fs::write(&git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
 
     let _write_lock = Repo::open(&ord.work(), LockMode::Write).unwrap();
 
@@ -374,10 +389,169 @@ fn doctor_fix_refuses_active_writer_and_git_lock_under_contention() {
     assert!(
         stdout.contains("repository lock is actively held by another writer")
             && stdout.contains("active ord writer holds .ord/lock"),
-        "expected refusal reasons for active writer and git lock:\n{stdout}"
+        "expected refusal reasons for active writer and bridge-owned git lock:\n{stdout}"
     );
     assert!(
         git_lock.is_file(),
-        ".git/index.lock must not be deleted while an active ord writer holds .ord/lock"
+        "Bridge-owned .git/index.lock must not be deleted while an active ord writer holds .ord/lock"
+    );
+}
+
+#[test]
+fn doctor_fix_preserves_foreign_git_locks_even_when_open_without_flock() {
+    let ord = OrdHarness::new("doctor-fix-foreign-git-locks");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
+    );
+    assert_ok(&ord.run(["init"]), "init colocated");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let dot_git = ord.work().join(".git");
+    let foreign_locks: [(&str, &[u8]); 3] = [
+        ("index.lock", b"DIRC\x00\x00\x00\x02in-flight"),
+        ("HEAD.lock", b"ref: refs/heads/main\n"),
+        ("packed-refs.lock", b"# pack-refs with: peeled\n"),
+    ];
+
+    // Simulate Git's `O_CREAT | O_EXCL` dotlocks held open without OS advisory locks.
+    let mut open_handles = Vec::new();
+    for (name, bytes) in foreign_locks {
+        let path = dot_git.join(name);
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(bytes).unwrap();
+        open_handles.push(f);
+    }
+
+    let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
+    assert_ok(&dry_human, "doctor --fix --dry-run with foreign git locks");
+    let dry_stdout = String::from_utf8(dry_human.stdout).unwrap();
+    assert!(
+        dry_stdout.contains("no auto-repairable items found"),
+        "foreign Git locks must never be planned for auto-repair:\n{dry_stdout}"
+    );
+    for (name, _) in foreign_locks {
+        assert!(
+            dry_stdout.contains(&format!("[skip] .git/{name}"))
+                && dry_stdout.contains(&format!(
+                    "confirm no Git process is running, then delete '.git/{name}'"
+                )),
+            "expected skipped manual guidance for .git/{name}:\n{dry_stdout}"
+        );
+    }
+
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    assert_ok(
+        &fix_json,
+        "doctor --fix --yes --json with foreign git locks",
+    );
+    let fix_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("\"planned\":[]") && fix_stdout.contains("\"repaired\":[]"),
+        "foreign Git locks must not be planned or repaired:\n{fix_stdout}"
+    );
+    for (name, expected_bytes) in foreign_locks {
+        assert!(
+            fix_stdout.contains(&format!("\".git/{name}\""))
+                && fix_stdout.contains(&format!(
+                    "confirm no Git process is running, then delete '.git/{name}'"
+                )),
+            "expected skipped JSON entry for .git/{name}:\n{fix_stdout}"
+        );
+        let path = dot_git.join(name);
+        assert!(
+            path.is_file(),
+            "foreign .git/{name} must remain intact after ord doctor --fix --yes"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            expected_bytes,
+            "foreign .git/{name} contents must not be modified"
+        );
+    }
+    drop(open_handles);
+}
+
+#[test]
+fn doctor_fix_repairs_lock_and_guides_verify_when_oplog_index_fails() {
+    let ord = OrdHarness::new("doctor-fix-degraded-oplog");
+    pqvcs_cli_test_support::git::init_git_on_branch(&ord, "main");
+    pqvcs_cli_test_support::git::append_git_config(
+        &ord,
+        "\n[user]\n\tname = Test User\n\temail = test@example.com\n",
+    );
+    assert_ok(&ord.run(["init"]), "init colocated");
+    fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let dot_git = ord.work().join(".git");
+    let lock_path = ord_dir.join("lock");
+    let bridge_git_lock = dot_git.join("index.lock");
+
+    // Corrupt a byte inside the first op frame of `.ord/oplog` and clear the
+    // derived `.ord/opindex.cache` so `Repo::open_read_only_nonblocking` still
+    // opens the repo while `open_index_read_only` fails, delete `.ord/lock`,
+    // and plant a stale Bridge-owned `.git/index.lock`.
+    let oplog_path = ord_dir.join("oplog");
+    let mut oplog_bytes = fs::read(&oplog_path).unwrap();
+    assert!(oplog_bytes.len() > 32, "expected non-empty oplog");
+    oplog_bytes[24] ^= 0xff;
+    fs::write(&oplog_path, &oplog_bytes).unwrap();
+    let _ = fs::remove_file(ord_dir.join("opindex.cache"));
+    fs::remove_file(&lock_path).unwrap();
+    fs::write(&bridge_git_lock, BRIDGE_INDEX_LOCK_CONTENT).unwrap();
+
+    let ord_before = snapshot_tree(&ord_dir);
+    let git_before = snapshot_tree(&dot_git);
+
+    let dry_human = ord.run(["doctor", "--fix", "--dry-run"]);
+    assert_eq!(
+        dry_human.status.code(),
+        Some(1),
+        "degraded oplog must still report unhealthy exit code:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&dry_human.stdout),
+        String::from_utf8_lossy(&dry_human.stderr),
+    );
+    let dry_stdout = String::from_utf8(dry_human.stdout).unwrap();
+    assert!(
+        dry_stdout.contains("[plan] .ord/lock")
+            && dry_stdout.contains("[plan] .git/index.lock")
+            && dry_stdout.contains("[skip] oplog_index")
+            && dry_stdout.contains("ord verify --repair"),
+        "expected planned lock repairs and verify --repair guidance:\n{dry_stdout}"
+    );
+    assert_eq!(ord_before, snapshot_tree(&ord_dir));
+    assert_eq!(git_before, snapshot_tree(&dot_git));
+
+    let fix_json = ord.run(["doctor", "--fix", "--yes", "--json"]);
+    assert_eq!(
+        fix_json.status.code(),
+        Some(1),
+        "degraded oplog remains unhealthy after lock repairs:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&fix_json.stdout),
+        String::from_utf8_lossy(&fix_json.stderr),
+    );
+    let fix_stdout = String::from_utf8(fix_json.stdout).unwrap();
+    assert!(
+        fix_stdout.contains("\"kind\":\"missing_repo_lock\"")
+            && fix_stdout.contains("\"kind\":\"stale_git_lock\"")
+            && fix_stdout.contains("\"id\":\"oplog_index\"")
+            && fix_stdout.contains("ord verify --repair"),
+        "expected repaired locks and oplog_index skip guidance:\n{fix_stdout}"
+    );
+    assert!(
+        lock_path.is_file(),
+        ".ord/lock must be recreated even when oplog index fails to open"
+    );
+    assert!(
+        !bridge_git_lock.exists(),
+        "stale Bridge-owned .git/index.lock must be removed even when oplog index fails to open"
     );
 }
