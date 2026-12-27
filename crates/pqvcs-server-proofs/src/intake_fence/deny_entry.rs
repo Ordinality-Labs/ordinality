@@ -10,6 +10,54 @@ use super::{
     write_k, MAX_DENY_PACKAGES, MAX_DIGEST_WIDTH, MAX_STOP_PAYLOAD_BYTES, MIN_DENY_PACKAGE_BYTES,
 };
 
+struct SliceWriter<'a> {
+    buf: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> SliceWriter<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn pos(&self) -> usize {
+        self.pos
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), RecordError> {
+        let end = add(self.pos, bytes.len());
+        let dest = self
+            .buf
+            .get_mut(self.pos..end)
+            .ok_or_else(|| malformed(0))?;
+        dest.copy_from_slice(bytes);
+        self.pos = end;
+        Ok(())
+    }
+
+    fn put_u64(&mut self, v: u64) -> Result<(), RecordError> {
+        self.write_bytes(&v.to_be_bytes())
+    }
+
+    fn put_n(&mut self, v: usize) -> Result<(), RecordError> {
+        let n = u32::try_from(v).map_err(|_| malformed(0))?;
+        self.write_bytes(&n.to_be_bytes())
+    }
+
+    fn put_b(&mut self, bytes: &[u8]) -> Result<(), RecordError> {
+        self.put_n(bytes.len())?;
+        self.write_bytes(bytes)
+    }
+
+    fn write_d(&mut self, value: &[u8; 16]) -> Result<(), RecordError> {
+        self.put_b(value)
+    }
+
+    fn write_k(&mut self, value: &[u8; 48]) -> Result<(), RecordError> {
+        self.put_b(value)
+    }
+}
+
 /// A canonical unsigned stop payload package in a deny entry.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DenyPackage {
@@ -61,19 +109,19 @@ impl DenyPackage {
         )
     }
 
-    fn encode_validated_into(&self, out: &mut Vec<u8>) -> Result<(), RecordError> {
-        let role_at = out.len();
+    fn encode_validated_into(&self, writer: &mut SliceWriter<'_>) -> Result<(), RecordError> {
+        let role_at = writer.pos();
         if !((1..=9).contains(&self.role) || self.role == 11) {
             return Err(invalid(end_u(role_at)));
         }
-        put_u64(out, self.role);
-        write_k(out, &self.signer)?;
-        let algorithm_start = content_after_prefix(out.len());
+        writer.put_u64(self.role)?;
+        writer.write_k(&self.signer)?;
+        let algorithm_start = content_after_prefix(writer.pos());
         if self.algorithm.is_empty() {
             return Err(invalid(algorithm_start));
         }
-        put_b(out, &self.algorithm)?;
-        let signature_prefix = out.len();
+        writer.put_b(&self.algorithm)?;
+        let signature_prefix = writer.pos();
         let signature_start = content_after_prefix(signature_prefix);
         if self.signature.len() > MAX_SIGNATURE_BYTES {
             return Err(malformed(signature_prefix));
@@ -81,7 +129,7 @@ impl DenyPackage {
         if self.signature.is_empty() {
             return Err(invalid(signature_start));
         }
-        put_b(out, &self.signature)
+        writer.put_b(&self.signature)
     }
 }
 
@@ -227,11 +275,12 @@ impl DenyEntry {
         if total_len > MAX_RECORD_BYTES {
             return Err(malformed(0));
         }
-        out.reserve(total_len);
-        write_d(out, &self.domain)?;
-        put_u64(out, self.fence);
+        out.resize(total_len, 0);
+        let mut writer = SliceWriter::new(out.as_mut_slice());
+        writer.write_d(&self.domain)?;
+        writer.put_u64(self.fence)?;
 
-        let prev_prefix = out.len();
+        let prev_prefix = writer.pos();
         let prev_start = content_after_prefix(prev_prefix);
         if self.prev_hash.len() > MAX_DIGEST_WIDTH {
             return Err(malformed(prev_prefix));
@@ -243,12 +292,12 @@ impl DenyEntry {
         } else if !hash_width_ok(&self.prev_hash) {
             return Err(invalid(prev_start));
         }
-        put_b(out, &self.prev_hash)?;
+        writer.put_b(&self.prev_hash)?;
 
-        put_u64(out, self.old_count);
-        put_u64(out, self.old_end);
+        writer.put_u64(self.old_count)?;
+        writer.put_u64(self.old_end)?;
 
-        let root_prefix = out.len();
+        let root_prefix = writer.pos();
         let root_start = content_after_prefix(root_prefix);
         if self.old_root.len() > MAX_DIGEST_WIDTH {
             return Err(malformed(root_prefix));
@@ -256,20 +305,20 @@ impl DenyEntry {
         if !hash_width_ok(&self.old_root) {
             return Err(invalid(root_start));
         }
-        put_b(out, &self.old_root)?;
+        writer.put_b(&self.old_root)?;
 
-        write_d(out, &self.account)?;
-        write_d(out, &self.issuer)?;
-        write_d(out, &self.target)?;
-        put_u64(out, self.expected);
+        writer.write_d(&self.account)?;
+        writer.write_d(&self.issuer)?;
+        writer.write_d(&self.target)?;
+        writer.put_u64(self.expected)?;
 
-        let installed_at = out.len();
+        let installed_at = writer.pos();
         if self.expected.checked_add(1) != Some(self.installed) {
             return Err(invalid(end_u(installed_at)));
         }
-        put_u64(out, self.installed);
+        writer.put_u64(self.installed)?;
 
-        let stop_prefix = out.len();
+        let stop_prefix = writer.pos();
         let stop_start = content_after_prefix(stop_prefix);
         if self.stop_payload.len() > MAX_STOP_PAYLOAD_BYTES {
             return Err(malformed(stop_prefix));
@@ -277,26 +326,27 @@ impl DenyEntry {
         if self.stop_payload.is_empty() {
             return Err(invalid(stop_start));
         }
-        put_b(out, &self.stop_payload)?;
+        writer.put_b(&self.stop_payload)?;
 
-        let count_at = out.len();
+        let count_at = writer.pos();
         if self.packages.is_empty() {
             return Err(invalid(count_at));
         }
         if self.packages.len() > MAX_DENY_PACKAGES {
             return Err(malformed(count_at));
         }
-        put_n(out, self.packages.len())?;
+        writer.put_n(self.packages.len())?;
 
         let mut previous: Option<&DenyPackage> = None;
         for package in &self.packages {
-            let at = out.len();
-            package.encode_validated_into(out)?;
+            let at = writer.pos();
+            package.encode_validated_into(&mut writer)?;
             if previous.is_some_and(|prev| prev >= package) {
                 return Err(invalid(at));
             }
             previous = Some(package);
         }
+        assert_eq!(writer.pos(), total_len);
         Ok(())
     }
 
