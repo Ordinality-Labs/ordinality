@@ -71,25 +71,40 @@ pub struct ProvenanceArgs {
     pub format: ProvenanceFormat,
 }
 
+/// Per-revision metadata included in a [`ProvenanceReport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RevisionInfo {
-    op_position: usize,
-    change_id_prefix: String,
-    revision_prefix: String,
-    revision_id: String,
-    description: Vec<u8>,
+pub struct RevisionInfo {
+    /// Operation-log position of the creating operation.
+    pub op_position: usize,
+    /// Short Change_ID prefix for display.
+    pub change_id_prefix: String,
+    /// Short hex revision prefix for display.
+    pub revision_prefix: String,
+    /// Full canonical revision identifier.
+    pub revision_id: String,
+    /// Raw revision description bytes.
+    pub description: Vec<u8>,
 }
 
+/// Revisions and changed paths attributed to one human device signer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HumanGroup {
-    key_id: KeyId,
-    is_you: bool,
-    label: Option<String>,
-    trusted: bool,
-    revoked: bool,
-    revocation_reason: Option<String>,
-    revisions: Vec<RevisionInfo>,
-    changed_files: BTreeSet<Vec<u8>>,
+pub struct HumanGroup {
+    /// Device signer Key_ID.
+    pub key_id: KeyId,
+    /// Whether this key matches the local computer's device key.
+    pub is_you: bool,
+    /// Optional human-readable label from the trust manifest.
+    pub label: Option<String>,
+    /// Whether this key is trusted by the repository trust policy.
+    pub trusted: bool,
+    /// Whether this key has been revoked.
+    pub revoked: bool,
+    /// Optional revocation reason when `revoked` is true.
+    pub revocation_reason: Option<String>,
+    /// Revisions signed by this human key (newest first).
+    pub revisions: Vec<RevisionInfo>,
+    /// Repository-relative paths changed by this signer.
+    pub changed_files: BTreeSet<Vec<u8>>,
 }
 
 impl HumanGroup {
@@ -104,38 +119,53 @@ impl HumanGroup {
     }
 }
 
+/// Revisions and changed paths attributed to one delegated coding-agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AgentGroup {
-    run_id: Vec<u8>,
-    key_id: KeyId,
-    workload: Option<Vec<u8>>,
-    revisions: Vec<RevisionInfo>,
-    changed_files: BTreeSet<Vec<u8>>,
+pub struct AgentGroup {
+    /// Agent Run_ID bytes.
+    pub run_id: Vec<u8>,
+    /// Delegated agent Key_ID.
+    pub key_id: KeyId,
+    /// Optional workload label from the delegation record.
+    pub workload: Option<Vec<u8>>,
+    /// Revisions signed by this agent run (newest first).
+    pub revisions: Vec<RevisionInfo>,
+    /// Repository-relative paths changed by this agent run.
+    pub changed_files: BTreeSet<Vec<u8>>,
 }
 
+/// Offline-verified human and agent provenance summary for a revision set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ProvenanceReport {
-    revset: String,
-    verification: VerifySummary,
-    warnings: Vec<String>,
-    human_signers: Vec<HumanGroup>,
-    agent_runs: Vec<AgentGroup>,
+pub struct ProvenanceReport {
+    /// Revset expression or range label summarized by this report.
+    pub revset: String,
+    /// Offline repository verification summary.
+    pub verification: VerifySummary,
+    /// Non-fatal verification or key-reading warnings.
+    pub warnings: Vec<String>,
+    /// Human signer groups sorted deterministically.
+    pub human_signers: Vec<HumanGroup>,
+    /// Agent run groups sorted deterministically.
+    pub agent_runs: Vec<AgentGroup>,
 }
 
 impl ProvenanceReport {
-    fn human_revision_count(&self) -> usize {
+    /// Total number of revisions signed by human device keys.
+    pub fn human_revision_count(&self) -> usize {
         self.human_signers
             .iter()
             .fold(0usize, |acc, g| acc.saturating_add(g.revisions.len()))
     }
 
-    fn agent_revision_count(&self) -> usize {
+    /// Total number of revisions signed by delegated agent runs.
+    pub fn agent_revision_count(&self) -> usize {
         self.agent_runs
             .iter()
             .fold(0usize, |acc, g| acc.saturating_add(g.revisions.len()))
     }
 
-    fn total_revisions(&self) -> usize {
+    /// Total number of revisions summarized across humans and agents.
+    pub fn total_revisions(&self) -> usize {
         self.human_revision_count()
             .saturating_add(self.agent_revision_count())
     }
@@ -195,7 +225,47 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 }
 
-fn collect_report(
+/// Resolves `revset_expr` and collects an offline-verified [`ProvenanceReport`]
+/// along with the resolved revision IDs and any key-reading warnings under the
+/// caller's read lock.
+pub fn collect_provenance_for_revset(
+    repo: &Repo,
+    idx: &OpIndex,
+    ctx: &RunContext,
+    revset_expr: &str,
+    verification: VerifySummary,
+) -> Result<
+    (
+        ProvenanceReport,
+        std::collections::HashSet<ObjectId>,
+        Vec<String>,
+    ),
+    CliError,
+> {
+    let mut warnings = Vec::new();
+    let you = if ctx.is_json() {
+        match crate::keys::device_key_store().and_then(|store| device_key(repo, &store)) {
+            Ok(key) => key.map(|(id, _)| id),
+            Err(e) => {
+                warnings.push(format!(
+                    "can't read the device key, so no signer is shown as you: {e}"
+                ));
+                None
+            }
+        }
+    } else {
+        warn_unreadable_key(repo, ctx)
+    };
+    let mut listing = Listing::open(repo, idx, |_| you)?;
+    let selected = revset::resolve_set(repo, idx, revset_expr, &mut listing)?;
+    let mut report = collect_report(repo, idx, you, revset_expr, &selected, verification)?;
+    report.warnings.extend(warnings.iter().cloned());
+    Ok((report, selected, warnings))
+}
+
+/// Collects a read-only [`ProvenanceReport`] for `selected` revisions using an
+/// already-verified [`VerifySummary`].
+pub fn collect_report(
     repo: &Repo,
     idx: &OpIndex,
     you: Option<KeyId>,
@@ -673,7 +743,8 @@ fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
+/// Writes a [`ProvenanceReport`] into a JSON object under the `ordinality.cli.v1` schema.
+pub fn write_report_json<S: JsonSink>(w: &mut JsonObject<'_, S>, report: &ProvenanceReport) {
     w.field_str("revset", &escape_cow(report.revset.as_bytes()));
     w.field_object("verification", |obj| {
         obj.field_str("status", "verified");
