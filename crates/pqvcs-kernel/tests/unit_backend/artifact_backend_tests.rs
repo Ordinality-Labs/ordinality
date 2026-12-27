@@ -1,8 +1,8 @@
 use pqvcs_kernel::artifact::{
-    decode_signature_file_for_verify, verify_artifact, verify_artifact_with_parsed_key,
-    ArtifactDigest, ArtifactStatement, ArtifactVerifier, ArtifactVerifyScratch, CachedVerifyKey,
-    Claims, DecodedSigner, SignatureFile, VerifiedArtifact, VerifyOptions, CLAIM_FIELDS,
-    MAX_CLAIM_LEN, MAX_SIGNATURE_FILE_LEN,
+    decode_signature_file_for_verify, verify_artifact, verify_artifact_concurrent,
+    verify_artifact_with_parsed_key, ArtifactDigest, ArtifactStatement, ArtifactVerifier,
+    ArtifactVerifyScratch, CachedVerifyKey, Claims, DecodedSigner, SignatureFile, VerifiedArtifact,
+    VerifyOptions, CLAIM_FIELDS, MAX_CLAIM_LEN, MAX_SIGNATURE_FILE_LEN,
 };
 use pqvcs_kernel::crypto::sign::{ParsedVerifyKey, VerifyScratch};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SigAlgorithm, Signature};
@@ -855,6 +855,117 @@ fn artifact_verifier_rejects_tampered_header_or_raw_key_bytes_as_malformed() {
         assert!(matches!(
             verifier.verify_with_scratch(&mut scratch, &tampered_header_sig, &mut &data[..], &opts),
             Err(ArtifactError::Malformed(_))
+        ));
+    }
+}
+
+struct FailingReader;
+
+impl std::io::Read for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("simulated artifact read failure"))
+    }
+}
+
+#[test]
+fn verify_artifact_concurrent_matches_serial_and_preserves_error_precedence() {
+    let data = vec![0x4du8; 300 * 1024];
+    for profile in [Profile::Default, Profile::Strict] {
+        let key = KeyPair::generate(profile).unwrap();
+        let digest = digest_of(HashAlgorithm::Sha384, &data);
+        let alt_pin = digest_of(HashAlgorithm::Sha512, &data);
+        let sig_file = SignatureFile::sign(
+            &key,
+            digest.clone(),
+            data.len() as u64,
+            Claims::new(42).with_name("release.tar.gz"),
+        )
+        .unwrap();
+        let sig_bytes = sig_file.encode().unwrap();
+        let pins = [key.key_id()];
+        let opts = VerifyOptions {
+            pins: &pins,
+            profile: Some(profile),
+            digest_pin: Some(&alt_pin),
+            expected_name: b"release.tar.gz",
+            expected_repo: None,
+            expected_revision: None,
+            expected_tag: None,
+            expected_run: None,
+        };
+
+        // Valid artifact matches serial identically.
+        let serial = verify_artifact(&sig_bytes, &mut &data[..], &opts).unwrap();
+        let concurrent = verify_artifact_concurrent(&sig_bytes, &mut &data[..], &opts).unwrap();
+        assert_eq!(serial, concurrent);
+
+        // Corrupt the signature bytes so Step 6 fails.
+        let mut bad_sig = sig_file.clone();
+        bad_sig.signed.signature = Signature::new(
+            bad_sig.signed.signature.alg(),
+            bad_sig
+                .signed
+                .signature
+                .bytes()
+                .iter()
+                .enumerate()
+                .map(|(i, b)| if i == 0 { b ^ 0xff } else { *b })
+                .collect(),
+        );
+        let bad_sig_bytes = bad_sig.encode().unwrap();
+
+        // Simultaneous Step 6 (BadSignature) + Step 7 (Io / LengthMismatch / DigestMismatch):
+        // Step 6 must always win.
+        let mut tampered = data.clone();
+        tampered[0] ^= 0xff;
+        for (mut serial_r, mut conc_r) in [
+            (
+                Box::new(FailingReader) as Box<dyn std::io::Read>,
+                Box::new(FailingReader) as Box<dyn std::io::Read>,
+            ),
+            (
+                Box::new(&data[..data.len() - 1]) as Box<dyn std::io::Read>,
+                Box::new(&data[..data.len() - 1]) as Box<dyn std::io::Read>,
+            ),
+            (
+                Box::new(&tampered[..]) as Box<dyn std::io::Read>,
+                Box::new(&tampered[..]) as Box<dyn std::io::Read>,
+            ),
+        ] {
+            let s_err = verify_artifact(&bad_sig_bytes, serial_r.as_mut(), &opts).unwrap_err();
+            let c_err =
+                verify_artifact_concurrent(&bad_sig_bytes, conc_r.as_mut(), &opts).unwrap_err();
+            assert!(matches!(s_err, ArtifactError::BadSignature(_)), "{s_err:?}");
+            assert!(matches!(c_err, ArtifactError::BadSignature(_)), "{c_err:?}");
+        }
+
+        // Valid Step 6 + Step 7 Io / LengthMismatch / DigestMismatch match serial.
+        assert!(matches!(
+            verify_artifact_concurrent(&sig_bytes, &mut FailingReader, &opts),
+            Err(ArtifactError::Io(_))
+        ));
+        assert!(matches!(
+            verify_artifact_concurrent(&sig_bytes, &mut &data[..data.len() - 1], &opts),
+            Err(ArtifactError::LengthMismatch { .. })
+        ));
+        assert!(matches!(
+            verify_artifact_concurrent(&sig_bytes, &mut &tampered[..], &opts),
+            Err(ArtifactError::DigestMismatch)
+        ));
+
+        // Step 8 (NameMismatch) and Step 9 (DigestNotPinned) match serial.
+        let mut wrong_name_opts = opts;
+        wrong_name_opts.expected_name = b"other.tar.gz";
+        assert!(matches!(
+            verify_artifact_concurrent(&sig_bytes, &mut &data[..], &wrong_name_opts),
+            Err(ArtifactError::NameMismatch)
+        ));
+        let wrong_pin = digest_of(HashAlgorithm::Sha512, b"different");
+        let mut wrong_pin_opts = opts;
+        wrong_pin_opts.digest_pin = Some(&wrong_pin);
+        assert!(matches!(
+            verify_artifact_concurrent(&sig_bytes, &mut &data[..], &wrong_pin_opts),
+            Err(ArtifactError::DigestNotPinned)
         ));
     }
 }
