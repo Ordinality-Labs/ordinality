@@ -34,6 +34,7 @@ use crate::helpers::load_view;
 use crate::json::{self, Json};
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
+use crate::prefs::{resolve_diff_context, LayeredPreferences};
 use crate::repo::{LockMode, Repo};
 use crate::term::format_timestamp;
 use crate::wc::tree::TreeCache;
@@ -623,12 +624,14 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
 
 pub(crate) fn show(args: &StashShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let context = resolve_diff_context(args.context, &prefs)?;
     let idx = super::open_index_read_only(&repo)?;
     let resolved = resolve_unified_stash(&repo, repo.store(), &idx, args.stash.as_deref())?;
 
     let include_patch = !args.stat;
     let options = DiffOptions {
-        context: args.context,
+        context,
         detail: if include_patch {
             DiffDetail::FullPatch
         } else {

@@ -23,7 +23,6 @@ use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
 };
-use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::restore::{apply_restore_paths, resolve_restore_path};
@@ -134,14 +133,9 @@ pub struct StashShowArgs {
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
     pub stat: bool,
-    /// Number of unchanged context lines around each unified diff hunk.
-    #[arg(
-        short = 'U',
-        long = "context",
-        value_name = "N",
-        default_value_t = DEFAULT_CONTEXT_LINES
-    )]
-    pub context: usize,
+    /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
+    #[arg(short = 'U', long = "context", value_name = "N")]
+    pub context: Option<usize>,
 }
 
 /// Arguments of `ord stash list`.
