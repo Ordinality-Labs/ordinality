@@ -842,23 +842,15 @@ ci_archive_target_args=(--lib --tests)
 
 load_ci_archive_target_args() {
     ci_archive_target_args=(--lib --tests)
-    if [[ ! -f "$ci_archive_bin_allowlist_file" ]]; then
-        echo "Missing archive binary allowlist: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
+    [[ -f "$ci_archive_bin_allowlist_file" ]] || { echo "Missing archive binary allowlist: $ci_archive_bin_allowlist_file" >&2; exit 1; }
     local raw_bin_line bin_name
     while IFS= read -r raw_bin_line || [[ -n "$raw_bin_line" ]]; do
         bin_name="${raw_bin_line%%#*}"
         bin_name="${bin_name#"${bin_name%%[![:space:]]*}"}"
         bin_name="${bin_name%"${bin_name##*[![:space:]]}"}"
-        if [[ -n "$bin_name" ]]; then
-            ci_archive_target_args+=(--bin "$bin_name")
-        fi
+        [[ -n "$bin_name" ]] && ci_archive_target_args+=(--bin "$bin_name")
     done < "$ci_archive_bin_allowlist_file"
-    if [[ "${#ci_archive_target_args[@]}" -le 2 ]]; then
-        echo "Archive binary allowlist is empty: $ci_archive_bin_allowlist_file" >&2
-        exit 1
-    fi
+    [[ "${#ci_archive_target_args[@]}" -gt 2 ]] || { echo "Archive binary allowlist is empty: $ci_archive_bin_allowlist_file" >&2; exit 1; }
 }
 
 generate_precomputed_test_list() {
@@ -884,7 +876,11 @@ if [[ -n "$ci_build" ]]; then
     fi
     mkdir -p "$(dirname "$archive_file")"
     load_ci_archive_target_args
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+    if [[ -f scripts/pack-nextest-archive.py ]]; then
+        step "cargo nextest archive" "$python" scripts/pack-nextest-archive.py --label linux-workspace --archive-file "$archive_file" -- --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+    else
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-6}" --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+    fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi

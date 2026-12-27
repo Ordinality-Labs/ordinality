@@ -5065,11 +5065,24 @@ jobs:
           fi
       - name: Package macOS default-feature nextest archive
         run: |
+          set -euo pipefail
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 1 --locked "${macos_pkgs[@]}"
-          cargo nextest list --locked "${macos_pkgs[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
+          macos_allowlist_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
+          macos_archive_target_args=(--lib --tests)
+          while IFS= read -r bin_name; do
+            if [[ -n "$bin_name" ]]; then
+              macos_archive_target_args+=(--bin "$bin_name")
+            fi
+          done <<< "$macos_allowlist_bins"
+          if [[ "${#macos_archive_target_args[@]}" -le 2 ]]; then
+            echo "Resolved macOS archive binary allowlist is empty." >&2
+            exit 1
+          fi
+          # Runs cargo nextest archive with tuned multi-threaded zstd compression (windowLog <= 27) and telemetry.
+          python3 scripts/pack-nextest-archive.py --label macos-default --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" -- --locked "${macos_pkgs[@]}" "${macos_archive_target_args[@]}"
+          cargo nextest list --locked "${macos_pkgs[@]}" "${macos_archive_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"
+            cargo test --locked --no-run --message-format=json-render-diagnostics "${macos_pkgs[@]}" "${macos_archive_target_args[@]}" >> "$CARGO_ACTIVE_UNITS_FILE"
           fi
       - name: Upload macOS nextest archive
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'

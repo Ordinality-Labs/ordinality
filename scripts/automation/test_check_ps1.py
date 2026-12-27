@@ -110,26 +110,29 @@ class CheckPs1ActiveUnitsTest(
             text=True,
         )
 
+    def _assert_tuned_zstd_level(self, cmd: list[str]) -> None:
+        self.assertTrue("--zstd-level=-5" in cmd or ("--zstd-level" in cmd and cmd[cmd.index("--zstd-level") + 1] == "6"), cmd)
+
     def test_check_ps1_declares_named_active_units_parameter_and_recorder(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
-    def test_check_ps1_ci_build_uses_fast_zstd_level_1_for_nextest_archives(self) -> None:
+    def test_check_ps1_ci_build_uses_tuned_zstd_pipeline_for_nextest_archives(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
-        self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
-            text,
-        )
+        self.assertNotIn("--zstd-level 1", text)
+        self.assertIn("function Invoke-NextestArchivePack", text)
+        self.assertIn("function Resolve-ArchiveTargetArgs", text)
+        self.assertIn('Invoke-NextestArchivePack -Label "windows-workspace" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + @("--workspace") + $e5ExcludeArgs + $archiveTargetArgs + $featureArgs)', text)
         self.assertIn('"--exclude", "pqvcs-e5-test-adapter"', text)
         self.assertIn('"--exclude", "pqvcs-feature-qualification-adapter"', text)
         self.assertIn("Invoke-AdapterLibTests", text)
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration",
+            'Invoke-NextestArchivePack -Label "windows-fault" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))',
             text,
         )
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration",
+            'Invoke-NextestArchivePack -Label "windows-no-default" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
             text,
         )
 
@@ -167,7 +170,7 @@ class CheckPs1ActiveUnitsTest(
             "[switch]$CiPrCore",
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
-            'Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }',
+            'Step "cargo nextest archive (Windows PR core crates)" { Invoke-NextestArchivePack -Label "windows-pr-core" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreArchiveTargetArgs + $featureArgs) }',
             "} elseif ($CiPrCore) {",
             'Step-TestRun "cargo nextest run (archive, Windows PR core crates)$prCoreShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @prCorePartitionArgs -E "not test(/prop_/)" }',
             '"-p", "pqvcs-kernel"', '"-p", "pqvcs-keystore"', '"-p", "pqvcs-sign"',
@@ -208,7 +211,11 @@ class CheckPs1ActiveUnitsTest(
         invocations = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(len(invocations), 3, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self._assert_tuned_zstd_level(invocations[0])
+        for tok in ("--lib", "--tests", "ord", "pqvcs-sign"):
+            self.assertIn(tok, invocations[0])
+        self.assertNotIn("pqvcs-bench", invocations[0])
+        self.assertIn("==> nextest archive telemetry: label=windows-pr-core", proc.stdout)
         self.assertIn("pqvcs-test-git-shim", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
         self.assertEqual(invocations[1][invocations[1].index("-E") + 1], "not test(/prop_/)")
@@ -275,8 +282,8 @@ class CheckPs1ActiveUnitsTest(
         ]
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self._assert_tuned_zstd_level(invocations[0])
+        self.assertIn("==> nextest archive telemetry: label=windows-workspace", proc.stdout)
         self.assertEqual(invocations[1][:4], ["test", "--locked", "--no-run", "--message-format=json"])
 
         recorded_lines = [
@@ -341,8 +348,8 @@ class CheckPs1ActiveUnitsTest(
             if line.strip()
         ]
         self.assertEqual(len(invocations), 2, invocations)
-        self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self._assert_tuned_zstd_level(invocations[0])
+        self.assertIn("==> nextest archive telemetry: label=windows-fault", proc.stdout)
         self.assertIn("fault-injection", invocations[0])
         self.assertIn("--message-format=json", invocations[1])
         self.assertIn("fault-injection", invocations[1])
@@ -375,8 +382,8 @@ class CheckPs1ActiveUnitsTest(
         ]
         self.assertEqual(len(invocations), 1, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
-        self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self._assert_tuned_zstd_level(invocations[0])
+        self.assertIn("==> nextest archive telemetry: label=windows-workspace", proc.stdout)
 
 
 def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:

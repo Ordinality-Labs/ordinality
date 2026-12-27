@@ -132,12 +132,29 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             self.assertIn("duplicate allowlist entry `kept-bin`", result.stderr)
             self.assertIn("allowlisted binary `ghost-bin` is not declared", result.stderr)
 
+    def test_print_bins_filters_by_package_and_fails_closed_on_unknown_package(self) -> None:
+        pr_core_pkgs = [
+            "-p", "pqvcs-kernel", "-p", "pqvcs-keystore", "-p", "pqvcs-sign",
+            "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git",
+            "-p", "pqvcs-cli", "-p", "pqvcs-proof-verifier", "-p", "pqvcs-test-git-shim",
+        ]
+        result = self._run_guard(ROOT, "--print-bins", *pr_core_pkgs)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["ord", "pqvcs-sign", "race_git", "fake_git", "probe_git", "filter_process"],
+        )
+
+        bad_pkg = self._run_guard(ROOT, "--print-bins", "-p", "pqvcs-does-not-exist")
+        self.assertEqual(bad_pkg.returncode, 1)
+        self.assertIn("unknown workspace package `pqvcs-does-not-exist`", bad_pkg.stderr)
+
     def test_check_scripts_wire_allowlist_and_static_guard(self) -> None:
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertIn(".config/nextest-archive-bins.txt", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'step "cargo nextest archive" "$python" scripts/pack-nextest-archive.py --label linux-workspace --archive-file "$archive_file" -- --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -145,7 +162,11 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn(".config/nextest-archive-bins.txt", check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
-            "cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs",
+            'Invoke-NextestArchivePack -Label "windows-workspace" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + @("--workspace") + $e5ExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            check_ps1,
+        )
+        self.assertIn(
+            "$prCoreArchiveTargetArgs = Resolve-ArchiveTargetArgs -PackageArgs $prCorePackages",
             check_ps1,
         )
 

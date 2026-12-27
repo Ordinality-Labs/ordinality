@@ -62,15 +62,18 @@ def load_allowlist(repo_root: Path) -> tuple[list[str], list[str]]:
     return bins, errors
 
 
-def discover_workspace_bins(repo_root: Path) -> set[str]:
-    """Return all workspace binary target names declared under `crates/*/Cargo.toml`."""
+def discover_workspace_bins_by_package(repo_root: Path) -> dict[str, set[str]]:
+    """Return mapping of workspace package name to declared binary target names."""
     crates_dir = repo_root / "crates"
-    bins: set[str] = set()
+    pkg_bins: dict[str, set[str]] = {}
     if not crates_dir.is_dir():
-        return bins
+        return pkg_bins
     for manifest in sorted(crates_dir.glob("*/Cargo.toml")):
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         pkg_name = data.get("package", {}).get("name")
+        if not isinstance(pkg_name, str) or not pkg_name:
+            continue
+        bins: set[str] = set()
         explicit_main = False
         for bin_entry in data.get("bin", []):
             name = bin_entry.get("name")
@@ -78,10 +81,53 @@ def discover_workspace_bins(repo_root: Path) -> set[str]:
                 bins.add(name)
             if bin_entry.get("path", "src/main.rs") == "src/main.rs":
                 explicit_main = True
-        if isinstance(pkg_name, str) and pkg_name and not explicit_main:
-            if (manifest.parent / "src" / "main.rs").is_file():
-                bins.add(pkg_name)
+        if not explicit_main and (manifest.parent / "src" / "main.rs").is_file():
+            bins.add(pkg_name)
+        pkg_bins[pkg_name] = bins
+    return pkg_bins
+
+
+def discover_workspace_bins(repo_root: Path) -> set[str]:
+    """Return all workspace binary target names declared under `crates/*/Cargo.toml`."""
+    bins: set[str] = set()
+    for pkg_bin_set in discover_workspace_bins_by_package(repo_root).values():
+        bins.update(pkg_bin_set)
     return bins
+
+
+def resolve_allowlisted_bins_for_packages(
+    repo_root: Path,
+    packages: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return `(bins, errors)` for `.config/nextest-archive-bins.txt`, optionally filtered to `packages`."""
+    allowlist_bins, errors = load_allowlist(repo_root)
+    pkg_bins = discover_workspace_bins_by_package(repo_root)
+    workspace_bins: set[str] = set()
+    for bin_set in pkg_bins.values():
+        workspace_bins.update(bin_set)
+
+    if workspace_bins:
+        for bin_name in allowlist_bins:
+            if bin_name not in workspace_bins:
+                errors.append(
+                    f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
+                    f"is not declared in any crates/*/Cargo.toml"
+                )
+
+    if not packages:
+        return allowlist_bins, errors
+
+    selected_bins: set[str] = set()
+    for pkg in packages:
+        if pkg not in pkg_bins:
+            errors.append(
+                f"unknown workspace package `{pkg}` (not declared in crates/*/Cargo.toml)"
+            )
+            continue
+        selected_bins.update(pkg_bins[pkg])
+
+    filtered = [bin_name for bin_name in allowlist_bins if bin_name in selected_bins]
+    return filtered, errors
 
 
 def iter_string_literals(source: str) -> list[tuple[str, int]]:
@@ -280,6 +326,19 @@ def main(argv: list[str] | None = None) -> int:
         help="Repository root directory (default: detected from script path).",
     )
     parser.add_argument(
+        "--print-bins",
+        action="store_true",
+        help="Print allowlisted binary names (optionally filtered by -p/--package), one per line.",
+    )
+    parser.add_argument(
+        "-p",
+        "--package",
+        action="append",
+        dest="packages",
+        default=[],
+        help="Workspace package name to filter --print-bins output (may be repeated).",
+    )
+    parser.add_argument(
         "paths",
         nargs="*",
         help="Optional file or directory paths to scan (defaults to all crates/**/*.rs).",
@@ -287,17 +346,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
-    allowlist_bins, violations = load_allowlist(repo_root)
-    allowlist_set = set(allowlist_bins)
+    if args.print_bins:
+        filtered_bins, errors = resolve_allowlisted_bins_for_packages(
+            repo_root, packages=args.packages or None
+        )
+        if errors:
+            for item in errors:
+                print(f"ERROR: {item}", file=sys.stderr)
+            return 1
+        for bin_name in filtered_bins:
+            print(bin_name)
+        return 0
 
-    workspace_bins = discover_workspace_bins(repo_root)
-    if workspace_bins:
-        for bin_name in allowlist_bins:
-            if bin_name not in workspace_bins:
-                violations.append(
-                    f"{ALLOWLIST_REL.as_posix()}: allowlisted binary `{bin_name}` "
-                    f"is not declared in any crates/*/Cargo.toml"
-                )
+    allowlist_bins, violations = resolve_allowlisted_bins_for_packages(repo_root)
+    allowlist_set = set(allowlist_bins)
 
     files = iter_target_files(repo_root, args.paths)
     for path in files:

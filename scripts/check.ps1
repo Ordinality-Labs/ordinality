@@ -2593,40 +2593,41 @@ try {
             Remove-Item -LiteralPath $shardWorkDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+    function Resolve-ArchiveTargetArgs([string[]]$PackageArgs = @()) {
+        # Uses .config/nextest-archive-bins.txt via scripts/check-archive-bin-allowlist.py (single source of truth).
+        $py = Resolve-PythonCommand "archive binary allowlist resolution"
+        $bins = & $py "scripts/check-archive-bin-allowlist.py" "--print-bins" @PackageArgs
+        if ($LASTEXITCODE -ne 0) { throw "Failed to resolve archive binary allowlist." }
+        $argsOut = @("--lib", "--tests")
+        foreach ($line in $bins) { $b = ("$line").Trim(); if ($b -ne "") { $argsOut += @("--bin", $b) } }
+        return $argsOut
+    }
+    function Invoke-NextestArchivePack([string]$Label, [string]$OutputArchiveFile, [string[]]$ArchiveArgs) {
+        $py = Resolve-PythonCommand "nextest archive packing"
+        & $py "scripts/pack-nextest-archive.py" "--label" $Label "--archive-file" $OutputArchiveFile "--" @ArchiveArgs
+    }
     if ($CiBuild) {
         $archiveParent = Split-Path -Parent $ArchiveFile
-        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
-            New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
-        }
+        if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) { New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
-            }
+            Step "cargo nextest archive (fault injection)" { Invoke-NextestArchivePack -Label "windows-fault" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration")) }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration } }
         } elseif ($CiLane -eq "NoDefaultTests") {
-            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @interim --lib --test integration --test unit_backend --test backend_integration }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration }
-            }
+            Step "cargo nextest archive (no default features)" { Invoke-NextestArchivePack -Label "windows-no-default" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + $interim + @("--lib", "--test", "integration", "--test", "unit_backend", "--test", "backend_integration")) }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test unit_backend --test backend_integration } }
         } elseif ($CiPrCore) {
-            Step "cargo nextest archive (Windows PR core crates)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs @prCorePackages @featureArgs }
+            $prCoreArchiveTargetArgs = Resolve-ArchiveTargetArgs -PackageArgs $prCorePackages
+            Step "cargo nextest archive (Windows PR core crates)" { Invoke-NextestArchivePack -Label "windows-pr-core" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreArchiveTargetArgs + $featureArgs) }
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {
-                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
+                    $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @prCoreArchiveTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
                     if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
                 }
             }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @featureArgs } }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (Windows PR core crates)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @prCorePackages @prCoreArchiveTargetArgs @featureArgs } }
         } else {
-            $archiveBinAllowlistPath = ".config/nextest-archive-bins.txt"
-            if (-not (Test-Path -LiteralPath $archiveBinAllowlistPath -PathType Leaf)) { throw "Missing archive binary allowlist: $archiveBinAllowlistPath" }
-            $archiveTargetArgs = @("--lib", "--tests")
-            foreach ($rawBinLine in Get-Content -LiteralPath $archiveBinAllowlistPath) {
-                $binName = ($rawBinLine -replace '#.*$', '').Trim()
-                if ($binName -ne "") { $archiveTargetArgs += @("--bin", $binName) }
-            }
-            if ($archiveTargetArgs.Count -le 2) { throw "Archive binary allowlist is empty: $archiveBinAllowlistPath" }
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs }
+            $archiveTargetArgs = Resolve-ArchiveTargetArgs
+            Step "cargo nextest archive" { Invoke-NextestArchivePack -Label "windows-workspace" -OutputArchiveFile $ArchiveFile -ArchiveArgs (@("--locked") + $cargoWrapperArgs + @("--workspace") + $e5ExcludeArgs + $archiveTargetArgs + $featureArgs) }
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)
@@ -2636,14 +2637,10 @@ try {
             if ($FirewallGraphJson -ne "") {
                 $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
                 $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
-                foreach ($wrapperArg in $cargoWrapperArgs) {
-                    $genArgs += "--cargo-arg=$wrapperArg"
-                }
+                foreach ($wrapperArg in $cargoWrapperArgs) { $genArgs += "--cargo-arg=$wrapperArg" }
                 Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
             }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs }
-            }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs } }
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run via -CiDoctests when scoped.
