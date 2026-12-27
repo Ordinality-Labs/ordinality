@@ -1404,7 +1404,7 @@ try {
             })
             $rules.Add([PSCustomObject]@{
                 Package = "pqvcs-cli"
-                TestRegex = '^(prop_undo|prop_undo_revision|prop_undo_run)::'
+                TestRegex = '^(backend_prop_no_panic|prop_no_escape)::'
                 Group = "windows-ord-property"
             })
         }

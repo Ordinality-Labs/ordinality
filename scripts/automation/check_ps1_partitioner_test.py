@@ -36,8 +36,8 @@ class CheckPs1PartitionerModelingMixin:
         for call in call_sites:
             self.assertIn("-runnerThreads", call, call)
 
-        # Fallback windows-ord-property regex includes prop_undo_revision and excludes 0-subprocess backend_prop_no_panic.
-        self.assertIn("TestRegex = '^(prop_undo|prop_undo_revision|prop_undo_run)::'", text)
+        # Fallback windows-ord-property regex matches .config/nextest.toml (in-process prop_undo* excluded).
+        self.assertIn("TestRegex = '^(backend_prop_no_panic|prop_no_escape)::'", text)
         self.assertNotIn("backend_prop_no_panic|prop_undo", text)
 
     def test_nextest_priority_tiers_disjoint_and_windows_group_fallback_in_sync(self) -> None:

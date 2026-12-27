@@ -22,7 +22,7 @@ use pqvcs_cli_test_support::checked;
 #[cfg(feature = "fault-injection")]
 use pqvcs_cli_test_support::git::isolate_git;
 use pqvcs_cli_test_support::git::{git, init_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, ord_ok};
+use pqvcs_cli_test_support::git::{git_ok, ok_ord_in_process};
 use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdHarness};
 
 use self::oracle::{
@@ -78,7 +78,7 @@ fn case_input() -> impl Strategy<Value = Case> {
 
 fn colocated(ord: &OrdHarness) {
     init_git(ord, "false");
-    ord_ok(ord, &["init", "--no-git"]);
+    ok_ord_in_process(ord, &["init", "--no-git"]);
     git_ok(
         ord,
         &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
@@ -107,7 +107,7 @@ fn check_unmoved_export(ord: &OrdHarness) {
     let before = fs::read(&index).unwrap();
     let diff = staged_diff_git(ord);
     assert!(!diff.is_empty());
-    ord_ok(ord, &["git", "sync"]);
+    ok_ord_in_process(ord, &["git", "sync"]);
     assert_eq!(
         fs::read(index).unwrap(),
         before,
@@ -325,7 +325,7 @@ impl ShardTemplates {
                     write(ord, path, bytes);
                 }
                 git_ok(ord, &["add", "--", "."]);
-                ord_ok(ord, &["save", "-m", "base"]);
+                ok_ord_in_process(ord, &["save", "-m", "base"]);
                 let (head, _tree, entries) = head_and_tree_entries(ord);
                 head_tree = Some((head, entries));
             });
@@ -428,7 +428,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
     if rescue {
         save_checking_rescue_order(&ord);
     } else {
-        ord_ok(&ord, &SAVE_ADVANCE);
+        ok_ord_in_process(&ord, &SAVE_ADVANCE);
     }
     let mut expected_skip = sparse.clone();
     expected_skip.insert(UNMATERIALIZED.to_owned());
@@ -446,7 +446,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
     drop(read_only);
     rematerialize(&ord, base);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
     check_index(&ord, &new_head, sparse, case)?;
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
@@ -461,7 +461,7 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
 #[cfg(not(feature = "fault-injection"))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
-    ord_ok(ord, &SAVE_ADVANCE);
+    ok_ord_in_process(ord, &SAVE_ADVANCE);
 }
 
 #[cfg(feature = "fault-injection")]
@@ -668,7 +668,7 @@ fn in_process_oracle_matches_real_git_on_sparse_pending_case() {
     assert_matches_real_git(&ord, false);
 
     // Clean index after save with sparse + Unmaterialized + Pending skip-worktree bits.
-    ord_ok(&ord, &SAVE_ADVANCE);
+    ok_ord_in_process(&ord, &SAVE_ADVANCE);
     assert_matches_real_git(&ord, true);
     let after_save_skip = read_index_in_process(&ord).unwrap().unwrap().skip_worktree;
     assert!(after_save_skip.contains("src/keep.txt"));
@@ -678,7 +678,7 @@ fn in_process_oracle_matches_real_git_on_sparse_pending_case() {
     // Clean index after rematerialize + second save (only sparse bit remains).
     drop(read_only);
     rematerialize(&ord, &templates.base_files);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
     assert_matches_real_git(&ord, true);
 }
 
