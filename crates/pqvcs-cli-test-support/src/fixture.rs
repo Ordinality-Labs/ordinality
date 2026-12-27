@@ -5,8 +5,6 @@
 //! `prop_verify`, `prop_git_drift`, `prop_git_no_panic`, `prop_git_verify`)
 //! and `backend_integration` (`backend_verify`).
 
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Deref;

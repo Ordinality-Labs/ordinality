@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
+use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{begin, checkout};
 use pqvcs_cli::wc::state::Entry;
@@ -22,6 +22,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
+use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::{self as common, TestDir};
 
 /// Windows-absolute forms. None is a format violation: the danger is the
@@ -369,6 +370,44 @@ fn junction_mount(case: &HostileCase) -> &'static str {
     }
 }
 
+struct FixtureTemplate {
+    _dir: TestDir,
+    sentinel: PathBuf,
+    signer: Signer,
+    config_before: Vec<u8>,
+}
+
+impl FixtureTemplate {
+    fn new(name: &str) -> Self {
+        let dir = TestDir::new(name);
+        let sentinel = dir.path().to_path_buf();
+        let wc = sentinel.join("wc");
+        let outside = sentinel.join("outside");
+        fs::create_dir(&wc).unwrap();
+        fs::create_dir_all(outside.join("nested")).unwrap();
+        fs::write(outside.join("keep.txt"), b"sentinel keep\n").unwrap();
+        fs::write(
+            outside.join("nested").join("inner.txt"),
+            b"sentinel inner\n",
+        )
+        .unwrap();
+        let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+        let config_before = {
+            let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
+            let (mut idx, _) = OpIndex::open(&repo).unwrap();
+            let config_before = fs::read(repo.dir().join("config")).unwrap();
+            init(&repo, &mut idx, &signer);
+            config_before
+        };
+        Self {
+            _dir: dir,
+            sentinel,
+            signer,
+            config_before,
+        }
+    }
+}
+
 struct Fixture<'a> {
     _dir: TestDir,
     sentinel: PathBuf,
@@ -376,17 +415,11 @@ struct Fixture<'a> {
     repo: Repo,
     idx: OpIndex,
     signer: &'a Signer,
-    config_before: Vec<u8>,
+    config_before: &'a [u8],
 }
 
-fn blob(repo: &Repo, bytes: &[u8]) -> ObjectId {
-    store_file(
-        repo.store(),
-        repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
+fn blob(store: &dyn ObjectStore, hash: HashAlgorithm, bytes: &[u8]) -> ObjectId {
+    store_file(store, hash, bytes, &ChunkerParams::default()).unwrap()
 }
 
 fn current_tree(repo: &Repo, idx: &OpIndex) -> ObjectId {
@@ -426,12 +459,8 @@ fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
     rev
 }
 
-fn init(f: &mut Fixture<'_>) {
-    let empty = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
+fn init(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
+    let empty = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let change = Change {
         id: ChangeId::random().unwrap(),
         parents: vec![],
@@ -440,12 +469,12 @@ fn init(f: &mut Fixture<'_>) {
         description: vec![],
         time: 0,
     };
-    let rev = f.repo.store().put(&change.encode().unwrap()).unwrap();
+    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
     let view = View::new(rev.clone(), vec![]).unwrap();
     record(
-        &f.repo,
-        &mut f.idx,
-        f.signer,
+        repo,
+        idx,
+        signer,
         op_type::INIT,
         &view,
         std::slice::from_ref(&rev),
@@ -465,7 +494,12 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_encoded_bytes().to_vec()
 }
 
-fn materialize(f: &Fixture<'_>, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<u8>, Entry> {
+fn materialize(
+    f: &Fixture<'_>,
+    store: &dyn ObjectStore,
+    spec: &BTreeMap<Vec<u8>, LeafSpec>,
+) -> BTreeMap<Vec<u8>, Entry> {
+    let hash = f.repo.config().hash;
     spec.iter()
         .map(|(path, leaf)| {
             let (kind, content) = match leaf {
@@ -483,40 +517,30 @@ fn materialize(f: &Fixture<'_>, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<
                 path.clone(),
                 Entry {
                     kind,
-                    target: blob(&f.repo, &content),
+                    target: blob(store, hash, &content),
                 },
             )
         })
         .collect()
 }
 
-fn fixture<'a>(name: &str, signer: &'a Signer) -> Fixture<'a> {
+fn fixture<'a>(name: &str, template: &'a FixtureTemplate) -> Fixture<'a> {
     let dir = TestDir::new(name);
     let sentinel = dir.path().to_path_buf();
+    copy_dir_linking_objects(&template.sentinel, &sentinel);
     let wc = sentinel.join("wc");
     let outside = sentinel.join("outside");
-    fs::create_dir(&wc).unwrap();
-    fs::create_dir_all(outside.join("nested")).unwrap();
-    fs::write(outside.join("keep.txt"), b"sentinel keep\n").unwrap();
-    fs::write(
-        outside.join("nested").join("inner.txt"),
-        b"sentinel inner\n",
-    )
-    .unwrap();
-    let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo = Repo::open(&wc, LockMode::Write).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let config_before = fs::read(repo.dir().join("config")).unwrap();
-    let mut f = Fixture {
+    Fixture {
         _dir: dir,
         sentinel,
         outside,
         repo,
         idx,
-        signer,
-        config_before,
-    };
-    init(&mut f);
-    f
+        signer: &template.signer,
+        config_before: &template.config_before,
+    }
 }
 
 fn push_len(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -856,12 +880,19 @@ fn assert_invalid_names_rejected(case: &HostileCase) {
     }
 }
 
-fn run_case(case: &HostileCase, signer: &Signer) -> Result<(), TestCaseError> {
-    let mut f = fixture("no-escape", signer);
+fn run_case(case: &HostileCase, template: &FixtureTemplate) -> Result<(), TestCaseError> {
+    let mut f = fixture("no-escape", template);
     assert_invalid_names_rejected(case);
 
     let before = sentinel_hash(&f.sentinel);
-    let first = build_tree(f.repo.store(), &materialize(&f, &first_spec(case))).unwrap();
+    let (first, target) = f
+        .repo
+        .with_store_batch(|batch| {
+            let first = build_tree(batch, &materialize(&f, batch, &first_spec(case)))?;
+            let target = build_tree(batch, &materialize(&f, batch, &target_spec(case)))?;
+            Ok((first, target))
+        })
+        .unwrap();
     checkout_to(&mut f, &first);
 
     place_disk_links(&f, case);
@@ -870,7 +901,6 @@ fn run_case(case: &HostileCase, signer: &Signer) -> Result<(), TestCaseError> {
         fs::write(f.repo.root().join("hold").join("untracked.txt"), &untracked).unwrap();
     }
 
-    let target = build_tree(f.repo.store(), &materialize(&f, &target_spec(case))).unwrap();
     checkout_to(&mut f, &target);
 
     prop_assert_eq!(
@@ -910,9 +940,9 @@ fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let template = FixtureTemplate::new("no-escape-template");
     common::run_property_shard(count, NO_ESCAPE_SHARD_SEEDS[shard], hostile_case, |case| {
-        run_case(case, &signer)
+        run_case(case, &template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

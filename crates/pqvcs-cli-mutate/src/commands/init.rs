@@ -283,7 +283,7 @@ fn finish_snapshot(
             text.push_str(&super::git::format_colocation_interop_notices(
                 &repo,
                 &idx,
-                bridge.git().map(|g| g.git_dir()),
+                bridge.git().map(|g| g.common_dir()),
                 bridge.config(),
             )?);
         }

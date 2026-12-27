@@ -1676,14 +1676,14 @@ pub fn import_with_context_and_policy(
     )?))
 }
 
-/// Imports against a transient recovery baseline. The recorded Sync_Point is
-/// still the state read from Git; the baseline only decides which values are
-/// Git-side changes for the drift rule.
+/// Imports against a transient recovery baseline; the baseline only decides
+/// which Git values count as drift while the recorded Sync_Point stays actual.
 pub(crate) fn import_with_baseline(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
+    ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<(), CliError> {
     import_impl(
         repo,
@@ -1691,7 +1691,7 @@ pub(crate) fn import_with_baseline(
         signer,
         baseline,
         None,
-        None,
+        ctx,
         GitUnavailablePolicy::WarnAndContinue,
     )?;
     Ok(())
@@ -1699,18 +1699,18 @@ pub(crate) fn import_with_baseline(
 
 /// Imports one export-retry observation. `baseline` is the transient state
 /// reconciled by the previous attempt, while `publish` is the last completed
-/// Sync_Point. The operation retains the imported commits and View changes but
-/// publishes only `publish`'s refs and `HEAD`; the successful export is what
-/// advances the visible Sync_Point state.
+/// Sync_Point; the successful export is what advances the visible Sync_Point
+/// state.
 pub(crate) fn import_transient(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
+    ctx: Option<&mut crate::bridge_context::BridgeContext>,
     policy: GitUnavailablePolicy,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
-    match import_impl(repo, idx, signer, baseline, publish, None, policy)? {
+    match import_impl(repo, idx, signer, baseline, publish, ctx, policy)? {
         ImportOutcome::Synced(observed, summary) => Ok(Some((observed, summary))),
         ImportOutcome::NotColocated | ImportOutcome::Unavailable => Ok(None),
     }

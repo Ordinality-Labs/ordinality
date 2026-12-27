@@ -364,3 +364,160 @@ fn provenance_supports_diff_contains_revset() {
     assert!(report.contains("local:unsafe-auditor"), "{report}");
     assert!(!report.contains("human safe commit"), "{report}");
 }
+
+#[test]
+fn provenance_displays_signer_labels_trust_and_revocation_in_text_markdown_and_json() {
+    let ord = OrdHarness::new("provenance-trust-labels");
+    let mut h = pqvcs_cli_test_support::fixture::Hist::new(
+        &ord.work(),
+        pqvcs_kernel::hash::HashAlgorithm::Sha384,
+        pqvcs_kernel::crypto::Profile::Default,
+    );
+    h.init();
+
+    let alice_pair =
+        pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default).unwrap();
+    let bob_pair =
+        pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default).unwrap();
+    let anon_pair =
+        pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default).unwrap();
+    pqvcs_cli::keys::ensure_signer_file(h.repo(), alice_pair.public()).unwrap();
+    pqvcs_cli::keys::ensure_signer_file(h.repo(), bob_pair.public()).unwrap();
+    pqvcs_cli::keys::ensure_signer_file(h.repo(), anon_pair.public()).unwrap();
+
+    let alice_id = hex::encode(alice_pair.key_id().as_bytes());
+    let bob_id = hex::encode(bob_pair.key_id().as_bytes());
+    let anon_id = hex::encode(anon_pair.key_id().as_bytes());
+    let alice_prefix = &alice_id[..12];
+    let bob_prefix = &bob_id[..12];
+    let anon_prefix = &anon_id[..12];
+
+    let alice = Signer::Device(alice_pair);
+    let bob = Signer::Device(bob_pair);
+    let anon = Signer::Device(anon_pair);
+
+    // Create three distinct revisions, each authored by a different signer.
+    let save_as = |h: &mut pqvcs_cli_test_support::fixture::Hist,
+                   signer: &Signer,
+                   filename: &[u8],
+                   body: &[u8],
+                   msg: &[u8]| {
+        h.snapshot_as(
+            Some(signer),
+            op_type::SNAPSHOT,
+            &[(
+                filename.to_vec(),
+                pqvcs_cli_test_support::fixture::Item::File(body.to_vec()),
+            )],
+        );
+        let view = h.view();
+        let current: Change = h.get(view.default_working_copy());
+        let tree = current.tree.clone();
+        let described = h.put(&Change {
+            predecessors: vec![view.default_working_copy().clone()],
+            description: msg.to_vec(),
+            ..current
+        });
+        let next = h.put(&Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![described.clone()],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: 0,
+        });
+        let next_view =
+            View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
+        h.record(
+            Some(signer),
+            op_type::SAVE,
+            &next_view,
+            &[described, next],
+            None,
+        )
+        .unwrap();
+    };
+    save_as(&mut h, &alice, b"alice.txt", b"alice\n", b"alice commit");
+    save_as(&mut h, &bob, b"bob.txt", b"bob\n", b"bob commit");
+    save_as(&mut h, &anon, b"anon.txt", b"anon\n", b"anon commit");
+    h.close();
+
+    // Trust and label alice; label and revoke bob; leave anon unlabeled and untrusted.
+    assert_eq!(
+        ord.run_in_process(["key", "trust", &alice_id, "--label", "alice_dev"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["key", "label", &bob_id, "bob_old"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run_in_process(["key", "revoke", &bob_id, "--reason", "lost laptop"])
+            .status
+            .code(),
+        Some(0)
+    );
+
+    // Text output.
+    let text_out = ord.run_in_process(["provenance", "all()"]);
+    assert_eq!(text_out.status.code(), Some(0), "{}", stderr(&text_out));
+    let text = stdout(&text_out);
+    assert!(
+        text.contains(&format!("alice_dev {alice_prefix} [trusted]")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("bob_old {bob_prefix} [revoked: lost laptop]")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("device {anon_prefix} [untrusted]")),
+        "{text}"
+    );
+
+    // Markdown output (escapes underscores in labels).
+    let md_out = ord.run_in_process(["provenance", "all()", "--format", "markdown"]);
+    assert_eq!(md_out.status.code(), Some(0), "{}", stderr(&md_out));
+    let md = stdout(&md_out);
+    assert!(
+        md.contains(&format!("**alice\\_dev `{alice_prefix}`** (trusted)")),
+        "{md}"
+    );
+    assert!(
+        md.contains(&format!(
+            "**bob\\_old `{bob_prefix}`** (revoked: lost laptop)"
+        )),
+        "{md}"
+    );
+    assert!(
+        md.contains(&format!("**device `{anon_prefix}`** (untrusted)")),
+        "{md}"
+    );
+
+    // JSON output.
+    let json_out = ord.run_in_process(["provenance", "all()", "--format", "json"]);
+    assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
+    let json = stdout(&json_out);
+    assert!(
+        json.contains(
+            "\"label\":\"alice_dev\",\"trusted\":true,\"revoked\":false,\"revocation_reason\":null,\"trust_status\":\"trusted\""
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "\"label\":\"bob_old\",\"trusted\":false,\"revoked\":true,\"revocation_reason\":\"lost laptop\",\"trust_status\":\"revoked\""
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "\"label\":null,\"trusted\":false,\"revoked\":false,\"revocation_reason\":null,\"trust_status\":\"untrusted\""
+        ),
+        "{json}"
+    );
+}

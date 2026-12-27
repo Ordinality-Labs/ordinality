@@ -1,8 +1,6 @@
 //! Library-level repository and Git environment fixtures for external
 //! public-API unit tests relocated from `crates/pqvcs-cli/src/`.
 
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

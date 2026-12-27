@@ -71,3 +71,75 @@ fn colocated_git_stays_in_sync_across_partial_save_and_reshape_commands() {
     let log_after_undo = text(&git_ok(&ord, &["log", "-1", "--format=%s"]));
     assert_eq!(log_after_undo.trim(), "combined-ab");
 }
+
+#[test]
+fn colocated_git_absorb_respects_remote_branch_boundary_into_override_and_undoes() {
+    let ord = colocated_repo("colocated-absorb-remote");
+
+    // Set up a local bare remote and push trunk commit so origin/main is tracked.
+    let bare = ord.work().parent().unwrap().join("absorb-remote.git");
+    let init_bare = std::process::Command::new("git")
+        .args(["init", "--bare"])
+        .arg(&bare)
+        .output()
+        .unwrap();
+    assert!(init_bare.status.success());
+
+    pqvcs_cli_test_support::write_work(&ord, "stack.txt", b"trunk-1\ntrunk-2\ntrunk-3\n");
+    ok(ord.run(["save", "-m", "trunk commit"]));
+    git_ok(&ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let branch_name = text(&git_ok(&ord, &["symbolic-ref", "--short", "HEAD"]))
+        .trim()
+        .to_owned();
+    ok(ord.run(["git", "push", "origin", &branch_name]));
+
+    // Local unpushed commit on top of trunk.
+    pqvcs_cli_test_support::write_work(
+        &ord,
+        "stack.txt",
+        b"trunk-1\ntrunk-2\ntrunk-3\nlocal-1\nlocal-2\nlocal-3\n",
+    );
+    ok(ord.run(["save", "-m", "local stack commit"]));
+
+    // Edit both a trunk line and a local line in @.
+    pqvcs_cli_test_support::write_work(
+        &ord,
+        "stack.txt",
+        b"trunk-1\ntrunk-2-fixed\ntrunk-3\nlocal-1\nlocal-2-fixed\nlocal-3\n",
+    );
+
+    // Default absorb skips the remote-tracked trunk commit and folds only the local hunk.
+    let res = ok(ord.run(["absorb", "--json"]));
+    let json_out = pqvcs_cli_test_support::stdout(&res);
+    assert!(json_out.contains("\"absorbed_hunk_count\":1"), "{json_out}");
+    assert!(json_out.contains("\"skipped_hunk_count\":1"), "{json_out}");
+    assert!(
+        json_out.contains("\"reason\":\"immutable_target\""),
+        "{json_out}"
+    );
+    ok(ord.run(["verify"]));
+
+    // Capture Git HEAD before absorb undo; undo restores exact pre-absorb colocated Git state.
+    let git_head_after_absorb = text(&git_ok(&ord, &["rev-parse", "HEAD"]));
+    ok(ord.run(["undo"]));
+    ok(ord.run(["verify"]));
+    let git_head_after_undo = text(&git_ok(&ord, &["rev-parse", "HEAD"]));
+    assert_ne!(
+        git_head_after_absorb.trim(),
+        git_head_after_undo.trim(),
+        "undo should restore pre-absorb colocated Git commit"
+    );
+
+    // Overriding the boundary with `--into 'ancestors(@-)'` absorbs both hunks.
+    let res_into = ok(ord.run(["absorb", "--into", "ancestors(@-)", "--json"]));
+    let json_into = pqvcs_cli_test_support::stdout(&res_into);
+    assert!(
+        json_into.contains("\"absorbed_hunk_count\":2"),
+        "{json_into}"
+    );
+    assert!(
+        json_into.contains("\"skipped_hunk_count\":0"),
+        "{json_into}"
+    );
+    ok(ord.run(["verify"]));
+}
