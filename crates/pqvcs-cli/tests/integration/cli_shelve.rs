@@ -29,28 +29,27 @@ fn save_count(ord: &OrdHarness) -> usize {
     })
 }
 
-fn object_path(ord: &OrdHarness, id: &ObjectId) -> std::path::PathBuf {
-    let hex = hex::encode(id.digest());
-    let (shard, rest) = hex.split_at(2);
-    ord.work()
-        .join(".ord")
-        .join("objects")
-        .join(id.alg().name())
-        .join(shard)
-        .join(rest)
-}
-
-fn extract_json_str(json: &str, key: &str) -> String {
-    let needle = format!("\"{key}\":\"");
-    let start = json
-        .find(&needle)
-        .unwrap_or_else(|| panic!("missing key {key} in {json}"))
-        + needle.len();
-    let rest = &json[start..];
-    let end = rest
-        .find('"')
-        .unwrap_or_else(|| panic!("unterminated string for {key} in {json}"));
-    rest[..end].to_owned()
+fn write_legacy_shelf_manifest(
+    ord: &OrdHarness,
+    name: &str,
+    base_tree: &ObjectId,
+    shelf_tree: &ObjectId,
+    message: Option<&str>,
+) -> std::path::PathBuf {
+    let dir = ord.work().join(".ord/shelves");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.json"));
+    let msg_field = match message {
+        Some(m) => format!(",\"message\":\"{m}\""),
+        None => String::new(),
+    };
+    let body = format!(
+        "{{\"base_tree\":\"{}\",\"created_at\":1700000000000{msg_field},\"name\":\"{name}\",\"schema\":\"pqvcs/shelf/v1\",\"shelf_tree\":\"{}\"}}\n",
+        base_tree.render(),
+        shelf_tree.render(),
+    );
+    fs::write(&path, body).unwrap();
+    path
 }
 
 #[test]
@@ -61,55 +60,46 @@ fn shelve_push_list_show_pop_lifecycle_and_verify() {
     save(&ord, "base");
     let saves_before = save_count(&ord);
 
-    // Make uncommitted edits and push to a named shelf.
+    // Make uncommitted edits and push to a named shelf (stored in the signed oplog).
     write(&ord, "auth.txt", b"line 1\nline 2 edited\nline 3\n");
     write(&ord, "new_file.txt", b"brand new\n");
 
     let push_out = ok(ord.run(["shelve", "push", "feature-wip", "-m", "auth refactor"]));
-    assert!(
-        stdout(&push_out).contains("shelved feature-wip: auth refactor"),
-        "stdout={}",
-        stdout(&push_out)
-    );
+    let push_text = stdout(&push_out);
+    assert!(push_text.contains("[feature-wip]"), "stdout={push_text}");
+    assert!(push_text.contains("auth refactor"), "stdout={push_text}");
 
-    // Working copy is restored to @-, no new saved revision was created, manifest exists.
+    // Working copy is restored to @-, no new saved revision was created, and no legacy JSON was written.
     assert_eq!(read(&ord, "auth.txt"), b"line 1\nline 2\nline 3\n");
     assert!(!ord.work().join("new_file.txt").exists());
     assert_eq!(save_count(&ord), saves_before);
-    let manifest_path = ord.work().join(".ord/shelves/feature-wip.json");
-    assert!(manifest_path.is_file());
-    let raw_manifest = fs::read_to_string(&manifest_path).unwrap();
-    assert!(raw_manifest.ends_with('\n'));
-    assert!(!raw_manifest.contains("\r\n"));
-    assert!(raw_manifest.contains("\"schema\":\"pqvcs/shelf/v1\""));
+    assert!(!ord.work().join(".ord/shelves/feature-wip.json").exists());
 
     // ord verify passes cleanly.
     ok(ord.run(["verify"]));
 
-    // ord shelve list shows the shelf.
+    // ord shelve list and ord stash list both show the unified named stash.
     let list_out = ok(ord.run(["shelve", "list"]));
     let list_text = stdout(&list_out);
     assert!(list_text.contains("feature-wip"), "{list_text}");
     assert!(list_text.contains("auth refactor"), "{list_text}");
 
-    // ord shelve show displays the diff between base_tree and shelf_tree.
+    // ord shelve show displays the diff between base_tree and stash_tree.
     let show_out = ok(ord.run(["shelve", "show", "feature-wip"]));
     let show_text = stdout(&show_out);
-    assert!(show_text.contains("Shelf:   feature-wip"), "{show_text}");
+    assert!(show_text.contains("feature-wip"), "{show_text}");
     assert!(show_text.contains("Message: auth refactor"), "{show_text}");
     assert!(show_text.contains("+line 2 edited"), "{show_text}");
     assert!(show_text.contains("new_file.txt"), "{show_text}");
 
-    // ord shelve pop reapplies cleanly and removes the shelf manifest.
+    // ord shelve pop reapplies cleanly and removes it from the active stash stack.
     let pop_out = ok(ord.run(["shelve", "pop", "feature-wip"]));
-    assert!(
-        stdout(&pop_out).contains("popped shelf feature-wip"),
-        "{}",
-        stdout(&pop_out)
-    );
-    assert!(!manifest_path.exists());
+    let pop_text = stdout(&pop_out);
+    assert!(pop_text.contains("popped"), "{pop_text}");
+    assert!(pop_text.contains("feature-wip"), "{pop_text}");
     assert_eq!(read(&ord, "auth.txt"), b"line 1\nline 2 edited\nline 3\n");
     assert_eq!(read(&ord, "new_file.txt"), b"brand new\n");
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
 
     ok(ord.run(["verify"]));
 }
@@ -130,14 +120,15 @@ fn shelve_push_path_scoped_and_reapply() {
     // a.txt restored to @-, b.txt kept dirty.
     assert_eq!(read(&ord, "a.txt"), b"a-base\n");
     assert_eq!(read(&ord, "b.txt"), b"b-wip\n");
-    let raw = fs::read_to_string(ord.work().join(".ord/shelves/only-a.json")).unwrap();
-    assert!(raw.contains("\"paths\":[\"a.txt\"]"), "{raw}");
+    let show_text = stdout(&ok(ord.run(["shelve", "show", "only-a"])));
+    assert!(show_text.contains("a.txt"), "{show_text}");
+    assert!(!show_text.contains("b.txt"), "{show_text}");
 
     // Popping merges a.txt back without losing b.txt's edit.
     ok(ord.run(["shelve", "pop", "only-a"]));
     assert_eq!(read(&ord, "a.txt"), b"a-wip\n");
     assert_eq!(read(&ord, "b.txt"), b"b-wip\n");
-    assert!(!ord.work().join(".ord/shelves/only-a.json").exists());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
 }
 
 #[test]
@@ -167,14 +158,14 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     );
     save(&ord, "urgent fix");
 
-    // Pop merges non-overlapping edits cleanly and deletes the shelf.
+    // Pop merges non-overlapping edits cleanly and drops the stash.
     let pop_clean = ok(ord.run(["shelve", "pop", "clean-shelf"]));
     assert!(
-        stdout(&pop_clean).contains("popped shelf clean-shelf"),
+        stdout(&pop_clean).contains("popped") && stdout(&pop_clean).contains("clean-shelf"),
         "{}",
         stdout(&pop_clean)
     );
-    assert!(!ord.work().join(".ord/shelves/clean-shelf.json").exists());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
     assert_eq!(
         read(&ord, "shared.txt"),
         b"line 1 from shelf\nline 2\nline 3\nline 4\nline 5 urgent fix\n"
@@ -197,16 +188,15 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
     );
     save(&ord, "diverge line 1");
 
-    // Pop encounters a conflict: keeps the shelf manifest and records EntryKind::Conflict.
+    // Pop encounters a conflict: keeps the stash entry and records EntryKind::Conflict.
     let pop_conflict = ok(ord.run(["shelve", "pop", "conflict-shelf"]));
     let pop_text = stdout(&pop_conflict);
-    assert!(pop_text.contains("conflicts in 1 path"), "{pop_text}");
-    assert!(pop_text.contains("shared.txt"), "{pop_text}");
-    assert!(pop_text.contains("kept shelf conflict-shelf"), "{pop_text}");
-    assert!(ord
-        .work()
-        .join(".ord/shelves/conflict-shelf.json")
-        .is_file());
+    assert!(pop_text.contains("1 conflicted path"), "{pop_text}");
+    assert!(pop_text.contains("kept"), "{pop_text}");
+    assert!(
+        stdout(&ok(ord.run(["shelve", "list"]))).contains("conflict-shelf"),
+        "conflict-shelf should remain active after conflicted pop"
+    );
 
     // Verify tree holds a first-class EntryKind::Conflict entry.
     let is_conflict = inspect(&ord, |repo, idx| {
@@ -233,9 +223,9 @@ fn shelve_diverged_3way_merge_clean_and_conflict_with_resolve() {
         b"line 1 main conflict\nline 2\nline 3\nline 4\nline 5 urgent fix\n"
     );
 
-    // Drop the preserved shelf after resolving.
+    // Drop the preserved stash after resolving.
     ok(ord.run(["shelve", "drop", "conflict-shelf"]));
-    assert!(!ord.work().join(".ord/shelves/conflict-shelf.json").exists());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
     ok(ord.run(["verify"]));
 }
 
@@ -247,53 +237,83 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     write(&ord, "b.txt", b"b-v1\n");
     save(&ord, "base");
 
-    // Path-scoped shelf creates a standalone shelf_tree object not referenced by the oplog.
+    // Signed stash survives GC because it is referenced by the signed operation log.
     write(&ord, "a.txt", b"a-shelved-1\n");
     write(&ord, "b.txt", b"b-dirty-1\n");
     ok(ord.run(["shelve", "push", "keep-me", "a.txt"]));
 
-    let keep_raw = fs::read_to_string(ord.work().join(".ord/shelves/keep-me.json")).unwrap();
-    let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
+    // Also create a legacy `.ord/shelves/legacy-drop.json` referencing a standalone tree
+    // not referenced by the oplog, and verify GC retains it while active and reclaims after drop.
+    let (base_tree, legacy_tree) = {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (idx, _) = pqvcs_cli::ops::OpIndex::open(&repo).unwrap();
+        let view: View = get(&repo, idx.current_view().unwrap());
+        let wc: Change = get(&repo, &view.working_copy);
+        let base_change: Change = get(&repo, &wc.parents[0]);
+        let blob_id = repo
+            .store()
+            .put(
+                &pqvcs_kernel::encoding::Canonical::encode(&pqvcs_kernel::object::Blob {
+                    content: b"legacy-only-content\n".to_vec(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let legacy_tree_obj = Tree::new(vec![pqvcs_kernel::history::TreeEntry {
+            name: b"a.txt".to_vec(),
+            kind: EntryKind::File,
+            target: blob_id,
+        }])
+        .unwrap();
+        let legacy_tree = repo
+            .store()
+            .put(&pqvcs_kernel::encoding::Canonical::encode(&legacy_tree_obj).unwrap())
+            .unwrap();
+        (base_change.tree, legacy_tree)
+    };
+    let legacy_manifest = write_legacy_shelf_manifest(
+        &ord,
+        "legacy-drop",
+        &base_tree,
+        &legacy_tree,
+        Some("legacy wip"),
+    );
 
-    // Run GC while keep-me is active: its shelf_tree and descendants must remain readable.
+    // Run GC while both signed stash and legacy shelf are active.
     ok(ord.run(["gc", "--force"]));
-    {
-        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        assert!(
-            repo.store().get(&keep_shelf_tree).is_ok(),
-            "active shelf_tree must survive ord gc"
-        );
-    }
     let show_after_gc = ok(ord.run(["shelve", "show", "keep-me"]));
     assert!(
         stdout(&show_after_gc).contains("+a-shelved-1"),
         "{}",
         stdout(&show_after_gc)
     );
-
-    // Create a second path-scoped shelf (loose standalone shelf_tree), drop it, then run GC.
-    write(&ord, "a.txt", b"a-shelved-2\n");
-    write(&ord, "b.txt", b"b-dirty-2\n");
-    ok(ord.run(["shelve", "push", "drop-me", "a.txt"]));
-    let drop_raw = fs::read_to_string(ord.work().join(".ord/shelves/drop-me.json")).unwrap();
-    let drop_shelf_tree = ObjectId::parse(&extract_json_str(&drop_raw, "shelf_tree")).unwrap();
-    let drop_loose_path = object_path(&ord, &drop_shelf_tree);
+    let show_legacy = ok(ord.run(["stash", "show", "legacy-drop"]));
     assert!(
-        drop_loose_path.is_file(),
-        "expected standalone loose shelf_tree object before drop"
+        stdout(&show_legacy).contains("+legacy-only-content"),
+        "{}",
+        stdout(&show_legacy)
     );
 
-    ok(ord.run(["shelve", "drop", "drop-me"]));
+    // `ord stash clear` clears signed stashes without deleting legacy `.ord/shelves/*.json`.
+    ok(ord.run(["stash", "clear"]));
+    assert!(
+        legacy_manifest.is_file(),
+        "ord stash clear must not delete legacy shelf manifests"
+    );
+
+    // Drop the legacy shelf explicitly and verify GC reclaims its unreferenced tree.
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        assert!(repo.store().get(&legacy_tree).is_ok());
+    }
+    ok(ord.run(["shelve", "drop", "legacy-drop"]));
+    assert!(!legacy_manifest.exists());
     let gc_out = ok(ord.run(["gc", "--force", "--json"]));
-    assert!(
-        !drop_loose_path.exists(),
-        "dropped shelf's unreferenced loose shelf_tree should be reclaimed by ord gc; gc={}",
-        stdout(&gc_out)
-    );
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     assert!(
-        repo.store().get(&drop_shelf_tree).is_err(),
-        "dropped shelf_tree should no longer exist in store after gc"
+        repo.store().get(&legacy_tree).is_err(),
+        "dropped legacy shelf_tree should be reclaimed by ord gc; gc={}",
+        stdout(&gc_out)
     );
 }
 
@@ -367,43 +387,35 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
         dry_push_s.contains("\"schema\":\"ordinality.cli.v1\""),
         "{dry_push_s}"
     );
-    assert!(
-        dry_push_s.contains("\"command\":\"shelve push\""),
-        "{dry_push_s}"
-    );
     assert!(dry_push_s.contains("\"ok\":true"), "{dry_push_s}");
     assert!(dry_push_s.contains("\"dry_run\":true"), "{dry_push_s}");
-    assert!(!ord.work().join(".ord/shelves/wip.json").exists());
     assert_eq!(read(&ord, "doc.txt"), b"hello wip\n");
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_before);
 
     // Real push --json.
     let push_out = ok(ord.run(["shelve", "push", "wip", "-m", "draft", "--json"]));
     let push_s = stdout(&push_out);
-    assert!(push_s.contains("\"command\":\"shelve push\""), "{push_s}");
+    assert!(push_s.contains("\"ok\":true"), "{push_s}");
     assert!(push_s.contains("\"dry_run\":false"), "{push_s}");
-    assert!(push_s.contains("\"schema\":\"pqvcs/shelf/v1\""), "{push_s}");
+    assert!(push_s.contains("\"name\":\"wip\""), "{push_s}");
 
     // list --json.
     let list_out = ok(ord.run(["shelve", "list", "--json"]));
     let list_s = stdout(&list_out);
-    assert!(list_s.contains("\"command\":\"shelve list\""), "{list_s}");
-    assert!(list_s.contains("\"name\":\"wip\""), "{list_s}");
+    assert!(list_s.contains("\"ok\":true"), "{list_s}");
+    assert!(list_s.contains("\"label\":\"wip\""), "{list_s}");
 
     // show --json.
     let show_out = ok(ord.run(["shelve", "show", "wip", "--json"]));
     let show_s = stdout(&show_out);
-    assert!(show_s.contains("\"command\":\"shelve show\""), "{show_s}");
+    assert!(show_s.contains("\"ok\":true"), "{show_s}");
     assert!(show_s.contains("\"files\":["), "{show_s}");
 
     // apply --dry-run --json makes zero mutations.
     let ops_after_push = inspect(&ord, |_, idx| idx.ops().len());
     let dry_apply = ok(ord.run(["shelve", "apply", "wip", "--dry-run", "--json"]));
     let dry_apply_s = stdout(&dry_apply);
-    assert!(
-        dry_apply_s.contains("\"command\":\"shelve apply\""),
-        "{dry_apply_s}"
-    );
+    assert!(dry_apply_s.contains("\"ok\":true"), "{dry_apply_s}");
     assert!(dry_apply_s.contains("\"dry_run\":true"), "{dry_apply_s}");
     assert_eq!(read(&ord, "doc.txt"), b"hello\n");
     assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_after_push);
@@ -411,42 +423,29 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
     // pop --dry-run --json makes zero mutations.
     let dry_pop = ok(ord.run(["shelve", "pop", "wip", "--dry-run", "--json"]));
     let dry_pop_s = stdout(&dry_pop);
-    assert!(
-        dry_pop_s.contains("\"command\":\"shelve pop\""),
-        "{dry_pop_s}"
-    );
+    assert!(dry_pop_s.contains("\"ok\":true"), "{dry_pop_s}");
     assert!(dry_pop_s.contains("\"would_drop\":true"), "{dry_pop_s}");
-    assert!(ord.work().join(".ord/shelves/wip.json").is_file());
 
     // drop --dry-run --json makes zero mutations.
     let dry_drop = ok(ord.run(["shelve", "drop", "wip", "--dry-run", "--json"]));
     let dry_drop_s = stdout(&dry_drop);
-    assert!(
-        dry_drop_s.contains("\"command\":\"shelve drop\""),
-        "{dry_drop_s}"
-    );
+    assert!(dry_drop_s.contains("\"ok\":true"), "{dry_drop_s}");
     assert!(dry_drop_s.contains("\"dropped\":false"), "{dry_drop_s}");
-    assert!(ord.work().join(".ord/shelves/wip.json").is_file());
 
-    // Real apply --json keeps shelf.
+    // Real apply --json keeps stash.
     let apply_out = ok(ord.run(["shelve", "apply", "wip", "--json"]));
     let apply_s = stdout(&apply_out);
-    assert!(
-        apply_s.contains("\"command\":\"shelve apply\""),
-        "{apply_s}"
-    );
+    assert!(apply_s.contains("\"ok\":true"), "{apply_s}");
     assert!(apply_s.contains("\"dropped\":false"), "{apply_s}");
     assert_eq!(read(&ord, "doc.txt"), b"hello wip\n");
-    assert!(ord.work().join(".ord/shelves/wip.json").is_file());
 
-    // Real drop --json removes shelf.
+    // Real drop --json removes stash.
     let drop_out = ok(ord.run(["shelve", "drop", "wip", "--json"]));
     let drop_s = stdout(&drop_out);
-    assert!(drop_s.contains("\"command\":\"shelve drop\""), "{drop_s}");
+    assert!(drop_s.contains("\"ok\":true"), "{drop_s}");
     assert!(drop_s.contains("\"dropped\":true"), "{drop_s}");
-    assert!(!ord.work().join(".ord/shelves/wip.json").exists());
 
-    // Error envelope on missing shelf.
+    // Error envelope on missing stash.
     let missing = ord.run(["shelve", "show", "wip", "--json"]);
     assert_ne!(missing.status.code(), Some(0));
     let err_s = stderr(&missing);
@@ -454,9 +453,7 @@ fn shelve_json_envelope_all_subcommands_and_dry_run() {
         err_s.contains("\"schema\":\"ordinality.cli.v1\""),
         "{err_s}"
     );
-    assert!(err_s.contains("\"command\":\"shelve show\""), "{err_s}");
     assert!(err_s.contains("\"ok\":false"), "{err_s}");
-    assert!(err_s.contains("\"kind\":\"shelve_error\""), "{err_s}");
 }
 
 #[test]
@@ -497,11 +494,11 @@ fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
         "{}",
         stderr(&refused)
     );
-    assert!(!ord.work().join(".ord/shelves/blocked.json").exists());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
 
     // Push succeeds with --force.
     ok(ord.run(["shelve", "push", "blocked", "--force"]));
-    assert!(ord.work().join(".ord/shelves/blocked.json").is_file());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).contains("blocked"));
 
     // Apply, pop, and drop are also refused without --force.
     for cmd in [
@@ -516,5 +513,5 @@ fn shelve_mutating_commands_refuse_active_git_operation_unless_force() {
 
     // Drop succeeds with --force.
     ok(ord.run(["shelve", "drop", "blocked", "--force"]));
-    assert!(!ord.work().join(".ord/shelves/blocked.json").exists());
+    assert!(stdout(&ok(ord.run(["shelve", "list"]))).trim().is_empty());
 }

@@ -17,8 +17,8 @@ use pqvcs_keystore::KeyStore;
 
 use super::editor;
 use super::file_diff::hunk_select::{
-    build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
-    HunkSelection,
+    build_candidates, materialize_remaining_tree, materialize_selected_tree,
+    prompt_select_hunks_styled, HunkSelection,
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
@@ -178,7 +178,13 @@ fn squash_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Squash", input, &mut out_writer)?;
+        let selection = prompt_select_hunks_styled(
+            &candidates,
+            "Squash",
+            ctx.presentation().style(),
+            input,
+            &mut out_writer,
+        )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
                 "no hunks selected to squash".to_owned(),

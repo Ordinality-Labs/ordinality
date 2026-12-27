@@ -16,7 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::file_diff::hunk_select::{
-    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
+    build_candidates, materialize_selected_tree, prompt_select_hunks_styled, HunkSelection,
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
@@ -151,7 +151,13 @@ fn split_with_terminal_and_input(
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
         let mut out_writer = ctx.stdout_writer();
-        let selection = prompt_select_hunks(&candidates, "Include", input, &mut out_writer)?;
+        let selection = prompt_select_hunks_styled(
+            &candidates,
+            "Include",
+            ctx.presentation().style(),
+            input,
+            &mut out_writer,
+        )?;
         if !selection.has_accepted() {
             return Err(CliError::Integrate(
                 "no hunks selected for the first revision".to_owned(),

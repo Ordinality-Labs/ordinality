@@ -82,6 +82,7 @@ use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext}
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
+use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 
 use self::help::{help_topic_text, CLI_AFTER_HELP};
 
@@ -306,6 +307,9 @@ enum Command {
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+    /// Manage Git sparse-checkout patterns in a colocated repository.
+    #[command(subcommand)]
+    Sparse(SparseCommand),
     /// List, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
     Pr(PrCommand),
@@ -441,6 +445,13 @@ fn command_name(command: &Command) -> &'static str {
             GitCommand::Submodule(_) => "git submodule",
             GitCommand::Mapping(_) => "git mapping",
         },
+        Command::Sparse(cmd) => match cmd {
+            SparseCommand::Init(_) => "sparse init",
+            SparseCommand::Set(_) => "sparse set",
+            SparseCommand::Add(_) => "sparse add",
+            SparseCommand::List(_) => "sparse list",
+            SparseCommand::Disable(_) => "sparse disable",
+        },
         Command::Pr(cmd) => match cmd {
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
@@ -465,8 +476,11 @@ fn command_name(command: &Command) -> &'static str {
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
+            Some(StashCommand::Show(_)) => "stash show",
+            Some(StashCommand::Apply(_)) => "stash apply",
             Some(StashCommand::Pop(_)) => "stash pop",
             Some(StashCommand::Drop(_)) => "stash drop",
+            Some(StashCommand::Clear(_)) => "stash clear",
         },
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
@@ -516,7 +530,6 @@ fn supports_json(command: &Command) -> bool {
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
@@ -650,6 +663,7 @@ fn run_with_sinks(
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
+        Command::Sparse(command) => sparse::sparse(command, &ctx),
         Command::Pr(command) => pr::pr(command, &ctx),
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
@@ -698,6 +712,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Agent(_) => "agent",
         Command::Hosted(_) => "hosted",
         Command::Git(_) => "git",
+        Command::Sparse(_) => "sparse",
         Command::Pr(_) => "pr",
         Command::File(_) => "file",
         Command::Blame(_) => "blame",
@@ -773,6 +788,10 @@ fn finish_exit_code(
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
 pub fn run_binary() -> ExitCode {
+    clap_complete::env::CompleteEnv::with_factory(
+        crate::commands::completions::build_completable_cli_command,
+    )
+    .complete();
     crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {

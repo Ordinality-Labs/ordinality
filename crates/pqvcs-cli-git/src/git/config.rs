@@ -78,6 +78,9 @@ pub struct GitConfig {
     pub ref_storage: RefStorage,
     /// Whether sparse checkout is enabled in Git config.
     pub sparse_checkout: bool,
+    /// Configured partial-clone promisor remote (`extensions.partialclone` or
+    /// `remote.<name>.promisor = true`), if this repository is a partial clone.
+    pub partial_clone_remote: Option<Vec<u8>>,
     /// The explicit work tree setting, if present.
     pub worktree: Option<Vec<u8>>,
     /// Whether Git considers the repository bare.
@@ -96,6 +99,14 @@ pub struct GitConfig {
     /// `-c` overrides). `None` means unset; `Some(empty)` means explicitly
     /// disabled.
     pub hooks_path: Option<PathBuf>,
+}
+
+impl GitConfig {
+    /// Returns `true` when this Git repository is configured as a partial-clone
+    /// promisor repository (`extensions.partialclone` or `remote.<name>.promisor`).
+    pub fn is_partial_clone(&self) -> bool {
+        self.partial_clone_remote.is_some()
+    }
 }
 
 /// Result of finding Git and reading its effective configuration in one
@@ -578,6 +589,7 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        partial_clone_remote: None,
         worktree: None,
         bare: false,
         filters: BTreeMap::new(),
@@ -643,6 +655,17 @@ pub fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> 
             config.ref_storage = parse_ref_storage(&entry.value)?;
         } else if key == b"core.sparsecheckout" {
             config.sparse_checkout = parse_entry_bool(entry)?;
+        } else if key == b"extensions.partialclone" {
+            if entry.has_value && !entry.value.is_empty() {
+                config.partial_clone_remote = Some(entry.value.clone());
+            }
+        } else if let Some(rest) = key.strip_prefix(b"remote.")
+            && let Some(remote_name) = rest.strip_suffix(b".promisor")
+            && !remote_name.is_empty()
+            && parse_entry_bool(entry)?
+            && config.partial_clone_remote.is_none()
+        {
+            config.partial_clone_remote = Some(remote_name.to_vec());
         } else if key == b"core.worktree" {
             config.worktree = Some(entry.value.clone());
         } else if key == b"core.bare" {

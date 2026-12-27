@@ -70,6 +70,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "blame",
             "bisect",
             "git",
+            "sparse",
             "pr",
         ],
     },

@@ -54,11 +54,22 @@ pub struct RebaseArgs {
         short = 'd',
         long = "destination",
         value_name = "DEST",
-        required = true,
         num_args = 1..,
         action = ArgAction::Append
     )]
     pub destination: Vec<String>,
+    /// Open an editor with a structured todo list (pick, reword, squash, fixup, drop, edit, exec).
+    #[arg(short = 'i', long = "interactive", conflicts_with_all = ["continue_rebase", "abort", "dry_run"])]
+    pub interactive: bool,
+    /// Run a shell command after each rebased commit (may be repeated); pauses on failure.
+    #[arg(long = "exec", value_name = "CMD", action = ArgAction::Append, conflicts_with_all = ["continue_rebase", "abort", "dry_run"])]
+    pub exec: Vec<String>,
+    /// Resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
+    #[arg(long = "continue", conflicts_with_all = ["abort", "destination", "revision", "source", "branch", "dry_run"])]
+    pub continue_rebase: bool,
+    /// Abort a paused interactive or `--exec` rebase and restore the original view.
+    #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "revision", "source", "branch", "dry_run"])]
+    pub abort: bool,
     /// Allow rebase during an active Git operation (overrides the Git-operation guard).
     #[arg(short = 'f', long)]
     pub force: bool,
@@ -79,10 +90,29 @@ struct RebasePlan {
 /// Rebases revisions onto one or more destination revisions, preserving any
 /// conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.continue_rebase || args.abort || args.interactive || !args.exec.is_empty() {
+        if !args.continue_rebase && !args.abort && args.destination.is_empty() {
+            return Err(CliError::Integrate(
+                "rebase requires at least one destination revision (-d/--destination)".to_owned(),
+            ));
+        }
+        return super::rebase_interactive::run_interactive_rebase(args, ctx);
+    }
+    if args.destination.is_empty() {
+        return Err(CliError::Integrate(
+            "rebase requires at least one destination revision (-d/--destination)".to_owned(),
+        ));
+    }
     if args.dry_run {
         return rebase_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
+    if super::rebase_interactive::has_rebase_in_progress(&repo) {
+        return Err(CliError::Integrate(
+            "an interactive rebase is already in progress; run 'ord rebase --continue' or 'ord rebase --abort'"
+                .to_owned(),
+        ));
+    }
     super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;

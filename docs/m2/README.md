@@ -936,16 +936,31 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord stash <push | pop | list | drop>`
+### `ord stash <push | list | show | apply | pop | drop | clear>`
 
-Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog`.
+Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog` (with read/show/apply/pop/drop compatibility for legacy `.ord/shelves/<name>.json` files). `ord shelve` is retained as a compatibility alias backed by the same signed operation log.
 
 Subcommands:
 
-- `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
-- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash push [-m <message>] [--name <name>] [-p | --patch] [-f | --force] [-n | --dry-run] [<paths>...]`: snapshots the working copy (optionally filtered to `<paths>` or interactively selected hunks with `-p`), stores the edits as a stashed change, and resets those changes in the working copy. Records a signed `stash_push` operation.
+- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active signed stashes newest-first (`stash@{0}`, ...) plus any legacy `.ord/shelves/*.json` entries. Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
+- `ord stash show [<stash>]`: renders the unified diff of a signed stash (by `stash@{n}` or name) or legacy shelf without modifying the working copy.
+- `ord stash apply [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change onto the current working copy while keeping the stash entry intact.
 - `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
 - `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
+- `ord stash clear`: drops all active signed stashes via signed `stash_drop` operations without touching legacy `.ord/shelves/*.json` files.
+
+### `ord sparse <init | set | add | list | disable>`
+
+Manages Git sparse-checkout patterns in a colocated repository while preserving Ordinality's skip-worktree index tracking.
+
+Subcommands:
+
+- `ord sparse init [--cone | --no-cone] [--json]`: initializes Git sparse-checkout (cone mode by default) in a colocated repository.
+- `ord sparse set [--no-cone] <path>... [--json]`: replaces the active sparse-checkout directories or patterns.
+- `ord sparse add <path>... [--json]`: adds directories or patterns to the active sparse-checkout list.
+- `ord sparse list [--json]`: lists active sparse-checkout patterns and skip-worktree index entries without acquiring a write lock.
+- `ord sparse disable [--json]`: disables sparse-checkout and materializes the full working tree.
 
 ### `ord tag <list | set | delete>`
 

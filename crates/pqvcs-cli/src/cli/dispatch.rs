@@ -55,6 +55,7 @@ use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
 use crate::commands::shelve::ShelveCommand;
 use crate::commands::show::ShowArgs;
+use crate::commands::sparse::SparseCommand;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::stash::StashArgs;
@@ -107,6 +108,7 @@ pub(super) enum TopCommand {
     Agent,
     Hosted,
     Git,
+    Sparse,
     Pr,
     File,
     Blame,
@@ -121,7 +123,7 @@ pub(super) enum TopCommand {
 
 impl TopCommand {
     /// All top-level commands in exact [`Command`] enum declaration order.
-    pub(super) const ALL: [Self; 48] = [
+    pub(super) const ALL: [Self; 49] = [
         Self::Init,
         Self::Clone,
         Self::Pull,
@@ -160,6 +162,7 @@ impl TopCommand {
         Self::Agent,
         Self::Hosted,
         Self::Git,
+        Self::Sparse,
         Self::Pr,
         Self::File,
         Self::Blame,
@@ -212,6 +215,7 @@ impl TopCommand {
             "agent" => Some(Self::Agent),
             "hosted" => Some(Self::Hosted),
             "git" => Some(Self::Git),
+            "sparse" => Some(Self::Sparse),
             "pr" => Some(Self::Pr),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
@@ -266,6 +270,7 @@ impl TopCommand {
             Self::Agent => "agent",
             Self::Hosted => "hosted",
             Self::Git => "git",
+            Self::Sparse => "sparse",
             Self::Pr => "pr",
             Self::File => "file",
             Self::Blame => "blame",
@@ -292,6 +297,7 @@ impl TopCommand {
                 | Self::Proof
                 | Self::Hosted
                 | Self::Git
+                | Self::Sparse
                 | Self::Pr
                 | Self::File
                 | Self::Tag
@@ -425,6 +431,9 @@ impl TopCommand {
                 .long_about("Manage local-only enrollment pins, signed policies, and sync gates (no remote server).\n\nThese subcommands manage local pins and policy state and never contact a remote host."),
             Self::Git => cmd
                 .about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
+                .long_about(None),
+            Self::Sparse => cmd
+                .about("Manage Git sparse-checkout patterns in a colocated repository")
                 .long_about(None),
             Self::Pr => cmd
                 .about("List, view, create, review, or merge pull/merge requests across GitHub and GitLab")
@@ -669,6 +678,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Git => GitCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Sparse => SparseCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
             TopCommand::Pr => PrCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -784,6 +796,7 @@ fn extract_top_command(
             Command::Hosted(Box::new(HostedCommand::from_arg_matches(sub_matches)?))
         }
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Sparse => Command::Sparse(SparseCommand::from_arg_matches(sub_matches)?),
         TopCommand::Pr => Command::Pr(PrCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),

@@ -410,6 +410,33 @@ impl Git {
         spawn_batch(command, &name)
     }
 
+    /// Starts a Git child for batch requests with `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn batch_no_lazy_fetch(&self, args: &[&OsStr]) -> Result<Batch, CliError> {
+        let name = command_name(args);
+        let mut command = self.command(args);
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        spawn_batch(command, &name)
+    }
+
+    /// Runs a Git command with `GIT_NO_LAZY_FETCH=1`.
+    pub(crate) fn run_no_lazy_fetch(
+        &self,
+        args: &[&OsStr],
+        stdin: &[u8],
+    ) -> Result<Vec<u8>, CliError> {
+        let mut command = self.command(args);
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        execute(command, &command_name(args), stdin)
+    }
+
     /// Starts a Git child for batch requests on the same repository, with
     /// `work_tree` as the work tree and current directory and `index` as the
     /// index file. The real work tree is in [`WORK_TREE_ENV`].
@@ -942,21 +969,19 @@ pub fn resolved_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Parses an all-digit decimal number.
 fn digits_only(text: &str) -> Option<u32> {
     (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
 }
 
-/// Parses the decimal digits at the start of `text`.
 fn digits_prefix(text: &str) -> Option<u32> {
     let end = text
         .bytes()
         .position(|b| !b.is_ascii_digit())
         .unwrap_or(text.len());
     (end != 0)
-        .then(|| text.get(..end).and_then(|digits| digits.parse().ok()))
+        .then(|| text.get(..end).and_then(|d| d.parse().ok()))
         .flatten()
 }
 

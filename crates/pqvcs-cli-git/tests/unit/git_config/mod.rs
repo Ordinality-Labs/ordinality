@@ -134,6 +134,7 @@ fn sample_cache() -> Cache {
             non_deterministic_filters: std::collections::BTreeSet::new(),
             lfs_storage: None,
             hooks_path: None,
+            partial_clone_remote: None,
         },
     }
 }

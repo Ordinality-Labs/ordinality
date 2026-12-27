@@ -45,9 +45,6 @@ use crate::commands::shelve::{
     ShelveApplyArgs, ShelveCommand, ShelveDropArgs, ShelveListArgs, ShelvePopArgs, ShelvePushArgs,
     ShelveShowArgs,
 };
-use crate::commands::stash::{
-    StashArgs, StashCommand, StashDropArgs, StashListArgs, StashPopArgs, StashPushArgs,
-};
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
@@ -56,6 +53,13 @@ use crate::commands::workspace::{
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
+};
+use pqvcs_cli_mutate::commands::sparse::{
+    SparseAddArgs, SparseCommand, SparseDisableArgs, SparseInitArgs, SparseListArgs, SparseSetArgs,
+};
+use pqvcs_cli_mutate::commands::stash::{
+    StashApplyArgs, StashArgs, StashClearArgs, StashCommand, StashDropArgs, StashListArgs,
+    StashPopArgs, StashPushArgs, StashShowArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,9 +150,17 @@ pub(in crate::cli) enum NestedChild {
     BranchSet,
     BranchDelete,
     StashPush,
+    StashShow,
+    StashApply,
     StashPop,
     StashList,
     StashDrop,
+    StashClear,
+    SparseInit,
+    SparseSet,
+    SparseAdd,
+    SparseList,
+    SparseDisable,
 }
 
 impl NestedChild {
@@ -240,9 +252,17 @@ impl NestedChild {
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
+            (TopCommand::Stash, "apply") => Some(Self::StashApply),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
+            (TopCommand::Stash, "clear") => Some(Self::StashClear),
+            (TopCommand::Sparse, "init") => Some(Self::SparseInit),
+            (TopCommand::Sparse, "set") => Some(Self::SparseSet),
+            (TopCommand::Sparse, "add") => Some(Self::SparseAdd),
+            (TopCommand::Sparse, "list") => Some(Self::SparseList),
+            (TopCommand::Sparse, "disable") => Some(Self::SparseDisable),
             _ => None,
         }
     }
@@ -341,9 +361,17 @@ impl NestedChild {
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
+            Self::StashApply => StashApplyArgs::augment_args(ClapCommand::new("apply")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
+            Self::StashClear => StashClearArgs::augment_args(ClapCommand::new("clear")),
+            Self::SparseInit => SparseInitArgs::augment_args(ClapCommand::new("init")),
+            Self::SparseSet => SparseSetArgs::augment_args(ClapCommand::new("set")),
+            Self::SparseAdd => SparseAddArgs::augment_args(ClapCommand::new("add")),
+            Self::SparseList => SparseListArgs::augment_args(ClapCommand::new("list")),
+            Self::SparseDisable => SparseDisableArgs::augment_args(ClapCommand::new("disable")),
         }
     }
 
@@ -585,6 +613,16 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashApply => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Apply(StashApplyArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
             Self::StashPop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
             }),
@@ -598,6 +636,26 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
+            Self::StashClear => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Clear(StashClearArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::SparseInit => Command::Sparse(SparseCommand::Init(
+                SparseInitArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseSet => Command::Sparse(SparseCommand::Set(
+                SparseSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseAdd => Command::Sparse(SparseCommand::Add(
+                SparseAddArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseList => Command::Sparse(SparseCommand::List(
+                SparseListArgs::from_arg_matches(matches)?,
+            )),
+            Self::SparseDisable => Command::Sparse(SparseCommand::Disable(
+                SparseDisableArgs::from_arg_matches(matches)?,
+            )),
         })
     }
 }

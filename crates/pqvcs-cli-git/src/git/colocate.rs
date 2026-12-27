@@ -404,6 +404,16 @@ pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     }))
 }
 
+/// Returns `true` when `git_config` represents a partial-clone promisor
+/// repository (`extensions.partialclone` or `remote.<name>.promisor = true`).
+///
+/// Colocation accepts partial-clone repositories and relies on
+/// `LazyCatFile`'s `GIT_NO_LAZY_FETCH=1` promisor guard and batched prefetching
+/// to avoid unguarded per-blob network stalls.
+pub fn is_partial_clone_layout(git_config: &GitConfig) -> bool {
+    git_config.is_partial_clone()
+}
+
 /// A Git configuration colocation refuses (Requirement 4.5), checked before
 /// any history probe by both [`preflight_init`] and [`colocate`].
 #[derive(Debug, Clone, Copy)]
