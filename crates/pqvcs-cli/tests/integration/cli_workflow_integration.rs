@@ -27,3 +27,5 @@ mod m9_schema;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
+#[cfg(unix)]
+mod unix_pty;
