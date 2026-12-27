@@ -587,10 +587,10 @@ fn insert_valid_entry(
     store
         .publish_package_no_replace(scope, &proof_id, &package)
         .unwrap();
-    archive.entries.entry(scope.clone()).or_default().insert(
-        proof_id,
-        ArchiveEntry {
-            state: EntryState::Stored,
+    archive
+        .apply_delta(&HostedArchiveDelta::RetainStored {
+            scope: scope.clone(),
+            request_id: format!("synthetic-retain-{seq}").into_bytes(),
             input_digest: sha384(&seq.to_le_bytes()),
             package_digest,
             package_len,
@@ -603,8 +603,8 @@ fn insert_valid_entry(
                 package_digest,
                 expires_at_ms,
             },
-        },
-    );
+        })
+        .unwrap();
     proof_id
 }
 
@@ -879,3 +879,4 @@ fn download_export_after_snapshot_restore_and_rejects_tampered_blob_or_snapshot(
 }
 
 mod delta_tests;
+mod index_tests;
