@@ -585,7 +585,7 @@ fn valid_test_name(name: &str) -> bool {
     validation::valid_ident_segment(name)
 }
 
-fn valid_test_selector(selector: &str) -> bool {
+pub fn valid_test_selector(selector: &str) -> bool {
     selector.split("::").count() >= 2 && selector.split("::").all(validation::valid_ident_segment)
 }
 
@@ -957,10 +957,10 @@ const AT13_C11: &[EvidenceId] = &[EvidenceId::At13, EvidenceId::AtC11];
 const AT13_C19: &[EvidenceId] = &[EvidenceId::At13, EvidenceId::AtC19];
 const AT_C19: &[EvidenceId] = &[EvidenceId::AtC19];
 const AT17_C19: &[EvidenceId] = &[EvidenceId::At17, EvidenceId::AtC19];
-const AT16: &[EvidenceId] = &[EvidenceId::At16];
-const AT17: &[EvidenceId] = &[EvidenceId::At17];
+pub const AT16: &[EvidenceId] = &[EvidenceId::At16];
+pub const AT17: &[EvidenceId] = &[EvidenceId::At17];
 const AT20: &[EvidenceId] = &[EvidenceId::At20];
-const AT16_17_C19: &[EvidenceId] = &[EvidenceId::At16, EvidenceId::At17, EvidenceId::AtC19];
+pub const AT16_17_C19: &[EvidenceId] = &[EvidenceId::At16, EvidenceId::At17, EvidenceId::AtC19];
 const AT16_17_20_C19: &[EvidenceId] = &[
     EvidenceId::At16,
     EvidenceId::At17,
@@ -1001,9 +1001,9 @@ fn node(
     }
 }
 
-const P: CasePolarity = CasePolarity::Positive;
-const M: CasePolarity = CasePolarity::IntendedMutant;
-const C: CasePolarity = CasePolarity::Composite;
+pub const P: CasePolarity = CasePolarity::Positive;
+pub const M: CasePolarity = CasePolarity::IntendedMutant;
+pub const C: CasePolarity = CasePolarity::Composite;
 
 fn rows(entries: &[(&'static str, CasePolarity, &'static [EvidenceId])]) -> Vec<RequiredTestCase> {
     entries
@@ -1258,6 +1258,3 @@ pub fn m4_e5_test_inventory_ref() -> Result<&'static FeatureInventory, &'static 
 pub fn m4_e5_test_inventory() -> Result<FeatureInventory, InventoryError> {
     M4_E5_TEST_INVENTORY.clone()
 }
-
-#[cfg(test)]
-mod tests;

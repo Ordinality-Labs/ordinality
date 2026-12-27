@@ -1,0 +1,16 @@
+mod apply_binary;
+mod diff_core;
+mod diff_core_render;
+mod diff_search;
+mod difftool;
+mod editor;
+mod file_diff;
+mod file_search;
+mod hunk_select;
+mod integrate;
+mod log_graph;
+mod mergetool;
+mod restore_paths;
+mod revset;
+mod shelve_store;
+mod undo_engine;

@@ -46,11 +46,13 @@ pub const MAX_EVIDENCE_OBJECT_BYTES: usize = 1_048_576;
 /// Maximum bytes in one canonical trust-anchors encoding.
 pub const MAX_TRUST_ANCHORS_BYTES: usize = 262_144;
 
-const POLICY_RELEASE_TAG: &[u8] = b"pqvcs/hosted-policy-release/v2\0";
+#[doc(hidden)]
+pub const POLICY_RELEASE_TAG: &[u8] = b"pqvcs/hosted-policy-release/v2\0";
 const MAX_SIG_ALG_BYTES: usize = 64;
 const MAX_SIGNATURE_BYTES: usize = 65_536;
 const ML_DSA_87_PUBLIC_KEY_LEN: usize = 2_592;
-const ML_DSA_87_SIGNATURE_LEN: usize = 4_627;
+#[doc(hidden)]
+pub const ML_DSA_87_SIGNATURE_LEN: usize = 4_627;
 const ED25519_PUBLIC_KEY_LEN: usize = 32;
 const ED25519_SIGNATURE_LEN: usize = 64;
 const COMPOSITE_PUBLIC_KEY_LEN: usize = 2_689;
@@ -361,7 +363,8 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
     out
 }
 
-fn component_key_id(
+#[doc(hidden)]
+pub fn component_key_id(
     component_alg: &[u8],
     public: &[u8],
 ) -> Result<[u8; 48], ProtectedEvidenceError> {
@@ -2030,6 +2033,3 @@ pub fn verify_witness_evidence(
     let descriptor = WitnessEvidenceDescriptor::decode(descriptor_bytes)?;
     replay_witness_evidence(&descriptor, objects, strict_native_heads, context)
 }
-
-#[cfg(test)]
-mod tests;

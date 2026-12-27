@@ -9,16 +9,20 @@ pub mod evolog;
 pub mod file;
 pub mod gc;
 pub mod key;
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod log;
 pub mod log_export;
-pub(crate) mod log_export_html;
+#[doc(hidden)]
+pub mod log_export_html;
 pub mod op;
 pub mod orphan;
 pub mod provenance;
 pub mod range_diff;
 pub mod show;
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod status;
 pub mod tag;
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod verify;
 pub mod verify_output;
 pub mod verify_repair;

@@ -28,6 +28,7 @@ pub mod pause_recovery;
 pub mod protected_admission;
 pub mod real_crash_matrix;
 pub mod real_os_fault_runner;
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod real_process_recorder;
 pub mod sealed_install;
 pub mod sealed_recovery;

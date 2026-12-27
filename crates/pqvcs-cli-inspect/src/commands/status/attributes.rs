@@ -12,15 +12,19 @@ use crate::wc::state::Entry;
 
 /// Lazily loads Git attributes from already-flattened working-copy entries
 /// without walking directory [`Tree`](pqvcs_kernel::history::Tree) objects.
-pub(super) struct LazyStatusAttributes<'a> {
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct LazyStatusAttributes<'a> {
     repo: &'a Repo,
     entries: &'a BTreeMap<Vec<u8>, Entry>,
     config: &'a GitConfig,
-    pub(super) loaded: Option<Option<Attributes>>,
+    #[doc(hidden)]
+    pub loaded: Option<Option<Attributes>>,
 }
 
 impl<'a> LazyStatusAttributes<'a> {
-    pub(super) fn new(
+    #[doc(hidden)]
+    pub fn new(
         repo: &'a Repo,
         entries: &'a BTreeMap<Vec<u8>, Entry>,
         config: &'a GitConfig,
@@ -33,7 +37,8 @@ impl<'a> LazyStatusAttributes<'a> {
         }
     }
 
-    pub(super) fn get(
+    #[doc(hidden)]
+    pub fn get(
         &mut self,
         store: &dyn ObjectStore,
     ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
@@ -57,7 +62,8 @@ impl<'a> LazyStatusAttributes<'a> {
 /// file cannot be read (for example `core.attributesFile` naming a
 /// directory, which Git itself ignores). Status then keeps the plain
 /// line-endings label instead of failing.
-pub(super) fn status_attributes(
+#[doc(hidden)]
+pub fn status_attributes(
     repo: &Repo,
     store: &dyn ObjectStore,
     entries: &BTreeMap<Vec<u8>, Entry>,

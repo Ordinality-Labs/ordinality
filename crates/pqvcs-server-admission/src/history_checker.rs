@@ -1298,6 +1298,3 @@ pub fn check_real_process_history(
         operations_checked: operations.len(),
     }))
 }
-
-#[cfg(test)]
-mod tests;

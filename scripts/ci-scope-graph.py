@@ -178,6 +178,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/naming-guard.py",
     "scripts/naming-guard-baseline.json",
     "scripts/check-no-path-attrs.py",
+    "scripts/check-manifest-targets.py",
     "scripts/check-wildcard-reexports.py",
     "scripts/test_check_wildcard_reexports.py",
     "scripts/check-python-imports.py",

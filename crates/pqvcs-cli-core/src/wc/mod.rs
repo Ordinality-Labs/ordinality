@@ -9,6 +9,7 @@ pub mod myers;
 pub mod portable;
 pub mod state;
 /// Cached Merkle tree flattening, diffing, and splicing helpers.
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod tree;
 mod tree_empty_diff;
 mod tree_inspect;

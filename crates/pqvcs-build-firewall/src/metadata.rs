@@ -5,55 +5,88 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::json::Parser;
 use crate::FirewallError;
 
-pub(crate) const KIND_NORMAL: u8 = 1;
-pub(crate) const KIND_BUILD: u8 = 2;
-pub(crate) const KIND_DEV: u8 = 4;
+#[doc(hidden)]
+pub const KIND_NORMAL: u8 = 1;
+#[doc(hidden)]
+pub const KIND_BUILD: u8 = 2;
+#[doc(hidden)]
+pub const KIND_DEV: u8 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Metadata {
-    pub(crate) packages: BTreeMap<String, Package>,
-    pub(crate) workspace_members: BTreeSet<String>,
-    pub(crate) nodes: BTreeMap<String, Node>,
+#[doc(hidden)]
+pub struct Metadata {
+    #[doc(hidden)]
+    pub packages: BTreeMap<String, Package>,
+    #[doc(hidden)]
+    pub workspace_members: BTreeSet<String>,
+    #[doc(hidden)]
+    pub nodes: BTreeMap<String, Node>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Package {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) version: String,
-    pub(crate) manifest_path: String,
-    pub(crate) source: Option<String>,
-    pub(crate) license: Option<String>,
-    pub(crate) dependencies: Vec<PackageDep>,
-    pub(crate) features: BTreeMap<String, Vec<String>>,
+#[doc(hidden)]
+pub struct Package {
+    #[doc(hidden)]
+    pub id: String,
+    #[doc(hidden)]
+    pub name: String,
+    #[doc(hidden)]
+    pub version: String,
+    #[doc(hidden)]
+    pub manifest_path: String,
+    #[doc(hidden)]
+    pub source: Option<String>,
+    #[doc(hidden)]
+    pub license: Option<String>,
+    #[doc(hidden)]
+    pub dependencies: Vec<PackageDep>,
+    #[doc(hidden)]
+    pub features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PackageDep {
-    pub(crate) package: String,
-    pub(crate) rename: Option<String>,
-    pub(crate) req: String,
-    pub(crate) source: Option<String>,
-    pub(crate) kind: u8,
-    pub(crate) optional: bool,
-    pub(crate) uses_default_features: bool,
-    pub(crate) features: Vec<String>,
+#[doc(hidden)]
+pub struct PackageDep {
+    #[doc(hidden)]
+    pub package: String,
+    #[doc(hidden)]
+    pub rename: Option<String>,
+    #[doc(hidden)]
+    pub req: String,
+    #[doc(hidden)]
+    pub source: Option<String>,
+    #[doc(hidden)]
+    pub kind: u8,
+    #[doc(hidden)]
+    pub optional: bool,
+    #[doc(hidden)]
+    pub uses_default_features: bool,
+    #[doc(hidden)]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Node {
-    pub(crate) deps: Vec<NodeDep>,
-    pub(crate) features: Vec<String>,
+#[doc(hidden)]
+pub struct Node {
+    #[doc(hidden)]
+    pub deps: Vec<NodeDep>,
+    #[doc(hidden)]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NodeDep {
-    pub(crate) name: String,
-    pub(crate) pkg: String,
-    pub(crate) kinds: u8,
+#[doc(hidden)]
+pub struct NodeDep {
+    #[doc(hidden)]
+    pub name: String,
+    #[doc(hidden)]
+    pub pkg: String,
+    #[doc(hidden)]
+    pub kinds: u8,
 }
 
-fn shape(path: String, expected: &'static str) -> FirewallError {
+#[doc(hidden)]
+pub fn shape(path: String, expected: &'static str) -> FirewallError {
     FirewallError::MetadataShape { path, expected }
 }
 
@@ -555,7 +588,8 @@ fn parse_resolve_nodes(
     nodes.ok_or_else(|| shape("resolve.nodes".to_owned(), "present"))
 }
 
-pub(crate) fn parse_metadata(input: &str) -> Result<Metadata, FirewallError> {
+#[doc(hidden)]
+pub fn parse_metadata(input: &str) -> Result<Metadata, FirewallError> {
     let mut parser = Parser::new(input)?;
     if parser.peek_byte(0)? != b'{' {
         parser.skip_value(0)?;
@@ -617,6 +651,3 @@ pub(crate) fn parse_metadata(input: &str) -> Result<Metadata, FirewallError> {
         nodes,
     })
 }
-
-#[cfg(test)]
-mod tests;

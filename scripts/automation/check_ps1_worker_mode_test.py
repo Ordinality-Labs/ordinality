@@ -88,6 +88,7 @@ class CheckPs1WorkerModeMixin:
             "cli_mldsa_cfg",
             "archive_bin_allowlist",
             "no_path_attrs",
+            "manifest_targets",
             "firewall",
         }
         self.assertEqual(set(weights), expected_keys, weights)

@@ -15,7 +15,8 @@ use crate::repo::Repo;
 
 use super::{disk_path, mergetool};
 
-pub(super) fn resolve_configured_tool(
+#[doc(hidden)]
+pub fn resolve_configured_tool(
     repo: &Repo,
     explicit_tool: Option<&str>,
     preloaded_prefs: Option<&LayeredPreferences>,
@@ -129,7 +130,8 @@ pub(super) fn resolve_tool_entry_kind(
     ))
 }
 
-pub(super) fn validate_tool_conflict(
+#[doc(hidden)]
+pub fn validate_tool_conflict(
     store: &dyn ObjectStore,
     path: &[u8],
     conflict: &MultiConflict,

@@ -111,7 +111,7 @@ impl ConflictSideArg {
 
 /// Default number of surrounding context lines shown around each diff3 conflict
 /// hunk in `ord resolve --show` and the interactive wizard preview.
-const PREVIEW_CONTEXT_LINES: usize = 3;
+pub const PREVIEW_CONTEXT_LINES: usize = 3;
 
 /// Stable schema tag for `ord resolve --json` payloads.
 pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
@@ -288,7 +288,7 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
 /// token is treated as the conflicted path and the merge tool is resolved from
 /// config, `$ORD_MERGETOOL`, or `PATH`.
-fn disambiguate_tool_arg<'a>(
+pub fn disambiguate_tool_arg<'a>(
     raw_tool: &'a str,
     all: bool,
     paths: &[PathBuf],
@@ -309,21 +309,23 @@ enum ResolutionMode {
     MarkResolved { allow_markers: bool },
 }
 
-struct PreparedToolFile {
-    conflict_id: ObjectId,
-    base_bytes: Vec<u8>,
-    current_bytes: Vec<u8>,
-    other_bytes: Vec<u8>,
+#[derive(Debug)]
+pub struct PreparedToolFile {
+    pub conflict_id: ObjectId,
+    pub base_bytes: Vec<u8>,
+    pub current_bytes: Vec<u8>,
+    pub other_bytes: Vec<u8>,
     initial_output: Vec<u8>,
-    resolved_kind: EntryKind,
+    pub resolved_kind: EntryKind,
 }
 
-struct TargetRevision {
+#[derive(Debug)]
+pub struct TargetRevision {
     view: View,
     rev_id: ObjectId,
     is_wc: bool,
     change: Change,
-    flat: BTreeMap<Vec<u8>, Entry>,
+    pub flat: BTreeMap<Vec<u8>, Entry>,
 }
 
 struct RewritePlan {
@@ -464,7 +466,7 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
 
 use json_output::write_conflict_summary_fields;
 
-fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
+pub fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
 }
 
@@ -1031,7 +1033,7 @@ fn apply_tool_workflow(
     Ok(())
 }
 
-fn prepare_tool_file(
+pub fn prepare_tool_file(
     ctx: &RunContext,
     target_rev: &ObjectId,
     is_wc: bool,
@@ -1382,7 +1384,7 @@ fn load_conflict(repo: &Repo, id: &ObjectId) -> Result<MultiConflict, CliError> 
     Ok(MultiConflict::decode_any(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
-fn select_side<'a>(
+pub fn select_side<'a>(
     conflict: &'a MultiConflict,
     side: ConflictSideArg,
     path: &[u8],
@@ -1625,7 +1627,7 @@ fn apply_disk_state(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_disk_state_for_platform(
+pub fn apply_disk_state_for_platform(
     repo: &Repo,
     store: &dyn ObjectStore,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
@@ -2162,7 +2164,7 @@ fn open_extracted_file_nofollow(dest: &Path) -> Result<fs::File, CliError> {
         })
 }
 
-fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
+pub fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
     let mut out = root.to_path_buf();
     for comp in rel.split(|&b| b == b'/') {
         if comp.is_empty() {
@@ -2221,13 +2223,11 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
     out
 }
 
-mod interactive;
-#[cfg(test)]
-use interactive::resolve_interactive_in;
+pub mod interactive;
+pub use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 mod json_output;
 mod tool_mode;
-use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
-#[cfg(test)]
-mod tests;
+use tool_mode::resolve_tool_entry_kind;
+pub use tool_mode::{resolve_configured_tool, validate_tool_conflict};

@@ -45,17 +45,21 @@ impl PartialOrd for QueueItem {
 }
 
 /// Path lookup parameters threaded through the blame DAG walk.
-#[derive(Clone, Copy)]
-pub(super) struct BlamePath<'a> {
-    pub(super) names: &'a [Vec<u8>],
-    pub(super) case_insensitive: bool,
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct BlamePath<'a> {
+    #[doc(hidden)]
+    pub names: &'a [Vec<u8>],
+    #[doc(hidden)]
+    pub case_insensitive: bool,
 }
 
 /// Walks the revision DAG lazily in descending `(change.time, rev_id)` order
 /// to attribute every line in `target_range` of `path` at `target_rev` to the
 /// revision that introduced it, memoizing `Change`, `Tree`, and `BlameNode`
 /// lookups across the invocation.
-pub(super) fn blame_dag(
+#[doc(hidden)]
+pub fn blame_dag(
     store: &dyn ObjectStore,
     change_cache: &mut HashMap<ObjectId, Rc<Change>>,
     tree_cache: &mut TreeCache<'_>,

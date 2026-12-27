@@ -12,6 +12,7 @@ pub mod init;
 pub mod merge;
 pub mod rebase;
 pub(crate) mod reshape;
+#[allow(missing_docs, missing_debug_implementations)]
 pub mod resolve;
 pub mod restore;
 pub mod shelve;

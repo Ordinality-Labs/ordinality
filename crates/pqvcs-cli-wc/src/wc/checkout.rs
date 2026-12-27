@@ -34,14 +34,12 @@ use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-#[cfg(any(test, not(feature = "fault-injection")))]
-use std::time::Duration;
 
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
@@ -58,11 +56,11 @@ use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 use crate::wc::state::fingerprint_of_metadata;
 #[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use crate::wc::state::WcRecords;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
-#[cfg(test)]
-use crate::wc::tree::{build_tree, flatten};
+#[cfg(debug_assertions)]
+use crate::wc::tree::flatten;
 use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::{Signer, SignerProvider};
@@ -82,12 +80,12 @@ pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOF
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
 /// schedule and fault hooks intact.
-#[cfg(not(any(test, feature = "fault-injection")))]
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
 fn wait_for_retry(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 fn wait_for_retry(_ms: u64) {}
 
 /// Reasons this module records besides those in [`state::reason`] and
@@ -99,10 +97,8 @@ pub mod reason {
     pub const PATH_IN_THE_WAY: &[u8] = b"path in the way";
 }
 
-const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
+pub const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 
-#[cfg(test)]
-use self::sync::SYNC_WORKERS;
 use self::sync::{PendingSync, SyncPool};
 
 /// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
@@ -151,12 +147,12 @@ pub struct CheckoutReport {
 /// closure called at each point below that can stop the command there, as a
 /// crash would. Built only for unit tests and with the `fault-injection`
 /// feature, which is off by default.
-#[cfg(any(test, feature = "fault-injection"))]
+#[cfg(any(debug_assertions, feature = "fault-injection"))]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
-mod fault;
+#[cfg(not(any(debug_assertions, feature = "fault-injection")))]
+pub mod fault;
 
 use fault::Point;
 
@@ -167,7 +163,7 @@ pub fn marker_path(repo: &Repo) -> PathBuf {
 
 /// Which stage of checkout `.ord/checkout-pending` represents.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum MarkerDirty {
+pub enum MarkerDirty {
     /// Legacy marker written before planned dirty directories were persisted.
     Legacy,
     /// Marker written by [`begin`] before Step 4 mutated the working copy.
@@ -179,17 +175,17 @@ enum MarkerDirty {
 
 /// The decoded `.ord/checkout-pending` marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Marker {
-    from: ObjectId,
-    to: ObjectId,
+pub struct Marker {
+    pub from: ObjectId,
+    pub to: ObjectId,
     /// Per-checkout random token embedded in staged temp names, so recovery
     /// removes only temp files owned by this interrupted checkout.
-    nonce: Option<String>,
+    pub nonce: Option<String>,
     /// Working-copy parent directories planned to be mutated by Step 4.
-    dirty: MarkerDirty,
+    pub dirty: MarkerDirty,
 }
 
-fn format_marker(marker: &Marker) -> String {
+pub fn format_marker(marker: &Marker) -> String {
     let mut text = format!(
         "from = {}\nto = {}\n",
         marker.from.render(),
@@ -275,7 +271,7 @@ fn valid_marker_dir(rel: &[u8]) -> bool {
         .all(|c| !c.is_empty() && c != b"." && c != b".." && !c.contains(&b'\0'))
 }
 
-fn parse_marker(bytes: &[u8]) -> Option<Marker> {
+pub fn parse_marker(bytes: &[u8]) -> Option<Marker> {
     let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
     let mut lines = text.split('\n').peekable();
     let from = ObjectId::parse(lines.next()?.strip_prefix("from = ")?).ok()?;
@@ -597,7 +593,7 @@ enum Mode {
 
 /// What the pre-pass decided for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+pub enum Action {
     /// The disk already holds the target entry.
     Done,
     /// Write or remove it.
@@ -610,8 +606,8 @@ fn reason_of(p: Problem) -> Vec<u8> {
     p.reason().as_bytes().to_vec()
 }
 
-#[cfg(test)]
-fn load_flat(
+#[cfg(debug_assertions)]
+pub fn load_flat(
     store: &dyn ObjectStore,
     tree: &ObjectId,
 ) -> Result<(Tree, BTreeMap<Vec<u8>, Entry>), CliError> {
@@ -622,8 +618,8 @@ fn load_flat(
 }
 
 /// Puts `entry` at `path`, removing entries below it and leaf entries above it.
-#[cfg(test)]
-fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
+#[cfg(debug_assertions)]
+pub fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
     let (start, end) = descendant_bounds(&path);
     let below: Vec<Vec<u8>> = map
         .range((Included(start), Excluded(end)))
@@ -652,8 +648,8 @@ fn descendant_bounds(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (start, end)
 }
 
-#[cfg(test)]
-fn drop_records(records: &mut WcRecords, path: &[u8]) {
+#[cfg(debug_assertions)]
+pub fn drop_records(records: &mut WcRecords, path: &[u8]) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records(records, path);
         return;
@@ -675,8 +671,12 @@ fn drop_records(records: &mut WcRecords, path: &[u8]) {
     }
 }
 
-#[cfg(test)]
-fn drop_records_keeping(records: &mut WcRecords, path: &[u8], keep: impl Fn(&WcRecord) -> bool) {
+#[cfg(debug_assertions)]
+pub fn drop_records_keeping(
+    records: &mut WcRecords,
+    path: &[u8],
+    keep: impl Fn(&WcRecord) -> bool,
+) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records_keeping(records, path, keep);
         return;
@@ -701,55 +701,55 @@ fn drop_records_keeping(records: &mut WcRecords, path: &[u8], keep: impl Fn(&WcR
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 fn note_conflict_render() {
     conflict_render_probe::note_render();
 }
 
-#[cfg(test)]
-mod conflict_render_probe {
+#[cfg(debug_assertions)]
+pub mod conflict_render_probe {
     use std::cell::Cell;
 
     thread_local! {
         static RENDERS: Cell<u64> = const { Cell::new(0) };
     }
 
-    pub(super) fn reset() {
+    pub fn reset() {
         RENDERS.with(|r| r.set(0));
     }
 
-    pub(super) fn note_render() {
+    pub fn note_render() {
         RENDERS.with(|r| r.set(r.get().saturating_add(1)));
     }
 
-    pub(super) fn count() -> u64 {
+    pub fn count() -> u64 {
         RENDERS.with(Cell::get)
     }
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 fn note_key_scan() {
     drop_probe::note_scan();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 fn note_key_scan() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 fn note_key_probe() {
     drop_probe::note_probe();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 fn note_key_probe() {}
 
-#[cfg(test)]
-mod drop_probe {
+#[cfg(debug_assertions)]
+pub mod drop_probe {
     use std::cell::Cell;
 
     thread_local! {
@@ -757,26 +757,26 @@ mod drop_probe {
         static PROBES: Cell<u64> = const { Cell::new(0) };
     }
 
-    pub(super) fn reset() {
+    pub fn reset() {
         SCANNED.with(|c| c.set(0));
         PROBES.with(|c| c.set(0));
     }
 
-    pub(super) fn note_scan() {
+    pub fn note_scan() {
         SCANNED.with(|c| c.set(c.get().saturating_add(1)));
     }
 
-    pub(super) fn note_probe() {
+    pub fn note_probe() {
         PROBES.with(|c| c.set(c.get().saturating_add(1)));
     }
 
-    pub(super) fn counts() -> (u64, u64) {
+    pub fn counts() -> (u64, u64) {
         (SCANNED.with(Cell::get), PROBES.with(Cell::get))
     }
 }
 
-#[cfg(test)]
-mod legacy_drop {
+#[cfg(debug_assertions)]
+pub mod legacy_drop {
     use std::cell::Cell;
 
     use crate::wc::state::{WcRecord, WcRecords};
@@ -787,15 +787,15 @@ mod legacy_drop {
         static ENABLED: Cell<bool> = const { Cell::new(false) };
     }
 
-    pub(super) fn set(enabled: bool) {
+    pub fn set(enabled: bool) {
         ENABLED.with(|e| e.set(enabled));
     }
 
-    pub(super) fn enabled() -> bool {
+    pub fn enabled() -> bool {
         ENABLED.with(Cell::get)
     }
 
-    pub(super) fn drop_records(records: &mut WcRecords, path: &[u8]) {
+    pub fn drop_records(records: &mut WcRecords, path: &[u8]) {
         let below: Vec<Vec<u8>> = records
             .keys()
             .filter(|k| {
@@ -814,7 +814,7 @@ mod legacy_drop {
         }
     }
 
-    pub(super) fn drop_records_keeping(
+    pub fn drop_records_keeping(
         records: &mut WcRecords,
         path: &[u8],
         keep: impl Fn(&WcRecord) -> bool,
@@ -878,7 +878,7 @@ fn dirs_of<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> BTreeSet<Vec<u8>> {
 /// macOS (APFS rejects non-UTF-8 with `EILSEQ`); elsewhere UTF-8 that
 /// Windows can hold as written (Requirement 10.2), else `None`.
 #[cfg(unix)]
-fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
+pub fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
     if is_hfs_repository_alias(c) || (is_macos && std::str::from_utf8(c).is_err()) {
         return None;
@@ -903,7 +903,7 @@ fn os_name(c: &[u8]) -> Option<&OsStr> {
 /// can't be named on this platform (then nothing of the Tree's is there).
 /// Components are pushed one at a time, so no separator inside one is ever
 /// parsed; Tree names never hold `/`, `.` or `..` (`check_entry_name`).
-fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
+pub fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
     let mut p = root.to_path_buf();
     for c in rel.split(|&b| b == b'/') {
         p.push(os_name(c)?);
@@ -913,20 +913,20 @@ fn abs_path(root: &Path, rel: &[u8]) -> Option<PathBuf> {
 
 /// A name as Tree bytes, or `None` where the platform's name isn't Unicode.
 #[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
+pub fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     Some(s.as_bytes().to_vec())
 }
 
 #[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
+pub fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
-fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
+pub fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -942,7 +942,7 @@ fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
 
 /// Whether `a` and `b` are one directory entry reached by two spellings.
 #[cfg(unix)]
-fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -955,7 +955,7 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 /// Whether `a` and `b` are one directory entry reached by two spellings.
 /// std has no stable file ID on Windows, so this compares what each reports.
 #[cfg(not(unix))]
-fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
+pub fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
     let (a, b) = match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -968,12 +968,12 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// A real directory: not a symlink, junction or other link std reports as one.
-fn is_real_dir(m: &Metadata) -> bool {
+pub fn is_real_dir(m: &Metadata) -> bool {
     m.file_type().is_dir() && !m.file_type().is_symlink()
 }
 
 /// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, debug_assertions))]
 fn has_short_name_pattern(name: &[u8]) -> bool {
     name.windows(2)
         .any(|w| matches!(w, [b'~', d] if d.is_ascii_digit()))
@@ -982,8 +982,8 @@ fn has_short_name_pattern(name: &[u8]) -> bool {
 /// Whether `listing` contains any entry matching `name` under NTFS case folding
 /// (`portable::fold_key`, which folds case on the original spelling without
 /// normalizing).
-#[cfg(any(windows, test))]
-fn listing_has_folded_name(listing: &Listing, folding: NameFolding, name: &[u8]) -> bool {
+#[cfg(any(windows, debug_assertions))]
+pub fn listing_has_folded_name(listing: &Listing, folding: NameFolding, name: &[u8]) -> bool {
     let key = crate::wc::portable::fold_key(name);
     if folding.case && !folding.normalization.insensitive() {
         // `folding.key` is identical to `portable::fold_key`, so `listing` is
@@ -1028,8 +1028,8 @@ fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
     parent.join(format!(".{name}.ord-tmp-{nonce}-{seq}"))
 }
 
-#[cfg(test)]
-fn temp_path(abs: &Path) -> io::Result<PathBuf> {
+#[cfg(debug_assertions)]
+pub fn temp_path(abs: &Path) -> io::Result<PathBuf> {
     let nonce = random_hex().map_err(io::Error::other)?;
     Ok(temp_path_with(abs, &nonce, 1))
 }
@@ -1152,7 +1152,7 @@ impl Disk {
 }
 
 /// One directory's listed names, grouped by fold key.
-type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
+pub type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
 
 /// Result of staging a symlink: `(temp_path, is_dir_link, fallback_pending_sync)`.
 type StagedLink = (PathBuf, bool, PendingSync);
@@ -1162,7 +1162,7 @@ type StagedLink = (PathBuf, bool, PendingSync);
 type RenderedConflict = Option<(ObjectId, Rc<[u8]>)>;
 
 /// One Checkout's working state.
-struct Ctx<'a> {
+pub struct Ctx<'a> {
     repo: &'a Repo,
     idx: &'a mut OpIndex,
     signer: &'a Signer,
@@ -1186,17 +1186,17 @@ struct Ctx<'a> {
     cache: TreeCache<'a>,
     /// Whether to wait and retry on access denied and sharing violations.
     retry: bool,
-    report: CheckoutReport,
+    pub report: CheckoutReport,
     done: usize,
     /// How names compare on this disk (the case and normalization probes).
-    folding: NameFolding,
+    pub folding: NameFolding,
     /// For disks that fold names: per directory, the listed names by their
     /// fold key, read once and kept up to date as this Checkout changes it.
     listings: HashMap<Vec<u8>, Listing>,
     /// For disks that fold names: each recorded disk content by the fold key
     /// of its path, lazily populated on the first folded lookup miss in
     /// `is_stored`.
-    folded: Option<HashMap<Vec<u8>, Vec<ObjectId>>>,
+    pub folded: Option<HashMap<Vec<u8>, Vec<ObjectId>>>,
     /// Per-checkout cache of rendered conflict payloads keyed by conflict
     /// `ObjectId`, so each conflict renders at most once across pre-pass,
     /// record creation, and Step 4 staging.
@@ -1211,12 +1211,12 @@ struct Ctx<'a> {
     /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
-    #[cfg(test)]
-    listing_reads: usize,
-    #[cfg(all(test, unix))]
-    other_alias_checks: usize,
-    #[cfg(test)]
-    force_link_fallback: bool,
+    #[cfg(debug_assertions)]
+    pub listing_reads: usize,
+    #[cfg(all(debug_assertions, unix))]
+    pub other_alias_checks: usize,
+    #[cfg(debug_assertions)]
+    pub force_link_fallback: bool,
     /// Handle to the lazily initialized process-wide bounded worker pool for
     /// fallback/non-Linux file and directory syncs.
     sync_pool: SyncPool,
@@ -1228,7 +1228,7 @@ struct Ctx<'a> {
     /// Bounded cache of verified parent directory FDs (Unix) or verified
     /// ancestor paths (non-Unix).
     #[cfg(unix)]
-    dir_cache: dir_cache::DirFdCache,
+    pub dir_cache: dir_cache::DirFdCache,
     #[cfg(not(unix))]
     dir_cache: dir_cache::DirCache,
     /// Step 3 file fingerprints for regular files read during this checkout.
@@ -1245,7 +1245,7 @@ struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    pub fn new(
         repo: &'a Repo,
         idx: &'a mut OpIndex,
         signer: &'a Signer,
@@ -1292,11 +1292,11 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             listing_reads: 0,
-            #[cfg(all(test, unix))]
+            #[cfg(all(debug_assertions, unix))]
             other_alias_checks: 0,
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             force_link_fallback: false,
             sync_pool: SyncPool::shared(),
             #[cfg(target_os = "linux")]
@@ -1319,7 +1319,7 @@ impl<'a> Ctx<'a> {
         self.repo.root()
     }
 
-    fn temp_path(&mut self, abs: &Path) -> PathBuf {
+    pub fn temp_path(&mut self, abs: &Path) -> PathBuf {
         self.temp_seq = self.temp_seq.saturating_add(1);
         temp_path_with(abs, &self.temp_nonce, self.temp_seq)
     }
@@ -1424,9 +1424,9 @@ impl<'a> Ctx<'a> {
             };
             let mut names = HashMap::new();
             if let Some(abs) = abs {
-                #[cfg(test)]
+                #[cfg(debug_assertions)]
                 {
-                    self.listing_reads += 1;
+                    self.listing_reads = self.listing_reads.saturating_add(1);
                 }
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
@@ -1487,7 +1487,7 @@ impl<'a> Ctx<'a> {
     /// The relative path of another listed spelling of `path` (see
     /// [`Self::other_case_name`]) that is the very entry answering at `abs`.
     fn other_alias_of(&mut self, path: &[u8], abs: &Path) -> Result<Option<Vec<u8>>, CliError> {
-        #[cfg(all(test, unix))]
+        #[cfg(all(debug_assertions, unix))]
         {
             self.other_alias_checks = self.other_alias_checks.saturating_add(1);
         }
@@ -1505,7 +1505,7 @@ impl<'a> Ctx<'a> {
 
     /// Keeps the listing of `path`'s directory up to date: `Some(name)` after
     /// writing it, `None` after removing it.
-    fn note_listing(&mut self, path: &[u8], present: bool) {
+    pub fn note_listing(&mut self, path: &[u8], present: bool) {
         let (parent, name) = split_last(path);
         let key = self.folding.key(name);
         if let Some(m) = self.listings.get_mut(parent) {
@@ -1591,8 +1591,8 @@ impl<'a> Ctx<'a> {
     /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
     /// its leaf holds `~` and a digit, something answers to it, and the cached
     /// directory listing holds no entry with that NTFS-folded long name.
-    #[cfg(any(windows, test))]
-    fn is_short_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+    #[cfg(any(windows, debug_assertions))]
+    pub fn is_short_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
         let (parent, name) = split_last(path);
         if !has_short_name_pattern(name) {
             return Ok(false);
@@ -1647,7 +1647,7 @@ impl<'a> Ctx<'a> {
         if let Some(cached) = self.conflict_renders.get(target) {
             return Ok(cached.clone());
         }
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         note_conflict_render();
         let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
         let rendered = match conflict::render_multi(store, &c)? {
@@ -1722,7 +1722,7 @@ impl<'a> Ctx<'a> {
 
     /// Whether content `id` at `path` is already in history: WC_State records
     /// it, or this Checkout stored it.
-    fn is_stored(&mut self, path: &[u8], id: &ObjectId) -> bool {
+    pub fn is_stored(&mut self, path: &[u8], id: &ObjectId) -> bool {
         if self.known.get(path) == Some(id)
             || self
                 .old
@@ -1815,8 +1815,8 @@ impl<'a> Ctx<'a> {
 
     /// Records one Rescue_Revision holding `items` in a rescue Operation
     /// (Requirement 9.4) using a fresh [`FsStoreBatch`].
-    #[cfg(test)]
-    fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
+    #[cfg(debug_assertions)]
+    pub fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
         let batch = self.repo.store().batch();
         self.rescue_with_batch(batch, items)
     }
@@ -1898,7 +1898,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Effective record for `path` in the updated `WcState`.
-    fn next_record(&self, path: &[u8]) -> Option<&WcRecord> {
+    pub fn next_record(&self, path: &[u8]) -> Option<&WcRecord> {
         match self.next_delta.get(path) {
             Some(opt) => opt.as_ref(),
             None => self.old.records.get(path),
@@ -1953,7 +1953,7 @@ impl<'a> Ctx<'a> {
     /// `keep` so a blocked file-directory replacement retains both sides across
     /// initial checkout and failed retries.
     fn drop_record_keeping(&mut self, path: &[u8], keep: impl Fn(&WcRecord) -> bool) {
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         if legacy_drop::enabled() {
             let mut merged = self.old.records.clone();
             for (k, v) in &self.next_delta {
@@ -2173,7 +2173,7 @@ impl<'a> Ctx<'a> {
     /// Whether the link at `path` with target text `target` names a
     /// directory of the target Tree.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn link_names_dir(&mut self, path: &[u8], target: &[u8]) -> bool {
+    pub fn link_names_dir(&mut self, path: &[u8], target: &[u8]) -> bool {
         if target.first().is_some_and(|b| matches!(b, b'/' | b'\\')) || target.contains(&b':') {
             return false;
         }
@@ -2228,13 +2228,13 @@ impl<'a> Ctx<'a> {
         target: &[u8],
         use_syncfs: bool,
     ) -> io::Result<StagedLink> {
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         if self.force_link_fallback {
             let (temp, pending_sync) =
                 self.stage_regular_file(path, abs, target, false, use_syncfs)?;
             return Ok((temp, false, pending_sync));
         }
-        #[cfg(not(test))]
+        #[cfg(not(debug_assertions))]
         let _ = use_syncfs;
         use std::os::unix::ffi::OsStrExt;
         let temp = self.temp_path(abs);
@@ -2278,7 +2278,7 @@ impl<'a> Ctx<'a> {
         target: &[u8],
         use_syncfs: bool,
     ) -> io::Result<StagedLink> {
-        #[cfg(test)]
+        #[cfg(debug_assertions)]
         if self.force_link_fallback {
             let (temp, pending_sync) =
                 self.stage_regular_file(path, abs, target, false, use_syncfs)?;
@@ -2505,7 +2505,7 @@ impl<'a> Ctx<'a> {
     /// Prepares (stages) the target entry `e` at `path` on the main thread
     /// without calling `File::sync_all()` yet, keeping the staged `File`
     /// handle open for `write()` or the fallback sync pool.
-    fn stage_write(&mut self, path: &[u8], e: &Entry) -> Result<PreparedWrite, CliError> {
+    pub fn stage_write(&mut self, path: &[u8], e: &Entry) -> Result<PreparedWrite, CliError> {
         self.stage_write_with_mode(path, e, false)
     }
 
@@ -2986,7 +2986,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-enum Staged {
+pub enum Staged {
     Temp {
         temp: PathBuf,
         dir_link: bool,
@@ -2998,7 +2998,7 @@ enum Staged {
 }
 
 impl Staged {
-    fn cleanup(&self) {
+    pub fn cleanup(&self) {
         if let Self::Temp { temp, dir_link, .. } = self {
             let _ = remove_entry(temp, *dir_link);
         }
@@ -3008,7 +3008,7 @@ impl Staged {
 struct StagedGuard(Option<Staged>);
 
 impl StagedGuard {
-    fn cleanup(&mut self) {
+    pub fn cleanup(&mut self) {
         if let Some(staged) = self.0.take() {
             staged.cleanup();
         }
@@ -3021,7 +3021,7 @@ impl Drop for StagedGuard {
     }
 }
 
-enum PreparedWrite {
+pub enum PreparedWrite {
     Skip,
     Leave,
     Unmat(Vec<u8>),
@@ -3034,7 +3034,7 @@ enum PreparedWrite {
 }
 
 impl PreparedWrite {
-    fn cleanup(&mut self) {
+    pub fn cleanup(&mut self) {
         if let Self::Staged {
             staged,
             pending_sync,
@@ -3058,7 +3058,7 @@ impl Drop for BatchGuard {
 }
 
 /// Parent for rescue revisions: active workspace's WC revision before the op.
-fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
+pub fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
     let err = KernelError::InvalidParams("checkout needs the init operation first");
     let op = idx
         .ops()
@@ -3269,7 +3269,7 @@ fn run(
         }
     }
     ctx.rescue_with_batch(rescue_batch, rescue)?;
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     dir_cache::note_blob_cache_peak(ctx.cache.peak_blob_bytes());
     for (p, e) in &writes {
         if actions.get(p) == Some(&Action::Proceed)
@@ -3396,22 +3396,12 @@ fn run(
     Ok((report, next))
 }
 
-mod dir_cache;
+pub mod dir_cache;
 mod fs_ops;
 mod parents;
-mod plan;
+pub mod plan;
 mod prepass;
-mod sync;
+pub mod sync;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
-#[cfg(test)]
-use self::plan::name_problem_for_platform;
-use self::plan::{plan_and_diff_trees, Plan};
-#[cfg(test)]
-mod dir_cache_tests;
-#[cfg(test)]
-mod plan_tests;
-#[cfg(all(test, target_os = "linux"))]
-mod syncfs_tests;
-#[cfg(test)]
-mod tests;
+pub use self::plan::{name_problem_for_platform, plan_and_diff_trees, Plan};

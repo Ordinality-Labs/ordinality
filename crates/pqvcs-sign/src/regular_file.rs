@@ -44,7 +44,8 @@ pub(crate) fn open_regular_file_with_metadata(path: &Path) -> Result<(File, Meta
 
 /// Opens `path` read-only without blocking on Unix FIFOs and verifies that the
 /// opened descriptor refers to a regular file.
-pub(crate) fn open_regular_file(path: &Path) -> Result<File, ToolError> {
+#[doc(hidden)]
+pub fn open_regular_file(path: &Path) -> Result<File, ToolError> {
     open_regular_file_with_metadata(path).map(|(file, _)| file)
 }
 

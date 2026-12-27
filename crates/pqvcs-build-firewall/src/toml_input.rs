@@ -5,8 +5,10 @@
 //! rejects every other form instead of guessing.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TomlInputError {
-    pub(crate) line: usize,
+#[doc(hidden)]
+pub struct TomlInputError {
+    #[doc(hidden)]
+    pub line: usize,
     pub(crate) kind: &'static str,
 }
 
@@ -15,7 +17,8 @@ fn error(line: usize, kind: &'static str) -> TomlInputError {
 }
 
 /// Removes a TOML comment while respecting simple and literal strings.
-pub(crate) fn strip_comment(line: &str) -> &str {
+#[doc(hidden)]
+pub fn strip_comment(line: &str) -> &str {
     let mut quote = None;
     let mut escaped = false;
     for (index, ch) in line.char_indices() {
@@ -105,7 +108,8 @@ fn parse_basic_string(inner: &str, line: usize) -> Result<String, TomlInputError
 }
 
 /// Parses a one-line TOML basic or literal string.
-pub(crate) fn parse_string(value: &str, line: usize) -> Result<String, TomlInputError> {
+#[doc(hidden)]
+pub fn parse_string(value: &str, line: usize) -> Result<String, TomlInputError> {
     let value = value.trim();
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
         let inner = value
@@ -167,7 +171,8 @@ pub(crate) fn split_inline_entries(inner: &str) -> Vec<&str> {
 }
 
 /// Parses a one-line TOML array whose entries must all be strings.
-pub(crate) fn parse_string_array(value: &str, line: usize) -> Result<Vec<String>, TomlInputError> {
+#[doc(hidden)]
+pub fn parse_string_array(value: &str, line: usize) -> Result<Vec<String>, TomlInputError> {
     let value = value.trim();
     let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) else {
         return Err(error(line, "expected a string array"));
@@ -237,25 +242,4 @@ pub(crate) fn inline_value<'a>(table: &'a str, wanted: &str) -> Option<&'a str> 
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strings_and_arrays_parse_the_policy_subset() {
-        assert_eq!(parse_string("\"a\\n\\u0041\"", 1).unwrap(), "a\nA");
-        assert_eq!(parse_string("'literal'", 1).unwrap(), "literal");
-        assert_eq!(
-            parse_string_array("[\"a\", 'b', \"c d\"]", 1).unwrap(),
-            vec!["a", "b", "c d"]
-        );
-        assert!(parse_string_array("[\"a\", 1]", 1).is_err());
-    }
-
-    #[test]
-    fn comments_do_not_inside_strings() {
-        assert_eq!(strip_comment("a = \"#\" # comment"), "a = \"#\" ");
-    }
 }

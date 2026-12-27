@@ -1,0 +1,16 @@
+//! Consolidated unit tests for `pqvcs-server-qualification`.
+
+mod conformance_index;
+mod contract_vector_checkpoint;
+mod decoder_corpus;
+mod e5_test_inventory;
+mod evidence_gate;
+mod feature_qualification;
+mod final_unresolved_register;
+mod lib_tests;
+mod m4_experiment2;
+mod public_release_gate;
+mod storage_performance;
+mod test_fixtures;
+mod validation;
+mod verifier_admission_checkpoint;

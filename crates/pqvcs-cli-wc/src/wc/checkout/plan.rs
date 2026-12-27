@@ -13,26 +13,27 @@ use crate::wc::tree::{join, CachedObject, TreeBudget, TreeCache, TreeDiffEntry};
 /// Target entries split into writable leaves and Unmaterialized_Paths, plus the
 /// diff and submodule-filtered source removal candidates collected in one pass.
 #[derive(Debug, Default)]
-pub(super) struct Plan {
+#[doc(hidden)]
+pub struct Plan {
     pub(super) budget: TreeBudget,
     /// Leaves that can be written here, by path, excluding paths at or below a
     /// submodule in either `from` or `to`.
-    pub(super) wanted: BTreeMap<Vec<u8>, Entry>,
+    #[doc(hidden)]
+    pub wanted: BTreeMap<Vec<u8>, Entry>,
     /// Shallowest paths that can't, with their entries and reasons.
-    pub(super) unmat: BTreeMap<Vec<u8>, (Entry, Vec<u8>)>,
+    #[doc(hidden)]
+    pub unmat: BTreeMap<Vec<u8>, (Entry, Vec<u8>)>,
     /// Structural `(from, to)` diff entries under `EmptyDirs::Omit` semantics.
-    pub(super) diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
+    #[doc(hidden)]
+    pub diff: BTreeMap<Vec<u8>, TreeDiffEntry>,
     /// Source leaf paths that are candidates for removal, already excluding
     /// paths at or below a submodule in either `from` or `to`.
     pub(super) removal_candidates: BTreeSet<Vec<u8>>,
 }
 
 /// Platform-specific name problem for a single Tree component.
-pub(super) fn name_problem_for_platform(
-    name: &[u8],
-    is_windows: bool,
-    is_macos: bool,
-) -> Option<Problem> {
+#[doc(hidden)]
+pub fn name_problem_for_platform(name: &[u8], is_windows: bool, is_macos: bool) -> Option<Problem> {
     if is_windows {
         windows_name_problem(name)
     } else if is_macos {
@@ -129,7 +130,8 @@ fn collect_from_entry_leaves(
 /// entry equal to the source's is skipped unless it is at, above, or below a
 /// prior Unmaterialized_Path that may now be materializable.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn plan_and_diff_trees(
+#[doc(hidden)]
+pub fn plan_and_diff_trees(
     cache: &mut TreeCache<'_>,
     from: Option<&Tree>,
     to: &Tree,

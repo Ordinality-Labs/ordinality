@@ -33,9 +33,11 @@ pub(crate) enum FileAccess {
 }
 
 #[cfg(not(windows))]
-pub(crate) type OwnerCheckSubject = fs::Metadata;
+#[doc(hidden)]
+pub type OwnerCheckSubject = fs::Metadata;
 #[cfg(windows)]
-pub(crate) type OwnerCheckSubject = File;
+#[doc(hidden)]
+pub type OwnerCheckSubject = File;
 
 /// File inside a secondary workspace's `.ord` directory pointing to the primary `.ord`.
 pub(crate) const WORKSPACE_POINTER_FILE: &str = "workspace";

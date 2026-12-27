@@ -191,6 +191,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_no_path_attrs",
         "test_check_rust_static_guards",
     ),
+    "scripts/check-manifest-targets.py": ("test_check_manifest_targets",),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks_guards"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks_guards"),
