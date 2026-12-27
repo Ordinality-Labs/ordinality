@@ -124,7 +124,8 @@ jobs:
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS} }-C link-arg=-Wl,-z,pack-relative-relocs"
               ;;
           esac
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-sign --bin pqvcs-sign --features https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
       - name: Verify Linux ELF RELR packing
@@ -199,7 +200,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add "$TARGET"
-          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-cli --bin ord
+          cargo build --locked --profile release-dist --target "$TARGET" -p pqvcs-sign --bin pqvcs-sign --features https-transport
           "./target/${TARGET}/release-dist/ord" --version
           "./target/${TARGET}/release-dist/pqvcs-sign" --version
       - name: Package macOS archives
@@ -249,7 +251,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup target add aarch64-pc-windows-msvc
-          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord -p pqvcs-sign --bin pqvcs-sign
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-cli --bin ord
+          cargo build --locked --profile release-dist --target aarch64-pc-windows-msvc -p pqvcs-sign --bin pqvcs-sign --features https-transport
           ./target/aarch64-pc-windows-msvc/release-dist/ord.exe --version
           ./target/aarch64-pc-windows-msvc/release-dist/pqvcs-sign.exe --version
       - name: Package Windows ARM64 archives

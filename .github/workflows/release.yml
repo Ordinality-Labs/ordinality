@@ -111,8 +111,10 @@ jobs:
           esac
           cargo build --locked --profile release-dist \
             --target "$TARGET" \
-            -p pqvcs-cli --bin ord \
-            -p pqvcs-sign --bin pqvcs-sign
+            -p pqvcs-cli --bin ord
+          cargo build --locked --profile release-dist \
+            --target "$TARGET" \
+            -p pqvcs-sign --bin pqvcs-sign --features https-transport
 
       - name: Smoke-test release binaries
         shell: bash
@@ -134,6 +136,16 @@ jobs:
               ;;
           esac
           "$sign_bin" --version
+          sign_version_json="$("$sign_bin" --version --json)"
+          printf '%s\n' "$sign_version_json"
+          case "$sign_version_json" in
+            *'"schema":"ordinality.sign.v1"'*'"command":"version"'*'"ok":true'*'"https_transport":true'*)
+              ;;
+            *)
+              echo "::error::Expected pqvcs-sign release binary to report https_transport:true" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Verify Linux ELF RELR packing
         if: endsWith(matrix.target, '-unknown-linux-gnu')

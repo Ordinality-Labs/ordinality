@@ -49,8 +49,21 @@ const MAX_CA_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 #[cfg(feature = "https-transport")]
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
+/// Formats a command-specific error message when `pqvcs-sign` is built without
+/// `--features https-transport`.
 #[cfg(not(feature = "https-transport"))]
-const HTTPS_TRANSPORT_DISABLED_MSG: &str = "online HTTPS transport requires building pqvcs-sign with --features https-transport (for offline verification, pass --oidc-jwks or --offline)";
+pub(crate) fn https_transport_disabled_error(feature_name: &str, guidance: Option<&str>) -> String {
+    match guidance {
+        Some(hint) => format!(
+            "{feature_name} requires HTTPS transport, which is disabled in this pqvcs-sign build; \
+             use an official release binary or rebuild with --features https-transport ({hint})"
+        ),
+        None => format!(
+            "{feature_name} requires HTTPS transport, which is disabled in this pqvcs-sign build; \
+             use an official release binary or rebuild with --features https-transport"
+        ),
+    }
+}
 
 /// Parsed HTTPS URL (`https://<host>[:<port>][<path>]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +283,10 @@ pub fn https_get_utf8(
     _ca_bundle: Option<&Path>,
     _bearer_token: Option<&str>,
 ) -> Result<String, String> {
-    Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
+    Err(https_transport_disabled_error(
+        "online HTTPS transport",
+        None,
+    ))
 }
 
 /// Performs a bounded HTTPS `POST` request with a JSON body and returns the
@@ -303,7 +319,10 @@ pub fn https_post_json_utf8(
     _ca_bundle: Option<&Path>,
     _bearer_token: Option<&str>,
 ) -> Result<String, String> {
-    Err(HTTPS_TRANSPORT_DISABLED_MSG.to_owned())
+    Err(https_transport_disabled_error(
+        "online HTTPS transport",
+        None,
+    ))
 }
 
 #[cfg(feature = "https-transport")]
@@ -564,8 +583,8 @@ mod tests {
     fn disabled_https_transport_fails_closed_with_feature_guidance() {
         let get_err = https_get_utf8("https://example.com/jwks", 1024, None, None).unwrap_err();
         assert!(get_err.contains("--features https-transport"), "{get_err}");
-        assert!(get_err.contains("--oidc-jwks"), "{get_err}");
-        assert!(get_err.contains("--offline"), "{get_err}");
+        assert!(!get_err.contains("--oidc-jwks"), "{get_err}");
+        assert!(!get_err.contains("--offline"), "{get_err}");
 
         let post_err =
             https_post_json_utf8("https://example.com/v1/entries", "{}", 1024, None, None)
@@ -574,5 +593,7 @@ mod tests {
             post_err.contains("--features https-transport"),
             "{post_err}"
         );
+        assert!(!post_err.contains("--oidc-jwks"), "{post_err}");
+        assert!(!post_err.contains("--offline"), "{post_err}");
     }
 }

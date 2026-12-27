@@ -165,6 +165,26 @@ fn validate_tlog_trust_anchors<'a>(
     Ok(pinned_root)
 }
 
+/// Validates `--tlog-url` / `PQVCS_TLOG_URL` syntax and fails closed when
+/// `pqvcs-sign` was built without `--features https-transport`.
+pub(crate) fn preflight_tlog_url(tlog_url: &str) -> Result<(), ToolError> {
+    crate::https::HttpsUrl::parse(tlog_url)
+        .map_err(|e| ToolError::TlogVerification(format!("invalid --tlog-url: {e}")))?;
+    #[cfg(not(feature = "https-transport"))]
+    {
+        Err(ToolError::TlogVerification(
+            crate::https::https_transport_disabled_error(
+                "transparency log submission (--tlog-url)",
+                Some("or omit --tlog-url / PQVCS_TLOG_URL to sign offline"),
+            ),
+        ))
+    }
+    #[cfg(feature = "https-transport")]
+    {
+        Ok(())
+    }
+}
+
 /// Submits a canonical `.pqsig` statement to an HTTPS transparency log endpoint
 /// (`POST <tlog_url>/v1/entries`), verifies the returned inclusion proof and
 /// checkpoint signature immediately, and returns the raw proof JSON and verified
@@ -599,5 +619,26 @@ mod tests {
             err_file.to_string().contains("pinned trust anchor"),
             "{err_file}"
         );
+    }
+
+    #[test]
+    fn preflight_tlog_url_rejects_non_https_urls() {
+        let err = preflight_tlog_url("http://tlog.example.com").unwrap_err();
+        assert_eq!(err.stable_kind(), "tlog_verification_failed");
+        assert!(err.to_string().contains("https://"), "{err}");
+
+        let err_empty = preflight_tlog_url("").unwrap_err();
+        assert_eq!(err_empty.stable_kind(), "tlog_verification_failed");
+    }
+
+    #[cfg(not(feature = "https-transport"))]
+    #[test]
+    fn preflight_tlog_url_fails_closed_without_offline_verification_hint() {
+        let err = preflight_tlog_url("https://tlog.example.com").unwrap_err();
+        assert_eq!(err.stable_kind(), "tlog_verification_failed");
+        let msg = err.to_string();
+        assert!(msg.contains("--features https-transport"), "{msg}");
+        assert!(!msg.contains("--oidc-jwks"), "{msg}");
+        assert!(!msg.contains("--offline"), "{msg}");
     }
 }

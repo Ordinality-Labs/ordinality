@@ -49,7 +49,8 @@ use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
 use crate::sign_plan::{build_claims, io_error, plan, report_partial, shell_quote, verify_options};
 use crate::tlog::{
-    default_tlog_proof_path, submit_statement_to_tlog, write_tlog_proof_atomic, TLOG_URL_VAR,
+    default_tlog_proof_path, preflight_tlog_url, submit_statement_to_tlog, write_tlog_proof_atomic,
+    TLOG_URL_VAR,
 };
 use crate::verify::lpt_order;
 
@@ -225,16 +226,20 @@ fn resolve_tlog_url(
     args: &SignArgs,
     env: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<String>, ToolError> {
-    if let Some(url) = &args.tlog_url {
-        return Ok(Some(url.clone()));
+    let resolved = if let Some(url) = &args.tlog_url {
+        Some(url.clone())
+    } else {
+        match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
+            Some(v) => Some(v.into_string().map_err(|_| {
+                ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))
+            })?),
+            None => None,
+        }
+    };
+    if let Some(url) = resolved.as_deref() {
+        preflight_tlog_url(url)?;
     }
-    match env(TLOG_URL_VAR).filter(|v| !v.is_empty()) {
-        Some(v) => v
-            .into_string()
-            .map(Some)
-            .map_err(|_| ToolError::TlogVerification(format!("{TLOG_URL_VAR} is not valid UTF-8"))),
-        None => Ok(None),
-    }
+    Ok(resolved)
 }
 
 fn sign_with_backend(

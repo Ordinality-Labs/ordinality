@@ -199,7 +199,8 @@ runs:
           bin="${bin}.exe"
         fi
         stamp_file="$target/release-dist/pqvcs-sign.cache-stamp"
-        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        build_features="https-transport"
+        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${build_features}:${source_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
           local_bin_hit="true"
@@ -222,9 +223,9 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           ${{ runner.temp }}/pqvcs-sign-target
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-https-transport-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
         restore-keys: |
-          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
+          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-https-transport-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
@@ -262,7 +263,7 @@ runs:
         # No signing key or OIDC bearer token in the build's environment, even if
         # the caller put one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-          cargo build --profile release-dist --locked -p pqvcs-sign --target-dir "$target"
+          cargo build --profile release-dist --locked -p pqvcs-sign --features https-transport --target-dir "$target"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi

@@ -84,8 +84,44 @@ fn tlog_submission_fails_closed_without_https_transport_feature() {
     write_private_key(&key_path, secret.to_text().unwrap().as_str());
 
     let artifact = tool.dir().join("logged-release.tar.gz");
+    let sig_path = tool.dir().join("logged-release.tar.gz.pqsig");
     fs::write(&artifact, b"tlog submission disabled").unwrap();
 
+    // Human mode: fails fast before creating .pqsig, prints no `signed ...`, and
+    // omits the OIDC offline verification hint.
+    let human = tool.run([
+        "sign",
+        "--key-file",
+        key_path.to_str().unwrap(),
+        "--tlog-url",
+        "https://127.0.0.1:8443",
+        artifact.to_str().unwrap(),
+    ]);
+    assert_eq!(human.status.code(), Some(1));
+    assert!(
+        !sig_path.exists(),
+        ".pqsig file must not be written when --tlog-url preflight fails"
+    );
+    let human_stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        !human_stdout.contains("signed "),
+        "stdout must not report signing on preflight failure: {human_stdout}"
+    );
+    let human_stderr = String::from_utf8_lossy(&human.stderr);
+    assert!(
+        human_stderr.contains("--features https-transport"),
+        "{human_stderr}"
+    );
+    assert!(
+        !human_stderr.contains("--oidc-jwks"),
+        "signing error must omit --oidc-jwks hint: {human_stderr}"
+    );
+    assert!(
+        !human_stderr.contains("--offline"),
+        "signing error must omit --offline hint: {human_stderr}"
+    );
+
+    // JSON mode: same fail-fast behavior and no .pqsig file left on disk.
     let out = tool.run([
         "--json",
         "sign",
@@ -96,10 +132,70 @@ fn tlog_submission_fails_closed_without_https_transport_feature() {
         artifact.to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(1));
+    assert!(
+        !sig_path.exists(),
+        ".pqsig file must not be written in --json mode when --tlog-url preflight fails"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("\"kind\":\"tlog_verification_failed\""),
         "{stderr}"
     );
     assert!(stderr.contains("--features https-transport"), "{stderr}");
+    assert!(!stderr.contains("--oidc-jwks"), "{stderr}");
+    assert!(!stderr.contains("--offline"), "{stderr}");
+
+    // Environment variable PQVCS_TLOG_URL also fails fast before writing .pqsig.
+    let env_out = tool
+        .command([
+            "sign",
+            "--key-file",
+            key_path.to_str().unwrap(),
+            artifact.to_str().unwrap(),
+        ])
+        .env("PQVCS_TLOG_URL", "https://127.0.0.1:8443")
+        .output()
+        .unwrap();
+    assert_eq!(env_out.status.code(), Some(1));
+    assert!(!sig_path.exists());
+    let env_stderr = String::from_utf8_lossy(&env_out.stderr);
+    assert!(
+        env_stderr.contains("--features https-transport"),
+        "{env_stderr}"
+    );
+    assert!(!env_stderr.contains("--oidc-jwks"), "{env_stderr}");
+    assert!(!env_stderr.contains("--offline"), "{env_stderr}");
+}
+
+#[test]
+fn cloud_kms_sign_fails_closed_without_offline_verification_hint() {
+    let tool = Tool::new("kms-sign-https-disabled");
+    let artifact = tool.dir().join("kms-release.bin");
+    let sig_path = tool.dir().join("kms-release.bin.pqsig");
+    fs::write(&artifact, b"cloud-kms signing disabled").unwrap();
+
+    let out = tool
+        .command([
+            "sign",
+            "--signer-backend",
+            "cloud-kms",
+            "--key-uri",
+            "kms://ordinality-test/keys/prod-release",
+            artifact.to_str().unwrap(),
+        ])
+        .env("PQVCS_KMS_ENDPOINT", "https://127.0.0.1:8443")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!sig_path.exists());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--features https-transport"), "{stderr}");
+    assert!(
+        !stderr.contains("--oidc-jwks"),
+        "cloud-kms error must omit --oidc-jwks hint: {stderr}"
+    );
+    assert!(
+        !stderr.contains("--offline"),
+        "cloud-kms error must omit --offline hint: {stderr}"
+    );
 }

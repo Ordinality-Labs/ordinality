@@ -16,13 +16,23 @@ pub fn is_default_build() -> bool {
     default_composite_algorithm() == SigAlgorithm::CompositeMlDsa87EcdsaP384
 }
 
+/// Whether this build includes opt-in HTTPS transport (`--features https-transport`).
+pub fn has_https_transport() -> bool {
+    cfg!(feature = "https-transport")
+}
+
 /// The build description `--version` prints in parentheses.
 pub fn build_description() -> String {
     let alg = escape(default_composite_algorithm().id());
-    if is_default_build() {
-        format!("default build; signs with {alg}")
+    let https = if has_https_transport() {
+        "https-transport: enabled"
     } else {
-        format!("interim build; signs with {alg}; can't verify RFC 10073 signatures")
+        "https-transport: disabled"
+    };
+    if is_default_build() {
+        format!("default build; signs with {alg}; {https}")
+    } else {
+        format!("interim build; signs with {alg}; can't verify RFC 10073 signatures; {https}")
     }
 }
 
@@ -64,6 +74,7 @@ pub fn version_with_mode(mode: OutputMode) -> Result<(), ToolError> {
                     obj.field_str("version", env!("CARGO_PKG_VERSION"));
                     obj.field_str("build_kind", build_kind);
                     obj.field_str("composite_algorithm", &alg);
+                    obj.field_bool("https_transport", has_https_transport());
                 });
             })
         }
