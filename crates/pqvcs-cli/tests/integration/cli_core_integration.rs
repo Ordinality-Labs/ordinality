@@ -34,6 +34,7 @@ mod cli_recovery_bugreport;
 mod cli_save;
 #[cfg(unix)]
 mod cli_save_editor;
+mod cli_stash_show;
 mod cli_status;
 mod cli_tag;
 mod cli_tracked_config_and_hooks;
