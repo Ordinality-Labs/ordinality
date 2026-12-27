@@ -344,43 +344,78 @@ pub fn resolve_grants_for_groups(
     groups: &[String],
     requested_repo_id: Option<&str>,
 ) -> Result<(BTreeSet<HostedGrant>, Vec<String>), String> {
+    const NO_SCOPE_ERR: &str = "host-deny-scope: OIDC groups do not grant access to this scope";
     let mut grants = BTreeSet::new();
     let mut allowed_repos = BTreeSet::new();
     let mut unrestricted = false;
 
-    for binding in &config.group_bindings {
-        if !groups.iter().any(|g| g == &binding.group) {
-            continue;
-        }
-        let repo_matches = if binding.repository_ids.is_empty() {
-            unrestricted = true;
-            true
-        } else if let Some(req_repo) = requested_repo_id {
-            binding
-                .repository_ids
-                .iter()
-                .any(|r| r.eq_ignore_ascii_case(req_repo))
-        } else {
-            for r in &binding.repository_ids {
-                allowed_repos.insert(r.to_ascii_lowercase());
+    if let Some(req_repo) = requested_repo_id {
+        for binding in &config.group_bindings {
+            if !groups.iter().any(|g| g == &binding.group) {
+                continue;
             }
-            true
-        };
-        if repo_matches {
-            for g in &binding.grants {
-                grants.insert(parse_hosted_grant(g)?);
-            }
-            if !binding.repository_ids.is_empty() {
+            let repo_matches = if binding.repository_ids.is_empty() {
+                unrestricted = true;
+                true
+            } else {
+                binding
+                    .repository_ids
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(req_repo))
+            };
+            if repo_matches {
+                for g in &binding.grants {
+                    grants.insert(parse_hosted_grant(g)?);
+                }
                 for r in &binding.repository_ids {
                     allowed_repos.insert(r.to_ascii_lowercase());
                 }
             }
         }
+        if grants.is_empty() {
+            return Err(NO_SCOPE_ERR.to_owned());
+        }
+    } else {
+        let mut matched: Vec<(BTreeSet<String>, BTreeSet<HostedGrant>)> = Vec::new();
+        for binding in &config.group_bindings {
+            if !groups.iter().any(|g| g == &binding.group) {
+                continue;
+            }
+            let mut binding_grants = BTreeSet::new();
+            for g in &binding.grants {
+                binding_grants.insert(parse_hosted_grant(g)?);
+            }
+            if binding_grants.is_empty() {
+                continue;
+            }
+            let scope: BTreeSet<String> = binding
+                .repository_ids
+                .iter()
+                .map(|r| r.to_ascii_lowercase())
+                .collect();
+            matched.push((scope, binding_grants));
+        }
+        let Some((first_scope, first_grants)) = matched.first() else {
+            return Err(NO_SCOPE_ERR.to_owned());
+        };
+        let same_scope = matched.iter().all(|(scope, _)| scope == first_scope);
+        let same_grants = matched.iter().all(|(_, g)| g == first_grants);
+        if !same_scope && !same_grants {
+            return Err(
+                "host-deny-scope: OIDC groups span incompatible repository scopes; specify repository_id"
+                    .to_owned(),
+            );
+        }
+        for (scope, binding_grants) in matched {
+            grants.extend(binding_grants);
+            if scope.is_empty() {
+                unrestricted = true;
+            } else {
+                allowed_repos.extend(scope);
+            }
+        }
     }
 
-    if grants.is_empty() {
-        return Err("host-deny-scope: OIDC groups do not grant access to this scope".to_owned());
-    }
     let repo_list = if unrestricted {
         Vec::new()
     } else {

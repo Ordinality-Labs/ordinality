@@ -13,8 +13,8 @@ pub use iam::{
     revoke_user_credential, RegisterRepoOptions,
 };
 pub use oidc::{
-    generate_es256_signing_key, sign_es256_jwt, verify_oidc_jwt, JwkKey, OidcConfig,
-    OidcExchangeServer, OidcGroupBinding,
+    generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
+    OidcConfig, OidcExchangeServer, OidcGroupBinding,
 };
 pub use ops::{export_evidence, publish_policy, record_witness};
 
