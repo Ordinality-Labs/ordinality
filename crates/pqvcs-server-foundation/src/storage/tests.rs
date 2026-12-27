@@ -768,3 +768,117 @@ fn create_exclusive_batch_default_bounded_and_mut_ref_forwarding() {
     assert_eq!(inner.batch_calls, 1);
     assert_eq!(inner.single_calls, 0);
 }
+
+#[test]
+fn sync_dirs_default_bounded_and_mut_ref_forwarding() {
+    struct SyncRecorder {
+        override_batch: bool,
+        sync_dir_paths: Vec<StoragePath>,
+        sync_dirs_batches: Vec<Vec<StoragePath>>,
+        fail_on: Option<StoragePath>,
+    }
+
+    impl StorageFs for SyncRecorder {
+        fn read_at(
+            &mut self,
+            _path: &StoragePath,
+            _offset: u64,
+            _buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            Ok(0)
+        }
+        fn stat(&mut self, _path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            Err(StorageFailure::NotFound)
+        }
+        fn create_exclusive(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            Ok(())
+        }
+        fn publish(
+            &mut self,
+            _path: &StoragePath,
+            _bytes: &[u8],
+            _mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            Ok(PublishReceipt {
+                generation: 1,
+                fence: FenceToken::new(1),
+            })
+        }
+        fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+            if self.fail_on.as_ref() == Some(path) {
+                return Err(StorageFailure::Timeout);
+            }
+            self.sync_dir_paths.push(path.clone());
+            Ok(())
+        }
+        fn sync_dirs(&mut self, paths: &[&StoragePath]) -> Result<(), StorageFailure> {
+            if !self.override_batch {
+                for path in paths {
+                    self.sync_dir(path)?;
+                }
+                return Ok(());
+            }
+            self.sync_dirs_batches
+                .push(paths.iter().map(|p| (*p).clone()).collect());
+            Ok(())
+        }
+    }
+
+    let root = StoragePath::root();
+    let d0 = StoragePath::parse(b"a/0").unwrap();
+    let d1 = StoragePath::parse(b"a/1").unwrap();
+    let long = StoragePath::parse(b"a/01").unwrap();
+
+    // Default loop on StubListStorage succeeds for empty and multiple paths.
+    let mut default_storage = StubListStorage { response: Ok(None) };
+    assert_eq!(default_storage.sync_dirs(&[]), Ok(()));
+    assert_eq!(default_storage.sync_dirs(&[&root, &d0, &d1]), Ok(()));
+
+    // Default loop propagates first error.
+    let mut failing = SyncRecorder {
+        override_batch: false,
+        sync_dir_paths: Vec::new(),
+        sync_dirs_batches: Vec::new(),
+        fail_on: Some(d1.clone()),
+    };
+    assert_eq!(failing.sync_dirs(&[&d0, &d1]), Err(StorageFailure::Timeout));
+    assert_eq!(failing.sync_dir_paths, vec![d0.clone()]);
+
+    // BoundedStorageFs checks all paths before calling inner.sync_dirs.
+    let tight = StorageBounds::new(64, 64, 3).unwrap();
+    let mut bounded = BoundedStorageFs::new(
+        SyncRecorder {
+            override_batch: true,
+            sync_dir_paths: Vec::new(),
+            sync_dirs_batches: Vec::new(),
+            fail_on: None,
+        },
+        tight,
+    );
+    assert_eq!(
+        bounded.sync_dirs(&[&d0, &long]),
+        Err(StorageFailure::BoundsExceeded)
+    );
+    assert!(bounded.inner().sync_dirs_batches.is_empty());
+    assert_eq!(bounded.sync_dirs(&[&root, &d0, &d1]), Ok(()));
+    assert_eq!(
+        bounded.inner().sync_dirs_batches,
+        vec![vec![root.clone(), d0.clone(), d1.clone()]]
+    );
+
+    // &mut T forwards sync_dirs directly without falling back to sync_dir.
+    let mut inner = SyncRecorder {
+        override_batch: true,
+        sync_dir_paths: Vec::new(),
+        sync_dirs_batches: Vec::new(),
+        fail_on: None,
+    };
+    let mut mut_ref: &mut SyncRecorder = &mut inner;
+    assert_eq!(StorageFs::sync_dirs(&mut mut_ref, &[&d0, &d1]), Ok(()));
+    assert_eq!(inner.sync_dirs_batches, vec![vec![d0, d1]]);
+    assert!(inner.sync_dir_paths.is_empty());
+}
