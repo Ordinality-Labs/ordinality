@@ -1221,13 +1221,8 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             .unwrap();
     }
 
-    let hex = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    let digest = |bytes: &[u8]| hex(&pqvcs_server_proofs_change::change_proof::sha384(bytes));
+    let digest =
+        |bytes: &[u8]| hex::encode(pqvcs_server_proofs_change::change_proof::sha384(bytes));
     let family_counts = json!({
         "enrollment": 40,
         "policy-publish": 160,
@@ -1308,8 +1303,8 @@ fn m7rollout_design6_load_abort_rotation_forward_recovery_and_exit() {
             "vector": "docs/m7/roster-transition-vectors/accept-epoch-1.bin",
             "rosterEpoch": rotated.roster().epoch,
             "continuityFloor": rotated.continuity_floor(),
-            "rosterDigest": hex(&rotated.roster_digest()),
-            "witnessPinDigest": hex(&roster_pin.digest)
+            "rosterDigest": hex::encode(rotated.roster_digest()),
+            "witnessPinDigest": hex::encode(roster_pin.digest)
         },
         "recovery": {
             "historyRollback": "prohibited",
