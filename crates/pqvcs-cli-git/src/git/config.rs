@@ -16,6 +16,11 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 
 mod cache_codec;
+mod path_helpers;
+
+use self::path_helpers::{
+    default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
+};
 
 #[doc(hidden)]
 pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
@@ -122,6 +127,7 @@ pub enum FoundGitConfig {
 #[cfg(debug_assertions)]
 std::thread_local! {
     static FIND_AND_READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static READ_UNCACHED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(debug_assertions)]
@@ -134,6 +140,18 @@ pub fn reset_find_and_read_count() {
 #[doc(hidden)]
 pub fn find_and_read_count() -> usize {
     FIND_AND_READ_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn reset_read_uncached_count() {
+    READ_UNCACHED_CALLS.with(|count| count.set(0));
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn read_uncached_count() -> usize {
+    READ_UNCACHED_CALLS.with(std::cell::Cell::get)
 }
 
 /// Finds a supported Git binary and reads the repository's effective Git
@@ -150,13 +168,17 @@ pub fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> 
     find_and_read_inner(repo, false)
 }
 
+fn config_cache_path(repo: &Repo) -> PathBuf {
+    repo.workspace_dir().join("git").join("config-cache")
+}
+
 fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGitConfig, CliError> {
     let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(FoundGitConfig::Unavailable(Unavailable(
             "repository root unavailable",
         )));
     };
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     if let Some((git, config)) = validate_warm_cache(&root, &cache_path, true)? {
         return Ok(FoundGitConfig::Ready(git, Box::new(config)));
     }
@@ -198,11 +220,11 @@ fn read_with_discovery(
     check_discovery: bool,
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path)
         && cache.version == git.version()
-        && cache_key_matches(&cache, &binary)
+        && cache_key_matches(&cache, &binary, git.git_dir())
     {
         super::colocate::validate_supported_layout(&cache.config)?;
         return Ok(cache.config);
@@ -276,13 +298,14 @@ fn probe_uncached_with_binary(
     )?;
     let entries = parse_config_output(&output)?;
     let files = config_files(&entries, root)?;
-    let candidates = config_candidates(git.exe(), &files);
+    let candidates = config_candidates(git.exe(), git.git_dir(), &files);
     let config = effective_config(&entries)?;
     super::colocate::validate_supported_layout(&config)?;
     Ok(ProbedConfig {
         cache: Cache {
             version,
             binary,
+            git_dir: git.git_dir().to_path_buf(),
             files,
             candidates,
             home: env_bytes("HOME"),
@@ -300,7 +323,7 @@ fn probe_uncached_with_binary(
 
 /// Persists a previously probed configuration to `.ord/git/config-cache`.
 pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(), CliError> {
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     write_cache(&cache_path, &probed.cache)
 }
 
@@ -313,7 +336,8 @@ pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)>
     let cache_path = root.join(".ord").join("git").join("config-cache");
     let cache = read_cache(&cache_path)?;
     let binary = stat_key(exe).ok()?;
-    cache_key_matches(&cache, &binary).then_some(cache.version)
+    let (git_dir, _) = super::binary::resolve_git_and_common_dir(root);
+    cache_key_matches(&cache, &binary, &git_dir).then_some(cache.version)
 }
 
 /// Reads a still-valid cached Git handle and configuration without starting
@@ -351,7 +375,7 @@ pub(crate) fn read_cache_valid_after_dot_git_check(
     let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(None);
     };
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     validate_warm_cache(&root, &cache_path, false)
 }
 
@@ -373,7 +397,8 @@ fn validate_warm_cache(
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
     };
-    if !cache_key_matches(&cache, &binary) {
+    let (git_dir, _) = super::binary::resolve_git_and_common_dir(root);
+    if !cache_key_matches(&cache, &binary, &git_dir) {
         return Ok(None);
     }
     let Some(git) =
@@ -398,14 +423,18 @@ fn validate_warm_cache(
 pub(crate) fn read_cached_config_when_git_unavailable(
     repo: &Repo,
 ) -> Result<Option<GitConfig>, CliError> {
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
     };
-    if !config_inputs_match(&cache, &binary) {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(None);
+    };
+    let (git_dir, _) = super::binary::resolve_git_and_common_dir(&root);
+    if !config_inputs_match(&cache, &binary, &git_dir) {
         return Ok(None);
     }
     super::colocate::validate_supported_layout(&cache.config)?;
@@ -421,14 +450,15 @@ fn executable_env_matches(cache: &Cache) -> bool {
         && cache.msystem == env_bytes("MSYSTEM")
 }
 
-/// Whether the recorded binary, configuration files/candidates, and
-/// configuration-selection environment variables still match `cache`.
-fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
+/// Whether the recorded binary, resolved `git_dir`, configuration
+/// files/candidates, and configuration-selection environment variables still
+/// match `cache`.
+fn config_inputs_match(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
     let environment_matches = cache.home == env_bytes("HOME")
         && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
         && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
         && cache.userprofile == env_bytes("USERPROFILE");
-    if !environment_matches || cache.binary != *binary {
+    if !environment_matches || cache.binary != *binary || cache.git_dir != git_dir {
         return false;
     }
     let files_match = cache
@@ -444,8 +474,8 @@ fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
 
 /// Whether the non-version parts of a cache key still match the filesystem
 /// and the environment that chooses Git's executable and configuration files.
-fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
-    executable_env_matches(cache) && config_inputs_match(cache, binary)
+fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
+    executable_env_matches(cache) && config_inputs_match(cache, binary, git_dir)
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
@@ -454,6 +484,8 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
 pub fn read_uncached(git: &Git) -> Result<GitConfig, CliError> {
+    #[cfg(debug_assertions)]
+    READ_UNCACHED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
     check_repo_config_regular(
         git.common_dir(),
         super::colocate::is_colocated_at(git.work_tree()),
@@ -518,6 +550,8 @@ pub struct Cache {
     pub version: (u32, u32, u32),
     #[doc(hidden)]
     pub binary: FileKey,
+    #[doc(hidden)]
+    pub git_dir: PathBuf,
     #[doc(hidden)]
     pub files: Vec<FileKey>,
     #[doc(hidden)]
@@ -725,8 +759,9 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
 /// its stat key or an absent marker. `--show-origin` names only files that
 /// supplied an entry, so a file missing or empty at the reading is invisible
 /// there; keying the candidates makes one appearing later a cache mismatch.
-fn config_candidates(exe: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
+fn config_candidates(exe: &Path, git_dir: &Path, existing_files: &[FileKey]) -> Vec<CandidateFile> {
     let mut raw: Vec<PathBuf> = Vec::new();
+    raw.push(git_dir.join("config.worktree"));
     if let Some(home) = home_dir() {
         raw.push(home.join(".gitconfig"));
     }
@@ -905,76 +940,13 @@ fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The default global config-data file named by git-config(1).
-fn default_config_file(name: &str) -> Option<PathBuf> {
-    if let Some(xdg) =
-        pqvcs_cli_core::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty())
-    {
-        return Some(PathBuf::from(xdg).join("git").join(name));
-    }
-    home_dir().map(|home| home.join(".config").join("git").join(name))
-}
-
-/// Parses a pathname-valued setting. As in Git, an empty value disables the
-/// setting rather than naming the current directory.
-fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError> {
-    if entry.value.is_empty() {
-        Ok(None)
-    } else {
-        expand_tilde_path(&entry.value).map(Some)
-    }
-}
-
-/// Expands a leading `~/` in a configured path and converts it to a host path.
-fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~"
-        && let Some(home) = home_dir()
-    {
-        return Ok(home);
-    }
-    let rest = bytes
-        .strip_prefix(b"~/")
-        .or_else(|| bytes.strip_prefix(b"~\\"));
-    if let (Some(rest), Some(mut home)) = (rest, home_dir()) {
-        if !rest.is_empty() {
-            home.push(path_from_bytes(rest)?);
-        }
-        return Ok(home);
-    }
-    path_from_bytes(bytes)
-}
-
-/// The user's home directory for Git's default config paths.
-fn home_dir() -> Option<PathBuf> {
-    pqvcs_cli_core::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| pqvcs_cli_core::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
-}
-
-/// Converts Git's bytes to a path. Unix paths are byte-exact; Windows paths
-/// must be valid UTF-8 because Windows OS strings are Unicode.
-fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8(bytes.to_vec())
-            .map(PathBuf::from)
-            .map_err(|_| CliError::GitData("non-UTF-8 Git path"))
-    }
-}
-
-/// Verifies that `git_dir` is a real local directory and `.git/config` is a
-/// bounded regular file (refusing missing `.git/config` when `require_exists`
-/// is true, i.e., for an already-colocated repository).
+/// Verifies that `common_dir` is a real local directory and `common_dir/config`
+/// is a bounded regular file (refusing missing `config` when `require_exists`
+/// is true, i.e., for an already-colocated repository or linked worktree).
 #[doc(hidden)]
-pub fn check_repo_config_regular(git_dir: &Path, require_exists: bool) -> Result<(), CliError> {
-    super::colocate::validate_git_dir(git_dir)?;
-    let path = git_dir.join("config");
+pub fn check_repo_config_regular(common_dir: &Path, require_exists: bool) -> Result<(), CliError> {
+    super::colocate::validate_git_dir(common_dir)?;
+    let path = common_dir.join("config");
     match read_bounded(&path, MAX_GIT_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(_)) => Ok(()),
         Ok(BoundedFile::NotFound) if !require_exists => Ok(()),

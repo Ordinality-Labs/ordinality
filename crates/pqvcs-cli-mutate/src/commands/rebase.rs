@@ -153,7 +153,6 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 .to_owned(),
         ));
     }
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = crate::keys::device_key_store()?;
@@ -301,6 +300,7 @@ pub(super) fn record_and_emit_rebase_plan(
         out.push_str(&format_conflict_summary(
             &plan.conflicted_revs,
             &plan.next_view.working_copy,
+            ctx.presentation().style(),
         ));
     }
 
@@ -369,12 +369,13 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "revisions"
             }
         );
-        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs));
+        let style = ctx.presentation().style();
+        out.push_str(&format_dry_run_conflicts(&plan.conflicted_revs, style));
         out.push_str(&render_wc_diff(
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
-            ctx.presentation().style(),
+            style,
         )?);
         write_stdout(ctx, &out)
     })
@@ -426,13 +427,11 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             dest_id,
             dest_change,
             &view.working_copy,
@@ -456,7 +455,6 @@ fn compute_rebase(
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &target,
             &target_change,
             &view.working_copy,
@@ -469,7 +467,6 @@ fn compute_rebase(
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 desc_id,
                 desc_change,
                 &view.working_copy,
@@ -542,14 +539,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -612,14 +602,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, &view.working_copy, "rebase")?;
         }
 
         replay_set(

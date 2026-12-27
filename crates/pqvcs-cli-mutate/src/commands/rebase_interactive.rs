@@ -95,11 +95,9 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
         };
 
         let mut cache = TreeCache::new(repo.store());
-        let mut clean_trees: HashSet<ObjectId> = HashSet::new();
         let dest_change = load_change(repo.store(), &dest_id)?;
         ensure_no_existing_conflicts(
             &mut cache,
-            &mut clean_trees,
             &dest_id,
             &dest_change,
             &view.working_copy,
@@ -116,14 +114,7 @@ fn start_interactive_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), C
         let mut commits_with_summaries = Vec::with_capacity(order.len());
         for oid in &order {
             let change = load_change(repo.store(), oid)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                oid,
-                &change,
-                &view.working_copy,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, oid, &change, &view.working_copy, "rebase")?;
             commits_with_summaries.push((oid.clone(), first_line_summary(&change.description)));
         }
 

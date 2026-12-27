@@ -12,6 +12,7 @@ use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_core::CliError;
 
 mod batch;
+mod paths;
 pub use batch::Batch;
 
 /// The oldest Git version the bridge supports.
@@ -72,7 +73,7 @@ pub struct Git {
     work_tree: PathBuf,
 }
 
-fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn resolve_git_and_common_dir(root: &Path) -> (PathBuf, PathBuf) {
     match super::colocate::resolve_git_dirs(root) {
         Ok(resolved) => (resolved.git_dir, resolved.common_dir),
         Err(_) => {
@@ -364,17 +365,7 @@ impl Git {
 
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
-        let mut command = self.command(args);
-        command
-            .stdin(if stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let name = command_name(args);
-        execute(command, &name, stdin)
+        execute_configured(self.command(args), args, stdin)
     }
 
     /// Runs one Git command on the same repository, with `work_tree` as the
@@ -391,16 +382,8 @@ impl Git {
         let mut command = self.command_in(work_tree, args);
         command
             .env("GIT_INDEX_FILE", index.as_ref())
-            .env(WORK_TREE_ENV, &self.work_tree)
-            .stdin(if stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let name = command_name(args);
-        execute(command, &name, stdin)
+            .env(WORK_TREE_ENV, &self.work_tree);
+        execute_configured(command, args, stdin)
     }
 
     /// Starts a Git child for batch requests.
@@ -425,16 +408,8 @@ impl Git {
         stdin: &[u8],
     ) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);
-        command
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .stdin(if stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        execute(command, &command_name(args), stdin)
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        execute_configured(command, args, stdin)
     }
 
     /// Starts a Git child for batch requests on the same repository, with
@@ -520,7 +495,8 @@ impl Git {
         crate::git::colocate::validate_git_dir(&self.git_dir)?;
         crate::git::config::check_repo_config_regular(
             self.common_dir(),
-            crate::git::colocate::is_colocated_at(&self.work_tree),
+            crate::git::colocate::is_colocated_at(&self.work_tree)
+                || self.git_dir != self.common_dir,
         )?;
         self.check_discovery()?;
         let mut command = Command::new(&self.exe);
@@ -968,6 +944,23 @@ pub fn resolved_path(path: &Path) -> PathBuf {
     fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn execute_configured(
+    mut command: Command,
+    args: &[&OsStr],
+    stdin: &[u8],
+) -> Result<Vec<u8>, CliError> {
+    command
+        .stdin(if stdin.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let name = command_name(args);
+    execute(command, &name, stdin)
 }
 
 fn digits_only(text: &str) -> Option<u32> {

@@ -1,0 +1,26 @@
+[package]
+name = "pqvcs-platform-signers"
+description = "Isolated, audited platform FFI adapters for native PKCS#11 modules, Windows Credential Manager, and Windows status-fd handles"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = ["mldsa-context"]
+mldsa-context = ["pqvcs-kernel/mldsa-context"]
+
+[dependencies]
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+cryptoki.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true
