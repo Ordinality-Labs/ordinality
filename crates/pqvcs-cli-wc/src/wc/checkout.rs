@@ -105,11 +105,6 @@ const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 use self::sync::SYNC_WORKERS;
 use self::sync::{PendingSync, SyncPool};
 
-/// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
-/// sparse size cannot trigger an oversized allocation.
-#[cfg(any(unix, windows))]
-const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
-
 /// One rescue Operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rescue {
@@ -1571,24 +1566,22 @@ impl<'a> Ctx<'a> {
         m: &Metadata,
         link: bool,
     ) -> Result<Option<ObjectId>, CliError> {
-        let recorded = Self::recorded_content_in(&self.old, path, m.len(), mtime_ns(m), link);
-        let data = if link {
-            fs::read_link(abs)
+        let (len, mtime, alg) = (m.len(), mtime_ns(m), self.repo.config().hash);
+        let fallback = || Self::recorded_content_in(&self.old, path, len, mtime, link);
+        if link {
+            let Some(d) = fs::read_link(abs)
                 .ok()
                 .and_then(|t| os_bytes(t.as_os_str()))
-        } else {
-            dir_cache::note_file_read();
-            fs::read(abs).ok()
-        };
-        match data {
-            Some(d) => Ok(Some(store_file(
-                store,
-                self.repo.config().hash,
-                &d,
-                &self.params,
-            )?)),
-            None => Ok(recorded),
+            else {
+                return Ok(fallback());
+            };
+            return Ok(Some(store_file(store, alg, &d, &self.params)?));
         }
+        dir_cache::note_file_read();
+        let Ok(file) = File::open(abs) else {
+            return Ok(fallback());
+        };
+        Self::store_regular_file_reader(store, alg, &self.params, &self.old, path, len, mtime, file)
     }
 
     /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
