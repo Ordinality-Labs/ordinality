@@ -608,22 +608,21 @@ fn observe_git(
     let sparse = if !config.sparse_checkout && !sparse_file {
         Vec::new()
     } else {
-        let loaded_marked;
-        let bridge_marked = match bridge.bridge_marked() {
-            Some(marked) => marked,
-            None => {
-                loaded_marked = index::bridge_marked(repo)?;
-                &loaded_marked
-            }
-        };
-        let mut sparse: Vec<Vec<u8>> = index::sparse_paths(&git, &config)?
-            .into_iter()
-            .filter(|path| !bridge_marked.contains(path))
+        if bridge.bridge_marked().is_none() {
+            bridge.set_bridge_marked(index::bridge_marked(repo)?);
+        }
+        if bridge.sparse_paths().is_none() {
+            bridge.set_sparse_paths(index::sparse_paths(&git, &config)?);
+        }
+        let bridge_marked = bridge.bridge_marked();
+        let mut sparse: Vec<Vec<u8>> = bridge
+            .sparse_paths()
+            .unwrap_or_default()
+            .iter()
+            .filter(|path| !bridge_marked.is_some_and(|marked| marked.contains(*path)))
+            .cloned()
             .collect();
         sparse.sort();
-        if bridge.bridge_marked().is_none() {
-            bridge.set_bridge_marked(bridge_marked.clone());
-        }
         sparse
     };
     let pending_index = if bridge.export_pending(repo) {

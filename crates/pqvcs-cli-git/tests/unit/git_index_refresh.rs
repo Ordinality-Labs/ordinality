@@ -744,6 +744,7 @@ fn refresh_dirc_entries_updates_in_memory_and_falls_back_on_broken_filter() {
             stat: StatFields::default(),
             mode: entry.mode,
             oid: entry.oid.to_vec(),
+            skip_worktree: false,
             path: entry.path.to_vec(),
         })
         .collect();

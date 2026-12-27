@@ -1,7 +1,7 @@
 //! In-memory replacement DIRC index builder with unchanged-subtree pruning.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::git::{parse_commit_body, GitId, GitObjectType, ObjectFormat};
 
@@ -17,7 +17,7 @@ use super::{
 use crate::git::index::{empty_tree, IndexSnapshot, ResetTarget};
 
 fn is_clean_prior_entry(entry: &DircEntryRef<'_>) -> bool {
-    entry.stage == 0 && !entry.assume_valid && !entry.skip_worktree && !entry.intent_to_add
+    entry.stage == 0 && !entry.assume_valid && !entry.intent_to_add
 }
 
 fn is_prunable_prior_entry(entry: &DircEntryRef<'_>) -> bool {
@@ -57,6 +57,7 @@ fn prior_dir_slice<'a>(entries: &'a [DircEntryRef<'a>], dir_path: &[u8]) -> &'a 
 fn try_copy_pruned_slice(
     slice: &[DircEntryRef<'_>],
     prior_mtime_sec: u32,
+    sparse: &HashSet<&[u8]>,
     merged: &mut Vec<DircEntry>,
 ) -> bool {
     if !slice.iter().all(is_prunable_prior_entry) {
@@ -64,12 +65,19 @@ fn try_copy_pruned_slice(
     }
     merged.reserve(slice.len());
     for prev in slice {
-        let mut stat = prev.stat;
-        stat.smudge_if_racy(prior_mtime_sec);
+        let skip_worktree = sparse.contains(prev.path);
+        let stat = if prev.skip_worktree && !skip_worktree {
+            StatFields::ZERO
+        } else {
+            let mut stat = prev.stat;
+            stat.smudge_if_racy(prior_mtime_sec);
+            stat
+        };
         merged.push(DircEntry {
             stat,
             mode: prev.mode,
             oid: prev.oid.to_vec(),
+            skip_worktree,
             path: prev.path.to_vec(),
         });
     }
@@ -116,6 +124,7 @@ pub(crate) fn build_replacement_entries(
     expected: &IndexSnapshot,
     prior_tree: Option<&GitId>,
     target_tree: Option<&GitId>,
+    sparse: &[Vec<u8>],
     cat_file: &mut Option<CatFile>,
 ) -> Option<Vec<DircEntry>> {
     let prior = match &expected.bytes {
@@ -140,6 +149,8 @@ pub(crate) fn build_replacement_entries(
         }
         None => None,
     };
+
+    let sparse_set: HashSet<&[u8]> = sparse.iter().map(Vec::as_slice).collect();
 
     let root_tree = match target {
         ResetTarget::Empty => return Some(Vec::new()),
@@ -170,7 +181,7 @@ pub(crate) fn build_replacement_entries(
         && !parsed.entries.is_empty()
     {
         let mut merged = Vec::new();
-        if try_copy_pruned_slice(&parsed.entries, prior_mtime_sec, &mut merged) {
+        if try_copy_pruned_slice(&parsed.entries, prior_mtime_sec, &sparse_set, &mut merged) {
             return Some(merged);
         }
     }
@@ -255,7 +266,7 @@ pub(crate) fn build_replacement_entries(
                         if let Some((ref parsed, prior_sec)) = prior {
                             let slice = prior_dir_slice(&parsed.entries, &full_path);
                             if !slice.is_empty()
-                                && try_copy_pruned_slice(slice, prior_sec, &mut merged)
+                                && try_copy_pruned_slice(slice, prior_sec, &sparse_set, &mut merged)
                             {
                                 continue;
                             }
@@ -288,11 +299,13 @@ pub(crate) fn build_replacement_entries(
                     return None;
                 }
                 let oid = entry.id.bytes().to_vec();
+                let skip_worktree = sparse_set.contains(full_path.as_slice());
                 let stat = match prior_lookup.get(full_path.as_slice()) {
                     Some(prev)
                         if prev.mode == mode
                             && prev.oid == oid.as_slice()
-                            && is_clean_prior_entry(&prev) =>
+                            && is_clean_prior_entry(&prev)
+                            && (!prev.skip_worktree || skip_worktree) =>
                     {
                         let mut stat = prev.stat;
                         if let Some(prior_sec) = prior_mtime_sec {
@@ -306,6 +319,7 @@ pub(crate) fn build_replacement_entries(
                     stat,
                     mode,
                     oid,
+                    skip_worktree,
                     path: full_path,
                 });
             }
@@ -343,6 +357,7 @@ pub fn build_replacement_index(
         expected,
         prior_tree,
         target_tree,
+        &[],
         cat_file,
     )?;
     serialize_dirc(format, &merged)

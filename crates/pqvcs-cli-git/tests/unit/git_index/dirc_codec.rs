@@ -67,6 +67,7 @@ fn strip_extensions(format: ObjectFormat, buf: &[u8]) -> Vec<u8> {
             stat: entry.stat,
             mode: entry.mode,
             oid: entry.oid.to_vec(),
+            skip_worktree: false,
             path: entry.path.to_vec(),
         })
         .collect();

@@ -395,20 +395,38 @@ pub fn bridge_marked(repo: &Repo) -> Result<BTreeSet<Vec<u8>>, CliError> {
 
 /// The paths marked skip-worktree in the Git index (Requirement 11.3).
 ///
-/// Runs `git ls-files -z -t` and returns the paths tagged `S`, sorted. When
-/// `core.sparseCheckout` is false and `.git/info/sparse-checkout` does not
+/// When `core.sparseCheckout` is false and `.git/info/sparse-checkout` does not
 /// exist, returns empty without starting a Git process: nothing is sparse.
-/// The set holds both Git's sparse-checkout marks and the Bridge's own
-/// marks; [`bridge_marked`] tells them apart.
+/// Otherwise reads `.git/index` in process via DIRC v2/v3 parsing and falls
+/// back to `git ls-files -z -t` when the index is missing, unreadable, or uses
+/// an unsupported format or extension. The set holds both Git's sparse-checkout
+/// marks and the Bridge's own marks; [`bridge_marked`] tells them apart.
 pub fn sparse_paths(git: &Git, cfg: &GitConfig) -> Result<Vec<Vec<u8>>, CliError> {
     if !cfg.sparse_checkout && !info_sparse_exists(git.git_dir()) {
         return Ok(Vec::new());
+    }
+    if let Ok(bytes) = fs::read(git.index_path())
+        && let Some(validated) = dirc::parse_dirc_validated(cfg.object_format, &bytes)
+        && let Some(paths) = validated.sparse_paths(&bytes)
+    {
+        return Ok(paths);
     }
     let output = git.run(
         &[OsStr::new("ls-files"), OsStr::new("-z"), OsStr::new("-t")],
         b"",
     )?;
     parse_ls_files_t(&output)
+}
+
+/// Extracts sorted `skip_worktree` paths from an already-validated
+/// [`IndexSnapshot`] when available and matching `format`.
+fn expected_sparse_paths(expected: &IndexSnapshot, format: ObjectFormat) -> Option<Vec<Vec<u8>>> {
+    let bytes = expected.bytes.as_deref()?;
+    let validated = expected.parsed.as_deref()?;
+    if validated.format != format {
+        return None;
+    }
+    validated.sparse_paths(bytes)
 }
 
 /// Parses `git ls-files -z -t` output into the paths tagged `S`, sorted.
@@ -557,12 +575,20 @@ fn reset_with_session(
     }
     let mut sparse = match (plan, target) {
         (_, ResetTarget::Empty) => Vec::new(),
-        (ResetPlan::Fresh, ResetTarget::Commit(_)) => sparse_paths(git, cfg)?,
+        (ResetPlan::Fresh, ResetTarget::Commit(_)) => {
+            if !cfg.sparse_checkout && !info_sparse_exists(git.git_dir()) {
+                Vec::new()
+            } else if let Some(paths) = expected_sparse_paths(expected, cfg.object_format) {
+                paths
+            } else {
+                sparse_paths(git, cfg)?
+            }
+        }
         (ResetPlan::Resume(sparse), ResetTarget::Commit(_)) => sparse.to_vec(),
     };
     let replacements_may_apply = session.replacements_may_apply(git, cfg);
     let temp = TempIndex::new(git.git_dir());
-    let in_process = if sparse.is_empty() && !replacements_may_apply {
+    let in_process = if !replacements_may_apply {
         dirc::build_replacement_entries(
             git,
             cfg.object_format,
@@ -570,6 +596,7 @@ fn reset_with_session(
             expected,
             prior_tree,
             target_tree,
+            &sparse,
             cat_file,
         )
         .and_then(|mut entries| {
@@ -810,6 +837,9 @@ fn mark_with_session(
     if mark.is_empty() && unmark.is_empty() {
         return Ok(MarkOutcome::Applied);
     }
+    if let Some(outcome) = mark::try_mark_in_process(git, repo, mark, unmark, schedule)? {
+        return Ok(outcome);
+    }
     // Paths not in the index make `git update-index` fail; drop them first.
     // `ls-files` only reads the index and needs no lock.
     let output = git.run(&[OsStr::new("ls-files"), OsStr::new("-z")], b"")?;
@@ -894,6 +924,7 @@ fn mark_with_session(
 
 #[doc(hidden)]
 pub mod dirc;
+mod mark;
 #[doc(hidden)]
 pub mod refresh;
 mod state;

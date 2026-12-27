@@ -7,7 +7,7 @@
 //! intent-to-add entries, or malformed data) return `None` so callers fall back
 //! to Git.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -248,13 +248,14 @@ pub struct ParsedDirc<'a> {
     pub(super) has_intent_to_add: bool,
 }
 
-/// An owned DIRC v2 entry ready for serialization.
+/// An owned DIRC v2/v3 entry ready for serialization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
 pub struct DircEntry {
     pub stat: StatFields,
     pub mode: u32,
     pub oid: Vec<u8>,
+    pub skip_worktree: bool,
     pub path: Vec<u8>,
 }
 
@@ -286,6 +287,7 @@ pub(crate) struct ValidatedDirc {
     pub(super) entries: Vec<ValidatedDircEntry>,
     pub(super) tree_extension_range: Option<Range<usize>>,
     pub(super) has_non_zero_stage: bool,
+    pub(super) has_assume_valid: bool,
     pub(super) has_intent_to_add: bool,
 }
 
@@ -321,6 +323,25 @@ impl ValidatedDirc {
             has_non_zero_stage: self.has_non_zero_stage,
             has_intent_to_add: self.has_intent_to_add,
         })
+    }
+
+    /// Extracts sorted `skip_worktree` paths from `buf`, returning `None` if
+    /// buffer lengths do not match or if non-zero merge stages / intent-to-add
+    /// entries require falling back to `git ls-files -z -t`.
+    pub(super) fn sparse_paths(&self, buf: &[u8]) -> Option<Vec<Vec<u8>>> {
+        if self.has_non_zero_stage || self.has_intent_to_add {
+            return None;
+        }
+        if buf.len() != self.body_end.checked_add(self.checksum.len())? {
+            return None;
+        }
+        let mut paths = BTreeSet::new();
+        for entry in &self.entries {
+            if entry.skip_worktree {
+                paths.insert(buf.get(entry.path_range.clone())?.to_vec());
+            }
+        }
+        Some(paths.into_iter().collect())
     }
 }
 
@@ -366,6 +387,7 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
     let mut pos = 12usize;
     let mut entries = Vec::with_capacity(num_entries.min(4096));
     let mut has_non_zero_stage = false;
+    let mut has_assume_valid = false;
     let mut has_intent_to_add = false;
 
     for _ in 0..num_entries {
@@ -418,6 +440,9 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
 
         let stat = StatFields::read_from(buf, entry_start)?;
         let mode = read_u32_be(buf, entry_start.checked_add(24)?)?;
+        if mode & 0o170000 == 0o040000 {
+            return None;
+        }
         let oid_start = entry_start.checked_add(40)?;
         let stage = ((flags >> 12) & 0x3) as u8;
         let assume_valid = (flags & 0x8000) != 0;
@@ -425,6 +450,9 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
         let intent_to_add = (extended_flags & 0x2000) != 0;
         if stage != 0 {
             has_non_zero_stage = true;
+        }
+        if assume_valid {
+            has_assume_valid = true;
         }
         if intent_to_add {
             has_intent_to_add = true;
@@ -452,7 +480,7 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
             return None;
         }
         let sig = buf.get(pos..ext_sig_end)?;
-        if sig == b"link" {
+        if sig == b"link" || sig == b"sdir" {
             return None;
         }
         let ext_size = usize::try_from(read_u32_be(buf, ext_sig_end)?).ok()?;
@@ -481,6 +509,7 @@ pub(super) fn parse_dirc_validated(format: ObjectFormat, buf: &[u8]) -> Option<V
         entries,
         tree_extension_range,
         has_non_zero_stage,
+        has_assume_valid,
         has_intent_to_add,
     })
 }
@@ -505,9 +534,11 @@ pub fn parse_dirc(format: ObjectFormat, buf: &[u8]) -> Option<ParsedDirc<'_>> {
     parse_dirc_validated(format, buf)?.as_parsed(buf)
 }
 
-/// Serializes `entries` into a valid DIRC v2 index with trailing checksum and
-/// no `TREE` or `REUC` extensions, returning both the serialized bytes and the
-/// trailing DIRC checksum. Entries are sorted in raw path byte order.
+/// Serializes `entries` into a valid DIRC v2/v3 index with trailing checksum
+/// and no `TREE` or `REUC` extensions, returning both the serialized bytes and
+/// the trailing DIRC checksum. Writes DIRC version 3 when any entry sets
+/// `skip_worktree`, and DIRC version 2 otherwise. Entries are sorted in raw
+/// path byte order.
 pub(super) fn serialize_dirc_with_checksum(
     format: ObjectFormat,
     entries: &[DircEntry],
@@ -519,6 +550,11 @@ pub(super) fn serialize_dirc_with_checksum(
     let num_entries = u32::try_from(entries.len()).ok()?;
     let mut sorted: Vec<&DircEntry> = entries.iter().collect();
     sorted.sort_by(|left, right| left.path.cmp(&right.path));
+    let version: u32 = if sorted.iter().any(|entry| entry.skip_worktree) {
+        3
+    } else {
+        2
+    };
 
     let mut out = Vec::with_capacity(
         12usize
@@ -526,7 +562,7 @@ pub(super) fn serialize_dirc_with_checksum(
             .saturating_add(sorted.len().saturating_mul(64)),
     );
     out.extend_from_slice(b"DIRC");
-    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&version.to_be_bytes());
     out.extend_from_slice(&num_entries.to_be_bytes());
 
     let mut prev_path: Option<&[u8]> = None;
@@ -546,8 +582,14 @@ pub(super) fn serialize_dirc_with_checksum(
         let entry_start = out.len();
         entry.stat.extend_into(&mut out, entry.mode);
         out.extend_from_slice(&entry.oid);
-        let name_len = entry.path.len().min(0x0FFF) as u16;
-        out.extend_from_slice(&name_len.to_be_bytes());
+        let mut flags = entry.path.len().min(0x0FFF) as u16;
+        if entry.skip_worktree {
+            flags |= 0x4000;
+            out.extend_from_slice(&flags.to_be_bytes());
+            out.extend_from_slice(&0x4000u16.to_be_bytes());
+        } else {
+            out.extend_from_slice(&flags.to_be_bytes());
+        }
         out.extend_from_slice(&entry.path);
         let raw_len = out.len().checked_sub(entry_start)?;
         let rem = raw_len & 7;

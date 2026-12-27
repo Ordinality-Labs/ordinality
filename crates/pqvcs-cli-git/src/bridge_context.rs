@@ -40,6 +40,7 @@ struct GitBridgeState {
     git: Option<Git>,
     config: Option<GitConfig>,
     git_state: Option<GitState>,
+    sparse_paths: Option<Vec<Vec<u8>>>,
 }
 
 impl GitBridgeCache for GitBridgeState {
@@ -55,6 +56,7 @@ impl GitBridgeCache for GitBridgeState {
         self.mapping = None;
         self.sync_point = None;
         self.git_state = None;
+        self.sparse_paths = None;
         self.probes.export_pending = None;
     }
 }
@@ -156,6 +158,13 @@ pub trait BridgeContextGitExt {
 
     /// Stores a [`GitState`] for reuse in this command.
     fn set_git_state(&mut self, state: GitState);
+
+    /// Returns the cached `skip-worktree` paths from the Git index, if any.
+    fn sparse_paths(&self) -> Option<&[Vec<u8>]>;
+
+    /// Stores the `skip-worktree` paths from the Git index for reuse in this
+    /// command.
+    fn set_sparse_paths(&mut self, paths: Vec<Vec<u8>>);
 
     /// Clears the cached [`Mapping`] and header-only sync point.
     fn invalidate_mapping(&mut self);
@@ -315,6 +324,14 @@ impl BridgeContextGitExt for BridgeContext {
 
     fn set_git_state(&mut self, state: GitState) {
         state_mut(self).git_state = Some(state);
+    }
+
+    fn sparse_paths(&self) -> Option<&[Vec<u8>]> {
+        state_ref(self)?.sparse_paths.as_deref()
+    }
+
+    fn set_sparse_paths(&mut self, paths: Vec<Vec<u8>>) {
+        state_mut(self).sparse_paths = Some(paths);
     }
 
     fn invalidate_mapping(&mut self) {
@@ -498,8 +515,14 @@ fn git_wc_rules_inner(
     };
     let sparse = if !cfg.sparse_checkout && !sparse_file {
         Vec::new()
+    } else if let Some(cached) = ctx.as_deref().and_then(BridgeContextGitExt::sparse_paths) {
+        cached.to_vec()
     } else {
-        index::sparse_paths(&git, &cfg)?
+        let paths = index::sparse_paths(&git, &cfg)?;
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_sparse_paths(paths.clone());
+        }
+        paths
     };
     if !sparse.is_empty() {
         let mut newly_loaded_bridge = None;
