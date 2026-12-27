@@ -1181,6 +1181,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde",
  "serde_json",
 ]
 
@@ -1616,6 +1617,7 @@ dependencies = [
  "proptest",
  "rcgen",
  "rustls",
+ "rustls-pki-types",
  "thiserror",
  "zeroize",
 ]
