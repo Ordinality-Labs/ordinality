@@ -937,16 +937,12 @@ exit 1
         self.assertIn("SHA256SUMS", release_text)
         self.assertIn("actions/attest-build-provenance@", release_text)
         self.assertIn("subject-checksums: dist/SHA256SUMS", release_text)
-        self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", release_text)
-        self.assertIn("readelf -d", release_text)
-        self.assertIn("(RELR)", release_text)
-        self.assertIn("(RELRSZ)", release_text)
-        self.assertIn("readelf -SW", release_text)
-        self.assertIn(r"\.symtab", release_text)
-        self.assertIn(r"\.strtab", release_text)
-        self.assertIn("4456448", release_text)
+        for token in (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-C link-arg=-Wl,-z,pack-relative-relocs", "readelf -d", "(RELR)", "(RELRSZ)",
+            "readelf -SW", r"\.symtab", r"\.strtab", "15728640", "14680064", "4456448",
+        ):
+            self.assertIn(token, release_text)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("build-from-source:", sign_text)

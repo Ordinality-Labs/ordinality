@@ -203,7 +203,12 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          for bin in "target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign"; do
+          bins=("target/${TARGET}/release-dist/ord" "target/${TARGET}/release-dist/pqvcs-sign")
+          offline_bin="target-offline/${TARGET}/release-dist/ord"
+          if [ -f "$offline_bin" ]; then
+            bins+=("$offline_bin")
+          fi
+          for bin in "${bins[@]}"; do
             dyn="$(readelf -d "$bin")"
             if ! grep -Fq '(RELR)' <<< "$dyn" || ! grep -Fq '(RELRSZ)' <<< "$dyn"; then
               echo "::error::Missing DT_RELR (RELR/RELRSZ) dynamic entries in ${bin}" >&2
@@ -217,6 +222,22 @@ jobs:
               exit 1
             fi
           done
+          ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
+          if [ "$ord_size" -gt 15728640 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+            exit 1
+          fi
+          if [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
+            if [ ! -f "$offline_bin" ]; then
+              echo "::error::Missing expected ord-offline binary at ${offline_bin}" >&2
+              exit 1
+            fi
+            offline_size="$(wc -c < "$offline_bin")"
+            if [ "$offline_size" -gt 14680064 ]; then
+              echo "::error::ord-offline release-dist binary size regression: ${offline_size} bytes (limit 14680064)" >&2
+              exit 1
+            fi
+          fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
           if [ "$sign_size" -gt 4456448 ]; then
             echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2

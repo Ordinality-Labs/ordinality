@@ -148,6 +148,11 @@ jobs:
               exit 1
             fi
           done
+          ord_size="$(wc -c < "target/${TARGET}/release-dist/ord")"
+          if [ "$ord_size" -gt 15728640 ]; then
+            echo "::error::ord release-dist binary size regression: ${ord_size} bytes (limit 15728640)" >&2
+            exit 1
+          fi
           sign_size="$(wc -c < "target/${TARGET}/release-dist/pqvcs-sign")"
           if [ "$sign_size" -gt 4456448 ]; then
             echo "::error::pqvcs-sign release-dist binary size regression: ${sign_size} bytes (limit 4456448)" >&2
