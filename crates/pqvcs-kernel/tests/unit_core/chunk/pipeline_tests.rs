@@ -3,8 +3,10 @@ use super::{filler, MIB};
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::map_reader_chunk;
 use pqvcs_kernel::chunk::pipeline::{
-    peek_owned_chunks, peek_slice_chunks, run_pipelined_owned_chunks, store_owned_chunks_serial,
+    peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_owned_chunks,
+    store_owned_chunks_serial,
 };
+use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 use pqvcs_kernel::store::MemoryStore;
 
 #[test]
@@ -536,7 +538,7 @@ fn run_pipelined_owned_chunks_reports_lowest_index_error_deterministically() {
                 let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
                 return Err(KernelError::NotFound(id));
             }
-            prepare_chunk(HashAlgorithm::Sha384, content)
+            prepare_chunk(HashAlgorithm::Sha384, &content)
         },
     )
     .unwrap_err();
@@ -570,7 +572,7 @@ fn run_pipelined_owned_chunks_reports_lowest_index_error_deterministically() {
                 let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
                 return Err(KernelError::NotFound(id));
             }
-            prepare_chunk(HashAlgorithm::Sha384, content)
+            prepare_chunk(HashAlgorithm::Sha384, &content)
         },
     )
     .unwrap_err();
@@ -594,13 +596,76 @@ fn run_pipelined_owned_chunks_propagates_worker_panic_without_deadlock() {
         if idx == 5 {
             panic!("synthetic owned-chunk worker panic for deadlock regression test");
         }
-        prepare_chunk(HashAlgorithm::Sha384, content)
+        prepare_chunk(HashAlgorithm::Sha384, &content)
     })
     .unwrap_err();
 
     assert!(
         matches!(err, KernelError::Io(_)),
         "expected Io error for worker panic, got {err:?}"
+    );
+}
+
+#[test]
+fn reader_cdc_cursor_compaction_pre_prefixed_and_max_size_16mib() {
+    // 1. Multiple cursor compactions, partial reads, and EINTR retries with small max_size.
+    let data = filler(2 * MIB + 17_321);
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+    let config = CdcConfig::from_params(&params).unwrap();
+    let cdc = ReaderCdc::new(ShortReader::new(&data, 4_099), config);
+
+    let mut reassembled = Vec::with_capacity(data.len());
+    let mut chunk_count = 0usize;
+    for item in cdc {
+        let encoded = item.unwrap();
+        assert!(encoded.len() > CHUNK_HEADER_LEN);
+        let payload = &encoded[CHUNK_HEADER_LEN..];
+        let expected_header = chunk_header(payload.len()).unwrap();
+        assert_eq!(&encoded[..CHUNK_HEADER_LEN], &expected_header);
+        assert_eq!(encoded, encode_chunk(payload).unwrap());
+
+        let prepared_in_place = prepare_encoded_chunk(HashAlgorithm::Sha384, encoded.clone());
+        let prepared_from_slice = prepare_chunk(HashAlgorithm::Sha384, payload).unwrap();
+        assert_eq!(prepared_in_place.id(), prepared_from_slice.id());
+        assert_eq!(prepared_in_place.as_bytes(), prepared_from_slice.as_bytes());
+
+        reassembled.extend_from_slice(payload);
+        chunk_count += 1;
+    }
+    assert!(
+        chunk_count > 64,
+        "expected many cuts across multiple buffer compactions"
+    );
+    assert_eq!(reassembled, data);
+
+    // 2. Maximum supported max_size (16 MiB) preserves exact parity with store_file.
+    let max16_params = ChunkerParams {
+        min: 1 << 20,
+        avg: 4 << 20,
+        max: 16 << 20,
+        normalization: 1,
+    };
+    let big_data = filler(17 * MIB + 123);
+    let s_slice = MemoryStore::new(HashAlgorithm::Sha384);
+    let s_reader = MemoryStore::new(HashAlgorithm::Sha384);
+    let id_slice = store_file(&s_slice, HashAlgorithm::Sha384, &big_data, &max16_params).unwrap();
+    let (id_reader, len_reader) = store_file_reader(
+        &s_reader,
+        HashAlgorithm::Sha384,
+        ShortReader::new(&big_data, 512 << 10),
+        &max16_params,
+    )
+    .unwrap();
+    assert_eq!(id_reader, id_slice);
+    assert_eq!(len_reader, big_data.len() as u64);
+    assert_eq!(
+        s_reader.get(&id_reader).unwrap(),
+        s_slice.get(&id_slice).unwrap()
     );
 }
 
