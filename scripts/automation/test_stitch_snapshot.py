@@ -107,7 +107,8 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 60)
+        self.assertEqual(len(crates), 61)
+        self.assertIn("pqvcs-primitive-boundary", crates)
         self.assertIn("pqvcs-path-guard", crates)
         self.assertIn("pqvcs-platform-signers", crates)
         self.assertIn("pqvcs-cli-core", crates)

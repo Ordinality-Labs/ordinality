@@ -4,5 +4,7 @@
 
 pub mod binary;
 pub mod hunk;
+#[cfg(test)]
+mod hunk_tests;
 pub mod parser;
 pub mod path;

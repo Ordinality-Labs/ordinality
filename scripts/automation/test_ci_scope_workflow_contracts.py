@@ -83,7 +83,7 @@ class CiScopeWorkflowContractsTest(
             "windows_static",
             "windows_e5",
             "windows_secondary_fault_build",
-            "windows_secondary_no_default",
+            "windows_secondary_no_default_build",
             "macos_build",
             "macos_clippy",
             "macos_secondary",
@@ -144,7 +144,7 @@ class CiScopeWorkflowContractsTest(
                     expected_save_if = (
                         "if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true'"
                     )
-                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default"):
+                if job_name in ("linux_build", "windows_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)
 
@@ -191,12 +191,20 @@ class CiScopeWorkflowContractsTest(
             dry_run_body,
         )
 
-        # Live prune_target_caches job must remain push-to-main only.
+        # Live prune_target_caches job must remain push-to-main only, serialize on ref,
+        # and guard against stale commits via --expected-head.
         live_prune_body = self._extract_check_workflow_job_body(
             workflow_text, "prune_target_caches"
         )
         self.assertIn(
             "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            live_prune_body,
+        )
+        self.assertIn("group: prune-target-caches-${{ github.ref }}", live_prune_body)
+        self.assertIn("cancel-in-progress: false", live_prune_body)
+        self.assertIn("EXPECTED_HEAD: ${{ github.sha }}", live_prune_body)
+        self.assertIn(
+            'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD"',
             live_prune_body,
         )
 
@@ -919,7 +927,8 @@ class CiScopeWorkflowContractsTest(
             "check (macos FaultInjection)",
             "check (macos NoDefaultBackend)",
             "check (macos apple silicon)",
-            "check (windows NoDefaultTests)",
+            "check (windows NoDefaultTests build)",
+            "check (windows NoDefaultTests shard 1/2)",
         ):
             self.assertIn(required_job, expanded)
         self.assertEqual(unmapped, [], f"unmapped check.yml jobs in map_failed_job_to_flags: {unmapped}")

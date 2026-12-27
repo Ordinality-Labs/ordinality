@@ -396,20 +396,38 @@ record_cargo_json_units() {
 }
 
 run_recorded_cargo_tests_rc() {
-    local label="$1"
-    shift
-    local build_args=()
+    local label="$1" min_exes="$2" build_args=() build_json_log build_rc=0 test_exes=() exe_line test_args=() test_exe test_rc=0
+    shift 2
     while [[ "$#" -gt 0 && "$1" != "::" ]]; do build_args+=("$1"); shift; done
     shift
-    if [[ -n "$active_units_file" ]]; then
-        local build_rc=0
-        record_cargo_json_units_rc "build and record active Cargo units ($label)" cargo test --locked --no-run --message-format=json-render-diagnostics "${build_args[@]}" || build_rc=$?
-        (( build_rc == 0 )) || return "$build_rc"
+    if [[ -z "$active_units_file" ]]; then
+        step_tests_rc "cargo test ($label)" cargo test --locked "${build_args[@]}" "$@"
+        return $?
     fi
-    step_tests_rc "cargo test ($label)" cargo test --locked "${build_args[@]}" "$@"
+    mkdir -p "$(dirname "$active_units_file")"
+    build_json_log="$(mktemp)" || return 1
+    printf '\033[36m==> build and record active Cargo units (%s)\033[0m\n' "$label"
+    cargo test --locked --no-run --message-format=json-render-diagnostics "${build_args[@]}" > "$build_json_log" || build_rc=$?
+    cat "$build_json_log" >> "$active_units_file"
+    if [[ "$build_rc" -ne 0 ]]; then rm -f "$build_json_log"; printf '\033[31mFAILED: build and record active Cargo units (%s)\033[0m\n' "$label"; return "$build_rc"; fi
+    while IFS= read -r exe_line; do [[ -n "$exe_line" ]] && test_exes+=("$exe_line"); done < <("$python" -c 'import json,sys
+for r in open(sys.argv[1],encoding="utf-8",errors="replace"):
+ r=r.strip()
+ if not r.startswith("{"): continue
+ try: m=json.loads(r)
+ except ValueError: continue
+ if isinstance(m,dict) and m.get("reason")=="compiler-artifact" and isinstance(m.get("profile"),dict) and m["profile"].get("test") is True and isinstance(m.get("executable"),str) and m["executable"]: print(m["executable"])' "$build_json_log")
+    rm -f "$build_json_log"
+    if (( ${#test_exes[@]} < min_exes )); then printf '\033[31mFAILED: %s test binary paths missing from cargo test JSON output (found %d, expected at least %d)\033[0m\n' "$label" "${#test_exes[@]}" "$min_exes"; return 1; fi
+    test_args=("$@"); if (( ${#test_args[@]} > 0 )) && [[ "${test_args[0]}" == "--" ]]; then test_args=("${test_args[@]:1}"); fi
+    for test_exe in "${test_exes[@]}"; do
+        if [[ ! -x "$test_exe" ]]; then printf '\033[31mFAILED: %s compiled test binary is not executable: %s\033[0m\n' "$label" "$test_exe"; return 1; fi
+        step_tests_rc "cargo test ($label: $(basename "$test_exe"))" "$test_exe" ${test_args[@]+"${test_args[@]}"} || test_rc=$?
+        (( test_rc == 0 )) || return "$test_rc"
+    done
 }
-run_adapter_lib_tests_rc() { run_recorded_cargo_tests_rc "adapter crates" -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib ::; }
-run_firewall_provenance_tests_rc() { run_recorded_cargo_tests_rc "pqvcs-build-firewall provenance" -p pqvcs-build-firewall --features provenance --test integration :: -- at_c20_provenance provenance_bounded_reads; }
+run_adapter_lib_tests_rc() { run_recorded_cargo_tests_rc "adapter crates" 2 -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib ::; }
+run_firewall_provenance_tests_rc() { run_recorded_cargo_tests_rc "pqvcs-build-firewall provenance" 1 -p pqvcs-build-firewall --features provenance --test integration :: -- at_c20_provenance provenance_bounded_reads; }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
 # Restore it before Cargo runs in CI modes so warm registry caches skip
@@ -905,21 +923,13 @@ fi
 if [[ -n "$ci_static" ]]; then
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
-    pid_a=""
-    pid_b=""
-    pid_metadata=""
-    pid_onramp_default=""
-    pid_onramp_strict=""
+    pid_a=""; pid_b=""; pid_onramp_default=""; pid_onramp_strict=""
     cleanup_ci_static() {
         local pid
-        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_metadata:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
-            if [[ -n "$pid" ]]; then
-                kill_pid_tree "$pid"
-            fi
+        for pid in "${pid_a:-}" "${pid_b:-}" "${pid_onramp_default:-}" "${pid_onramp_strict:-}"; do
+            [[ -n "$pid" ]] && kill_pid_tree "$pid"
         done
-        if [[ -n "${static_tmp:-}" ]]; then
-            rm -rf "$static_tmp"
-        fi
+        [[ -n "${static_tmp:-}" ]] && rm -rf "$static_tmp"
     }
     trap cleanup_ci_static EXIT INT TERM
 
@@ -927,20 +937,22 @@ if [[ -n "$ci_static" ]]; then
     static_fmt_receipt="$static_tmp/fmt-parity.json"
     static_wildcard_receipt="$static_tmp/wildcard-reexports.json"
     static_python_imports_receipt="$static_tmp/python-imports.json"
-    firewall_bin=""; boundary_bin=""
+    firewall_bin=""; boundary_bin=""; onramp_launched=0; onramp_bash=""; sign_bin="${PQVCS_SIGN_BIN:-}"
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
-        firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/examples/aws_lc_primitive_boundary"
-        run_bg_step "$static_tmp/metadata" generate_static_cargo_metadata "$static_metadata_json" &
-        pid_metadata=$!
-        if [[ -n "$active_units_file" ]]; then
-            record_cargo_json_units "cargo build (pqvcs-build-firewall, aws_lc_primitive_boundary)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-bench --example aws_lc_primitive_boundary
+        firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"; boundary_bin="${target_dir%/}/debug/aws_lc_primitive_boundary"
+        step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
+        prebuild_args=(-p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-primitive-boundary --bin aws_lc_primitive_boundary)
+        if onramp_bash="$(resolve_onramp_bash)"; then
+            if [[ -z "$sign_bin" ]]; then prebuild_args+=(-p pqvcs-sign --bin pqvcs-sign); sign_bin="${target_dir%/}/debug/pqvcs-sign"; fi
         else
-            step "cargo build (pqvcs-build-firewall, aws_lc_primitive_boundary)" cargo build --locked -q -p pqvcs-build-firewall --bin pqvcs-build-firewall -p pqvcs-bench --example aws_lc_primitive_boundary
+            onramp_bash=""
         fi
-        wait "$pid_metadata" || true; pid_metadata=""; static_metadata_rc=0
-        flush_bg_step "cargo metadata (shared static graph)" "$static_tmp/metadata" || static_metadata_rc=$?
-        if [[ "$static_metadata_rc" -ne 0 ]]; then exit "$static_metadata_rc"; fi
+        if [[ -n "$active_units_file" ]]; then
+            record_cargo_json_units "cargo build (static pre-build)" cargo build --locked --message-format=json-render-diagnostics "${prebuild_args[@]}"
+        else
+            step "cargo build (static pre-build)" cargo build --locked -q "${prebuild_args[@]}"
+        fi
 
         # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
         # (do not lock target/ or package cache).
@@ -949,6 +961,14 @@ if [[ -n "$ci_static" ]]; then
             run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
         ) &
         pid_a=$!
+
+        if [[ -n "$onramp_bash" ]]; then
+            (run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default) &
+            pid_onramp_default=$!
+            (run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict) &
+            pid_onramp_strict=$!
+            onramp_launched=1
+        fi
     else
         printf '\033[36m==> Rust static checks (skipped; --scope-linux-rust false)\033[0m\n'
     fi
@@ -1004,8 +1024,6 @@ if [[ -n "$ci_static" ]]; then
     pid_b=$!
 
     fg_rc=0
-    onramp_launched=0
-    onramp_bash=""
     if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
         record_cargo_json_units_rc "cargo clippy" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked --workspace --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
         # The default pass above already lints every workspace target (including
@@ -1037,29 +1055,6 @@ if [[ -n "$ci_static" ]]; then
             fi
         fi
         if [[ "$fg_rc" -eq 0 ]]; then record_cargo_json_units_rc "cargo clippy (pqvcs-build-firewall provenance)" env ORD_BUILD_COMMIT="${ORD_BUILD_COMMIT:-static-check}" RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?; fi
-
-        if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
-            sign_bin="${PQVCS_SIGN_BIN:-}"
-            if [[ -z "$sign_bin" ]]; then
-                if [[ -n "$active_units_file" ]]; then
-                    record_cargo_json_units_rc "cargo build (pqvcs-sign)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-sign || fg_rc=$?
-                else
-                    step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
-                fi
-                sign_bin="${target_dir%/}/debug/pqvcs-sign"
-            fi
-            if [[ "$fg_rc" -eq 0 ]]; then
-                (
-                    run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default
-                ) &
-                pid_onramp_default=$!
-                (
-                    run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict
-                ) &
-                pid_onramp_strict=$!
-                onramp_launched=1
-            fi
-        fi
 
         if [[ "$fg_rc" -eq 0 ]]; then run_adapter_lib_tests_rc || fg_rc=$?; fi
         if [[ "$fg_rc" -eq 0 ]]; then run_firewall_provenance_tests_rc || fg_rc=$?; fi

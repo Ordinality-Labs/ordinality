@@ -617,7 +617,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("readelf -SW", text)
         self.assertIn(r"\.symtab", text)
         self.assertIn(r"\.strtab", text)
-        self.assertIn("3145728", text)
+        self.assertIn("4456448", text)
 
         dockerfile_text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", dockerfile_text)
@@ -627,7 +627,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("(RELR)", dockerfile_text)
         self.assertIn("(RELRSZ)", dockerfile_text)
         self.assertIn("readelf -SW", dockerfile_text)
-        self.assertIn("3145728", dockerfile_text)
+        self.assertIn("4456448", dockerfile_text)
 
     def test_release_dist_profile_and_linux_elf_contracts(self) -> None:
         import shutil
@@ -647,7 +647,9 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertNotIn(hot_pkg, pkgs)
 
         cargo_cfg = tomllib.loads((ROOT / ".cargo" / "config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(cargo_cfg.get("env", {}).get("AWS_LC_SYS_SMALL"), "1")
+        cargo_env = cargo_cfg.get("env", {})
+        self.assertEqual(cargo_env.get("AWS_LC_SYS_NO_JITTER_ENTROPY"), "1")
+        self.assertNotIn("AWS_LC_SYS_SMALL", cargo_env)
         targets = cargo_cfg.get("target", {})
         for linux_target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
             self.assertIn(
@@ -673,7 +675,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             ).stdout
             self.assertIn("(RELR)", dyn)
             self.assertIn("(RELRSZ)", dyn)
-            self.assertLessEqual(sign_bin.stat().st_size, 3_145_728)
+            self.assertLessEqual(sign_bin.stat().st_size, 4_456_448)
 
     def test_cold_runner_jobs_omit_setup_rust_toolchain(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")

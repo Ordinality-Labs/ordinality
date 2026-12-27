@@ -212,7 +212,6 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
 
         expected_commands = (
             "cargo fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
-            "cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
             "cargo clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
             "cargo nextest run --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
         )
@@ -229,14 +228,32 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
                     lines,
                 )
                 self.assertIn("uses: ./actions/setup-rust-toolchain", lines)
-                self.assertIn("~/.cargo/registry/cache", lines)
+                self.assertIn("uses: ./actions/setup-ci-tools", lines)
+                self.assertIn("uses: ./actions/export-gha-cache-env", lines)
+                self.assertIn("uses: ./actions/cargo-registry-cache", lines)
+                self.assertIn("lockfile: sidecars/sentry-telemetry/Cargo.lock", lines)
+                self.assertIn("key-prefix: sentry-sidecar-cargo-registry-packed", lines)
+                self.assertNotIn("~/.cargo/registry/src", body)
                 self.assertIn("path: sidecars/sentry-telemetry/target", lines)
                 self.assertIn("hashFiles('rust-toolchain.toml')", body)
+                self.assertIn("hashFiles('.cargo/config.toml')", body)
                 self.assertIn("hashFiles('sidecars/sentry-telemetry/Cargo.lock')", body)
-                self.assertIn("uses: ./actions/setup-ci-tools", lines)
+                self.assertIn("scripts/aws-lc-prefix.py cache-key", body)
+                self.assertIn("--cargo-config .cargo/config.toml", body)
+                self.assertIn("path: ~/.cache/aws-lc-prefix-sidecar", lines)
+                self.assertIn("run: sccache --show-stats", lines)
                 self.assertNotIn("SENTRY_DSN", body)
+                self.assertNotIn(
+                    "cargo check --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml",
+                    body,
+                )
                 for cmd in expected_commands:
                     self.assertIn(cmd, body)
+                if job_name == "windows_sentry_sidecar":
+                    self.assertIn("- name: Disable Defender real-time scanning", body)
+                    self.assertIn("run: ./scripts/sccache-probe.ps1", lines)
+                else:
+                    self.assertIn("run: scripts/sccache-probe.sh", lines)
 
         linux_body = job_body("linux")
         linux_needs = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
@@ -391,7 +408,8 @@ class SentrySidecarCiScopeTest(unittest.TestCase):
             "WINDOWS_PR_CORE_SHARD_RESULT": "skipped",
             "WINDOWS_SECONDARY_FAULT_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_FAULT_SHARD_RESULT": "skipped",
-            "WINDOWS_SECONDARY_NO_DEFAULT_RESULT": "skipped",
+            "WINDOWS_SECONDARY_NO_DEFAULT_BUILD_RESULT": "skipped",
+            "WINDOWS_SECONDARY_NO_DEFAULT_SHARD_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "skipped",
             "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
         }

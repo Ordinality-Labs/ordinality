@@ -49,7 +49,7 @@ def _extract_tree_scope(cmd: list[str]) -> str:
         for i in range(len(cmd) - len(scope_list) + 1):
             if cmd[i : i + len(scope_list)] == scope_list:
                 # Distinguish -no-dev/-no-build scopes from shorter prefix scopes.
-                if scope_name in ("pqvcs-cli", "workspace") and "-e" in cmd[i + len(scope_list) : prefix_idx]:
+                if "-e" not in scope_list and "-e" in cmd[i + len(scope_list) : prefix_idx]:
                     continue
                 return scope_name
     raise AssertionError(f"could not match tree scope in command: {cmd!r}")
@@ -177,6 +177,11 @@ class GenerateFirewallGraphTest(unittest.TestCase):
                     "pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\t",
                     "pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\t",
                     "rustix v1.1.6\tstd",
+                    "pqvcs-platform-signers v0.1.0 (/workspace/crates/pqvcs-platform-signers)\tdefault,mldsa-context",
+                    "pqvcs-kernel v0.1.0 (/workspace/crates/pqvcs-kernel)\tdefault,mldsa-context",
+                    "clap_builder v4.6.10\tcolor,error-context,help,std,suggestions,unstable-ext,usage",
+                    "serde_core v1.0.230\tresult,std",
+                    "rustls-pki-types v1.16.0\talloc,default,std",
                 ]
                 return _completed(cmd, stdout="\n".join(lines) + "\n")
             return _completed(cmd, stdout=_fake_scope_tree_output(scope, scope_packages))
@@ -420,6 +425,36 @@ class GenerateFirewallGraphTest(unittest.TestCase):
         )
         self.assertIn("libc@0.2.191", clippy_pkgs)
 
+    def test_tree_scopes_cover_feature_parity_packages(self) -> None:
+        _, ws_pkgs = MOD.TREE_SCOPES["workspace"]
+        for pkg in (
+            "pqvcs-platform-signers",
+            "pqvcs-kernel",
+            "clap_builder@4.6.10",
+            "serde_core@1.0.230",
+            "rustls-pki-types@1.16.0",
+        ):
+            self.assertIn(pkg, ws_pkgs)
+
+        for scope_name in (
+            "pqvcs-cli-no-build",
+            "pqvcs-sign",
+            "pqvcs-sign-no-build",
+            "pqvcs-keystore",
+            "pqvcs-keystore-no-build",
+            "pqvcs-platform-signers",
+            "pqvcs-proof-verifier",
+            "pqvcs-cli-inspect",
+            "pqvcs-cli-inspect-no-build",
+            "pqvcs-hosted-service",
+        ):
+            self.assertIn(scope_name, MOD.TREE_SCOPES)
+
+        self.assertIn("serde_core@1.0.230", MOD.TREE_SCOPES["pqvcs-hosted-service"][1])
+        self.assertIn("rustls-pki-types@1.16.0", MOD.TREE_SCOPES["pqvcs-sign"][1])
+        self.assertIn("clap_builder@4.6.10", MOD.TREE_SCOPES["pqvcs-cli-inspect"][1])
+        self.assertIn("libc@0.2.191", MOD.TREE_SCOPES["pqvcs-cli-no-build"][1])
+
 
 class CiBuildOverlapContractTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -510,7 +545,12 @@ class CiBuildOverlapContractTest(unittest.TestCase):
                     "pqvcs-wire v0.1.0 (/workspace/crates/pqvcs-wire)\\t",
                     "pqvcs-wire-proofs v0.1.0 (/workspace/crates/pqvcs-wire-proofs)\\t (*)",
                     "rustix v1.1.6\\talloc,fs,process,std (*)",
-                    "libc v0.2.191\\tdefault,std",
+                    "libc v0.2.191\\t",
+                    "pqvcs-platform-signers v0.1.0 (/workspace/crates/pqvcs-platform-signers)\\tdefault,mldsa-context",
+                    "pqvcs-kernel v0.1.0 (/workspace/crates/pqvcs-kernel)\\tdefault,mldsa-context",
+                    "clap_builder v4.6.10\\tcolor,error-context,help,std,suggestions,unstable-ext,usage",
+                    "serde_core v1.0.230\\tresult,std",
+                    "rustls-pki-types v1.16.0\\talloc,default,std",
                 ]:
                     print(line)
                 raise SystemExit(0)

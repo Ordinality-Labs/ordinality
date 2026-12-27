@@ -1,0 +1,403 @@
+"""Tests for action_cold scope gating, nightly cold verification, and warm verify-proof profile/cache."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.automation.ci_scope_conformance_test import BASE_LINUX_GATE_ENV
+from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
+from scripts.automation.ci_scope_test_support import (
+    BASH,
+    CHECK_WORKFLOW,
+    CiScopeTestBase,
+    ROOT,
+    SCRIPT,
+    git,
+)
+
+NIGHTLY_WORKFLOW = ROOT / ".github" / "workflows" / "nightly.yml"
+
+
+def _extract_linux_gate_script(workflow_text: str) -> str:
+    gate_run_match = re.search(
+        r"      - name: Require Linux checks to pass\n.*?        run: \|\n(.*?)(?=\n      - name:|\n  [A-Za-z0-9_-]+:|\Z)",
+        workflow_text,
+        flags=re.DOTALL,
+    )
+    assert gate_run_match is not None, "missing Require Linux checks to pass run script"
+    return "\n".join(
+        line[10:] if line.startswith(" " * 10) else line
+        for line in gate_run_match.group(1).splitlines()
+    )
+
+
+def _extract_map_failed_job_function(script_text: str) -> str:
+    match = re.search(
+        r"^map_failed_job_to_flags\(\)\s*\{.*?^\}",
+        script_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "missing map_failed_job_to_flags() in scripts/ci-scope.sh"
+    return match.group(0)
+
+
+class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
+    def test_action_cold_classification_matrix(self) -> None:
+        non_cold_cases = (
+            ("crates/pqvcs-cli/src/main.rs", {"verify_proof_action": "true", "action_cold": "false"}),
+            ("crates/pqvcs-sign/src/main.rs", {"sign_action": "true", "action_cold": "false"}),
+            ("README.md", {"action_cold": "false"}),
+            ("docs/README.md", {"action_cold": "false"}),
+            ("scripts/check.sh", {"action_cold": "false"}),
+        )
+        for path, expected in non_cold_cases:
+            with self.subTest(non_cold_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                for key, val in expected.items():
+                    self.assertEqual(out[key], val, f"{path}: expected {key}={val}, got {out[key]}")
+
+        cold_paths = (
+            "actions/sign/action.yml",
+            "actions/verify-proof/action.yml",
+            "actions/verify-proof/run.sh",
+            "scripts/fetch-release-binary.sh",
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            ".github/workflows/check.yml",
+        )
+        for path in cold_paths:
+            with self.subTest(cold_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["action_cold"], "true", f"{path} should set action_cold=true")
+
+        # Fail-closed on empty diff
+        empty_out = self.run_classify_stdin("", mode="check", include_metadata=True)
+        self.assertEqual(empty_out["action_cold"], "true")
+
+    def test_action_cold_gha_mode_and_fail_closed(self) -> None:
+        # PR touching pqvcs-kernel sets warm sign/verify_proof via graph, keeps action_cold=false
+        kernel_out = self.run_gha_mode(
+            self._workspace_template_repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": self._workspace_base_sha,
+                "HEAD_SHA": self._workspace_pr_shas["kernel_src"],
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(kernel_out["sign_action"], "true")
+        self.assertEqual(kernel_out["verify_proof_action"], "true")
+        self.assertEqual(kernel_out["action_cold"], "false")
+
+        # Graph resolution failure (missing Cargo.toml while Rust file changed) fails closed -> action_cold=true
+        no_cargo_repo, no_cargo_base = self.init_repo()
+        cli_file = no_cargo_repo / "crates" / "pqvcs-cli" / "src" / "main.rs"
+        cli_file.parent.mkdir(parents=True, exist_ok=True)
+        cli_file.write_text("fn main() {}\n", encoding="utf-8")
+        git(no_cargo_repo, "add", "crates/pqvcs-cli/src/main.rs")
+        git(no_cargo_repo, "commit", "-m", "cli change without Cargo.toml")
+        no_cargo_out = self.run_gha_mode(
+            no_cargo_repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": no_cargo_base,
+                "HEAD_SHA": git(no_cargo_repo, "rev-parse", "HEAD"),
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(no_cargo_out["action_cold"], "true")
+
+        # PR touching root Cargo.toml sets action_cold=true
+        cargo_out = self.run_gha_mode(
+            self._workspace_template_repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": self._workspace_base_sha,
+                "HEAD_SHA": self._workspace_pr_shas["root_cargo_toml"],
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(cargo_out["action_cold"], "true")
+
+        # PR touching scripts/fetch-release-binary.sh sets action_cold=true
+        fetch_out = self.run_gha_mode(
+            self._workspace_template_repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": self._workspace_base_sha,
+                "HEAD_SHA": self._workspace_pr_shas["bench_plus_fetch_release"],
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(fetch_out["action_cold"], "true")
+
+        # Fail-closed when git diff cannot resolve BASE_SHA
+        head = git(no_cargo_repo, "rev-parse", "HEAD")
+        fail_closed = self.run_gha_mode(
+            no_cargo_repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": "deadbeef" * 5,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(fail_closed["action_cold"], "true")
+        self.assertEqual(fail_closed["rust"], "true")
+
+    def test_rerun_failed_job_mapping_isolates_cold_action_flags(self) -> None:
+        func_body = _extract_map_failed_job_function(SCRIPT.read_text(encoding="utf-8"))
+        probe_script = (
+            f"{func_body}\n"
+            'mode="check"\n'
+            'force_action_cold=false; force_sign_action=false; force_verify_proof_action=false\n'
+            'map_failed_job_to_flags "$1"\n'
+            'printf "force_action_cold=%s\\nforce_sign_action=%s\\nforce_verify_proof_action=%s\\n" '
+            '"$force_action_cold" "$force_sign_action" "$force_verify_proof_action"\n'
+        )
+        cases = (
+            ("linux_sign_action_cold", "true", "true", "false"),
+            ("check (linux sign action cold runner)", "true", "true", "false"),
+            ("linux_verify_proof_action_cold", "true", "false", "true"),
+            ("check (linux verify-proof action cold runner)", "true", "false", "true"),
+            ("linux_sign_action", "false", "true", "false"),
+            ("check (linux sign action)", "false", "true", "false"),
+            ("linux_verify_proof_action", "false", "false", "true"),
+            ("check (linux verify-proof action)", "false", "false", "true"),
+            ("linux_build", "false", "false", "false"),
+        )
+        for job_name, exp_cold, exp_sign, exp_verify in cases:
+            with self.subTest(job_name=job_name):
+                res = subprocess.run(
+                    [BASH, "-euo", "pipefail", "-c", probe_script, "--", job_name],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                kv = dict(line.split("=", 1) for line in res.stdout.strip().splitlines())
+                self.assertEqual(kv["force_action_cold"], exp_cold)
+                self.assertEqual(kv["force_sign_action"], exp_sign)
+                self.assertEqual(kv["force_verify_proof_action"], exp_verify)
+
+    def test_check_workflow_cold_gating_and_linux_gate_matrix(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
+        self.assertIn("action_cold: ${{ steps.scope.outputs.action_cold }}", scope_body)
+
+        for job_name, scope_key in (
+            ("linux_sign_action_cold", "sign_action"),
+            ("linux_verify_proof_action_cold", "verify_proof_action"),
+        ):
+            body = self._extract_check_workflow_job_body(workflow_text, job_name)
+            expected_if = (
+                f"if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.{scope_key} == 'true' && "
+                "(needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || "
+                "contains(github.event.pull_request.labels.*.name, 'full-ci'))"
+            )
+            self.assertIn(expected_if, body)
+            self.assertNotIn("github.event_name == 'push'", body)
+
+        gate_script = _extract_linux_gate_script(workflow_text)
+
+        def base_env(**overrides: str) -> dict[str, str]:
+            env = {
+                "EVENT_NAME": "pull_request",
+                "FULL_CI": "false",
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_LINUX_RUST": "false",
+                "SCOPE_STATIC_SCRIPTS": "false",
+                "SCOPE_ACTIONS": "true",
+                "SCOPE_AUTOMATION": "false",
+                "SCOPE_M8_LAB": "false",
+                "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_VERIFY_PROOF_ACTION": "false",
+                "SCOPE_ACTION_COLD": "false",
+                "SCOPE_FAULT": "false",
+                "SCOPE_NO_DEFAULT": "false",
+                "SCOPE_E5": "false",
+                "SCOPE_DOCTEST": "false",
+                "LINUX_SECONDARY_LANES": "[]",
+                "LINUX_AUTOMATION_RESULT": "skipped",
+                "LINUX_BUILD_RESULT": "skipped",
+                "LINUX_STATIC_RESULT": "skipped",
+                "LINUX_SECONDARY_RESULT": "skipped",
+                "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_COLD_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_COLD_RESULT": "skipped",
+            }
+            env.update(overrides)
+            return env
+
+        cases = [
+            (
+                "push_non_cold_verify_proof_passes_when_cold_skipped",
+                base_env(EVENT_NAME="push", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"),
+                0,
+                "verify=false",
+            ),
+            (
+                "push_non_cold_sign_action_passes_when_cold_skipped",
+                base_env(EVENT_NAME="push", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"),
+                0,
+                "verify=false",
+            ),
+            (
+                "pr_action_cold_verify_proof_fails_when_cold_skipped",
+                base_env(SCOPE_VERIFY_PROOF_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+            (
+                "pr_action_cold_sign_action_fails_when_cold_skipped",
+                base_env(SCOPE_SIGN_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_SIGN_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+            (
+                "pr_action_cold_both_pass_when_cold_succeeds",
+                base_env(
+                    SCOPE_SIGN_ACTION="true",
+                    SCOPE_VERIFY_PROOF_ACTION="true",
+                    SCOPE_ACTION_COLD="true",
+                    LINUX_SIGN_ACTION_RESULT="success",
+                    LINUX_SIGN_ACTION_COLD_RESULT="success",
+                    LINUX_VERIFY_PROOF_ACTION_RESULT="success",
+                    LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="success",
+                ),
+                0,
+                "verify=false",
+            ),
+            (
+                "workflow_dispatch_fails_when_verify_proof_cold_skipped",
+                base_env(EVENT_NAME="workflow_dispatch", SCOPE_VERIFY_PROOF_ACTION="true", LINUX_VERIFY_PROOF_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+            (
+                "workflow_dispatch_fails_when_sign_cold_skipped",
+                base_env(EVENT_NAME="workflow_dispatch", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+            (
+                "full_ci_pr_fails_when_sign_cold_skipped",
+                base_env(FULL_CI="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+        ]
+        self.run_gate_script_cases(
+            gate_script,
+            cases,
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV, "SCOPE_DOCTEST": "false"},
+            use_github_output=True,
+            subtest_key="case",
+        )
+
+    def test_check_workflow_warm_verify_proof_release_profile_and_cache(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_proof_action")
+
+        self.assertIn("VERIFY_PROOF_BUILD_PROFILE: release", body)
+        self.assertIn("- name: Restore verify-proof target cache", body)
+        self.assertIn("path: ${{ runner.temp }}/ord-verify-proof-target", body)
+        self.assertIn("restore-keys: |", body)
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+            body,
+        )
+        self.assertIn(
+            "ord-verify-proof-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROOF_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-",
+            body,
+        )
+        self.assertIn("- name: Save verify-proof target cache", body)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", body)
+        self.assertEqual(body.count("build-profile: ${{ env.VERIFY_PROOF_BUILD_PROFILE }}"), 3)
+        self.assertIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${VERIFY_PROOF_BUILD_PROFILE}/ord"', body)
+        self.assertNotIn('ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"', body)
+
+    def test_nightly_workflow_runs_uncached_cold_action_jobs(self) -> None:
+        nightly_text = NIGHTLY_WORKFLOW.read_text(encoding="utf-8")
+        for job_name, action_uses in (
+            ("sign_action_cold", "uses: ./actions/sign"),
+            ("verify_proof_action_cold", "uses: ./actions/verify-proof"),
+        ):
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                nightly_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in nightly.yml")
+            assert match is not None
+            body = match.group(1)
+            self.assertIn(action_uses, body)
+            self.assertIn('build-from-source: "true"', body)
+            self.assertIn('cache: "false"', body)
+            self.assertNotIn("build-profile: release", body)
+
+    def test_verify_proof_action_build_profile_default_and_validation(self) -> None:
+        by_name = {p.parent.name: p for p in ROOT.glob("actions/*/action.yml")}
+        action_path = by_name["verify-proof"]
+        run_sh = action_path.parent / "run.sh"
+        action_text = action_path.read_text(encoding="utf-8")
+        self.assertIn("build-profile:", action_text)
+        self.assertIn('default: "release-dist"', action_text)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / "dummy.ocp").write_text("{}", encoding="utf-8")
+            (ws / "signers").mkdir()
+            base_env = {
+                **os.environ,
+                "GITHUB_WORKSPACE": ws.as_posix(),
+                "INPUT_FILES": "dummy.ocp",
+                "INPUT_TRUST_ANCHORS": "signers",
+                "INPUT_CACHE": "true",
+                "INPUT_BUILD_FROM_SOURCE": "true",
+                "INPUT_VERIFY_ATTESTATION": "false",
+            }
+            for profile in (None, "release-dist", "release"):
+                with self.subTest(valid_profile=profile):
+                    env = dict(base_env)
+                    if profile is not None:
+                        env["INPUT_BUILD_PROFILE"] = profile
+                    else:
+                        env.pop("INPUT_BUILD_PROFILE", None)
+                    res = subprocess.run(
+                        [BASH, run_sh.as_posix(), "--validate-only"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+            for bad_profile in ("dev", "release-dist;rm", "debug"):
+                with self.subTest(invalid_profile=bad_profile):
+                    env = {**base_env, "INPUT_BUILD_PROFILE": bad_profile}
+                    res = subprocess.run(
+                        [BASH, run_sh.as_posix(), "--validate-only"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0, f"expected failure for profile={bad_profile!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
