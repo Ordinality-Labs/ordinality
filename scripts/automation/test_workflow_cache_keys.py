@@ -337,7 +337,7 @@ def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
             ".github/workflows/nightly.yml": 2,
             ".github/workflows/bencher.yml": 1,
             ".github/workflows/release.yml": 1,
-            ".github/workflows/preview-release.yml": 3,
+            ".github/workflows/preview-release.yml": 4,
         },
     )
 
