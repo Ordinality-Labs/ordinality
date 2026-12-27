@@ -234,7 +234,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         prefixed_ids = [f"{prefix}{tid}" for tid in bare_ids]
 
         max_module_weight = max(run_tests._MODULE_TEST_WEIGHTS.values())
-        for bare_tid, prefixed_tid in zip(bare_ids, prefixed_ids):
+        for bare_tid, prefixed_tid in zip(bare_ids, prefixed_ids, strict=True):
             self.assertEqual(
                 run_tests._test_weight(prefixed_tid),
                 run_tests._test_weight(bare_tid),
