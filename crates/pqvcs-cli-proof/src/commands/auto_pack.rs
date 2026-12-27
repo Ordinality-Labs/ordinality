@@ -6,7 +6,7 @@
 //! cleans up `.discarded-*` sidecars.
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::store::PackSummary;
+use pqvcs_kernel::store::{LooseObjectStats, PackSummary};
 
 use crate::error::CliError;
 use crate::repo::{parse_size, Config, Repo};
@@ -68,6 +68,14 @@ pub(crate) fn maybe_auto_pack(
     }
 
     let store = repo.store();
+    if let Some(stats) = store.read_loose_counter() {
+        let count_hit = count_threshold > 0 && stats.count >= count_threshold;
+        let bytes_hit = bytes_threshold > 0 && stats.bytes >= bytes_threshold;
+        if !count_hit && !bytes_hit {
+            return Ok(None);
+        }
+    }
+
     let alg = store.alg();
     let loose = store.list_loose_objects()?;
 
@@ -84,6 +92,10 @@ pub(crate) fn maybe_auto_pack(
     let count_hit = count_threshold > 0 && total_count >= count_threshold;
     let bytes_hit = bytes_threshold > 0 && total_bytes >= bytes_threshold;
     if !count_hit && !bytes_hit {
+        store.write_loose_counter(LooseObjectStats {
+            count: total_count,
+            bytes: total_bytes,
+        });
         return Ok(None);
     }
 
@@ -101,6 +113,7 @@ pub(crate) fn maybe_auto_pack(
     }
 
     let mut loose_removed: u64 = 0;
+    let mut loose_bytes_removed: u64 = 0;
     let pack = if to_pack.is_empty() {
         None
     } else {
@@ -113,6 +126,7 @@ pub(crate) fn maybe_auto_pack(
         if !removable.is_empty() {
             let stats = store.remove_loose_objects(&removable)?;
             loose_removed = loose_removed.saturating_add(stats.files_removed);
+            loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
         }
         Some(summary)
     };
@@ -120,7 +134,13 @@ pub(crate) fn maybe_auto_pack(
     if !redundant.is_empty() {
         let stats = store.remove_loose_objects(&redundant)?;
         loose_removed = loose_removed.saturating_add(stats.files_removed);
+        loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
     }
+
+    store.write_loose_counter(LooseObjectStats {
+        count: total_count.saturating_sub(loose_removed),
+        bytes: total_bytes.saturating_sub(loose_bytes_removed),
+    });
 
     if pack.is_none() && loose_removed == 0 {
         return Ok(None);

@@ -658,3 +658,185 @@ fn keep_alive_worker_pool_releases_idle_connections_on_timeout_and_cancel() {
     );
     drop((k1, k2));
 }
+
+#[test]
+fn accept_loop_pre_cancelled_token_returns_immediately_without_blocking() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cancel = CancellationToken::new();
+    #[cfg(unix)]
+    assert_eq!(cancel.registered_wakeup_count(), 0);
+
+    cancel.cancel();
+    let started = Instant::now();
+    serve_accept_loop(&listener, &cancel, 1, 1, |_, _| {}).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "pre-cancelled serve_accept_loop must return immediately"
+    );
+    #[cfg(unix)]
+    assert_eq!(cancel.registered_wakeup_count(), 0);
+}
+
+#[test]
+fn accept_loop_wakes_immediately_on_cancel_and_unregisters_on_reuse() {
+    // Verify drop-guard unregistration without cancellation so reused tokens
+    // never leak file descriptors.
+    #[cfg(unix)]
+    {
+        let reused = CancellationToken::new();
+        assert_eq!(reused.registered_wakeup_count(), 0);
+        let (_read_end, write_end) = crate::accept_poll::create_wakeup_pipe().unwrap();
+        let guard = reused
+            .register_wakeup(write_end)
+            .expect("live token must accept wakeup registration");
+        assert_eq!(reused.registered_wakeup_count(), 1);
+        drop(guard);
+        assert_eq!(reused.registered_wakeup_count(), 0);
+        assert!(!reused.is_cancelled());
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cancel = CancellationToken::new();
+    let server_cancel = cancel.clone();
+    let server =
+        std::thread::spawn(move || serve_accept_loop(&listener, &server_cancel, 1, 1, |_, _| {}));
+
+    #[cfg(unix)]
+    {
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while cancel.registered_wakeup_count() == 0 && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            cancel.registered_wakeup_count(),
+            1,
+            "idle accept loop must register a wakeup pipe"
+        );
+    }
+    // Give the accept thread time to block inside poll(2).
+    std::thread::sleep(Duration::from_millis(10));
+
+    let cancel_started = Instant::now();
+    cancel.cancel();
+    server.join().unwrap().unwrap();
+    let cancel_elapsed = cancel_started.elapsed();
+    assert!(
+        cancel_elapsed < Duration::from_millis(200),
+        "idle accept loop must wake immediately on cancel (took {cancel_elapsed:?})"
+    );
+    // Repeated cancel calls must remain idempotent.
+    cancel.cancel();
+    #[cfg(unix)]
+    assert_eq!(cancel.registered_wakeup_count(), 0);
+}
+
+#[test]
+fn accept_loop_accepts_idle_connections_rapidly() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let server_cancel = cancel.clone();
+    let server = std::thread::spawn(move || {
+        serve_accept_loop(&listener, &server_cancel, 2, 4, |mut stream, _| {
+            let _ = stream.set_nodelay(true);
+            let _ = stream.write_all(&[0x5a]);
+        })
+    });
+
+    #[cfg(unix)]
+    {
+        let wait_deadline = Instant::now() + Duration::from_secs(1);
+        while cancel.registered_wakeup_count() == 0 && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let mut samples = Vec::with_capacity(10);
+    for _ in 0..10 {
+        // Let the accept thread return to idle poll(2) before each connection.
+        std::thread::sleep(Duration::from_millis(5));
+        let started = Instant::now();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let _ = client.set_nodelay(true);
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        client.read_exact(&mut byte).unwrap();
+        assert_eq!(byte[0], 0x5a);
+        samples.push(started.elapsed());
+    }
+
+    cancel.cancel();
+    server.join().unwrap().unwrap();
+
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    #[cfg(unix)]
+    assert!(
+        median < Duration::from_millis(10),
+        "idle-arrival accept median latency should be sub-millisecond on Unix (got {median:?}, samples={samples:?})"
+    );
+    #[cfg(not(unix))]
+    assert!(
+        median < Duration::from_millis(200),
+        "idle-arrival accept median latency should stay bounded on non-Unix fallback (got {median:?}, samples={samples:?})"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn accept_loop_generates_zero_idle_wakeups_on_linux() {
+    const THREAD_NAME: &str = "pqvcs-idle-poll";
+
+    fn find_tid_by_comm(name: &str) -> Option<String> {
+        for entry in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
+                && comm.trim() == name
+            {
+                return Some(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+
+    fn voluntary_ctxt_switches(tid: &str) -> Option<u64> {
+        let status = std::fs::read_to_string(format!("/proc/self/task/{tid}/status")).ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("voluntary_ctxt_switches:") {
+                return rest.trim().parse::<u64>().ok();
+            }
+        }
+        None
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cancel = CancellationToken::new();
+    let server_cancel = cancel.clone();
+    let server = std::thread::Builder::new()
+        .name(THREAD_NAME.to_string())
+        .spawn(move || serve_accept_loop(&listener, &server_cancel, 1, 1, |_, _| {}))
+        .unwrap();
+
+    let wait_deadline = Instant::now() + Duration::from_secs(1);
+    while cancel.registered_wakeup_count() == 0 && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(cancel.registered_wakeup_count(), 1);
+    // Allow the accept thread to issue accept() -> WouldBlock and enter poll(2).
+    std::thread::sleep(Duration::from_millis(15));
+
+    let tid = find_tid_by_comm(THREAD_NAME).expect("accept thread must appear in /proc/self/task");
+    let before = voluntary_ctxt_switches(&tid).expect("voluntary_ctxt_switches must be readable");
+    std::thread::sleep(Duration::from_millis(120));
+    let after = voluntary_ctxt_switches(&tid).expect("voluntary_ctxt_switches must be readable");
+
+    cancel.cancel();
+    server.join().unwrap().unwrap();
+
+    let delta = after.saturating_sub(before);
+    assert!(
+        delta <= 1,
+        "idle accept loop should generate zero timer wakeups over 120ms (got {delta} voluntary context switches; before={before}, after={after})"
+    );
+}

@@ -894,6 +894,59 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["errors"][0]["line"], 2)
             self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
+    def test_cli_only_mode_runs_cli_audits_supports_json_and_exits_1_on_failure(self) -> None:
+        import io
+        import json
+        from contextlib import redirect_stderr, redirect_stdout
+
+        with patch("docs.prototypes.prototype_audit.audit", side_effect=AssertionError("full audit must not run")):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["--cli-only", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.getvalue())
+            self.assertTrue(payload["passed"])
+            self.assertGreater(payload["cli_commands"]["checked_command_count"], 0)
+            self.assertEqual(payload["cli_error_count"], 0)
+            self.assertEqual(payload["cli_family_uncategorized_count"], 0)
+
+            failing_cli = {
+                "passed": False,
+                "checked_command_count": 1,
+                "error_count": 1,
+                "errors": [{"file": "TryIt.html", "line": 10, "command": "ord nope", "error": "unknown subcommand"}],
+            }
+            passing_family = {
+                "passed": True,
+                "total_families": 1,
+                "covered_count": 1,
+                "excluded_count": 0,
+                "uncategorized_count": 0,
+                "coverage_percent": 100.0,
+                "categorized_percent": 100.0,
+                "covered": ["status"],
+                "covered_sources": {"status": ["index.html"]},
+                "excluded": {},
+                "uncategorized": [],
+                "stale_exclusions": [],
+            }
+            with (
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_commands", return_value=failing_cli),
+                patch("docs.prototypes.prototype_cli_coverage.audit_cli_family_prototype_coverage", return_value=passing_family),
+            ):
+                err_buf = io.StringIO()
+                out_buf = io.StringIO()
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    fail_rc = main(["--cli-only"])
+                self.assertEqual(fail_rc, 1)
+                self.assertIn("AUDIT FAILED", err_buf.getvalue())
+
+                json_buf = io.StringIO()
+                with redirect_stdout(json_buf):
+                    fail_json_rc = main(["--cli-only", "--json"])
+                self.assertEqual(fail_json_rc, 1)
+                self.assertFalse(json.loads(json_buf.getvalue())["passed"])
+
 
 try:
     from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
