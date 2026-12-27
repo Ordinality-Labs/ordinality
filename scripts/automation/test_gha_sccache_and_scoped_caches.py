@@ -333,7 +333,24 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
+        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
+        for static_job in ("linux_static", "windows_static"):
+            job_match = re.search(
+                rf"^  {re.escape(static_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {static_job}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertIn('RUSTC_WRAPPER: ""', job_body)
+            for forbidden in (
+                "Restore sccache cache",
+                "Configure sccache",
+                "uses: ./actions/export-gha-cache-env",
+                "run: sccache --show-stats",
+            ):
+                self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
 
@@ -376,8 +393,12 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
                 "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
-                "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
-                "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-hosted", "pqvcs-server-hosted-lifecycle", "pqvcs-server-hosted-ops",
+                "pqvcs-server-hosted-runtime", "pqvcs-server-identity", "pqvcs-server-ops",
+                "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
+                "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
+                "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
+                "pqvcs-server-qualification", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(
@@ -592,6 +613,25 @@ cat "{caches_file.as_posix()}"
         ):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+
+    def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job macos_clippy")
+        assert job_match is not None
+        job_body = job_match.group(1)
+        for forbidden in (
+            "actions/setup-ci-tools",
+            "Restore sccache cache",
+            "actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "sccache --show-stats",
+        ):
+            self.assertNotIn(forbidden, job_body)
 
 
 if __name__ == "__main__":

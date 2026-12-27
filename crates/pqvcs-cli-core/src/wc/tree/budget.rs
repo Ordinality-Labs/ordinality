@@ -1,7 +1,8 @@
-use pqvcs_kernel::history::Tree;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::{DecodeError, KernelError};
 
-use super::{TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
+use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 use crate::error::CliError;
 
 /// Entry-count and path-byte budget for bounded Merkle tree traversals.
@@ -97,5 +98,97 @@ impl TreeBudget {
             .checked_sub(path_bytes)
             .ok_or_else(|| exceeded("working-copy tree path byte limit"))?;
         Ok(())
+    }
+}
+
+/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
+/// [`TreeBudget`] in O(unique trees) using post-order DAG memoization backed by
+/// [`TreeCache`], caching decoded [`Tree`] objects and [`TreeStats`] in `cache`
+/// for subsequent traversals.
+pub fn validate_ord_tree_budget_cached(
+    cache: &mut TreeCache<'_>,
+    root_id: &ObjectId,
+    prefix: &[u8],
+) -> Result<(), CliError> {
+    struct Frame {
+        id: ObjectId,
+        parent_name_len: Option<usize>,
+        depth: usize,
+        stats: TreeStats,
+        pending_dirs: Vec<(usize, ObjectId)>,
+    }
+
+    let initial_depth = if prefix.is_empty() {
+        0
+    } else {
+        prefix.split(|&b| b == b'/').count()
+    };
+    let budget = TreeBudget::default();
+    if let Some(&Some(root_stats)) = cache.stats.get(root_id) {
+        budget.check_depth(initial_depth)?;
+        root_stats.check_at(initial_depth, prefix.len())?;
+        return Ok(());
+    }
+
+    let enter = |cache: &mut TreeCache<'_>,
+                 id: ObjectId,
+                 parent_name_len: Option<usize>,
+                 depth: usize|
+     -> Result<Frame, CliError> {
+        budget.check_depth(depth)?;
+        let tree = cache.load(&id)?;
+        let mut stats = TreeStats::default();
+        let mut pending_dirs = Vec::new();
+        for entry in tree.entries() {
+            if entry.kind == EntryKind::Directory {
+                pending_dirs.push((entry.name.len(), entry.target.clone()));
+            } else {
+                stats.add_entry(entry.name.len(), None)?;
+            }
+        }
+        pending_dirs.reverse();
+        Ok(Frame {
+            id,
+            parent_name_len,
+            depth,
+            stats,
+            pending_dirs,
+        })
+    };
+
+    let mut stack = vec![enter(cache, root_id.clone(), None, initial_depth)?];
+    loop {
+        let mut next_child = None;
+        {
+            let Some(frame) = stack.last_mut() else {
+                return Ok(());
+            };
+            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
+                let child_depth = frame.depth.saturating_add(1);
+                budget.check_depth(child_depth)?;
+                if let Some(&Some(child_stats)) = cache.stats.get(&child_id) {
+                    frame.stats.add_entry(name_len, Some(child_stats))?;
+                    continue;
+                }
+                next_child = Some((name_len, child_id, child_depth));
+                break;
+            }
+        }
+        if let Some((name_len, child_id, child_depth)) = next_child {
+            stack.push(enter(cache, child_id, Some(name_len), child_depth)?);
+            continue;
+        }
+        let Some(frame) = stack.pop() else {
+            return Ok(());
+        };
+        cache.stats.insert(frame.id, Some(frame.stats));
+        if let Some(parent) = stack.last_mut() {
+            if let Some(name_len) = frame.parent_name_len {
+                parent.stats.add_entry(name_len, Some(frame.stats))?;
+            }
+        } else {
+            frame.stats.check_at(initial_depth, prefix.len())?;
+            return Ok(());
+        }
     }
 }
