@@ -125,22 +125,12 @@ def parse_workspace_crates(repo_root: Path) -> list[str]:
     raw = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
     members = _parse_workspace_members_fast(raw)
     if members is None:
-        try:
-            import tomllib
-        except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
-            tomllib = None  # type: ignore[assignment]
-        if tomllib is not None:
-            workspace = tomllib.loads(raw).get("workspace")
-            if not isinstance(workspace, dict) or not isinstance(workspace.get("members"), list):
-                raise ValueError("Cargo.toml missing [workspace].members array")
-            members = [str(m) for m in workspace["members"]]
-        else:  # pragma: no cover - Python < 3.11 fallback
-            import re
+        import tomllib
 
-            match = re.search(r"members\s*=\s*\[(.*?)\]", raw, re.DOTALL)
-            if not match:
-                raise ValueError("Cargo.toml missing [workspace].members array")
-            members = re.findall(r'"([^"]+)"', match.group(1))
+        workspace = tomllib.loads(raw).get("workspace")
+        if not isinstance(workspace, dict) or not isinstance(workspace.get("members"), list):
+            raise ValueError("Cargo.toml missing [workspace].members array")
+        members = [str(m) for m in workspace["members"]]
     crates = sorted(Path(member).name for member in members if member.strip())
     if not crates:
         raise ValueError("Cargo.toml declared zero workspace members")

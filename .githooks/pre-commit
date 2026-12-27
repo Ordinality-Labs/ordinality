@@ -421,20 +421,14 @@ run_staged_rustfmt() {
     "$1" - <<'PY'
 import concurrent.futures
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
-
-try:
-    import tomllib
-except ImportError:
-    tomllib = None
+import tomllib
 
 RUSTFMT_CONFIGS = {"rustfmt.toml", ".rustfmt.toml"}
 SUPPORTED_EDITIONS = {"2015", "2018", "2021", "2024"}
-TARGET_TABLES = ("lib", "bin", "example", "test", "bench")
 RISKY_RUSTFMT_KEYS = {
     "ignore",
     "skip_children",
@@ -545,8 +539,6 @@ def resolve_worker_count():
 
 
 def validate_rustfmt_config_bytes(raw):
-    if tomllib is None:
-        return False
     try:
         data = tomllib.loads(raw.decode("utf-8"))
     except Exception:
@@ -562,92 +554,48 @@ def validate_rustfmt_config_bytes(raw):
 
 
 def check_manifest_bytes(raw, is_root):
-    if tomllib is not None:
-        try:
-            data = tomllib.loads(raw.decode("utf-8"))
-        except Exception:
-            return False, set(), False, None
-        lib = data.get("lib")
-        if isinstance(lib, dict) and "edition" in lib:
-            return False, set(), False, None
-        for target_key in ("bin", "example", "test", "bench"):
-            targets = data.get(target_key)
-            if isinstance(targets, list):
-                for target in targets:
-                    if isinstance(target, dict) and "edition" in target:
-                        return False, set(), False, None
-            elif isinstance(targets, dict) and "edition" in targets:
-                return False, set(), False, None
-
-        editions = set()
-        ws_edition = None
-        ws = data.get("workspace")
-        ws_pkg = ws.get("package") if isinstance(ws, dict) else None
-        if isinstance(ws_pkg, dict) and "edition" in ws_pkg:
-            ed = ws_pkg["edition"]
-            if not isinstance(ed, str) or ed not in SUPPORTED_EDITIONS:
-                return False, set(), False, None
-            editions.add(ed)
-            if is_root:
-                ws_edition = ed
-
-        inherits_ws = False
-        pkg = data.get("package")
-        if isinstance(pkg, dict):
-            if "edition" not in pkg:
-                return False, set(), False, None
-            ed = pkg["edition"]
-            if isinstance(ed, str):
-                if ed not in SUPPORTED_EDITIONS:
-                    return False, set(), False, None
-                editions.add(ed)
-            elif isinstance(ed, dict) and ed == {"workspace": True}:
-                inherits_ws = True
-            else:
-                return False, set(), False, None
-        return True, editions, inherits_ws, ws_edition
-
     try:
-        text = raw.decode("utf-8")
+        data = tomllib.loads(raw.decode("utf-8"))
     except Exception:
         return False, set(), False, None
-    section = ""
-    has_package = False
-    pkg_edition_seen = False
-    inherits_ws = False
+    lib = data.get("lib")
+    if isinstance(lib, dict) and "edition" in lib:
+        return False, set(), False, None
+    for target_key in ("bin", "example", "test", "bench"):
+        targets = data.get(target_key)
+        if isinstance(targets, list):
+            for target in targets:
+                if isinstance(target, dict) and "edition" in target:
+                    return False, set(), False, None
+        elif isinstance(targets, dict) and "edition" in targets:
+            return False, set(), False, None
+
     editions = set()
     ws_edition = None
-    for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            section = line.strip("[]").strip()
-            if section == "package":
-                has_package = True
-            continue
-        if section in TARGET_TABLES and re.match(r"^edition(\.workspace)?\s*=", line):
+    ws = data.get("workspace")
+    ws_pkg = ws.get("package") if isinstance(ws, dict) else None
+    if isinstance(ws_pkg, dict) and "edition" in ws_pkg:
+        ed = ws_pkg["edition"]
+        if not isinstance(ed, str) or ed not in SUPPORTED_EDITIONS:
             return False, set(), False, None
-        if section == "workspace.package" and re.match(r"^edition\s*=", line):
-            match = re.match(r'^edition\s*=\s*["\'](\d{4})["\']$', line)
-            if not match or match.group(1) not in SUPPORTED_EDITIONS:
+        editions.add(ed)
+        if is_root:
+            ws_edition = ed
+
+    inherits_ws = False
+    pkg = data.get("package")
+    if isinstance(pkg, dict):
+        if "edition" not in pkg:
+            return False, set(), False, None
+        ed = pkg["edition"]
+        if isinstance(ed, str):
+            if ed not in SUPPORTED_EDITIONS:
                 return False, set(), False, None
-            editions.add(match.group(1))
-            if is_root:
-                ws_edition = match.group(1)
-        elif section == "package" and re.match(r"^edition(\.workspace)?\s*=", line):
-            pkg_edition_seen = True
-            match = re.match(r'^edition\s*=\s*["\'](\d{4})["\']$', line)
-            if match and match.group(1) in SUPPORTED_EDITIONS:
-                editions.add(match.group(1))
-            elif re.match(r"^edition\.workspace\s*=\s*true$", line) or re.match(
-                r"^edition\s*=\s*\{\s*workspace\s*=\s*true\s*\}$", line
-            ):
-                inherits_ws = True
-            else:
-                return False, set(), False, None
-    if has_package and not pkg_edition_seen:
-        return False, set(), False, None
+            editions.add(ed)
+        elif isinstance(ed, dict) and ed == {"workspace": True}:
+            inherits_ws = True
+        else:
+            return False, set(), False, None
     return True, editions, inherits_ws, ws_edition
 
 

@@ -7,14 +7,10 @@ workspace members or local path dependencies live outside `crates/`.
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
-    tomllib = None  # type: ignore[assignment]
 
 WORKSPACE_MAP_SCHEMA = "ordinality.workspace-map.v1"
 _GLOB_CHARS = frozenset({"*", "?", "[", "]"})
@@ -26,8 +22,6 @@ _DEP_TABLE_KEYS: tuple[tuple[str, str], ...] = (
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
-    if tomllib is None:  # pragma: no cover - Python < 3.11 fallback
-        raise ValueError("Python 3.11+ tomllib is required for workspace-map")
     if not path.is_file():
         raise ValueError(f"missing Cargo manifest: {path}")
     try:

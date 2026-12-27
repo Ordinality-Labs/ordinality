@@ -23,12 +23,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
-    tomllib = None  # type: ignore[assignment]
 
 PREFIX_SCHEMA_VERSION = "v1"
 MANIFEST_FILENAME = "aws-lc-prefix.json"
@@ -61,24 +57,14 @@ def symbol_prefix_for_version(version: str) -> str:
 
 def read_aws_lc_sys_version(cargo_lock: Path) -> str:
     text = cargo_lock.read_text(encoding="utf-8")
-    if tomllib is not None:
-        data = tomllib.loads(text)
-        versions = sorted(
-            {
-                pkg["version"]
-                for pkg in data.get("package", [])
-                if pkg.get("name") == "aws-lc-sys" and isinstance(pkg.get("version"), str)
-            }
-        )
-    else:
-        versions = sorted(
-            set(
-                re.findall(
-                    r'(?ms)^\[\[package\]\]\s*\nname\s*=\s*"aws-lc-sys"\s*\nversion\s*=\s*"([^"]+)"',
-                    text,
-                )
-            )
-        )
+    data = tomllib.loads(text)
+    versions = sorted(
+        {
+            pkg["version"]
+            for pkg in data.get("package", [])
+            if pkg.get("name") == "aws-lc-sys" and isinstance(pkg.get("version"), str)
+        }
+    )
     if not versions:
         raise RuntimeError(f"aws-lc-sys package entry not found in {cargo_lock}")
     if len(versions) > 1:
@@ -92,23 +78,17 @@ def read_aws_lc_sys_dev_opt_level(cargo_toml: Path) -> str:
     if not cargo_toml.is_file():
         return "default"
     text = cargo_toml.read_text(encoding="utf-8")
-    if tomllib is not None:
-        data = tomllib.loads(text)
-        opt = (
-            data.get("profile", {})
-            .get("dev", {})
-            .get("package", {})
-            .get("aws-lc-sys", {})
-            .get("opt-level")
-        )
-        if opt is not None:
-            return str(opt)
-        return "default"
-    match = re.search(
-        r"(?ms)^\[profile\.dev\.package\.aws-lc-sys\]\s*\n(?:[^\[]*\n)*?opt-level\s*=\s*([^\s#]+)",
-        text,
+    data = tomllib.loads(text)
+    opt = (
+        data.get("profile", {})
+        .get("dev", {})
+        .get("package", {})
+        .get("aws-lc-sys", {})
+        .get("opt-level")
     )
-    return match.group(1).strip('"\'') if match else "default"
+    if opt is not None:
+        return str(opt)
+    return "default"
 
 
 def read_aws_lc_sys_no_jitter_entropy(cargo_config: Path) -> str:
@@ -118,19 +98,13 @@ def read_aws_lc_sys_no_jitter_entropy(cargo_config: Path) -> str:
     if not cargo_config.is_file():
         return "0"
     text = cargo_config.read_text(encoding="utf-8")
-    if tomllib is not None:
-        data = tomllib.loads(text)
-        val = data.get("env", {}).get("AWS_LC_SYS_NO_JITTER_ENTROPY")
-        if isinstance(val, dict):
-            val = val.get("value")
-        if val is not None and str(val).strip() != "":
-            return str(val).strip()
-        return "0"
-    match = re.search(
-        r'(?ms)^\[env\]\s*\n(?:[^\[]*\n)*?AWS_LC_SYS_NO_JITTER_ENTROPY\s*=\s*"([^"]+)"',
-        text,
-    )
-    return match.group(1).strip() if match else "0"
+    data = tomllib.loads(text)
+    val = data.get("env", {}).get("AWS_LC_SYS_NO_JITTER_ENTROPY")
+    if isinstance(val, dict):
+        val = val.get("value")
+    if val is not None and str(val).strip() != "":
+        return str(val).strip()
+    return "0"
 
 
 def _run_version_cmd(argv: list[str]) -> str | None:
