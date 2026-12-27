@@ -221,5 +221,4 @@ pub fn read_generic_credential(
 }
 
 #[cfg(test)]
-#[path = "win_cred_tests.rs"]
 mod tests;
