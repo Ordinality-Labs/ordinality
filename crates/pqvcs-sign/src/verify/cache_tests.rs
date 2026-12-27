@@ -474,3 +474,363 @@ fn backend_batch_verify_shared_oidc_attestation_verifies_once_and_enforces_windo
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn rekor_single_flight_cache_runs_verifier_once_for_concurrent_misses_and_never_caches_errors() {
+    use std::sync::{Arc, Barrier};
+
+    let cache = Arc::new(BatchVerifyCache::default());
+    let sigs = vec![(
+        "rekor.sigstore.dev".to_owned(),
+        vec![0x01, 0x02, 0x03, 0x04, 0xaa, 0xbb],
+    )];
+    let key = RekorCheckpointCacheKey::compute(
+        "rekor-log-id",
+        16,
+        &[0x11; 32],
+        "rekor.sigstore.dev - 1\n16\nAAAA\n",
+        &sigs,
+        &[0x22; 32],
+    );
+    // Mutating note_body or signature bytes must change the cache key.
+    let diff_note_key = RekorCheckpointCacheKey::compute(
+        "rekor-log-id",
+        16,
+        &[0x11; 32],
+        "rekor.sigstore.dev - 2\n16\nAAAA\n",
+        &sigs,
+        &[0x22; 32],
+    );
+    assert_ne!(key, diff_note_key);
+    let diff_sig_key = RekorCheckpointCacheKey::compute(
+        "rekor-log-id",
+        16,
+        &[0x11; 32],
+        "rekor.sigstore.dev - 1\n16\nAAAA\n",
+        &[(
+            "rekor.sigstore.dev".to_owned(),
+            vec![0x01, 0x02, 0x03, 0x04, 0xaa, 0xbc],
+        )],
+        &[0x22; 32],
+    );
+    assert_ne!(key, diff_sig_key);
+
+    let threads = 8usize;
+    let barrier = Arc::new(Barrier::new(threads));
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                let barrier = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    cache
+                        .get_or_verify_rekor_checkpoint(key, || {
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                            Ok::<(), &'static str>(())
+                        })
+                        .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+    });
+    assert_eq!(cache.rekor_checkpoint_verifications(), 1);
+    assert!(cache.contains_rekor_checkpoint(&key));
+
+    for expected_calls in 2..=4usize {
+        let err = cache
+            .get_or_verify_rekor_checkpoint(diff_sig_key, || {
+                Err::<(), &'static str>("bad rekor checkpoint")
+            })
+            .unwrap_err();
+        assert_eq!(err, "bad rekor checkpoint");
+        assert!(!cache.contains_rekor_checkpoint(&diff_sig_key));
+        assert_eq!(cache.rekor_checkpoint_verifications(), expected_calls);
+    }
+}
+
+fn build_pow2_rfc6962_tree(leaves: &[[u8; 32]]) -> ([u8; 32], Vec<Vec<Vec<u8>>>) {
+    use crate::rekor::rfc6962_node_hash;
+
+    assert!(!leaves.is_empty() && leaves.len().is_power_of_two());
+    let mut levels: Vec<Vec<[u8; 32]>> = vec![leaves.to_vec()];
+    while levels.last().unwrap().len() > 1 {
+        let prev = levels.last().unwrap();
+        let next: Vec<[u8; 32]> = prev
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, right]| rfc6962_node_hash(left, right))
+            .collect();
+        levels.push(next);
+    }
+    let root = levels.last().unwrap()[0];
+    let mut proofs = Vec::with_capacity(leaves.len());
+    for leaf_idx in 0..leaves.len() {
+        let mut proof = Vec::new();
+        let mut idx = leaf_idx;
+        for level in &levels[..levels.len() - 1] {
+            proof.push(level[idx ^ 1].to_vec());
+            idx /= 2;
+        }
+        proofs.push(proof);
+    }
+    (root, proofs)
+}
+
+fn run_rekor_batch_checkpoint_case(
+    label: &str,
+    pk_bytes: &[u8],
+    sign_checkpoint: impl Fn(&[u8]) -> Vec<u8>,
+) {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::crypto::jws::sha256_digest;
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use crate::base64::encode_standard;
+    use crate::json::Json;
+    use crate::rekor::{derive_rekor_key_id, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA};
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-sign-rekor-batch-{label}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let signer = KeyPair::generate(Profile::Default).unwrap();
+    let file_count = 16usize;
+    let integrated_time = 1_750_000_000u64;
+    let origin = format!("rekor.example.test - {label}");
+    let log_id = hex::encode(pk_bytes);
+    let log_key_id = derive_rekor_key_id(&log_id, &origin);
+
+    let mut files = Vec::with_capacity(file_count);
+    let mut stmt_ids = Vec::with_capacity(file_count);
+    let mut bodies_b64 = Vec::with_capacity(file_count);
+    let mut leaves = Vec::with_capacity(file_count);
+    for i in 0..file_count {
+        let name = format!("rekor-{i:02}.bin");
+        let path = dir.join(&name);
+        let data = vec![
+            u8::try_from(i.saturating_add(1)).unwrap();
+            512usize.saturating_add(i.saturating_mul(13))
+        ];
+        fs::write(&path, &data).unwrap();
+        let (digest, length) =
+            ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+        let sig_file = SignatureFile::sign(
+            &signer,
+            digest,
+            length,
+            Claims::new(integrated_time.saturating_mul(1000)).with_name(name.as_bytes()),
+        )
+        .unwrap();
+        let stmt_id = sig_file.statement_id().unwrap().to_string();
+        let stmt_sha256_hex = hex::encode(sha256_digest(&sig_file.signed.payload));
+        let body_bytes = format!(
+            r#"{{"apiVersion":"0.0.1","kind":"hashedrekord","spec":{{"data":{{"hash":{{"algorithm":"sha256","value":"{stmt_sha256_hex}"}}}}}}}}"#
+        )
+        .into_bytes();
+        let leaf = rfc6962_leaf_hash(&body_bytes);
+        let body_b64 = encode_standard(&body_bytes);
+        fs::write(
+            dir.join(format!("{name}.pqsig")),
+            sig_file.encode().unwrap(),
+        )
+        .unwrap();
+        files.push(path);
+        stmt_ids.push(stmt_id);
+        bodies_b64.push(body_b64);
+        leaves.push(leaf);
+    }
+
+    let (root, proofs) = build_pow2_rfc6962_tree(&leaves);
+    let root_hex = hex::encode(root);
+    let note_body = format!("{origin}\n{file_count}\n{}\n", encode_standard(&root));
+    let cp_sig = sign_checkpoint(note_body.as_bytes());
+    let mut sig_with_hint = vec![0x01, 0x02, 0x03, 0x04];
+    sig_with_hint.extend_from_slice(&cp_sig);
+    let sig_b64 = encode_standard(&sig_with_hint);
+    let checkpoint = format!("{note_body}\n\u{2014} rekor.example.test {sig_b64}\n");
+
+    let render_proof = |i: usize, cp: &str, hashes: &[Vec<u8>]| -> String {
+        let hashes_json: Vec<Json> = hashes.iter().map(|h| Json::text(hex::encode(h))).collect();
+        Json::Object(vec![
+            ("schema", Json::text(REKOR_PROOF_SCHEMA)),
+            ("statement_id", Json::text(&stmt_ids[i])),
+            ("uuid", Json::text(format!("uuid-{i:02}"))),
+            ("log_id", Json::text(&log_id)),
+            ("log_index", Json::Number(i as u64)),
+            ("integrated_time", Json::Number(integrated_time)),
+            ("body", Json::text(&bodies_b64[i])),
+            ("signed_entry_timestamp", Json::Null),
+            ("checkpoint_public_key", Json::text(hex::encode(pk_bytes))),
+            (
+                "inclusion_proof",
+                Json::Object(vec![
+                    ("log_index", Json::Number(i as u64)),
+                    ("tree_size", Json::Number(file_count as u64)),
+                    ("root_hash", Json::text(&root_hex)),
+                    ("hashes", Json::Array(hashes_json)),
+                    ("checkpoint", Json::text(cp)),
+                ]),
+            ),
+        ])
+        .render()
+    };
+
+    for (i, proof) in proofs.iter().enumerate() {
+        fs::write(
+            dir.join(format!("rekor-{i:02}.bin.pqsig.tlog.json")),
+            render_proof(i, &checkpoint, proof),
+        )
+        .unwrap();
+    }
+
+    let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
+    args.tlog_key = Some(log_key_id);
+    args.tlog_root = Some(root_hex.clone());
+
+    let ctx = VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(log_key_id),
+        tlog_root: Some(root_hex.clone()),
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+
+    let outcomes = verify_batch_with_workers(&files, &ctx, &args, 4);
+    assert_eq!(outcomes.len(), file_count);
+    for (i, outcome) in outcomes.into_iter().enumerate() {
+        let (_, _, _, tlog) = outcome.unwrap_or_else(|e| panic!("{label} file {i} failed: {e}"));
+        let tlog = tlog.expect("expected verified rekor proof");
+        assert_eq!(tlog.log_index, i as u64);
+        assert_eq!(tlog.tree_size, file_count as u64);
+        assert_eq!(tlog.root_hash_hex, root_hex);
+        assert_eq!(tlog.log_key_id, log_key_id);
+    }
+    assert_eq!(
+        ctx.batch_cache.rekor_checkpoint_verifications(),
+        1,
+        "{label}: shared Rekor checkpoint signature must be verified exactly once across {file_count} files"
+    );
+
+    // Negative check 1: wrong --tlog-key and wrong --tlog-root must still fail on cache hit.
+    let first_sig = fs::read(dir.join("rekor-00.bin.pqsig")).unwrap();
+    let first_sf = SignatureFile::decode(&first_sig).unwrap();
+    let first_stmt_id = first_sf.statement_id().unwrap();
+    let first_tlog = dir.join("rekor-00.bin.pqsig.tlog.json");
+
+    let wrong_key = KeyPair::generate(Profile::Default).unwrap().key_id();
+    let err_key = verify_tlog_proof_file_cached(
+        &first_tlog,
+        &first_sig,
+        &first_sf.signed.payload,
+        &first_stmt_id,
+        Some(&wrong_key),
+        Some(&root_hex),
+        &ctx.batch_cache,
+    )
+    .unwrap_err();
+    assert_eq!(err_key.stable_kind(), "tlog_verification_failed");
+
+    let err_root = verify_tlog_proof_file_cached(
+        &first_tlog,
+        &first_sig,
+        &first_sf.signed.payload,
+        &first_stmt_id,
+        Some(&log_key_id),
+        Some(&"00".repeat(32)),
+        &ctx.batch_cache,
+    )
+    .unwrap_err();
+    assert_eq!(err_root.stable_kind(), "tlog_verification_failed");
+
+    // Negative check 2: tamper checkpoint signature on file 3 and inclusion proof on file 11.
+    let mut bad_sig = sig_with_hint;
+    if let Some(last) = bad_sig.last_mut() {
+        *last ^= 0xff;
+    }
+    let bad_cp = format!(
+        "{note_body}\n\u{2014} rekor.example.test {}\n",
+        encode_standard(&bad_sig)
+    );
+    fs::write(
+        dir.join("rekor-03.bin.pqsig.tlog.json"),
+        render_proof(3, &bad_cp, &proofs[3]),
+    )
+    .unwrap();
+
+    let mut bad_proof11 = proofs[11].clone();
+    bad_proof11[0][0] ^= 0xff;
+    fs::write(
+        dir.join("rekor-11.bin.pqsig.tlog.json"),
+        render_proof(11, &checkpoint, &bad_proof11),
+    )
+    .unwrap();
+
+    let ctx2 = VerifyContext {
+        pins: vec![signer.key_id()],
+        revocations: None,
+        oidc_jwks: None,
+        oidc_mode: false,
+        tsa_keys: None,
+        tlog_key: Some(log_key_id),
+        tlog_root: Some(root_hex),
+        require_tlog: true,
+        batch_cache: BatchVerifyCache::default(),
+    };
+    let outcomes2 = verify_batch_with_workers(&files, &ctx2, &args, 4);
+    for (i, outcome) in outcomes2.into_iter().enumerate() {
+        match i {
+            3 | 11 => {
+                let err = outcome.unwrap_err();
+                assert_eq!(
+                    err.stable_kind(),
+                    "tlog_verification_failed",
+                    "{label} file {i}"
+                );
+            }
+            _ => {
+                outcome.unwrap_or_else(|e| panic!("{label} file {i} should succeed: {e}"));
+            }
+        }
+    }
+    // 1 valid checkpoint + 1 failed tampered checkpoint attempt (never cached).
+    assert_eq!(
+        ctx2.batch_cache.rekor_checkpoint_verifications(),
+        2,
+        "{label}"
+    );
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn backend_batch_verify_shared_rekor_checkpoint_verifies_once_ecdsa_p256_and_ed25519() {
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use pqvcs_kernel::crypto::jws::Ed25519SigningKey;
+
+    let rng = SystemRandom::new();
+    let p256_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let p256_kp =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, p256_pkcs8.as_ref()).unwrap();
+    run_rekor_batch_checkpoint_case("ecdsa-p256", p256_kp.public_key().as_ref(), |msg| {
+        p256_kp.sign(&rng, msg).unwrap().as_ref().to_vec()
+    });
+
+    let ed_kp = Ed25519SigningKey::generate().unwrap();
+    run_rekor_batch_checkpoint_case("ed25519", &ed_kp.public_key_bytes(), |msg| {
+        ed_kp.sign(msg).to_vec()
+    });
+}
