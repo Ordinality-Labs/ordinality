@@ -232,16 +232,14 @@ impl OrdHarness {
         S: AsRef<OsStr>,
     {
         let mut cmd = Command::new(binary());
-        cmd.args(args).current_dir(cwd).envs([
-            ("PQVCS_KEY_DIR", self.key_dir().into_os_string()),
-            ("PQVCS_SIGN_KEY_DIR", self.sign_key_dir().into_os_string()),
-            (
-                "ORD_CONFIG_HOME",
-                self.dir().join("config-home").into_os_string(),
-            ),
-            ("ORD_AUTO_PACK_SYNC", std::ffi::OsString::from("1")),
-        ]);
-        cmd.env_remove("ORD_AGENT_RUN").env_remove("ORD_AGENT_KEY");
+        cmd.args(args)
+            .current_dir(cwd)
+            .env("PQVCS_KEY_DIR", self.key_dir())
+            .env("PQVCS_SIGN_KEY_DIR", self.sign_key_dir())
+            .env("ORD_CONFIG_HOME", self.dir().join("config-home"))
+            .env("ORD_AUTO_PACK_SYNC", "1")
+            .env_remove("ORD_AGENT_RUN")
+            .env_remove("ORD_AGENT_KEY");
         cmd
     }
 
