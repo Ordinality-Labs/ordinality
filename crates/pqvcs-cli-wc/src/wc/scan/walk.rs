@@ -5,9 +5,11 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 use pqvcs_kernel::regular_file::open_read_only;
 use pqvcs_kernel::KernelError;
@@ -23,7 +25,7 @@ use super::batch::{file_fingerprint, FileOutcome, Read};
 use super::helpers::{
     has_nested_repository, list_dir, nested_repository, symlink_metadata, Warning,
 };
-use super::paths::{folded_path_key, os_bytes, store_blob, under};
+use super::paths::{os_bytes, store_blob, under};
 use super::{Scan, ScopeMatch};
 
 impl<'a> Scan<'a> {
@@ -92,7 +94,7 @@ impl<'a> Scan<'a> {
         {
             let file = abs.join(".gitignore");
             match symlink_metadata(&file).and_then(|m| {
-                if m.is_file() {
+                if classify_metadata(&m) == FsEntryKind::RealFile {
                     fs::read(&file).map(Some)
                 } else {
                     Ok(None)
@@ -194,6 +196,7 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
+        #[cfg(unix)]
         if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
@@ -201,6 +204,8 @@ impl<'a> Scan<'a> {
             }
             return Ok(());
         }
+        #[cfg(not(unix))]
+        let _ = cached_ft;
         let meta = match cached_meta {
             Some(m) => m,
             None => match symlink_metadata(abs) {
@@ -213,8 +218,7 @@ impl<'a> Scan<'a> {
                 }
             },
         };
-        let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
+        if classify_metadata(&meta) == FsEntryKind::RealDir {
             self.mark_seen(&path);
             return self.entry_dir(abs, path, basename_start, ignored, false);
         }
@@ -224,16 +228,7 @@ impl<'a> Scan<'a> {
     /// Whether `path` matches a skip-worktree or preserved-conflict entry
     /// (exact or under the volume's `NameFolding`).
     fn is_skipped(&self, path: &[u8]) -> bool {
-        if self.skip_paths.is_empty() {
-            return false;
-        }
-        if self.skip_paths.contains(path) {
-            return true;
-        }
-        self.folding.any()
-            && self
-                .skip_folded
-                .contains(&folded_path_key(self.folding, path))
+        self.input.is_skipped(path)
     }
 
     /// Directory handling for Step 3: submodule non-descent, ignore filtering,
@@ -252,9 +247,10 @@ impl<'a> Scan<'a> {
         // submodules still emit `Warning::NestedRepository` without
         // listing their contents.
         if self
+            .input
             .old
-            .get(&path)
-            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+            .get_ref(&path)
+            .is_some_and(|(kind, _)| kind == EntryKind::Submodule)
         {
             match nested_repository(abs) {
                 Ok(false) => {}
@@ -295,8 +291,8 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
-        let mut prechecked = None;
-        if let Some(ft) = cached_ft {
+        #[cfg(unix)]
+        let prechecked = if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
                 return self.entry_dir(abs, path, basename_start, ignored, true);
@@ -304,13 +300,13 @@ impl<'a> Scan<'a> {
             if ft.is_file() || ft.is_symlink() {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
+                let old_entry = self.input.old.get_ref(&path);
+                let old_rec = self.input.old_state.records.get(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
                 let checkout_record =
                     old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
@@ -323,9 +319,18 @@ impl<'a> Scan<'a> {
                 {
                     return Ok(());
                 }
-                prechecked = Some((old_entry, old_rec));
+                Some((old_entry, old_rec))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let prechecked = {
+            let _ = cached_ft;
+            None
+        };
         let meta = match cached_meta {
             Some(m) => m,
             None => match symlink_metadata(abs) {
@@ -339,8 +344,8 @@ impl<'a> Scan<'a> {
             },
         };
         self.mark_seen(&path);
-        let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
+        let kind = classify_metadata_at(abs, &meta);
+        if kind == FsEntryKind::RealDir {
             return self.entry_dir(abs, path, basename_start, ignored, true);
         }
         let (old_entry, old_rec) = match prechecked {
@@ -348,13 +353,13 @@ impl<'a> Scan<'a> {
             None => {
                 // A file or link has nothing below it, so only an entry or a
                 // Checkout record at exactly this path makes it tracked.
-                let old_entry = self.old.get(&path);
-                let old_rec = self.old_state.records.get(&path);
+                let old_entry = self.input.old.get_ref(&path);
+                let old_rec = self.input.old_state.records.get(&path);
                 // Empty-directory markers are Git round-trip metadata, not
                 // tracked file content, so they do not make a replacement file
                 // tracked.
                 let has_nondirectory_entry =
-                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                    old_entry.is_some_and(|(kind, _)| kind != EntryKind::Directory);
                 let checkout_record =
                     old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
                 let basename = path.get(basename_start..).unwrap_or(&path);
@@ -378,20 +383,21 @@ impl<'a> Scan<'a> {
         ) {
             return Ok(());
         }
-        if ft.is_symlink() {
-            self.symlink(abs, path, &meta, old_rec)
-        } else if ft.is_file() {
-            self.file(abs, path, &meta, old_entry, old_rec)
-        } else {
-            // A socket, device or FIFO: nothing to read, so the previous
-            // entry stays rather than reading as deleted.
-            self.kept.push(path.clone());
-            self.warn(Warning::OtherKind { path });
-            Ok(())
+        match kind {
+            FsEntryKind::Symlink => self.symlink(abs, path, &meta, old_rec),
+            FsEntryKind::RealFile => self.file(abs, path, &meta, old_entry, old_rec),
+            FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
+                // A socket, device, FIFO, or Windows reparse point (such as an
+                // NTFS junction): nothing to read, so the previous entry stays
+                // rather than reading as deleted.
+                self.kept.push(path.clone());
+                self.warn(Warning::OtherKind { path });
+                Ok(())
+            }
         }
     }
 
-    fn symlink(
+    pub(super) fn symlink(
         &mut self,
         abs: &Path,
         path: Vec<u8>,
@@ -403,7 +409,7 @@ impl<'a> Scan<'a> {
         if let Some(rec) = old_rec
             && let PathState::Normal(entry) = &rec.state
             && entry.kind == EntryKind::Symlink
-            && self.old_state.is_fresh(rec, meta.len(), mtime, fp)
+            && self.input.old_state.is_fresh(rec, meta.len(), mtime, fp)
         {
             let entry = entry.clone();
             self.record(
@@ -473,21 +479,22 @@ impl<'a> Scan<'a> {
         abs: &Path,
         path: Vec<u8>,
         meta: &Metadata,
-        old_entry: Option<&'a Entry>,
+        old_entry: Option<(EntryKind, &'a ObjectId)>,
         old_rec: Option<&'a WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
         let rec = old_rec;
         let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
-        let git_link_target =
-            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
-                old_entry
-                    .filter(|entry| entry.kind == EntryKind::Symlink)
-                    .map(|entry| entry.target.clone())
-            } else {
-                None
-            };
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|(k, _)| k));
+        let git_link_target = if self.input.symlinks_as_files
+            && !matches!(state, Some(PathState::SymlinkAsFile { .. }))
+        {
+            old_entry
+                .filter(|(k, _)| *k == EntryKind::Symlink)
+                .map(|(_, target)| target.clone())
+        } else {
+            None
+        };
         let known = match (rec, state) {
             (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
             (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
@@ -497,13 +504,12 @@ impl<'a> Scan<'a> {
         };
         // Pending_Paths, conflicts and links written as files are Checkout's
         // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        let has_nondirectory_entry = old_entry.is_some_and(|(k, _)| k != EntryKind::Directory);
         if matches!(state, None | Some(PathState::Normal(_)))
             && !has_nondirectory_entry
-            && self.max_new != 0
-            && meta.len() > self.max_new
-            && !self.include.iter().any(|p| under(&path, p))
+            && self.input.max_new != 0
+            && meta.len() > self.input.max_new
+            && !self.input.include.iter().any(|p| under(&path, p))
         {
             self.report.too_large.push((path, meta.len()));
             return Ok(());
@@ -511,7 +517,11 @@ impl<'a> Scan<'a> {
         // Fast path: unchanged file matching its WC_State record (Requirement 8.7).
         if let Some((rec, id)) = known {
             let current_fp = fingerprint_of_metadata(meta);
-            if self.old_state.is_fresh(rec, meta.len(), mtime, current_fp) {
+            if self
+                .input
+                .old_state
+                .is_fresh(rec, meta.len(), mtime, current_fp)
+            {
                 let fp = file_fingerprint(abs, meta, meta.len(), mtime);
                 self.apply_file_outcome(
                     FileOutcome {

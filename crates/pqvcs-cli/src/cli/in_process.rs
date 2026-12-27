@@ -7,14 +7,63 @@ use clap::error::ErrorKind;
 use clap::CommandFactory;
 
 use super::{
-    color, dispatch, expand_cli_aliases_from, finish_exit_code, help_topic_text, json_command,
-    load_ui_preferences, match_fast_path, run_fast_path, run_with_sinks, write_cli_error, Cli,
-    Command, FastPath,
+    color, dispatch, expand_cli_aliases_from, help_topic_text, json_command, load_ui_preferences,
+    match_fast_path, run_fast_path, run_with_sinks, Cli, Command, FastPath,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
+use crate::error::CliError;
 use crate::term::{Presentation, UiPreferences, Verbosity};
 use pqvcs_cli_core::helpers;
+
+fn write_cli_error(ctx: &RunContext, e: &CliError) {
+    let rendered = e.diagnostic().render_terminal();
+    ctx.write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+}
+
+pub(super) fn finish_exit_code(
+    result: Result<(), CliError>,
+    json_cmd: Option<&'static str>,
+    is_proof_verify: bool,
+    ctx: &RunContext,
+) -> u8 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            if let CliError::ProofCreate {
+                output,
+                exit_code,
+                to_stderr,
+            }
+            | CliError::ProofVerify {
+                output,
+                exit_code,
+                to_stderr,
+            } = &e
+            {
+                if *to_stderr {
+                    ctx.write_stderr(output);
+                } else {
+                    let _ = ctx.print_stdout(output);
+                }
+                return *exit_code;
+            }
+            if let CliError::RehearseExit { exit_code } | CliError::DoctorExit { exit_code } = &e {
+                return *exit_code;
+            }
+            if is_proof_verify && matches!(e, CliError::Io { .. }) {
+                write_cli_error(ctx, &e);
+                return 74;
+            }
+            if let Some(command) = json_cmd {
+                pqvcs_cli_runtime::json::eprint_error_stream(ctx, command, &e);
+                return 1;
+            }
+            write_cli_error(ctx, &e);
+            1
+        }
+    }
+}
 
 /// Captured result of executing the `ord` CLI in-process via [`run_in_process`].
 #[derive(Debug, Clone, PartialEq, Eq)]
