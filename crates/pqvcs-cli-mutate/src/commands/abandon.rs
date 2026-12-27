@@ -114,17 +114,9 @@ fn compute_abandon(
     let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     for rev_id in &replay_order {
         let change = load_change_cached(store, rev_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            change,
-            active_wc,
-            "abandon",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "abandon")?;
     }
 
     let now = SystemClock.now();

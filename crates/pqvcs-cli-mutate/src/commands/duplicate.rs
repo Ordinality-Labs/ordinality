@@ -260,7 +260,6 @@ fn compute_duplicate(
     }
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     let destinations = if args.destination.is_empty() {
         None
@@ -281,7 +280,6 @@ fn compute_duplicate(
             let dest_change = load_change(store, dest_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 dest_id,
                 &dest_change,
                 active_wc,
@@ -296,14 +294,7 @@ fn compute_duplicate(
 
     for rev_id in &order {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            active_wc,
-            "duplicate",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "duplicate")?;
     }
 
     let now = SystemClock.now();

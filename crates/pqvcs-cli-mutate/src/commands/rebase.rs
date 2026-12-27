@@ -398,18 +398,10 @@ fn compute_rebase(
         ));
     }
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     for dest_id in &destinations {
         let dest_change = load_change_cached(store, dest_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            dest_id,
-            dest_change,
-            active_wc,
-            "rebase onto",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, dest_id, dest_change, active_wc, "rebase onto")?;
     }
 
     let now = SystemClock.now();
@@ -426,27 +418,13 @@ fn compute_rebase(
             )));
         }
         let target_change = load_change_cached(store, &target, &mut changes)?.clone();
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            &target,
-            &target_change,
-            active_wc,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, &target, &target_change, active_wc, "rebase")?;
 
         let descendants = descendants_of_target_cached(store, view, &target, &mut changes)?;
         let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
         for desc_id in &desc_order {
             let desc_change = load_change_cached(store, desc_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                desc_id,
-                desc_change,
-                active_wc,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, desc_id, desc_change, active_wc, "rebase")?;
         }
 
         // Phase 1: rebase descendants of `target` onto `target`'s original parents.
@@ -514,14 +492,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                active_wc,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "rebase")?;
         }
 
         let mut roots = HashSet::new();
@@ -584,14 +555,7 @@ fn compute_rebase(
         let order = topo_sort_cached(store, &to_rebase, &mut changes)?;
         for rev_id in &order {
             let change = load_change_cached(store, rev_id, &mut changes)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                rev_id,
-                change,
-                active_wc,
-                "rebase",
-            )?;
+            ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "rebase")?;
         }
 
         replay_set(

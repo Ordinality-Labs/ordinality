@@ -355,7 +355,6 @@ fn discover_linear_stack(
     let active_wc = repo.workspace_working_copy(view)?.clone();
     let children = reachable_children(store, view)?;
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     if args.destination.len() > 1 {
         return Err(CliError::Integrate(
@@ -480,27 +479,13 @@ fn discover_linear_stack(
     // Validate no existing conflicts on base, stack revisions, and trailing WC.
     if let Some(base_id) = &target_base {
         let base_change = load_change(store, base_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            base_id,
-            &base_change,
-            &active_wc,
-            "rebase onto",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, base_id, &base_change, &active_wc, "rebase onto")?;
     }
 
     let mut stack = Vec::with_capacity(rev_ids.len());
     for rev_id in &rev_ids {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &active_wc,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, &active_wc, "rebase")?;
         stack.push(StackItem {
             rev_id: rev_id.clone(),
             description: change.description,
@@ -508,14 +493,7 @@ fn discover_linear_stack(
     }
     if let Some(wc_id) = &trailing_wc {
         let wc_change = load_change(store, wc_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            wc_id,
-            &wc_change,
-            &active_wc,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, wc_id, &wc_change, &active_wc, "rebase")?;
     }
 
     Ok(DiscoveredStack {

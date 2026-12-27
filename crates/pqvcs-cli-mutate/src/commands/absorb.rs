@@ -163,15 +163,7 @@ fn compute_absorb(
     let parent_change = load_change(store, &parent_id)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &source_id,
-        &source_change,
-        active_wc,
-        "absorb",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "absorb")?;
 
     // Collect all strict ancestors of `source_id`.
     let ancestors_of_source = collect_ancestors(store, std::slice::from_ref(&parent_id))?;
@@ -200,14 +192,7 @@ fn compute_absorb(
     sorted_candidates.sort_by(|a, b| a.digest().cmp(b.digest()));
     for cand_id in &sorted_candidates {
         let cand_change = load_change(store, cand_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            cand_id,
-            &cand_change,
-            active_wc,
-            "absorb into",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, cand_id, &cand_change, active_wc, "absorb into")?;
     }
 
     // Route discrete hunks per modified file.
@@ -249,14 +234,7 @@ fn compute_absorb(
     sorted_affected.sort_by(|a, b| a.digest().cmp(b.digest()));
     for rev_id in &sorted_affected {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            active_wc,
-            "absorb",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "absorb")?;
     }
 
     // Materialize the remaining source tree containing only unabsorbed changes.

@@ -69,11 +69,9 @@ pub(super) fn compute_splice_rebase(
     let anchor_change = load_change(store, &anchor)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
     ensure_no_existing_conflicts(
         &mut cache,
-        &mut clean_trees,
         &anchor,
         &anchor_change,
         active_wc,
@@ -84,7 +82,6 @@ pub(super) fn compute_splice_rebase(
             let parent_change = load_change(store, parent_id)?;
             ensure_no_existing_conflicts(
                 &mut cache,
-                &mut clean_trees,
                 parent_id,
                 &parent_change,
                 active_wc,
@@ -149,14 +146,7 @@ pub(super) fn compute_splice_rebase(
 
     for rev_id in &order {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            active_wc,
-            "rebase",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "rebase")?;
     }
 
     let now = SystemClock.now();

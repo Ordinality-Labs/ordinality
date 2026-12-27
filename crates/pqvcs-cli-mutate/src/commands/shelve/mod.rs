@@ -529,8 +529,9 @@ fn apply_or_pop(
     let active_wc = repo.workspace_working_copy(&view)?;
     let current = load_change(repo.store(), active_wc)?;
 
-    let merged = tree_merge::merge_trees(
-        repo.store(),
+    let mut cache = TreeCache::new(repo.store());
+    let merged = tree_merge::merge_trees_with_cache(
+        &mut cache,
         repo.config().hash,
         &shelf.base_tree,
         &current.tree,
@@ -643,8 +644,9 @@ fn apply_or_pop_dry_run(
         let shelf = load_shelf(state.repo, name)?;
         let view = state.effective_view()?;
         let current = load_change(state.overlay, state.repo.workspace_working_copy(&view)?)?;
-        let merged = tree_merge::merge_trees(
-            state.overlay,
+        let mut cache = TreeCache::new(state.overlay);
+        let merged = tree_merge::merge_trees_with_cache(
+            &mut cache,
             state.repo.config().hash,
             &shelf.base_tree,
             &current.tree,
