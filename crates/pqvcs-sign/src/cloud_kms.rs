@@ -24,7 +24,7 @@ use crate::base64::{decode_standard_whitespace, decode_url, encode_standard, enc
 use crate::error::ToolError;
 use crate::https::{https_request_with_headers, HttpsUrl};
 use crate::json::Json;
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 use crate::regular_file::read_regular_file_bounded;
 
 /// Maximum response size from remote KMS APIs (64 KiB).

@@ -122,19 +122,22 @@ Colocation refuses a `.git` file, a bare repository, or a repository with `core.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
-### `ord pr <list | view | create | review | merge>`
+### `ord pr <check | list | view | create | review | merge>`
 
-The `ord pr` subcommands manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
+The `ord pr` subcommands run local read-only readiness checks (`check`) and manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
 
+- `ord pr check [--head <BRANCH> | --stack] [--base <BRANCH>] [--against <REV>]... [--compare <OLD_REVSET> | --predecessors] [--require-proof] [--proof <PATH>] [--overlay-cap-mib <MIB>] [--remote <REMOTE>] [--json]`: runs a strictly local, read-only readiness preflight under a shared read lock with zero network calls and zero repository mutations. Orchestrates offline repository verification, signed human/agent provenance (with an advisory note for unverified Git metadata), in-memory merge rehearsal against the base branch and optional `--against <REV>` sibling candidates, optional `Change_ID`-aware range-diff (`--compare` / `--predecessors`), and offline `.ocp` proof verification (`--proof` / `--require-proof`). Exits `0` (`ready`), `1` (`blocked`), or `2` (`incomplete`).
 - `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
 - `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
-- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
+- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--check] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--check` to run the read-only readiness preflight first and abort before pushing or invoking `gh`/`glab` if readiness is `blocked` or `incomplete`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
 - `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--dry-run] [--json]`: submits a review on a pull or merge request.
 - `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
 
 ```console
+ord pr check --json
+ord pr check --stack --require-proof
 ord pr list
-ord pr create --push --draft
+ord pr create --check --push --draft
 ord pr create --stack --attach-proof --dry-run
 ord pr review 42 --approve
 ord pr merge 42 --squash --delete-branch

@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::base64::encode_url;
 use crate::error::ToolError;
 use crate::https::{https_get_utf8, https_request_with_headers, HttpsUrl};
-use crate::json_parse::{parse_json, JsonValue};
+use crate::json::{parse_json, JsonValue};
 
 /// Maximum OIDC discovery or token response size (128 KiB).
 const MAX_OIDC_HTTP_BYTES: usize = 128 * 1024;
