@@ -15,11 +15,14 @@ use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::merge_trees;
 
+use pqvcs_cli_engine::commands::apply_core::hunk::{
+    diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch, LineEndingMismatch,
+};
+
 use super::binary::{apply_binary_block, BinaryBlockKind};
 use super::hunk::{
-    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
-    expected_deleted_file, materialize_created_file, synthesize_absent_file_three_way,
-    synthesize_three_way, HunkFailure, LineEndingMismatch,
+    apply_hunks_exact, expected_deleted_file, materialize_created_file,
+    synthesize_absent_file_three_way, synthesize_three_way, HunkFailure,
 };
 use super::parser::{FilePatch, Hunk, PatchOp};
 use super::{ApplyPlan, FileOutcome, FileOutcomeStatus};
