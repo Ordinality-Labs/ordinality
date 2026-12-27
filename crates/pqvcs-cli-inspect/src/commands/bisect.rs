@@ -8,7 +8,7 @@
 mod dag;
 mod materialize;
 mod render;
-mod state;
+pub(crate) mod state;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -109,7 +109,11 @@ pub struct BisectStatusArgs {}
 
 /// Arguments of `ord bisect reset`.
 #[derive(Debug, Args)]
-pub struct BisectResetArgs {}
+pub struct BisectResetArgs {
+    /// Remove an unreadable `.ord/bisect-state.json` file directly without restoring the pre-bisect working copy.
+    #[arg(long)]
+    pub force: bool,
+}
 
 /// Dispatches an `ord bisect` subcommand.
 pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError> {
@@ -120,7 +124,7 @@ pub fn bisect(command: &BisectCommand, ctx: &RunContext) -> Result<(), CliError>
         BisectCommand::Skip(args) => skip(args, ctx),
         BisectCommand::Run(args) => run_automated(args, ctx),
         BisectCommand::Status(_) => status(ctx),
-        BisectCommand::Reset(_) => reset(ctx),
+        BisectCommand::Reset(args) => reset(args, ctx),
     }
 }
 
@@ -451,9 +455,42 @@ fn status(ctx: &RunContext) -> Result<(), CliError> {
     emit_output(&output, ctx)
 }
 
-fn reset(ctx: &RunContext) -> Result<(), CliError> {
+fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
-    let state = load_active_state(&repo)?;
+    let state = match BisectState::load(&repo) {
+        Ok(Some(state)) => state,
+        Ok(None) => {
+            return Err(CliError::Bisect(
+                "no bisect session is active; nothing was changed; run 'ord bisect start --bad <rev> --good <rev>' to start one".to_owned(),
+            ));
+        }
+        Err(CliError::CorruptLocalMetadata { .. }) if args.force => {
+            BisectState::remove_force(&repo)?;
+            if !ctx.is_json() {
+                ctx.write_warning(
+                    "removed unreadable .ord/bisect-state.json; your working copy was left unchanged — run 'ord status' to inspect working-copy files",
+                );
+            }
+            let output = BisectOutput {
+                action: "reset",
+                command_name: "bisect reset",
+                active: false,
+                state_label: "reset",
+                original_revision: None,
+                bad: None,
+                good: Vec::new(),
+                skipped: Vec::new(),
+                current: None,
+                remaining_candidates: 0,
+                estimated_steps: 0,
+                steps: Vec::new(),
+                culprit: None,
+                ambiguous_candidates: Vec::new(),
+            };
+            return emit_output(&output, ctx);
+        }
+        Err(err) => return Err(err),
+    };
 
     if state.checked_out_tree != state.original_tree {
         materialize_tree_diff(
