@@ -526,6 +526,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             "scripts/check-visibility-ratchet.py",
             "scripts/visibility-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",
+            "scripts/artifact_schema_fixtures.py",
             "scripts/test_artifact_schemas.py",
             "scripts/test_artifact_schemas_batch.py",
             "scripts/validate_artifact_schemas.py",
@@ -647,6 +648,66 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             {"fault": "false", "no_default": "false", "e5": "true", "doctest": "false"},
         )
 
+    def test_tracked_scripts_no_unlisted_fallthrough(self) -> None:
+        tracked_scripts = [p for p in git(ROOT, "ls-files", "scripts/").splitlines() if p]
+        self.assertGreater(len(tracked_scripts), 0)
+
+        # Cross-OS Rust scripts intentionally rely on the all-OS `*)` fallthrough branch
+        # because both scripts/check.sh (Linux) and scripts/check.ps1 (Windows) invoke them.
+        intentional_all_os_fallthrough = {
+            "scripts/generate-firewall-graph.py",
+            "scripts/generate_firewall_graph.py",
+        }
+        actual_all_os_fallthrough: set[str] = set()
+        for path in tracked_scripts:
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            if (
+                scoped["linux_rust"] == "true"
+                and scoped["windows_rust"] == "true"
+                and scoped["macos_rust"] == "true"
+                and scoped["macos_specific"] == "false"
+            ):
+                actual_all_os_fallthrough.add(path)
+
+        self.assertEqual(
+            actual_all_os_fallthrough,
+            intentional_all_os_fallthrough,
+            "Tracked scripts/ files fell through to the all-OS wildcard branch in scripts/ci-scope.sh; "
+            "classify them explicitly or document why they require cross-OS Rust checks",
+        )
+
+        # Unknown/untracked paths must still fail closed via the `*)` wildcard branch.
+        unknown_out = self.run_classify_stdin(
+            "scripts/__unlisted_fallthrough_sentinel__.sh\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(
+            {
+                k: unknown_out[k]
+                for k in (
+                    "rust",
+                    "linux_rust",
+                    "windows_rust",
+                    "macos_rust",
+                    "macos_specific",
+                    "static_scripts",
+                    "tier",
+                    "affected_crates",
+                )
+            },
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "macos_rust": "true",
+                "macos_specific": "false",
+                "static_scripts": "false",
+                "tier": "high-risk-core",
+                "affected_crates": "",
+            },
+        )
+
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
         cases = (
             ("crates/pqvcs-cli/src/main.rs\n", "true"),
@@ -654,6 +715,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             ("Cargo.lock\n", "true"),
             ("scripts/check.sh\n", "false"),
             ("scripts/cargo-env.sh\n", "false"),
+            ("scripts/agent-workflows-doc-smoke.sh\n", "false"),
             ("scripts/onramp-action-test.sh\n", "true"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
@@ -670,6 +732,41 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             with self.subTest(paths=paths.strip() or "<empty>"):
                 out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_rust"], expected_macos_rust)
+
+        smoke_out = self.run_classify_stdin(
+            "scripts/agent-workflows-doc-smoke.sh\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(
+            {
+                k: smoke_out[k]
+                for k in (
+                    "rust",
+                    "linux_rust",
+                    "windows_rust",
+                    "macos_rust",
+                    "macos_specific",
+                    "static_scripts",
+                    "deps",
+                )
+            },
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "false",
+                "macos_rust": "false",
+                "macos_specific": "false",
+                "static_scripts": "false",
+                "deps": "false",
+            },
+        )
+        self.assertEqual(
+            self.classify_graph_in_process(
+                ["crates/pqvcs-bench/src/lib.rs", "scripts/agent-workflows-doc-smoke.sh"]
+            ),
+            {"fault": "true", "no_default": "true", "e5": "true", "doctest": "true"},
+        )
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
         repo, base_sha = self.init_repo()
