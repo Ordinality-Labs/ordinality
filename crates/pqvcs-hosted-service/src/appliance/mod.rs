@@ -2,9 +2,20 @@
 //! recording, and offline-verifiable evidence export workflows.
 
 mod bootstrap;
+mod iam;
+mod iam_types;
+mod oidc;
 mod ops;
 
 pub use bootstrap::bootstrap_appliance;
+pub use iam::{
+    configure_oidc, export_audit_jsonl, load_iam_state, register_repository,
+    revoke_user_credential, RegisterRepoOptions,
+};
+pub use oidc::{
+    generate_es256_signing_key, sign_es256_jwt, verify_oidc_jwt, JwkKey, OidcConfig,
+    OidcExchangeServer, OidcGroupBinding,
+};
 pub use ops::{export_evidence, publish_policy, record_witness};
 
 use std::fs;
@@ -17,7 +28,7 @@ use pqvcs_hosted_net::tls::cert_digest;
 use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_ops::hosted_terms::G1Signature;
+use pqvcs_server_hosted_ops::hosted_terms::G1Signature;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
@@ -151,6 +162,10 @@ pub struct BootstrapOutput {
     pub operator_credentials: PathBuf,
     /// Path to the root CA certificate DER (`tls/ca.der`).
     pub ca_cert_der: PathBuf,
+    /// Path to the appliance IAM state file (`iam-state.json`).
+    pub iam_state_path: PathBuf,
+    /// Path to the SIEM JSONL audit log (`data/audit/events.jsonl`).
+    pub audit_jsonl_path: PathBuf,
     /// Hex-encoded 48-byte enrollment preview digest required for `--approve-digest`.
     pub preview_digest_hex: String,
     /// Provisioned hosted scope.
@@ -190,6 +205,18 @@ impl AwsLcKey {
             pkcs8: pkcs8_doc.as_ref().to_vec(),
         })
     }
+
+    pub(super) fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, String> {
+        let alg = &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let key_pair = EcdsaKeyPair::from_pkcs8(alg, pkcs8)
+            .map_err(|_| "failed to parse ECDSA P-256 PKCS#8 private key".to_owned())?;
+        let public_key = key_pair.public_key().as_ref().to_vec();
+        Ok(Self {
+            key_pair,
+            public_key,
+            pkcs8: pkcs8.to_vec(),
+        })
+    }
 }
 
 impl PublicKeyData for AwsLcKey {
@@ -221,8 +248,7 @@ pub(super) struct ApplianceCa {
 type MintedLeaf = (Vec<u8>, Vec<u8>, [u8; 48]);
 
 impl ApplianceCa {
-    pub(super) fn generate(cn: &str) -> Result<Self, String> {
-        let ca_key = AwsLcKey::generate()?;
+    pub(super) fn ca_params(cn: &str) -> CertificateParams {
         let mut params = CertificateParams::default();
         params.distinguished_name.push(DnType::CommonName, cn);
         params.serial_number = Some(SerialNumber::from_slice(&[1]));
@@ -230,6 +256,12 @@ impl ApplianceCa {
         params.not_after = rcgen::date_time_ymd(2039, 12, 31);
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params
+    }
+
+    pub(super) fn generate(cn: &str) -> Result<Self, String> {
+        let ca_key = AwsLcKey::generate()?;
+        let params = Self::ca_params(cn);
         let cert = params
             .self_signed(&ca_key)
             .map_err(|err| format!("failed to self-sign appliance CA: {err}"))?;
@@ -238,6 +270,24 @@ impl ApplianceCa {
             ca_key,
             ca_params: params,
         })
+    }
+
+    pub(super) fn from_pkcs8_and_der(
+        cn: &str,
+        ca_der: Vec<u8>,
+        ca_key_pkcs8: &[u8],
+    ) -> Result<Self, String> {
+        let ca_key = AwsLcKey::from_pkcs8(ca_key_pkcs8)?;
+        let ca_params = Self::ca_params(cn);
+        Ok(Self {
+            ca_der,
+            ca_key,
+            ca_params,
+        })
+    }
+
+    pub(super) fn ca_key_pkcs8(&self) -> &[u8] {
+        &self.ca_key.pkcs8
     }
 
     pub(super) fn mint_leaf(
@@ -266,6 +316,37 @@ impl ApplianceCa {
         let cert = params
             .signed_by(&key, &issuer)
             .map_err(|err| format!("failed to sign leaf cert for {identity}: {err}"))?;
+        let der = cert.der().to_vec();
+        let digest = cert_digest(&der);
+        Ok((der, key.pkcs8, digest))
+    }
+
+    pub(super) fn mint_short_lived_client_leaf(
+        &self,
+        identity: &str,
+        serial: u64,
+        not_before_secs: u64,
+        not_after_secs: u64,
+    ) -> Result<MintedLeaf, String> {
+        if not_after_secs <= not_before_secs {
+            return Err("short-lived leaf not_after must be after not_before".to_owned());
+        }
+        let key = AwsLcKey::generate()?;
+        let mut params = CertificateParams::new(vec![identity.to_owned()])
+            .map_err(|err| format!("failed to build client cert params for {identity}: {err}"))?;
+        params.distinguished_name.push(DnType::CommonName, identity);
+        let serial_bytes = serial.to_be_bytes();
+        params.serial_number = Some(SerialNumber::from_slice(&serial_bytes));
+        params.not_before =
+            (std::time::UNIX_EPOCH + std::time::Duration::from_secs(not_before_secs)).into();
+        params.not_after =
+            (std::time::UNIX_EPOCH + std::time::Duration::from_secs(not_after_secs)).into();
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let issuer = Issuer::from_params(&self.ca_params, &self.ca_key);
+        let cert = params.signed_by(&key, &issuer).map_err(|err| {
+            format!("failed to sign short-lived client cert for {identity}: {err}")
+        })?;
         let der = cert.der().to_vec();
         let digest = cert_digest(&der);
         Ok((der, key.pkcs8, digest))

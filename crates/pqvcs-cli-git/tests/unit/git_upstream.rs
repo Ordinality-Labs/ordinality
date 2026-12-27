@@ -62,6 +62,7 @@ fn test_config() -> GitConfig {
         object_format: ObjectFormat::Sha1,
         ref_storage: RefStorage::Files,
         sparse_checkout: false,
+        partial_clone_remote: None,
         worktree: None,
         bare: false,
         filters: Default::default(),

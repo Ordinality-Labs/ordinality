@@ -100,9 +100,9 @@ pub(super) fn resolve_fast_state(
     }
 }
 
-pub(super) fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
+pub(super) fn state_is_stale(repo: &Repo, state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
     if let Some(sync) = sync {
-        !same_state(state, sync)
+        !same_state(repo, state, sync)
     } else {
         !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }

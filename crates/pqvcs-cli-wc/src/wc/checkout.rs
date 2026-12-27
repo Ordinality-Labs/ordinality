@@ -45,6 +45,8 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, View};
 use pqvcs_kernel::record::op_type;
+#[cfg(any(unix, windows))]
+use pqvcs_kernel::store::PackIndexSnapshot;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
@@ -104,11 +106,6 @@ const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 #[cfg(test)]
 use self::sync::SYNC_WORKERS;
 use self::sync::{PendingSync, SyncPool};
-
-/// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
-/// sparse size cannot trigger an oversized allocation.
-#[cfg(any(unix, windows))]
-const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One rescue Operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,7 +573,8 @@ pub fn retry_pending_with_state(
         }
     }
 
-    let (report, mut next, delta) = ctx.into_report_and_state();
+    let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
+    let (report, mut next, delta) = ctx.into_report_and_state(bind, false);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }
@@ -1236,6 +1234,10 @@ struct Ctx<'a> {
     /// Step 3 file fingerprints for regular files read during this checkout.
     #[cfg(any(unix, windows))]
     prepass_files: HashMap<Vec<u8>, dir_cache::PrepassFile>,
+    /// Shared pack-index snapshot captured once before Step 3 prepass so
+    /// settled packed files avoid per-file loose `statx` and packs-dir probes.
+    #[cfg(any(unix, windows))]
+    prepass_pack_snapshot: Option<PackIndexSnapshot>,
     /// Wall-clock timestamp captured before Step 3 begins, used as the
     /// conservative racy-clean reference for single-read Step 4 rechecks.
     #[cfg(any(unix, windows))]
@@ -1306,6 +1308,8 @@ impl<'a> Ctx<'a> {
             dir_cache,
             #[cfg(any(unix, windows))]
             prepass_files: HashMap::new(),
+            #[cfg(any(unix, windows))]
+            prepass_pack_snapshot: None,
             #[cfg(any(unix, windows))]
             observed_ns: dir_cache::now_ns(),
             remaining_blob_uses: HashMap::new(),
@@ -1571,24 +1575,22 @@ impl<'a> Ctx<'a> {
         m: &Metadata,
         link: bool,
     ) -> Result<Option<ObjectId>, CliError> {
-        let recorded = Self::recorded_content_in(&self.old, path, m.len(), mtime_ns(m), link);
-        let data = if link {
-            fs::read_link(abs)
+        let (len, mtime, alg) = (m.len(), mtime_ns(m), self.repo.config().hash);
+        let fallback = || Self::recorded_content_in(&self.old, path, len, mtime, link);
+        if link {
+            let Some(d) = fs::read_link(abs)
                 .ok()
                 .and_then(|t| os_bytes(t.as_os_str()))
-        } else {
-            dir_cache::note_file_read();
-            fs::read(abs).ok()
-        };
-        match data {
-            Some(d) => Ok(Some(store_file(
-                store,
-                self.repo.config().hash,
-                &d,
-                &self.params,
-            )?)),
-            None => Ok(recorded),
+            else {
+                return Ok(fallback());
+            };
+            return Ok(Some(store_file(store, alg, &d, &self.params)?));
         }
+        dir_cache::note_file_read();
+        let Ok(file) = File::open(abs) else {
+            return Ok(fallback());
+        };
+        Self::store_regular_file_reader(store, alg, &self.params, &self.old, path, len, mtime, file)
     }
 
     /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
@@ -1930,28 +1932,16 @@ impl<'a> Ctx<'a> {
         old_unchanged.chain(delta_present)
     }
 
-    /// Applies the recorded delta overlay onto `old` in place and returns the
-    /// checkout report, resulting [`WcState`], and incremental [`WcStateDelta`]
-    /// when any records changed.
-    fn into_report_and_state(mut self) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
-        let mut upserts = Vec::new();
-        let mut deletes = Vec::new();
-        for (path, change) in self.next_delta {
-            match change {
-                Some(record) => upserts.push((path, record)),
-                None => deletes.push(path),
-            }
-        }
-        self.old.records.apply_delta(&upserts, &deletes);
-        let delta = if upserts.is_empty() && deletes.is_empty() {
-            None
-        } else {
-            Some(WcStateDelta::Records {
-                written_ms: self.old.written_ms,
-                upserts,
-                deletes,
-            })
-        };
+    /// Applies `next_delta` onto `old` in place and returns the checkout
+    /// report, resulting [`WcState`], and incremental [`WcStateDelta`] when
+    /// any records or base-tree metadata changed.
+    fn into_report_and_state(
+        mut self,
+        target_tree: Option<&ObjectId>,
+        saw_empty_dir: bool,
+    ) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
+        let delta =
+            plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
         (self.report, self.old, delta)
     }
 
@@ -3140,106 +3130,7 @@ fn run(
     empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
 
     // Step 3: the rescue pre-pass.
-    let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
-    let mut rescue = Vec::new();
-    let mut looked: HashSet<Vec<u8>> = HashSet::new();
-    let rescue_batch = repo.store().batch();
-    let changes = removals
-        .iter()
-        .map(|p| (p, None))
-        .chain(writes.iter().map(|(p, e)| (p, Some(e))));
-    for (path, want) in changes {
-        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
-        let other_case_path = if !disk.is_absent() {
-            ctx.actual_disk_path(path)?
-        } else {
-            None
-        };
-        let had = if mode == Mode::Resume && ctx.was_materialized(path) {
-            ctx.cache.flat_entry_at_with(from, path, EmptyDirs::Omit)?
-        } else {
-            None
-        };
-        let mut action = match (&other_case_path, want) {
-            // A differently-cased entry on disk means `path` itself is absent:
-            // never delete another spelling on removal.
-            (Some(_), None) => Action::Done,
-            // A differently-cased entry on disk cannot satisfy a write target.
-            (Some(actual), Some(_)) => {
-                if mode == Mode::Resume {
-                    match actions.get(actual) {
-                        Some(Action::Proceed) => Action::Proceed,
-                        _ => Action::Left,
-                    }
-                } else if actions.contains_key(actual) {
-                    Action::Proceed
-                } else if ctx.prepass_content(actual, &disk, &mut rescue).is_none() {
-                    Action::Left
-                } else {
-                    Action::Proceed
-                }
-            }
-            (None, _) => {
-                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
-                    Action::Done
-                } else if (mode == Mode::Resume
-                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
-                    || ctx.prepass_content(path, &disk, &mut rescue).is_none()
-                {
-                    Action::Left
-                } else {
-                    Action::Proceed
-                }
-            }
-        };
-        // In resume mode, propagate a leave decision from a blocking ancestor
-        // to dependent writes so recovery never removes an edited or newly
-        // created parent file. The blocker is looked up by its on-disk
-        // spelling: on a case-insensitive disk `CONFIG` blocks `config/x`.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
-            && mode == Mode::Resume
-        {
-            let a = ctx.actual_disk_path(a)?.unwrap_or_else(|| a.clone());
-            let leave_blocker = match actions.get(&a) {
-                Some(Action::Left) => true,
-                Some(Action::Proceed) => false,
-                _ => {
-                    let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
-                    let had_a = if ctx.was_materialized(&a) {
-                        ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
-                    } else {
-                        None
-                    };
-                    !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
-                }
-            };
-            if leave_blocker {
-                action = Action::Left;
-            }
-        }
-        looked.insert(path.clone());
-        if action == Action::Done {
-            match want {
-                Some(e) => {
-                    let st = ctx.done_state(e, &disk)?;
-                    ctx.set_record(path, st);
-                }
-                None => {
-                    ctx.next_remove(path);
-                }
-            }
-        }
-        actions.insert(path.clone(), action);
-        // Something that isn't a directory where a directory must go.
-        if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action)
-            && looked.insert(a.clone())
-        {
-            let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
-            // What can't be stored there stays, and the write is refused later.
-            let _ = ctx.prepass_content(a, &in_way, &mut rescue);
-        }
-    }
-    ctx.rescue_with_batch(rescue_batch, rescue)?;
+    let actions = ctx.run_rescue_prepass(from, mode, &removals, &writes)?;
     #[cfg(test)]
     dir_cache::note_blob_cache_peak(ctx.cache.peak_blob_bytes());
     for (p, e) in &writes {
@@ -3360,7 +3251,12 @@ fn run(
         }
     }
     ctx.flush_dirty_dirs()?;
-    let (report, mut next, delta) = ctx.into_report_and_state();
+    let synced = mode == Mode::Normal
+        && !plan.to_saw_submodule
+        && (ctx.old.base_tree.as_ref() == Some(from)
+            || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
+    let (report, mut next, delta) =
+        ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     if delta.is_some() || !next.has_on_disk_base() {
         next.save_with_delta(repo, delta.as_ref())?;
     }

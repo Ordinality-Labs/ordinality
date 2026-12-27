@@ -248,16 +248,6 @@ fn create_refusal_next_action(refusal: &PccRefusal, path_text: Option<&str>, jso
     )
 }
 
-/// Formats an `ord proof create` refusal in either JSON or plain human text.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_create_refusal(
-    refusal: &PccRefusal,
-    expected_scope: &[Vec<u8>],
-    json: bool,
-) -> String {
-    format_create_refusal_styled(refusal, expected_scope, json, Style::plain())
-}
-
 /// Formats an `ord proof create` refusal in either JSON or human text styled with [`Style`].
 pub(crate) fn format_create_refusal_styled(
     refusal: &PccRefusal,
@@ -472,25 +462,6 @@ pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> Str
     })
 }
 
-/// Formats an accepted `ord proof verify` result in either JSON or plain human text.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_accepted(
-    digests: &ProofDigests,
-    witness_quorum: WitnessQuorumState,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-    json: bool,
-) -> String {
-    format_verify_accepted_styled(
-        digests,
-        witness_quorum,
-        evaluation_time,
-        version,
-        json,
-        Style::plain(),
-    )
-}
-
 /// Formats an accepted `ord proof verify` result in either JSON or human text styled with [`Style`].
 pub(crate) fn format_verify_accepted_styled(
     digests: &ProofDigests,
@@ -536,27 +507,6 @@ pub(crate) fn format_verify_accepted_styled(
     json::success_stream("proof verify", 1024, |w| {
         w.object(write_fields);
     })
-}
-
-/// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_refusal(
-    refusal: &PccRefusal,
-    expected_scope: Option<&[Vec<u8>]>,
-    cause: Option<Json>,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-    json: bool,
-) -> String {
-    format_verify_refusal_styled(
-        refusal,
-        expected_scope,
-        cause,
-        evaluation_time,
-        version,
-        json,
-        Style::plain(),
-    )
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or human text styled with [`Style`].
@@ -669,17 +619,6 @@ pub(crate) fn format_verify_refusal_with_next_action_styled(
         next_action_override.unwrap_or_else(|| human_refusal_next_action(refusal)),
     );
     out
-}
-
-/// Formats an `ord proof verify` incomplete verdict in either JSON or plain human text.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_incomplete(
-    incomplete: &IncompleteProof,
-    evaluation_time: Option<u64>,
-    version: ProofVersion,
-    json: bool,
-) -> String {
-    format_verify_incomplete_styled(incomplete, evaluation_time, version, json, Style::plain())
 }
 
 /// Formats an `ord proof verify` incomplete verdict in either JSON or human text styled with [`Style`].

@@ -161,6 +161,9 @@ fn packed_lightweight_tag_verifies_from_sync_point_without_loading_full_mapping(
     // Ensure mapping-cache is populated.
     let _ = mapping::load(&f.repo, &f.idx).unwrap();
 
+    // Remove ref-state-cache so this test exercises packed lightweight tag
+    // verification inside read_files_state_with_limits without loading full mapping.
+    let _ = fs::remove_file(f.repo.dir().join("git").join("ref-state-cache"));
     mapping::reset_cache_read_counts();
     refs::reset_files_state_scan_count();
     assert!(!has_pending_import(&f.repo, &f.idx).unwrap());

@@ -903,10 +903,10 @@ fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
+pub(crate) fn require_owner(path: &Path, meta: &fs::Metadata, uid: u32) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
-    if metadata.uid() != uid {
+    if meta.uid() != uid {
         return Err(owner_denied(path));
     }
     Ok(())
@@ -971,13 +971,13 @@ impl ExpectedUserSid {
 /// BUILTIN\Administrators only when CheckTokenMembership says the current
 /// process token is a member of that group. There are no broader exceptions.
 #[cfg(windows)]
-struct WindowsOwnerChecker {
+pub(crate) struct WindowsOwnerChecker {
     user: ExpectedUserSid,
 }
 
 #[cfg(windows)]
 impl WindowsOwnerChecker {
-    fn current_process() -> Self {
+    pub(crate) fn current_process() -> Self {
         Self {
             user: ExpectedUserSid::CurrentProcess,
         }
@@ -990,7 +990,7 @@ impl WindowsOwnerChecker {
         }
     }
 
-    fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
+    pub(crate) fn check_handle(&self, path: &Path, file: &File) -> Result<(), CliError> {
         let Some(owner) =
             crate::windows_owner::file_owner_sid(file).map_err(|e| CliError::io(path, e))?
         else {

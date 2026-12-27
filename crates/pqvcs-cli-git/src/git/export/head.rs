@@ -86,17 +86,23 @@ pub(super) fn repository_deletion_intent(
     Ok(deletions)
 }
 
-pub(super) fn unborn_head(observed: &HeadState, sync: Option<&GitSyncRecord>) -> HeadState {
+pub(super) fn unborn_head(
+    ws_name: &[u8],
+    observed: &HeadState,
+    sync: Option<&GitSyncRecord>,
+) -> HeadState {
     if let HeadState::Unborn(name) = observed {
         return HeadState::Unborn(name.clone());
     }
-    if let Some(HeadState::Unborn(name)) = sync.map(|sync| &sync.head) {
+    if let Some(HeadState::Unborn(name)) = sync.and_then(|sync| sync.head_for_workspace(ws_name)) {
         return HeadState::Unborn(name.clone());
     }
     HeadState::Unborn(MAIN_REF.to_vec())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn target_head(
+    ws_name: &[u8],
     observed: &GitState,
     mapping: &Mapping,
     branches: &BTreeMap<Vec<u8>, Option<GitId>>,
@@ -152,8 +158,9 @@ pub(super) fn target_head(
             }
         }
     }
-    if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) =
-        mapping.sync_point().map(|sync| &sync.head)
+    if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) = mapping
+        .sync_point()
+        .and_then(|sync| sync.head_for_workspace(ws_name))
         && let Some(branch) = resolve_branch(name)
     {
         return HeadState::Attached(branch);

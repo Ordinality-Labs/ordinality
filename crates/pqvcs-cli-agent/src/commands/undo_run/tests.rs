@@ -116,7 +116,16 @@ fn prepare_skips_untouched_sibling_directories() {
         inner: f.repo.store(),
         gets: std::cell::RefCell::new(Vec::new()),
     };
-    let prepared = prepare(&counting, &f.idx, &args, None, &[], &[], false).unwrap();
+    let prepared = prepare(
+        &counting,
+        &f.idx,
+        &args,
+        None,
+        &[],
+        &[],
+        crate::wc::portable::NameFolding::default(),
+    )
+    .unwrap();
     assert_eq!(prepared.plans.len(), 1);
     assert_eq!(prepared.plans[0].path, b"touched/item.txt");
     assert_eq!(prepared.plans[0].action, Action::Revert);
@@ -161,7 +170,8 @@ fn render_done_conflict_hints_mention_interactive_resolve_and_show() {
             current: Some(entry),
             merged: None,
         }],
-        current_view: View::new_with_tags(id.clone(), Vec::new(), Vec::new()).unwrap(),
+        current_view: View::new_with_workspaces(id.clone(), Vec::new(), Vec::new(), Vec::new())
+            .unwrap(),
         current_change: Change {
             id: pqvcs_kernel::history::ChangeId::random().unwrap(),
             parents: Vec::new(),
