@@ -300,7 +300,7 @@ fn push_with_terminal_and_input(
                 &parent_tree,
                 &current.tree,
                 &paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));

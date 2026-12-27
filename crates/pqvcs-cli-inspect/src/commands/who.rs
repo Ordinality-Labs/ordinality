@@ -137,7 +137,7 @@ fn path_report_json(
         repo.root(),
         ctx.work_dir(),
         path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(repo)?;
     let mut listing = Listing::open_with_presentation(
@@ -321,7 +321,7 @@ fn path_report(
         repo.root(),
         ctx.work_dir(),
         path,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(repo)?;
     super::warn_if_git_stale(ctx, repo, &idx);

@@ -420,7 +420,7 @@ fn git_wc_rules_inner(
     ) {
         (git, Some(cfg)) => {
             colocate::validate_supported_layout(&cfg)?;
-            Some((git, cfg))
+            Some((git, cfg, None))
         }
         (Some(git), None) => {
             // Put `git` back so the miss branch below reads config with it.
@@ -429,11 +429,14 @@ fn git_wc_rules_inner(
             }
             None
         }
-        (None, None) => {
-            config::read_cache_valid_after_dot_git_check(repo)?.map(|(git, cfg)| (Some(git), cfg))
+        (None, None) if ctx.is_none() && !write_cache_on_miss => {
+            config::read_cached_config_after_dot_git_check(repo, &git_dirs)?
+                .map(|(cfg, hint)| (None, cfg, Some(hint)))
         }
+        (None, None) => config::read_cache_valid_after_dot_git_check(repo, &git_dirs)?
+            .map(|(git, cfg)| (Some(git), cfg, None)),
     };
-    let (git, cfg) = if let Some((cached_git, cfg)) = cached {
+    let (git, cfg) = if let Some((cached_git, cfg, cached_ro)) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
         rules.ignore_case = cfg.ignorecase;
         rules.excludes = Some(excludes_from_config(&git_dirs, &cfg));
@@ -453,7 +456,9 @@ fn git_wc_rules_inner(
             }
             return Ok(rules);
         }
-        let git = match cached_git {
+        let git = match cached_git
+            .or_else(|| cached_ro.and_then(|cached| cached.into_git(repo.root(), &git_dirs)))
+        {
             Some(git) => git,
             None => match Git::find(repo.root()) {
                 Ok(git) => git,

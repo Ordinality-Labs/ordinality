@@ -1,0 +1,139 @@
+# Default values for ordinality-appliance (single-tenant self-hosted governance appliance).
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/ordinality-labs/ordinality-appliance
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  fsGroup: 1001
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8443
+  oidcPort: 8448
+  endpoint: "appliance.ordinality.local:8443"
+  identity: "appliance.ordinality.local"
+  targetRef: "refs/heads/main"
+  annotations: {}
+
+tls:
+  # Optional pre-existing Kubernetes TLS secret containing custom CA/service keys.
+  # When empty, the bootstrap job mints an internal appliance CA and mTLS leaf certificates.
+  existingSecret: ""
+  mountPath: /etc/ordinality/tls
+
+oidc:
+  enabled: true
+  bindPort: 8448
+  issuer: "https://idp.example.com"
+  audience: "ordinality-appliance"
+  groupsClaim: "groups"
+  certTtlSecs: 3600
+  # Optional existing secret containing `jwks.json`.
+  existingJwksSecret: ""
+  # Inline JWKS JSON used when existingJwksSecret is empty.
+  jwksJson: |
+    {"keys": []}
+  # OIDC group-to-HostedGrant RBAC mappings (`GROUP=GRANT1,GRANT2[:REPO1,REPO2]`).
+  groupBindings:
+    - "engineering=enrolled-reader,evidence-writer"
+    - "security-admins=enrolled-reader,policy-publisher,audit-reader"
+
+audit:
+  # Path inside the appliance state volume for structured SIEM JSONL audit logs.
+  jsonlPath: "/var/lib/ordinality/data/audit/events.jsonl"
+
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessMode: ReadWriteMany
+  size: 20Gi
+
+postgres:
+  enabled: true
+  image:
+    repository: postgres
+    tag: "16-alpine"
+    pullPolicy: IfNotPresent
+  database: ordinality
+  username: ordinality
+  # Set via --set postgres.password=... or reference postgres.existingSecret.
+  password: "change-me-in-production"
+  existingSecret: ""
+  port: 5432
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+hostedService:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+witnessOperator:
+  enabled: true
+  ports:
+    witness1: 8444
+    witness2: 8445
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+backupCustody:
+  enabled: true
+  port: 8446
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+telemetryServer:
+  enabled: true
+  port: 8447
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+bootstrap:
+  enabled: true
+  backoffLimit: 3

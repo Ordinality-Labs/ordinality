@@ -42,19 +42,14 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = ctx.open_repo(LockMode::Read)?;
-    let filters = normalize_path_filters(
-        repo.root(),
-        ctx.work_dir(),
-        &args.paths,
-        repo.config().case_insensitive,
-    )?;
+    let folding = repo.config().name_folding();
+    let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = open_index_read_only(&repo)?;
     super::super::warn_if_git_stale(ctx, &repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
-    let resolved_filters =
-        resolve_path_filters(&entries, &filters, repo.config().case_insensitive)?;
+    let resolved_filters = resolve_path_filters(&entries, &filters, folding)?;
 
     if ctx.is_json() {
         let rev_hex = hex::encode(rev_id.digest());

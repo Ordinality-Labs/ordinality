@@ -39,6 +39,7 @@ mod cli_stash_show;
 mod cli_status;
 mod cli_status_read_first;
 mod cli_tag;
+mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;
 mod common_tests;

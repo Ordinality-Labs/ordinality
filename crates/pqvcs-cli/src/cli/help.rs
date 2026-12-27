@@ -10,15 +10,15 @@ use clap::Command as ClapCommand;
 
 use super::dispatch::{skip_global_flags, TopCommand};
 
-pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification";
+pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync";
 
 pub(super) const CLI_LONG_ABOUT: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.
 
-Early developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.";
+Early developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.";
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -82,7 +82,15 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
     },
     HelpCategory {
         heading: "Agent control, proofs, and verification",
-        commands: &["agent", "proof", "verify", "provenance", "who", "key"],
+        commands: &[
+            "agent",
+            "proof",
+            "verify",
+            "provenance",
+            "who",
+            "key",
+            "hosted",
+        ],
     },
     HelpCategory {
         heading: "Inspection and Git colocation",
@@ -266,10 +274,7 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
 pub(super) const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.";
+  ord help templates   Complete log template placeholders, escapes, and styling rules";
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
