@@ -91,7 +91,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         }
         self.assertEqual(release_targets, expected_targets)
         self.assertEqual(preview_targets, expected_targets)
-        self.assertIn("!v*-preview.*", release_text)
+        self.assertIn("!v*-*", release_text)
         self.assertIn("SHA256SUMS", release_text)
         self.assertIn("SHA256SUMS", preview_text)
         self.assertNotIn("SHA256SUMS.txt", preview_text)
