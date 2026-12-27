@@ -13,6 +13,9 @@ mod alias;
 mod color;
 #[cfg(test)]
 mod color_tests;
+mod complete;
+#[cfg(test)]
+mod complete_tests;
 mod dispatch;
 mod fast_path;
 #[cfg(test)]
@@ -342,7 +345,7 @@ enum Command {
 
 /// Builds the full top-level `clap::Command` definition for `ord`.
 pub(crate) fn build_cli_command() -> ClapCommand {
-    help::with_categorized_help(Cli::command())
+    complete::attach_completers(help::with_categorized_help(Cli::command()))
 }
 
 fn is_json_mode(cli: &Cli) -> bool {
@@ -809,6 +812,9 @@ fn finish_exit_code(
 /// returning the process exit code (0 success, 1 failure, 2 usage error,
 /// 3 incomplete proof evidence).
 pub fn run_binary() -> ExitCode {
+    if complete::try_handle_env_completion() {
+        return ExitCode::SUCCESS;
+    }
     crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {

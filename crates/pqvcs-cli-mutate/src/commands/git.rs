@@ -236,14 +236,14 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     crate::git::colocate::colocate(&repo)?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     super::save::print_snapshot_warnings(ctx, &report);
-    let git_dir = bridge.git().map(|g| g.git_dir().to_path_buf());
+    let common_dir = bridge.git().map(|g| g.common_dir().to_path_buf());
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     if ctx.is_json() {
         return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
     }
     let notices =
-        format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
+        format_colocation_interop_notices(&repo, &idx, common_dir.as_deref(), git_config.as_ref())?;
     let mut out = String::from(
         "colocated with Git; use Git normally, or run 'ord git sync' for an explicit sync\n",
     );
