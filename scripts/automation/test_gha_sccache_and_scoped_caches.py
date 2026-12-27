@@ -528,6 +528,25 @@ cat "{caches_file.as_posix()}"
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
 
+    def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job macos_clippy")
+        assert job_match is not None
+        job_body = job_match.group(1)
+        for forbidden in (
+            "actions/setup-ci-tools",
+            "Restore sccache cache",
+            "actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "sccache --show-stats",
+        ):
+            self.assertNotIn(forbidden, job_body)
+
 
 if __name__ == "__main__":
     unittest.main()
