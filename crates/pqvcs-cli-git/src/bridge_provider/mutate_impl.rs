@@ -236,3 +236,35 @@ pub(super) fn remove_git_worktree(primary_root: &Path, ws_root: &Path) {
         let _ = git.worktree_remove(ws_root);
     }
 }
+
+pub(super) fn observe_branch_upstreams(
+    repo: &Repo,
+) -> std::collections::HashMap<Vec<u8>, pqvcs_cli_bridge_api::inspect::StatusUpstream> {
+    if !colocate::is_colocated(repo) {
+        return std::collections::HashMap::new();
+    }
+    if let Ok(dirs) = colocate::resolve_git_dirs(repo.root())
+        && !crate::git::remotes::has_configured_branch_upstream(&dirs.common_dir)
+    {
+        return std::collections::HashMap::new();
+    }
+    match crate::git::config::find_and_read_read_only(repo) {
+        Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => {
+            crate::git::remotes::observe_all_upstreams(&git)
+                .into_iter()
+                .map(|(branch, up)| {
+                    (
+                        branch,
+                        pqvcs_cli_bridge_api::inspect::StatusUpstream {
+                            name: up.name,
+                            ahead: up.ahead,
+                            behind: up.behind,
+                            gone: up.gone,
+                        },
+                    )
+                })
+                .collect()
+        }
+        _ => std::collections::HashMap::new(),
+    }
+}

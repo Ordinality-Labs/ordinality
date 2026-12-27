@@ -474,8 +474,9 @@ impl BridgeProvider for GitBridgeProvider {
         &self,
         repo: &Repo,
         idx: &OpIndex,
+        bridge: Option<&mut BridgeContext>,
     ) -> Result<GitProofObservation, GitProofError> {
-        proof_impl::observe_git_for_proof(repo, idx)
+        proof_impl::observe_git_for_proof(repo, idx, bridge)
     }
 
     fn capture_git_publication(
@@ -485,8 +486,16 @@ impl BridgeProvider for GitBridgeProvider {
         before_branch: &[u8],
         before_head: &[u8],
         ordinal_head: &[u8; 48],
+        bridge: Option<&mut BridgeContext>,
     ) -> Result<GitPublicationCapture, GitProofError> {
-        proof_impl::capture_git_publication(repo, idx, before_branch, before_head, ordinal_head)
+        proof_impl::capture_git_publication(
+            repo,
+            idx,
+            before_branch,
+            before_head,
+            ordinal_head,
+            bridge,
+        )
     }
 
     // --- Rehearse & PR / forge remotes ---
@@ -574,6 +583,13 @@ impl BridgeProvider for GitBridgeProvider {
 
     fn remove_git_worktree(&self, primary_root: &Path, ws_root: &Path) {
         mutate_impl::remove_git_worktree(primary_root, ws_root);
+    }
+
+    fn observe_branch_upstreams(
+        &self,
+        repo: &Repo,
+    ) -> std::collections::HashMap<Vec<u8>, pqvcs_cli_bridge_api::inspect::StatusUpstream> {
+        mutate_impl::observe_branch_upstreams(repo)
     }
 
     // --- Inspect (`status`, `log`, `file`, `who`, `doctor`, `orphan`, `verify`) ---

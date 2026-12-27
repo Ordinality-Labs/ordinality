@@ -53,6 +53,8 @@ pub struct StatusUpstream {
     pub ahead: u64,
     /// Commits behind upstream.
     pub behind: u64,
+    /// Whether the configured upstream ref no longer exists (`[gone]`).
+    pub gone: bool,
 }
 
 /// One non-matching submodule reported by `ord status`.

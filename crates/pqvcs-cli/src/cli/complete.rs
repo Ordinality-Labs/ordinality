@@ -14,8 +14,11 @@ use pqvcs_cli_core::prefs::PrefKey;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
 use pqvcs_cli_inspect_status::commands::config::storage_key_catalog;
 use pqvcs_cli_runtime::term::{CHANGE_PREFIX, HEX_PREFIX};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
 
 /// Maximum number of recent revisions traversed during revision completion so
 /// large repositories stay bounded and responsive.
@@ -110,6 +113,18 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
         "config" => sub.mut_subcommands(|nested| match nested.get_name() {
             "get" | "set" | "unset" => {
                 with_arg_completer(nested, "key", ArgValueCompleter::new(complete_config_keys))
+            }
+            _ => nested,
+        }),
+        "stash" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "apply" | "pop" | "drop" => {
+                with_arg_completer(nested, "stash", ArgValueCompleter::new(complete_stashes))
+            }
+            _ => nested,
+        }),
+        "shelve" => sub.mut_subcommands(|nested| match nested.get_name() {
+            "show" | "apply" | "pop" | "drop" => {
+                with_arg_completer(nested, "name", ArgValueCompleter::new(complete_stashes))
             }
             _ => nested,
         }),
@@ -381,6 +396,90 @@ pub(crate) fn complete_workspaces_in_dir(cwd: &Path, current: &OsStr) -> Vec<Com
         }
         let help = describe_target(&repo, rev_id, "workspace");
         out.push(CompletionCandidate::new(name).help(Some(help.into())));
+    }
+    out
+}
+
+/// Completes active signed stashes (both `stash@{N}` and named stashes) plus
+/// legacy `.ord/shelves/*.json` entries without blocking on `.ord/lock`.
+fn complete_stashes(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok(cwd) = std::env::current_dir() else {
+        return Vec::new();
+    };
+    let Some(prefix) = current.to_str() else {
+        return Vec::new();
+    };
+    let Ok((repo, lock_status)) = Repo::open_read_only_nonblocking(&cwd) else {
+        return Vec::new();
+    };
+    if lock_status != LockProbeStatus::Available {
+        return Vec::new();
+    }
+    let Ok((idx, _report)) = OpIndex::open_read_only(&repo) else {
+        return Vec::new();
+    };
+    let mut stack = Vec::new();
+    for op in idx.ops() {
+        if op.undone {
+            continue;
+        }
+        match op.op_type {
+            op_type::STASH_PUSH => {
+                if let Some(stashed_rev) = op.created.first() {
+                    stack.push((op.op_id.clone(), stashed_rev.clone()));
+                }
+            }
+            op_type::STASH_POP | op_type::STASH_DROP => {
+                if let Some(target_op) = &op.second_input {
+                    stack.retain(|(op_id, _)| op_id != target_op);
+                }
+            }
+            _ => {}
+        }
+    }
+    stack.reverse();
+
+    let mut out = Vec::new();
+    for (index, (_op_id, stash_id)) in stack.iter().enumerate() {
+        let label = format!("stash@{{{index}}}");
+        let help = repo
+            .store()
+            .get(stash_id)
+            .ok()
+            .and_then(|raw| Change::decode(&raw).ok())
+            .map(|c| {
+                let text = String::from_utf8_lossy(&c.description);
+                text.lines().next().unwrap_or("").trim().to_owned()
+            });
+        if label.starts_with(prefix) {
+            let mut cand = CompletionCandidate::new(label);
+            if let Some(h) = &help
+                && !h.is_empty()
+            {
+                cand = cand.help(Some(h.clone().into()));
+            }
+            out.push(cand);
+        }
+        if let Some(first_line) = help
+            && let Some(named) = first_line.strip_prefix("ord-stash-name: ")
+        {
+            let named = named.trim();
+            if !named.is_empty() && named.starts_with(prefix) {
+                out.push(CompletionCandidate::new(named).help(Some("Named signed stash".into())));
+            }
+        }
+    }
+    let shelves_dir = repo.dir().join("shelves");
+    if let Ok(entries) = std::fs::read_dir(&shelves_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && stem.starts_with(prefix)
+            {
+                out.push(CompletionCandidate::new(stem).help(Some("Legacy shelf".into())));
+            }
+        }
     }
     out
 }

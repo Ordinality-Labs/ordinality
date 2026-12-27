@@ -50,6 +50,7 @@ use pqvcs_cli_bridge_api::proof::{
     observe_git_for_proof as bridge_observe_git_for_proof, GitProofError,
     GitPublicationOutcomeKind, GitPublicationRefusalKind,
 };
+use pqvcs_cli_bridge_api::BridgeContext;
 
 const DIGEST_LEN: usize = 48;
 const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
@@ -869,6 +870,7 @@ pub fn capture_git_publication(
     repo: &Repo,
     idx: &OpIndex,
     input: GitPublicationInput<'_>,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<PublicationSnapshot, ProofSnapshotError> {
     if !input.before.present {
         return Err(publication_refusal(
@@ -882,6 +884,7 @@ pub fn capture_git_publication(
         &input.before.branch,
         &input.before.head,
         &input.ordinal_head,
+        bridge,
     )
     .map_err(map_git_proof_error)?;
 
@@ -1297,8 +1300,12 @@ fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, Proo
     Ok(set.into_iter().collect())
 }
 
-fn observe_git(repo: &Repo, idx: &OpIndex) -> Result<GitObservationSnapshot, ProofSnapshotError> {
-    let obs = bridge_observe_git_for_proof(repo, idx).map_err(map_git_proof_error)?;
+fn observe_git(
+    repo: &Repo,
+    idx: &OpIndex,
+    bridge: Option<&mut BridgeContext>,
+) -> Result<GitObservationSnapshot, ProofSnapshotError> {
+    let obs = bridge_observe_git_for_proof(repo, idx, bridge).map_err(map_git_proof_error)?;
     if !obs.present {
         return Ok(GitObservationSnapshot::absent());
     }
@@ -1323,7 +1330,7 @@ pub fn capture_scan(
     scan: &RevisionScan,
     input: CaptureInput<'_>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
-    capture_scan_with_store(repo, idx, scan, input, repo.store())
+    capture_scan_with_store(repo, idx, scan, input, repo.store(), None)
 }
 
 /// [`capture_scan`] using the object store that holds scan output objects.
@@ -1333,6 +1340,7 @@ pub fn capture_scan_with_store(
     scan: &RevisionScan,
     input: CaptureInput<'_>,
     store: &dyn ObjectStore,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
     let (agent_run_id, delegation_id) = match input.signer {
         Signer::Device(_) => (None, None),
@@ -1349,6 +1357,7 @@ pub fn capture_scan_with_store(
         agent_run_id,
         delegation_id,
         store,
+        bridge,
     )
 }
 
@@ -1362,6 +1371,7 @@ fn capture_scan_with_store_actor(
     agent_run_id: Option<[u8; 16]>,
     delegation_id: Option<[u8; DIGEST_LEN]>,
     store: &dyn ObjectStore,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<ProofSnapshot, ProofSnapshotError> {
     if repo.config().hash != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
@@ -1457,7 +1467,7 @@ fn capture_scan_with_store_actor(
         previous_view: object48(&view_id)?,
         previous_tree: object48(&previous_tree)?,
         previous_log_position,
-        git: observe_git(repo, idx)?,
+        git: observe_git(repo, idx, bridge)?,
     };
     let snapshot = ProofSnapshot {
         authority,
@@ -1504,7 +1514,7 @@ pub fn capture_working_copy_ephemeral_at<'a>(
     let overlay = ScanOverlayStore::new(backing, repo.config().hash);
     let scan =
         crate::wc::scan::scan_revision_with_store_at(repo, idx, include, &overlay, change_time)?;
-    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
+    let snapshot = capture_scan_with_store(repo, idx, &scan, input, &overlay, None)?;
     Ok((CapturedSnapshot { scan, snapshot }, overlay))
 }
 
@@ -1534,6 +1544,7 @@ pub fn capture_working_copy_ephemeral_for_run(
         Some(run),
         Some(array48(delegation_id)?),
         &overlay,
+        None,
     )
 }
 

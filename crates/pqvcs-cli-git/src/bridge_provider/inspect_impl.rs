@@ -3,7 +3,6 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli_bridge_api::{
@@ -27,10 +26,7 @@ use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::mapping::{self, Mapping};
 use crate::git::refs::{self, GitState};
-use crate::git::{
-    colocate, import, index, lfs, submodule, validate, MAX_EXPORT_MARKER_BYTES,
-    MAX_GIT_CONFIG_BYTES,
-};
+use crate::git::{colocate, import, index, lfs, submodule, validate, MAX_EXPORT_MARKER_BYTES};
 
 #[derive(Debug)]
 struct MappingAdapter(Mapping);
@@ -285,90 +281,19 @@ impl StatusGitSession for StatusSessionImpl {
     }
 }
 
-#[cfg(unix)]
-fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(OsStr::from_bytes(name))
-}
-
-#[cfg(not(unix))]
-fn os_ref_name(name: &[u8]) -> Option<&OsStr> {
-    std::str::from_utf8(name).ok().map(OsStr::new)
-}
-
 fn observe_upstream(git: &Git, state: &GitState) -> Option<StatusUpstream> {
     let HeadState::Attached(local_ref) = &state.head else {
         return None;
     };
-    let local_oid = state.refs.get(local_ref)?;
-    // Fast path: avoid spawning `git` on repositories with no branch upstream
-    // tracking configured (preserves zero-child `ord status` on the no-change path).
-    // Read `common_dir/config` so linked worktrees share the zero-child fast path.
-    if let Ok(BoundedFile::Bytes(cfg)) = read_bounded(&git.config_path(), MAX_GIT_CONFIG_BYTES) {
-        let lower = cfg.to_ascii_lowercase();
-        let has_branch_section = lower.windows(b"[branch ".len()).any(|w| w == b"[branch ");
-        let has_merge_key = lower.windows(b"merge".len()).any(|w| w == b"merge");
-        if !has_branch_section || !has_merge_key {
-            return None;
-        }
-    }
-    let local_ref_os = os_ref_name(local_ref)?;
-    let upstream_out = git
-        .run(
-            &[
-                OsStr::new("for-each-ref"),
-                OsStr::new("--format=%(upstream)"),
-                OsStr::new("--"),
-                local_ref_os,
-            ],
-            b"",
-        )
-        .ok()?;
-    let upstream_ref = upstream_out
-        .split(|&b| b == b'\n')
-        .next()
-        .unwrap_or_default();
-    if upstream_ref.is_empty() {
-        return None;
-    }
-    let upstream_oid = state.refs.get(upstream_ref)?;
-    let display_name = upstream_ref
-        .strip_prefix(b"refs/remotes/")
-        .or_else(|| upstream_ref.strip_prefix(b"refs/heads/"))
-        .unwrap_or(upstream_ref)
-        .to_vec();
-    if local_oid == upstream_oid {
-        return Some(StatusUpstream {
-            name: display_name,
-            ahead: 0,
-            behind: 0,
-        });
-    }
-    let range = format!(
-        "{}...{}",
-        hex::encode(local_oid.bytes()),
-        hex::encode(upstream_oid.bytes())
-    );
-    let counts_out = git
-        .run(
-            &[
-                OsStr::new("rev-list"),
-                OsStr::new("--left-right"),
-                OsStr::new("--count"),
-                OsStr::new(&range),
-            ],
-            b"",
-        )
-        .ok()?;
-    let line = std::str::from_utf8(&counts_out).ok()?.trim();
-    let mut parts = line.split_ascii_whitespace();
-    let ahead: u64 = parts.next()?.parse().ok()?;
-    let behind: u64 = parts.next()?.parse().ok()?;
-    Some(StatusUpstream {
-        name: display_name,
-        ahead,
-        behind,
-    })
+    let branch = local_ref.strip_prefix(b"refs/heads/")?;
+    crate::git::remotes::observe_all_upstreams(git)
+        .remove(branch)
+        .map(|up| StatusUpstream {
+            name: up.name,
+            ahead: up.ahead,
+            behind: up.behind,
+            gone: up.gone,
+        })
 }
 
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {

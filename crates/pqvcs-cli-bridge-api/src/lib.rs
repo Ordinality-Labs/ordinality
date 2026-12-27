@@ -485,6 +485,7 @@ pub trait BridgeProvider: Debug + Send + Sync {
         &self,
         repo: &Repo,
         idx: &OpIndex,
+        bridge: Option<&mut BridgeContext>,
     ) -> Result<GitProofObservation, GitProofError>;
 
     /// Captures Git colocation publication assurance after export.
@@ -495,6 +496,7 @@ pub trait BridgeProvider: Debug + Send + Sync {
         before_branch: &[u8],
         before_head: &[u8],
         ordinal_head: &[u8; 48],
+        bridge: Option<&mut BridgeContext>,
     ) -> Result<GitPublicationCapture, GitProofError>;
 
     // --- Rehearse & PR / forge remotes ---
@@ -570,6 +572,12 @@ pub trait BridgeProvider: Debug + Send + Sync {
 
     /// Best-effort removal of a linked Git worktree on rollback.
     fn remove_git_worktree(&self, primary_root: &Path, ws_root: &Path);
+
+    /// Observes configured Git upstream tracking counts for all local branches.
+    fn observe_branch_upstreams(
+        &self,
+        repo: &Repo,
+    ) -> std::collections::HashMap<Vec<u8>, StatusUpstream>;
 
     // --- Inspect (`status`, `log`, `file`, `who`, `doctor`, `orphan`, `verify`) ---
 

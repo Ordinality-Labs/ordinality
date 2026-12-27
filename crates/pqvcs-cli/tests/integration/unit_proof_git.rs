@@ -128,6 +128,7 @@ fn first_publication() -> FirstPublication {
             before: &before,
             ordinal_head: object48(&described).unwrap(),
         },
+        None,
     )
     .unwrap();
     FirstPublication {
@@ -292,6 +293,7 @@ fn m7_git_publication_rejects_a_stale_previous_head() {
             before: &stale,
             ordinal_head: object48(&first.described).unwrap(),
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -332,6 +334,7 @@ fn m7_git_publication_capture_replays_multi_commit_export_batch_from_unborn_head
             before: &before,
             ordinal_head: object48(&second_described).unwrap(),
         },
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -375,6 +378,7 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
             before: &before,
             ordinal_head: object48(&head_described).unwrap(),
         },
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -394,6 +398,7 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
             before: &wrong_base,
             ordinal_head: object48(&head_described).unwrap(),
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -414,6 +419,7 @@ fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_
             before: &unborn_base,
             ordinal_head: object48(&head_described).unwrap(),
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -452,6 +458,7 @@ fn m7_git_publication_rejects_an_unbound_ordinal_result() {
             before: &first.before,
             ordinal_head: object48(&wrong).unwrap(),
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -501,6 +508,7 @@ fn m7_git_publication_rejects_a_partial_mapping_receipt() {
             before: &first.before,
             ordinal_head: object48(&first.described).unwrap(),
         },
+        None,
     )
     .unwrap_err();
     assert!(matches!(
@@ -538,6 +546,7 @@ fn m7_git_publication_reports_a_raced_ref_without_accepting_it() {
             before: &first.before,
             ordinal_head: object48(&first.described).unwrap(),
         },
+        None,
     )
     .unwrap();
     assert_eq!(

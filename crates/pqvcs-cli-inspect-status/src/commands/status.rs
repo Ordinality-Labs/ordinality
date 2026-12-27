@@ -1,6 +1,8 @@
 //! `ord status` (Requirements 8.11, 10.8, 11.4).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use clap::Args;
@@ -11,21 +13,19 @@ use pqvcs_cli_bridge_api::inspect::{
 use pqvcs_cli_bridge_api::refs::parked_ref_for_branch;
 use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
-use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, MultiConflict, View};
-use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::bisect::BisectState;
 use super::integrate::load_change;
 use super::log::prefix;
 use super::{open_index_read_only, BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::load_view;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -69,6 +69,12 @@ fn status_with_output(
     let _git_guard = ctx.scope_git_executable();
     if args.no_snapshot {
         return status_read_only(ctx, emit);
+    }
+    {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        if BisectState::exists(&repo) {
+            return status_read_only_with_repo(&repo, ctx, emit);
+        }
     }
     let is_json = ctx.is_json();
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -130,22 +136,42 @@ fn status_with_output(
 /// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
 fn status_read_only(
     ctx: &RunContext,
+    emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    status_read_only_with_repo(&repo, ctx, emit)
+}
+
+fn status_read_only_with_repo(
+    repo: &Repo,
+    ctx: &RunContext,
     mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let is_json = ctx.is_json();
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let idx = open_index_read_only(&repo)?;
+    let idx = open_index_read_only(repo)?;
+    let bisect = BisectState::load(repo)?
+        .as_ref()
+        .map(bisect::BisectStatus::from_state);
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let mut scan = scan::scan_revision_with_store_for_status(&repo, &idx, &overlay)?;
+    let mut scan = match &bisect {
+        Some(active) => scan::scan_revision_with_store_against_tree(
+            repo,
+            &idx,
+            &active.checked_out_tree,
+            &overlay,
+        )?,
+        None => scan::scan_revision_with_store_for_status(repo, &idx, &overlay)?,
+    };
     let mut warnings = Vec::new();
     emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
     let snapshot_tree = scan.take_snapshot_tree();
     let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
     let status_report = collect_status_with_store_and_view(
-        &repo,
+        repo,
         &overlay,
         &idx,
         scan.changed.map(|(view, _)| view),
+        bisect,
         &scan.report,
         &mut bridge,
         warnings,
@@ -225,6 +251,7 @@ struct StatusReport {
     parent: Option<String>,
     parent_prefix: Option<String>,
     git: Option<(StatusGitObservation, View)>,
+    bisect: Option<bisect::BisectStatus>,
     changes: Vec<PathChange>,
     conflicts: Vec<ConflictItem>,
     unmaterialized: Vec<PathReason>,
@@ -267,25 +294,39 @@ fn collect_status_with_store(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    collect_status_with_store_and_view(repo, store, idx, None, report, bridge, warnings)
+    collect_status_with_store_and_view(repo, store, idx, None, None, report, bridge, warnings)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_status_with_store_and_view(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view_override: Option<View>,
+    bisect: Option<bisect::BisectStatus>,
     report: &scan::SnapshotReport,
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
-    let cache_view_change = view_override.is_none();
+    let cache_view_change = view_override.is_none() && bisect.is_none();
+    let bisect_tree_override = if view_override.is_none() {
+        bisect.as_ref().map(|b| &b.checked_out_tree)
+    } else {
+        None
+    };
     let snapshot::ResolvedStatusSnapshot {
         view,
         change,
         mut cache,
         current_entries,
-    } = snapshot::resolve_status_snapshot(repo, store, idx, view_override, bridge)?;
+    } = snapshot::resolve_status_snapshot(
+        repo,
+        store,
+        idx,
+        view_override,
+        bisect_tree_override,
+        bridge,
+    )?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
             let parent_change = load_change(store, parent)?;
@@ -302,23 +343,37 @@ fn collect_status_with_store_and_view(
             &loaded_state
         }
     };
-    let changes = match parent_tree_id.as_ref() {
-        Some(parent_id) if parent_id == &change.tree => Vec::new(),
-        Some(parent_id) => {
-            let diff = cache.diff_trees(parent_id, &change.tree)?;
+    let changes = if let Some(active) = bisect.as_ref() {
+        let on_disk_tree = bisect_tree_override.unwrap_or(&change.tree);
+        if on_disk_tree == &active.checked_out_tree {
+            Vec::new()
+        } else {
+            let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
             let session = match git.as_mut() {
                 Some(StatusGitObservation::Active(session)) => Some(session.as_mut()),
                 _ => None,
             };
             changed_paths_from_diff(repo, &current_entries, &mut cache, diff, session)?
         }
-        None => current_entries
-            .keys()
-            .map(|path| PathChange {
-                path: path.to_vec(),
-                kind: PathChangeKind::Added,
-            })
-            .collect(),
+    } else {
+        match parent_tree_id.as_ref() {
+            Some(parent_id) if parent_id == &change.tree => Vec::new(),
+            Some(parent_id) => {
+                let diff = cache.diff_trees(parent_id, &change.tree)?;
+                let session = match git.as_mut() {
+                    Some(StatusGitObservation::Active(session)) => Some(session.as_mut()),
+                    _ => None,
+                };
+                changed_paths_from_diff(repo, &current_entries, &mut cache, diff, session)?
+            }
+            None => current_entries
+                .keys()
+                .map(|path| PathChange {
+                    path: path.to_vec(),
+                    kind: PathChangeKind::Added,
+                })
+                .collect(),
+        }
     };
     let mut conflicts = Vec::new();
     for (path, entry) in current_entries
@@ -352,7 +407,7 @@ fn collect_status_with_store_and_view(
             reason: problem.reason(),
         })
         .collect();
-    let rescues = rescue_items(repo, store, idx, &mut cache)?;
+    let rescues = snapshot::rescue_items(repo, store, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
@@ -430,6 +485,7 @@ fn collect_status_with_store_and_view(
         parent: parent_revision.as_ref().map(revision_full),
         parent_prefix: parent_revision.as_ref().map(revision_prefix),
         git: git_report,
+        bisect,
         changes,
         conflicts,
         unmaterialized,
@@ -498,6 +554,9 @@ fn render_git_section(
 
 fn format_upstream_tracking(upstream: &StatusUpstream) -> String {
     let name = escape(&upstream.name);
+    if upstream.gone {
+        return format!("tracking {name}, gone");
+    }
     match (upstream.ahead, upstream.behind) {
         (0, 0) => format!("tracking {name}, up to date"),
         (ahead, 0) => format!("tracking {name}, ahead {ahead}"),
@@ -683,7 +742,15 @@ fn classify_path_change(
             to: new.kind,
         }),
         (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-            line_endings: line_endings(repo, current_entries, cache, path, old, new, git)?,
+            line_endings: crlf::classify_line_endings(
+                repo,
+                current_entries,
+                cache,
+                path,
+                old,
+                new,
+                git,
+            )?,
         }),
         _ => None,
     })
@@ -748,47 +815,6 @@ fn changed_paths(
     Ok(out)
 }
 
-fn line_endings(
-    repo: &Repo,
-    current_entries: &FlatEntries,
-    cache: &mut TreeCache<'_>,
-    path: &[u8],
-    old: &Entry,
-    new: &Entry,
-    git: Option<&mut (dyn StatusGitSession + '_)>,
-) -> Result<LineEndings, CliError> {
-    let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
-    if !file_kind(old.kind) || !file_kind(new.kind) {
-        return Ok(LineEndings::No);
-    }
-    let store = cache.store();
-    let Ok(before) = open_file(store, &old.target) else {
-        return Ok(LineEndings::No);
-    };
-    let Ok(after) = open_file(store, &new.target) else {
-        return Ok(LineEndings::No);
-    };
-    if !crlf::lengths_compatible(before.total_length(), after.total_length()) {
-        return Ok(LineEndings::No);
-    }
-    if !crlf::readers_differ_only_in_crlf(before, after).unwrap_or(false) {
-        return Ok(LineEndings::No);
-    }
-    if let Some(session) = git {
-        let (Ok(before), Ok(after)) =
-            (read_file(store, &old.target), read_file(store, &new.target))
-        else {
-            return Ok(LineEndings::No);
-        };
-        if session.clean_removes_difference(store, repo, current_entries, path, &before, &after)?
-            == Some(true)
-        {
-            return Ok(LineEndings::GitIgnoresOnly);
-        }
-    }
-    Ok(LineEndings::Only)
-}
-
 fn kind_name(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::File => "file",
@@ -798,43 +824,6 @@ fn kind_name(kind: EntryKind) -> &'static str {
         EntryKind::Conflict => "conflict",
         EntryKind::Submodule => "submodule",
     }
-}
-
-fn rescue_items(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    cache: &mut TreeCache<'_>,
-) -> Result<Vec<RescueItem>, CliError> {
-    let mut out = Vec::new();
-    for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
-        for revision in &op.created {
-            let change = load_change(store, revision)?;
-            let count = match &op.input_view {
-                Some(input_view) => {
-                    let before_view = load_view(store, input_view)?;
-                    let before_wc = repo
-                        .workspace_working_copy(&before_view)
-                        .unwrap_or(&before_view.working_copy);
-                    let before_change = load_change(store, before_wc)?;
-                    let mut changed = BTreeSet::new();
-                    cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
-                    changed.len()
-                }
-                None => 0,
-            };
-            let change_id = change.id.render();
-            let change_id_prefix = prefix(&change_id, CHANGE_PREFIX).to_owned();
-            let files_count = u64::try_from(count).unwrap_or(u64::MAX);
-            out.push(RescueItem {
-                change_id,
-                summary: format!("rescued {count} files into {change_id_prefix}"),
-                change_id_prefix,
-                files_count,
-            });
-        }
-    }
-    Ok(out)
 }
 
 fn revision_full(id: &ObjectId) -> String {
@@ -852,6 +841,7 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+mod bisect;
 mod crlf;
 mod snapshot;
 #[cfg(test)]

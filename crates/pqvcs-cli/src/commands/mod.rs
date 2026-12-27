@@ -7,7 +7,7 @@ pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
 pub use pqvcs_cli_engine::commands::{
     open_index_read_only, open_index_write, BridgeContext, RunContext,
 };
-pub use pqvcs_cli_git_commands::commands::git;
+pub use pqvcs_cli_git_commands::commands::{git, sparse};
 pub(crate) use pqvcs_cli_hosted::hosted;
 pub(crate) use pqvcs_cli_inspect_diag::commands::bisect;
 pub use pqvcs_cli_inspect_diag::commands::{bugreport, doctor, gc, orphan, provenance, verify};

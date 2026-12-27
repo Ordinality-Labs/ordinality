@@ -2,8 +2,10 @@
 
 use std::collections::HashSet;
 
+use pqvcs_cli_bridge_api::inspect::load_mapping_read_only;
 use pqvcs_cli_bridge_api::refs::{base_for_parked_branch, is_excluded_trunk};
 use pqvcs_cli_bridge_api::rehearse::{git_rev_parse_branch_head, resolve_remote_trunk};
+use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -29,9 +31,10 @@ pub struct StackEntry {
     pub git_head: Option<String>,
 }
 
-/// Collects all local stack branches reachable from the working copy and orders
-/// them topologically from bottom (targeting `trunk`) to top (each targeting its
-/// immediate parent branch in the stack).
+/// Collects all local stack branches reachable from the working copy (both
+/// ancestors above trunk and descendants of the working-copy parents) and
+/// orders them topologically from bottom (targeting `trunk`) to top (each
+/// targeting its immediate parent branch in the stack).
 pub fn collect_ordered_stack(
     repo: &Repo,
     idx: &OpIndex,
@@ -39,7 +42,14 @@ pub fn collect_ordered_stack(
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
     let remote_trunk = resolve_remote_trunk(repo, remote)?;
-    collect_ordered_stack_inner(repo, idx, true, remote_trunk.as_deref(), trunk)
+    collect_ordered_stack_inner(
+        repo,
+        idx,
+        true,
+        Some(remote),
+        remote_trunk.as_deref(),
+        trunk,
+    )
 }
 
 /// Collects all local stack branches reachable from the working copy without
@@ -49,13 +59,14 @@ pub fn collect_ordered_stack_without_git(
     idx: &OpIndex,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
-    collect_ordered_stack_inner(repo, idx, false, None, trunk)
+    collect_ordered_stack_inner(repo, idx, false, None, None, trunk)
 }
 
 fn collect_ordered_stack_inner(
     repo: &Repo,
     idx: &OpIndex,
     use_git: bool,
+    remote: Option<&str>,
     remote_trunk: Option<&str>,
     trunk: &str,
 ) -> Result<Vec<StackEntry>, CliError> {
@@ -63,27 +74,62 @@ fn collect_ordered_stack_inner(
         return Ok(Vec::new());
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let mut roots = wc.parents;
-    roots.push(view.working_copy.clone());
-    let reachable = crate::revset::ancestors_of(repo, roots)?;
-
-    let mut raw_branches: Vec<(String, ObjectId)> = Vec::new();
-    for (name_bytes, rev) in view.branches() {
-        if base_for_parked_branch(name_bytes).is_some() {
-            continue;
+    let active_wc = repo.workspace_working_copy(&view)?;
+    let mut trunk_revs = if let Some(remote) = remote {
+        let mapping = load_mapping_read_only(repo, repo.store(), idx, None)?;
+        let mut revs = Vec::new();
+        for (name_bytes, rev) in view.branches() {
+            if let Ok(name) = std::str::from_utf8(name_bytes)
+                && is_excluded_trunk(name, remote_trunk)
+                && !revs.contains(rev)
+            {
+                revs.push(rev.clone());
+            }
         }
-        if !reachable.contains(rev) {
-            continue;
-        }
-        let Ok(branch) = std::str::from_utf8(name_bytes) else {
-            continue;
+        let trunk_candidates: Vec<&str> = match remote_trunk {
+            Some(rt) => vec![rt],
+            None => vec!["main", "master"],
         };
-        if branch == trunk || is_excluded_trunk(branch, remote_trunk) {
-            continue;
+        for candidate in trunk_candidates {
+            let remote_ref = format!("{remote}/{candidate}");
+            if let Some(rev) = mapping.remote_branches().get(remote_ref.as_bytes())
+                && !revs.contains(rev)
+            {
+                revs.push(rev.clone());
+            }
         }
-        raw_branches.push((branch.to_owned(), rev.clone()));
+        let remote_trunk_ref = format!("{remote}/{trunk}");
+        if let Some(rev) = mapping.remote_branches().get(remote_trunk_ref.as_bytes())
+            && !revs.contains(rev)
+        {
+            revs.push(rev.clone());
+        }
+        revs
+    } else {
+        Vec::new()
+    };
+    if let Some(rev) = view.branch(trunk.as_bytes())
+        && !trunk_revs.contains(rev)
+    {
+        trunk_revs.push(rev.clone());
     }
+
+    let raw_branches = discover_stack_branches(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        false,
+        |name_bytes| {
+            if base_for_parked_branch(name_bytes).is_some() {
+                return true;
+            }
+            let Ok(branch) = std::str::from_utf8(name_bytes) else {
+                return true;
+            };
+            branch == trunk || is_excluded_trunk(branch, remote_trunk)
+        },
+    )?;
 
     if raw_branches.is_empty() {
         return Ok(Vec::new());

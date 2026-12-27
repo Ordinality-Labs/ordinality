@@ -1,6 +1,7 @@
 //! Explicit `ord git` command handlers.
 
 pub mod git;
+pub mod sparse;
 
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{

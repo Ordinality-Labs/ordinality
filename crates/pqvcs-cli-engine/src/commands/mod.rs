@@ -2,9 +2,11 @@
 
 pub mod agent_scope;
 pub mod apply_core;
+mod bisect_state;
 mod bridge_finish;
-/// Active-bisect guard and random-bytes helper shared by CLI command crates.
+/// Active-bisect guard, session state, and random-bytes helper shared by CLI command crates.
 pub mod bisect {
+    pub use super::bisect_state::{BisectState, BisectStep, StepVerdict, STATE_FILE, STATE_SCHEMA};
     use crate::error::CliError;
     use crate::repo::Repo;
 
@@ -150,6 +152,7 @@ where
     K: KeyStoreProvider + ?Sized,
     F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
 {
+    bisect::refuse_bisect_in_progress(repo)?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;

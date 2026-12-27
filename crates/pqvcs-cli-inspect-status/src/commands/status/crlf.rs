@@ -2,6 +2,56 @@
 
 use std::io::{self, Read};
 
+use pqvcs_cli_bridge_api::inspect::StatusGitSession;
+use pqvcs_kernel::chunk::{open_file, read_file};
+use pqvcs_kernel::history::EntryKind;
+
+use super::LineEndings;
+use crate::error::CliError;
+use crate::repo::Repo;
+use crate::wc::state::{Entry, FlatEntries};
+use crate::wc::tree::TreeCache;
+
+pub(super) fn classify_line_endings(
+    repo: &Repo,
+    current_entries: &FlatEntries,
+    cache: &mut TreeCache<'_>,
+    path: &[u8],
+    old: &Entry,
+    new: &Entry,
+    git: Option<&mut (dyn StatusGitSession + '_)>,
+) -> Result<LineEndings, CliError> {
+    let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
+    if !file_kind(old.kind) || !file_kind(new.kind) {
+        return Ok(LineEndings::No);
+    }
+    let store = cache.store();
+    let Ok(before) = open_file(store, &old.target) else {
+        return Ok(LineEndings::No);
+    };
+    let Ok(after) = open_file(store, &new.target) else {
+        return Ok(LineEndings::No);
+    };
+    if !lengths_compatible(before.total_length(), after.total_length()) {
+        return Ok(LineEndings::No);
+    }
+    if !readers_differ_only_in_crlf(before, after).unwrap_or(false) {
+        return Ok(LineEndings::No);
+    }
+    if let Some(session) = git {
+        let (Ok(before), Ok(after)) =
+            (read_file(store, &old.target), read_file(store, &new.target))
+        else {
+            return Ok(LineEndings::No);
+        };
+        if session.clean_removes_difference(store, repo, current_entries, path, &before, &after)?
+            == Some(true)
+        {
+            return Ok(LineEndings::GitIgnoresOnly);
+        }
+    }
+    Ok(LineEndings::Only)
+}
 /// Fixed stack buffer size used when streaming files in `ord status`.
 const STREAM_BUF_SIZE: usize = 8192;
 

@@ -23,7 +23,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 
+use crate::bridge_context::BridgeContextGitExt;
 use crate::git::binary::Git;
+use crate::git::config::GitConfig;
 use crate::git::validate::{self, BridgeViolation};
 use crate::git::{colocate, config, mapping, objects, refs, sync};
 
@@ -116,11 +118,39 @@ fn decode_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, GitPr
         .map_err(CliError::from)?)
 }
 
+fn resolve_git_and_config_read_only(
+    repo: &Repo,
+    bridge: Option<&mut BridgeContext>,
+) -> Result<(Git, GitConfig), GitProofError> {
+    if let Some(bridge) = bridge {
+        if let (Some(git), Some(cfg)) = (bridge.git(), bridge.config()) {
+            return Ok((git.clone(), cfg.clone()));
+        }
+        let (git, cfg) = match config::find_and_read_read_only(repo)? {
+            config::FoundGitConfig::Ready(git, cfg) => (git, *cfg),
+            config::FoundGitConfig::Unavailable(err) => {
+                return Err(GitProofError::GitUnavailable(err.0));
+            }
+        };
+        bridge.set_git(git.clone());
+        bridge.set_config(cfg.clone());
+        return Ok((git, cfg));
+    }
+    match config::find_and_read_read_only(repo)? {
+        config::FoundGitConfig::Ready(git, cfg) => Ok((git, *cfg)),
+        config::FoundGitConfig::Unavailable(err) => Err(GitProofError::GitUnavailable(err.0)),
+    }
+}
+
 pub(super) fn observe_git_for_proof(
     repo: &Repo,
     idx: &OpIndex,
+    mut bridge: Option<&mut BridgeContext>,
 ) -> Result<GitProofObservation, GitProofError> {
-    let Some(bridge) = colocate::read_config(repo)? else {
+    let Some(bridge_cfg) = (match bridge.as_deref_mut() {
+        Some(bridge) => bridge.bridge_config(repo)?,
+        None => colocate::read_config(repo)?,
+    }) else {
         return Ok(GitProofObservation {
             present: false,
             object_format: Vec::new(),
@@ -130,9 +160,8 @@ pub(super) fn observe_git_for_proof(
             ordinal_revision: Vec::new(),
         });
     };
-    let git = Git::find(repo.root()).map_err(|e| GitProofError::GitUnavailable(e.0))?;
-    let git_config = config::read_uncached(&git)?;
-    if git_config.object_format != bridge.object_format {
+    let (git, git_config) = resolve_git_and_config_read_only(repo, bridge)?;
+    if git_config.object_format != bridge_cfg.object_format {
         return Err(GitProofError::GitFormatMismatch);
     }
     let state = refs::read_state(git.git_dir(), &git_config, &git)?;
@@ -193,15 +222,18 @@ pub(super) fn capture_git_publication(
     before_branch: &[u8],
     before_head: &[u8],
     ordinal_head: &[u8; DIGEST_LEN],
+    mut bridge: Option<&mut BridgeContext>,
 ) -> Result<GitPublicationCapture, GitProofError> {
-    let Some(bridge) = colocate::read_config(repo)? else {
+    let Some(bridge_cfg) = (match bridge.as_deref_mut() {
+        Some(bridge) => bridge.bridge_config(repo)?,
+        None => colocate::read_config(repo)?,
+    }) else {
         return Err(GitProofError::GitPublicationUnavailable(
             "repository is not colocated",
         ));
     };
-    let git = Git::find(repo.root()).map_err(|e| GitProofError::GitUnavailable(e.0))?;
-    let git_config = config::read_uncached(&git)?;
-    if git_config.object_format != bridge.object_format {
+    let (git, git_config) = resolve_git_and_config_read_only(repo, bridge)?;
+    if git_config.object_format != bridge_cfg.object_format {
         return Err(GitProofError::GitFormatMismatch);
     }
 

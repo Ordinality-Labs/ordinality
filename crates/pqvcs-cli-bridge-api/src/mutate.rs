@@ -1,6 +1,7 @@
 //! Mutate command (`ord init`, `ord workspace`) Git bridge contracts.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::path::Path;
 
@@ -9,6 +10,7 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::hash::ObjectId;
 
+use crate::inspect::StatusUpstream;
 use crate::{fallback_is_colocated, provider, unregistered_provider_error, BridgeContext};
 
 /// Opaque preflight Git state captured before `ord init` creates `.ord`.
@@ -100,4 +102,14 @@ pub fn remove_git_worktree(primary_root: &Path, ws_root: &Path) {
     if let Some(p) = provider() {
         p.remove_git_worktree(primary_root, ws_root);
     }
+}
+
+/// Observes configured Git upstream tracking counts for all local branches in
+/// a colocated repository, returning an empty map when not colocated or when
+/// no branch has a configured upstream.
+pub fn observe_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, StatusUpstream> {
+    if let Some(p) = provider() {
+        return p.observe_branch_upstreams(repo);
+    }
+    HashMap::new()
 }

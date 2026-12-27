@@ -602,10 +602,24 @@ fn save_with_terminal_and_input(
             intent,
         };
         let snapshot = if !args.amend && save_paths.is_empty() && scan.changed.is_some() {
-            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+            proof::capture_scan_with_store(
+                &repo,
+                &idx,
+                &scan,
+                capture_input,
+                &batch,
+                Some(&mut bridge),
+            )
         } else {
             let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
-            let res = proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch);
+            let res = proof::capture_scan_with_store(
+                &repo,
+                &idx,
+                &scan,
+                capture_input,
+                &batch,
+                Some(&mut bridge),
+            );
             scan.changed = saved_changed;
             res
         }
@@ -625,7 +639,7 @@ fn save_with_terminal_and_input(
     } else {
         (None, None)
     };
-    let (mut staged_export, git_unavailable) = if !signer.is_agent() {
+    let (mut staged_export, git_unavailable) =
         match pqvcs_cli_bridge_api::proof::try_stage_save_export(
             &repo,
             &idx,
@@ -638,10 +652,7 @@ fn save_with_terminal_and_input(
             pqvcs_cli_bridge_api::StagedSaveExportOutcome::Staged(staged) => (Some(staged), false),
             pqvcs_cli_bridge_api::StagedSaveExportOutcome::Fallback => (None, false),
             pqvcs_cli_bridge_api::StagedSaveExportOutcome::Unavailable => (None, true),
-        }
-    } else {
-        (None, false)
-    };
+        };
     if let Some(staged) = &mut staged_export {
         staged.flush_with_batch(&repo, batch)?;
     } else {
@@ -847,6 +858,7 @@ fn resolve_signer_kind_with_cached<'a>(
 }
 
 mod commit;
+pub(crate) use commit::stage_saved_revision_in_batch;
 pub use commit::{
     record_save_commit, record_saved_revision, stage_save_objects_in_batch, RecordedSave,
 };

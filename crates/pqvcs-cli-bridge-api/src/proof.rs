@@ -154,9 +154,10 @@ pub fn try_stage_save_export(
 pub fn observe_git_for_proof(
     repo: &Repo,
     idx: &OpIndex,
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<GitProofObservation, GitProofError> {
     if let Some(p) = provider() {
-        return p.observe_git_for_proof(repo, idx);
+        return p.observe_git_for_proof(repo, idx, bridge);
     }
     if !fallback_is_colocated(repo) {
         return Ok(GitProofObservation {
@@ -179,9 +180,17 @@ pub fn capture_git_publication(
     before_branch: &[u8],
     before_head: &[u8],
     ordinal_head: &[u8; 48],
+    bridge: Option<&mut BridgeContext>,
 ) -> Result<GitPublicationCapture, GitProofError> {
     if let Some(p) = provider() {
-        return p.capture_git_publication(repo, idx, before_branch, before_head, ordinal_head);
+        return p.capture_git_publication(
+            repo,
+            idx,
+            before_branch,
+            before_head,
+            ordinal_head,
+            bridge,
+        );
     }
     if !fallback_is_colocated(repo) {
         return Err(GitProofError::GitPublicationUnavailable(

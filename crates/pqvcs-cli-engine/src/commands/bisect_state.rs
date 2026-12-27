@@ -20,10 +20,10 @@ use crate::json::JsonWriter;
 use crate::repo::{flush_dir, Repo};
 
 /// State file name inside `.ord/`.
-pub(crate) const STATE_FILE: &str = "bisect-state.json";
+pub const STATE_FILE: &str = "bisect-state.json";
 
 /// Schema version tag embedded in `.ord/bisect-state.json`.
-pub(crate) const STATE_SCHEMA: &str = "pqvcs/bisect-state/v1";
+pub const STATE_SCHEMA: &str = "pqvcs/bisect-state/v1";
 
 /// Maximum size accepted when reading `.ord/bisect-state.json` (4 MiB).
 const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
@@ -39,7 +39,7 @@ const BISECT_JSON_OPTIONS: ParseOptions = ParseOptions {
 
 /// Verdict recorded for one bisection step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepVerdict {
+pub enum StepVerdict {
     /// Revision did not exhibit the regression.
     Good,
     /// Revision exhibited the regression.
@@ -49,7 +49,8 @@ pub(crate) enum StepVerdict {
 }
 
 impl StepVerdict {
-    pub(crate) const fn as_str(self) -> &'static str {
+    /// Returns the canonical lowercase string name for this verdict.
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Good => "good",
             Self::Bad => "bad",
@@ -69,51 +70,51 @@ impl StepVerdict {
 
 /// One recorded user or automated step in a bisect session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BisectStep {
+pub struct BisectStep {
     /// The revision that was marked.
-    pub(crate) revision: ObjectId,
+    pub revision: ObjectId,
     /// The verdict assigned to that revision.
-    pub(crate) verdict: StepVerdict,
+    pub verdict: StepVerdict,
     /// Optional command exit code when recorded by `ord bisect run`.
-    pub(crate) exit_code: Option<i64>,
+    pub exit_code: Option<i64>,
 }
 
 /// Local-only bisect session state persisted in `.ord/bisect-state.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BisectState {
+pub struct BisectState {
     /// Working-copy revision when `ord bisect start` ran.
-    pub(crate) original_revision: ObjectId,
+    pub original_revision: ObjectId,
     /// Working-copy tree digest when `ord bisect start` ran.
-    pub(crate) original_tree: ObjectId,
+    pub original_tree: ObjectId,
     /// Tree digest currently materialized in the working copy.
-    pub(crate) checked_out_tree: ObjectId,
+    pub checked_out_tree: ObjectId,
     /// Known-bad revision bounding the upper end of the search.
-    pub(crate) bad: ObjectId,
+    pub bad: ObjectId,
     /// Known-good revisions whose ancestors are excluded from the search.
-    pub(crate) good: Vec<ObjectId>,
+    pub good: Vec<ObjectId>,
     /// Revisions skipped during bisection.
-    pub(crate) skipped: Vec<ObjectId>,
+    pub skipped: Vec<ObjectId>,
     /// Current candidate revision under test, or `None` once isolated/ambiguous.
-    pub(crate) current: Option<ObjectId>,
+    pub current: Option<ObjectId>,
     /// Isolated first bad revision, if found.
-    pub(crate) culprit: Option<ObjectId>,
+    pub culprit: Option<ObjectId>,
     /// Chronological step log.
-    pub(crate) steps: Vec<BisectStep>,
+    pub steps: Vec<BisectStep>,
 }
 
 impl BisectState {
     /// Returns the path to `.ord/bisect-state.json`.
-    pub(crate) fn path(repo: &Repo) -> PathBuf {
+    pub fn path(repo: &Repo) -> PathBuf {
         repo.dir().join(STATE_FILE)
     }
 
     /// Returns `true` when an active bisect state file exists in `repo`.
-    pub(crate) fn exists(repo: &Repo) -> bool {
+    pub fn exists(repo: &Repo) -> bool {
         Self::path(repo).exists()
     }
 
     /// Loads `.ord/bisect-state.json`, returning `Ok(None)` if no session is active.
-    pub(crate) fn load(repo: &Repo) -> Result<Option<Self>, CliError> {
+    pub fn load(repo: &Repo) -> Result<Option<Self>, CliError> {
         let path = Self::path(repo);
         let file = match File::open(&path) {
             Ok(f) => f,
@@ -142,7 +143,7 @@ impl BisectState {
     }
 
     /// Atomically writes `.ord/bisect-state.json`.
-    pub(crate) fn save(&self, repo: &Repo) -> Result<(), CliError> {
+    pub fn save(&self, repo: &Repo) -> Result<(), CliError> {
         let dir = repo.dir();
         let target = Self::path(repo);
         let encoded = self.to_json_string();
@@ -165,7 +166,7 @@ impl BisectState {
     }
 
     /// Removes `.ord/bisect-state.json` if present and flushes `.ord/`.
-    pub(crate) fn remove(repo: &Repo) -> Result<(), CliError> {
+    pub fn remove(repo: &Repo) -> Result<(), CliError> {
         let path = Self::path(repo);
         match fs::remove_file(&path) {
             Ok(()) => {}
@@ -176,17 +177,17 @@ impl BisectState {
     }
 
     /// Returns the good set as a set of revisions.
-    pub(crate) fn good_set(&self) -> HashSet<ObjectId> {
+    pub fn good_set(&self) -> HashSet<ObjectId> {
         self.good.iter().cloned().collect()
     }
 
     /// Returns the skipped set as a set of revisions.
-    pub(crate) fn skipped_set(&self) -> HashSet<ObjectId> {
+    pub fn skipped_set(&self) -> HashSet<ObjectId> {
         self.skipped.iter().cloned().collect()
     }
 
     /// Adds a revision to `good` if not already present, removing it from `skipped`.
-    pub(crate) fn add_good(&mut self, rev: ObjectId) {
+    pub fn add_good(&mut self, rev: ObjectId) {
         self.skipped.retain(|id| id != &rev);
         if !self.good.contains(&rev) {
             self.good.push(rev);
@@ -194,14 +195,14 @@ impl BisectState {
     }
 
     /// Adds a revision to `skipped` if not already present.
-    pub(crate) fn add_skipped(&mut self, rev: ObjectId) {
+    pub fn add_skipped(&mut self, rev: ObjectId) {
         if !self.skipped.contains(&rev) {
             self.skipped.push(rev);
         }
     }
 
     /// Serializes this state as minified versioned JSON terminated by a newline.
-    pub(crate) fn to_json_string(&self) -> String {
+    pub fn to_json_string(&self) -> String {
         let mut w = JsonWriter::with_capacity(512);
         w.object(|obj| {
             obj.field_str("schema", STATE_SCHEMA);
@@ -242,7 +243,7 @@ impl BisectState {
     }
 
     /// Parses and validates `.ord/bisect-state.json`.
-    pub(crate) fn from_json_str(input: &str) -> Result<Self, CliError> {
+    pub fn from_json_str(input: &str) -> Result<Self, CliError> {
         let value = parse_with_options(input, BISECT_JSON_OPTIONS).map_err(|msg| {
             CliError::Bisect(format!(
                 "corrupt bisect state file: {msg}; your working copy was kept unchanged; inspect or remove .ord/bisect-state.json"
@@ -285,11 +286,9 @@ impl BisectState {
 
 fn random_hex() -> Result<String, CliError> {
     let mut bytes = [0u8; 8];
-    pqvcs_cli_engine::commands::bisect::fill_random_bytes(&mut bytes).map_err(|source| {
-        CliError::Io {
-            path: Path::new(STATE_FILE).to_path_buf(),
-            source,
-        }
+    crate::commands::bisect::fill_random_bytes(&mut bytes).map_err(|source| CliError::Io {
+        path: Path::new(STATE_FILE).to_path_buf(),
+        source,
     })?;
     Ok(hex::encode(bytes))
 }

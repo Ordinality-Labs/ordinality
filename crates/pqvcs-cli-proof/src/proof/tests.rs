@@ -806,8 +806,8 @@ fn sibling_names_with_dash_and_dot_do_not_mask_subtrees() {
     let (_ov, _or, scan2, _nv, _nr) =
         setup_synthetic_scan(&mut f, old_root, new_root_siblings_only);
     let counting = CountingStore::new(f.repo.store());
-    let snap2 =
-        capture_scan_with_store(&f.repo, &f.idx, &scan2, input(&f.device), &counting).unwrap();
+    let snap2 = capture_scan_with_store(&f.repo, &f.idx, &scan2, input(&f.device), &counting, None)
+        .unwrap();
     assert_eq!(snap2.proposal.paths, vec![b"a-b".to_vec(), b"a.c".to_vec()]);
     assert_eq!(counting.get_count(&dir_a_old), 0);
 }
