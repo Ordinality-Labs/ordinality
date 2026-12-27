@@ -405,7 +405,7 @@ fn git_wc_rules_inner(
             None
         }
         (None, None) if ctx.is_none() && !write_cache_on_miss => {
-            config::read_cached_config_after_dot_git_check(repo)?
+            config::read_cached_config_after_dot_git_check(repo, &git_dirs)?
                 .map(|(cfg, hint)| (None, cfg, Some(hint)))
         }
         (None, None) => config::read_cache_valid_after_dot_git_check(repo, &git_dirs)?

@@ -7,7 +7,7 @@ use pqvcs_cli_core::CliError;
 
 use super::super::binary::Git;
 use super::super::colocate::ResolvedGitDirs;
-use super::{env_bytes, read_cache, stat_key, Cache, FileKey, GitConfig};
+use super::{config_cache_path, env_bytes, read_cache, stat_key, Cache, FileKey, GitConfig};
 
 /// Cached Git binary metadata paired with a read-only config lookup so callers
 /// can lazily construct [`Git`] only when a subprocess is actually needed.
@@ -38,12 +38,13 @@ impl CachedBinaryHint {
 /// binary or constructing a [`Git`] handle.
 pub(crate) fn read_cached_config_after_dot_git_check(
     repo: &Repo,
+    dirs: &ResolvedGitDirs,
 ) -> Result<Option<(GitConfig, CachedBinaryHint)>, CliError> {
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
-    if !executable_env_matches(&cache) || !config_env_and_files_match(&cache) {
+    if !executable_env_matches(&cache) || !config_env_and_files_match(&cache, &dirs.git_dir) {
         return Ok(None);
     }
     super::super::colocate::validate_supported_layout(&cache.config)?;
@@ -73,7 +74,15 @@ pub(super) fn validate_warm_cache(
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
     };
-    if !cache_key_matches(&cache, &binary) {
+    let resolved_dirs;
+    let git_dir = match dirs {
+        Some(dirs) => dirs.git_dir.as_path(),
+        None => {
+            resolved_dirs = super::super::binary::resolve_git_and_common_dir(root);
+            resolved_dirs.0.as_path()
+        }
+    };
+    if !cache_key_matches(&cache, &binary, git_dir) {
         return Ok(None);
     }
     let Some(git) = (match dirs {
@@ -106,14 +115,18 @@ pub(super) fn validate_warm_cache(
 pub(crate) fn read_cached_config_when_git_unavailable(
     repo: &Repo,
 ) -> Result<Option<GitConfig>, CliError> {
-    let cache_path = repo.dir().join("git").join("config-cache");
+    let cache_path = config_cache_path(repo);
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
     };
-    if !config_inputs_match(&cache, &binary) {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(None);
+    };
+    let (git_dir, _) = super::super::binary::resolve_git_and_common_dir(&root);
+    if !config_inputs_match(&cache, &binary, &git_dir) {
         return Ok(None);
     }
     super::super::colocate::validate_supported_layout(&cache.config)?;
@@ -129,14 +142,14 @@ fn executable_env_matches(cache: &Cache) -> bool {
         && cache.msystem == env_bytes("MSYSTEM")
 }
 
-/// Whether the recorded configuration files/candidates and
+/// Whether the recorded `git_dir`, configuration files/candidates, and
 /// configuration-selection environment variables still match `cache`.
-fn config_env_and_files_match(cache: &Cache) -> bool {
+fn config_env_and_files_match(cache: &Cache, git_dir: &Path) -> bool {
     let environment_matches = cache.home == env_bytes("HOME")
         && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
         && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
         && cache.userprofile == env_bytes("USERPROFILE");
-    if !environment_matches {
+    if !environment_matches || cache.git_dir != git_dir {
         return false;
     }
     let files_match = cache
@@ -150,14 +163,15 @@ fn config_env_and_files_match(cache: &Cache) -> bool {
     files_match && candidates_match
 }
 
-/// Whether the recorded binary, configuration files/candidates, and
-/// configuration-selection environment variables still match `cache`.
-fn config_inputs_match(cache: &Cache, binary: &FileKey) -> bool {
-    cache.binary == *binary && config_env_and_files_match(cache)
+/// Whether the recorded binary, resolved `git_dir`, configuration
+/// files/candidates, and configuration-selection environment variables still
+/// match `cache`.
+fn config_inputs_match(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
+    cache.binary == *binary && config_env_and_files_match(cache, git_dir)
 }
 
 /// Whether the non-version parts of a cache key still match the filesystem
 /// and the environment that chooses Git's executable and configuration files.
-pub(super) fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
-    executable_env_matches(cache) && config_inputs_match(cache, binary)
+pub(super) fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
+    executable_env_matches(cache) && config_inputs_match(cache, binary, git_dir)
 }

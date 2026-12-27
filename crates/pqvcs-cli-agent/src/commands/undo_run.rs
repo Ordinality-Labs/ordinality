@@ -57,11 +57,10 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
-    super::bisect::refuse_bisect_in_progress(&repo)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
@@ -73,16 +72,8 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare(
-        repo.store(),
-        &idx,
-        args,
-        None,
-        &include,
-        &exclude,
-        case_insensitive,
-    )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let prepared = prepare(repo.store(), &idx, args, None, &include, &exclude, folding)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
@@ -213,7 +204,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
-        let case_insensitive = state.repo.config().case_insensitive;
+        let folding = state.repo.config().name_folding();
         let prepared = prepare(
             state.overlay,
             state.idx,
@@ -221,7 +212,7 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             state.simulated_view.clone(),
             &include,
             &exclude,
-            case_insensitive,
+            folding,
         )?;
         let style = ctx.presentation().style();
         if let Some(plan) = prepared
@@ -281,7 +272,7 @@ fn prepare(
     simulated_view: Option<View>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<Prepared, CliError> {
     let prefix = args
         .run
@@ -293,7 +284,7 @@ fn prepare(
     let end = run_end(idx, &start).clone();
     let mut tree_cache = TreeCache::new(store);
     let changed = changed_by_run_with_cache(store, idx, &start, &end, &mut tree_cache)?;
-    let changed = filter_changed_paths(&changed, include, exclude, case_insensitive, prefix)?;
+    let changed = filter_changed_paths(&changed, include, exclude, folding, prefix)?;
 
     let before_view = start
         .input_view
