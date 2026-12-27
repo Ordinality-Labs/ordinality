@@ -517,3 +517,165 @@ fn fs_store_batch_writes_sync_failures_return_io_error_and_leave_no_temp_files()
         assert!(!store_prep.contains(id).unwrap());
     }
 }
+
+fn deterministic_file_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut data = vec![0u8; len];
+    let mut state = seed.wrapping_add(1).wrapping_mul(0x517c_c1b7_2722_0a95);
+    for chunk in data.chunks_mut(8) {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        let bytes = state.to_le_bytes();
+        let n = chunk.len().min(bytes.len());
+        chunk[..n].copy_from_slice(&bytes[..n]);
+    }
+    data
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fs_store_direct_chunked_file_writes_commit_with_two_syncfs_barriers() {
+    use pqvcs_kernel::chunk::{store_file, store_file_reader, ChunkerParams};
+    use pqvcs_kernel::store::MemoryStore;
+    use std::io;
+
+    // 10 MiB (> 8 MiB PREPARED_WINDOW_MAX_BYTES) spans multiple prepared windows.
+    let data = deterministic_file_bytes(10 << 20, 42);
+    let params = ChunkerParams::default();
+
+    let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let expected_id = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let expected_manifest = ref_store.get(&expected_id).unwrap();
+
+    // 1. Direct store_file on FsStore: 2 syncfs, 0 sync_data, 0 sync_dir.
+    let dir_slice = TestDir::new("fs-direct-store-file-syncfs");
+    let store_slice = FsStore::new(dir_slice.path(), HashAlgorithm::Sha384);
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+
+    let slice_id = store_file(&store_slice, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert_eq!(slice_id, expected_id);
+    assert_eq!(store_slice.get(&slice_id).unwrap(), expected_manifest);
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
+    assert_no_temp_files(dir_slice.path());
+
+    // 2. Direct store_file_reader on FsStore: 2 syncfs, 0 sync_data, 0 sync_dir.
+    let dir_reader = TestDir::new("fs-direct-store-file-reader-syncfs");
+    let store_reader = FsStore::new(dir_reader.path(), HashAlgorithm::Sha384);
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+
+    let (reader_id, reader_len) = store_file_reader(
+        &store_reader,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(reader_id, expected_id);
+    assert_eq!(reader_len, data.len() as u64);
+    assert_eq!(store_reader.get(&reader_id).unwrap(), expected_manifest);
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
+    assert_no_temp_files(dir_reader.path());
+
+    // 3. Multi-file writes inside an outer FsStoreBatch defer durability until batch.finish().
+    let data2 = deterministic_file_bytes(2 << 20, 99);
+    let dir_outer = TestDir::new("fs-outer-batch-multi-file-syncfs");
+    let store_outer = FsStore::new(dir_outer.path(), HashAlgorithm::Sha384);
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+
+    let outer = store_outer.batch();
+    let id1 = store_file(&outer, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let (id2, len2) = store_file_reader(
+        &outer,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data2),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(id1, expected_id);
+    assert_eq!(len2, data2.len() as u64);
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
+
+    outer.finish().unwrap();
+    assert_eq!(syncfs_hook::take_count(), 2);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
+    assert_no_temp_files(dir_outer.path());
+    assert_eq!(store_outer.get(&id1).unwrap(), expected_manifest);
+    assert!(store_outer.contains(&id2).unwrap());
+}
+
+#[test]
+fn fs_store_file_scoped_write_batch_cleans_up_temp_files_on_mid_file_read_error() {
+    use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+    use std::io;
+
+    struct FailAfterBytes<'a> {
+        data: &'a [u8],
+        pos: usize,
+        fail_at: usize,
+    }
+
+    impl io::Read for FailAfterBytes<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.fail_at {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "synthetic mid-file read failure",
+                ));
+            }
+            let remaining = self.fail_at - self.pos;
+            let n = buf.len().min(remaining).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    // 10 MiB input with failure after 9 MiB (past the first 8 MiB window flush).
+    let data = deterministic_file_bytes(10 << 20, 77);
+    let params = ChunkerParams::default();
+    let dir = TestDir::new("fs-file-batch-mid-read-error");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let mut reader = FailAfterBytes {
+        data: &data,
+        pos: 0,
+        fail_at: 9 << 20,
+    };
+    let err = store_file_reader(&store, HashAlgorithm::Sha384, &mut reader, &params).unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::BrokenPipe),
+        "expected BrokenPipe error, got {err:?}"
+    );
+    assert_no_temp_files(dir.path());
+
+    // No partial chunk or manifest objects may have been published.
+    let alg_dir = dir.path().join("objects").join("sha384");
+    if alg_dir.exists() {
+        for shard in fs::read_dir(&alg_dir).unwrap() {
+            let shard_path = shard.unwrap().path();
+            if shard_path.is_dir() {
+                let entries: Vec<_> = fs::read_dir(&shard_path)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .collect();
+                assert!(
+                    entries.is_empty(),
+                    "expected no published objects after mid-file error, found {entries:?}"
+                );
+            }
+        }
+    }
+}
