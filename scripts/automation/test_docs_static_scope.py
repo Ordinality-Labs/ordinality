@@ -57,6 +57,8 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "README.md",
             "CONTRIBUTING.md",
             "SECURITY.md",
+            "deploy/appliance/README.md",
+            "deploy/appliance/Dockerfile",
             "docs/guides/integration-and-conflicts.md",
             "sidecars/sentry-telemetry/README.md",
             ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -68,7 +70,12 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["linux_rust"], "false")
                 self.assertEqual(out["rust"], "false")
                 self.assertEqual(out["static_scripts"], "false")
-                self.assertEqual(out["tier"], "docs")
+                if docs_path.startswith("deploy/appliance/"):
+                    self.assertEqual(out["automation"], "true")
+                    self.assertEqual(out["appliance_container"], "true")
+                    self.assertEqual(out["tier"], "automation")
+                else:
+                    self.assertEqual(out["tier"], "docs")
 
         for proto_path in (
             "docs/prototypes/index.html",
@@ -88,6 +95,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         for audit_script in (
             "scripts/test_doc_honesty.py",
             "scripts/doc_honesty_scanner.py",
+            "scripts/doc_honesty_appliance.py",
             "scripts/check-cli-docs-coverage.py",
             "scripts/cli_docs_parity.py",
         ):
@@ -111,7 +119,10 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 
         for cli_src_path in (
             "crates/pqvcs-cli/src/cli.rs",
+            "crates/pqvcs-cli/src/cli/help.rs",
+            "crates/pqvcs-cli/src/cli/dispatch.rs",
             "crates/pqvcs-cli/src/commands/status.rs",
+            "crates/pqvcs-cli-hosted/src/hosted.rs",
             "crates/pqvcs-cli-mutate/src/commands/git/clone_pull.rs",
             "crates/pqvcs-cli-proof/src/commands/proof/mod.rs",
             "crates/pqvcs-sign/src/main.rs",

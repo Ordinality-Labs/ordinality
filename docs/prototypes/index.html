@@ -6,6 +6,7 @@
   <title>Ordinality — Unified Desktop Workbench (1280px)</title>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
   <link rel="stylesheet" href="./pr-workbench.css">
@@ -15,36 +16,12 @@
   <div class="app-shell wb-shell">
     <!-- Unified Flat 1280px Two-Row Top Navigation Bar -->
     <header class="topbar unified-header wb-topbar" data-purpose="unified-desktop-header">
-      <!-- Row 1: Wordmark, Repository Selector & Inline ord Command Bar -->
+      <!-- Row 1: Wordmark & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
-          <a class="wordmark brand" href="#working-copy">
-            <span class="wordmark-mark" aria-hidden="true">Ø</span>
-            <span>Ordinality</span>
-          </a>
-          <span aria-hidden="true" class="divider-v"></span>
-          <div>
-            <label class="sr-only" for="repo-selector">Repository</label>
-            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
-              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
-              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
-              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
-            </select>
-          </div>
+          <a class="wordmark brand" href="#working-copy"><span class="wordmark-mark" aria-hidden="true">Ø</span><span>Ordinality</span></a>
         </div>
         <div class="header-row-1-right wb-topbar-group">
-          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
-            <div class="command-palette-wrap">
-              <input
-                aria-label="Command palette"
-                class="command-input"
-                id="command-palette-input"
-                type="text"
-                value="$ ord status --json"
-              >
-              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
-            </div>
-          </form>
           <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-controls="cli-drawer" aria-expanded="false" title="Open ord CLI command log">
             <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
               <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
@@ -57,31 +34,55 @@
               <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
             </svg>
           </button>
+          <button type="button" class="icon-btn mobile-nav-toggle" id="toggle-mobile-nav-btn" aria-label="Toggle navigation drawer" aria-controls="mobile-nav-drawer" aria-expanded="false" title="Toggle navigation menu">
+            <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"></path></svg>
+          </button>
         </div>
       </div>
-      <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
-      <div class="header-row-2">
-        <nav aria-label="Primary" class="primary-nav">
-          <button type="button" class="nav-tab" data-view="working-copy" aria-current="page">Working Copy</button>
-          <button type="button" class="nav-tab" data-view="conflict-resolver">Conflict Resolver</button>
-          <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
-          <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
-          <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
-          <button type="button" class="nav-tab" data-view="pr-workbench">Pull Requests</button>
-          <details class="more-views-menu" id="more-views-menu">
-            <summary class="more-views-summary">More Views</summary>
-            <div class="more-views-popover">
-              <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
-              <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
-              <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
-              <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
-              <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+      <!-- Collapsible Mobile Drawer (Inline on Desktop > 960px) -->
+      <div class="mobile-nav-drawer" id="mobile-nav-drawer" data-purpose="collapsible-navigation-drawer">
+        <div class="mobile-nav-drawer-tools">
+          <div class="repo-selector-wrap">
+            <span aria-hidden="true" class="divider-v"></span>
+            <label class="sr-only" for="repo-selector">Repository</label>
+            <select class="repo-selector" data-purpose="repository-selector" id="repo-selector">
+              <option selected value="my-team/app-repo@main">my-team/app-repo @ main</option>
+              <option value="my-team/app-repo@feat/auth-v2">my-team/app-repo @ feat/auth-v2</option>
+              <option value="my-team/core-sdk@main">my-team/core-sdk @ main</option>
+            </select>
+          </div>
+          <form class="command-palette" data-purpose="command-palette" id="command-palette-form">
+            <div class="command-palette-wrap">
+              <input aria-label="Command palette" class="command-input" id="command-palette-input" type="text" value="$ ord status --json">
+              <button class="command-run-btn" id="command-run-btn" type="submit">Run</button>
             </div>
-          </details>
-        </nav>
-        <div class="header-doc-links">
-          <a href="HowItWorks.html">How It Works</a>
-          <a href="TryIt.html">Try It</a>
+          </form>
+        </div>
+
+        <!-- Row 2: Unified Workflow Switcher & Onboarding Doc Links -->
+        <div class="header-row-2">
+          <nav aria-label="Primary" class="primary-nav">
+            <button type="button" class="nav-tab" data-view="working-copy" aria-current="page">Working Copy</button>
+            <button type="button" class="nav-tab" data-view="conflict-resolver">Conflict Resolver</button>
+            <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
+            <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
+            <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
+            <button type="button" class="nav-tab" data-view="pr-workbench">Pull Requests</button>
+            <details class="more-views-menu" id="more-views-menu">
+              <summary class="more-views-summary">More Views</summary>
+              <div class="more-views-popover">
+                <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
+                <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
+                <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
+                <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
+                <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
+              </div>
+            </details>
+          </nav>
+          <div class="header-doc-links">
+            <a href="HowItWorks.html">How It Works</a>
+            <a href="TryIt.html">Try It</a>
+          </div>
         </div>
       </div>
     </header>
@@ -318,7 +319,6 @@
               <div class="resolved-body" id="resolved-hunks-container"></div>
             </div>
           </section>
-
           <!-- 3. Right Offline Proof & Receipt Pane (compact 260px, collapsible) -->
           <aside class="resolver-right wb-rail" id="resolver-proof-rail" aria-label="Offline Proof and Receipt">
             <div>
@@ -368,7 +368,6 @@
           </aside>
         </div>
       </section>
-
       <!-- VIEW 2: Colocated Git Bridge & Drift Inspector -->
       <section class="view-panel" id="view-git-bridge" data-view-panel="git-bridge" aria-label="Colocated Git Bridge and Drift Inspector">
         <h1 class="sr-only">Colocated Git Bridge &amp; Drift Inspector</h1>
@@ -421,7 +420,6 @@
                 <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
-
             <!-- 2. Center Parked & Diverged Revisions Table + Unified Tree Diff -->
             <div class="bridge-center-col">
               <section class="card" aria-label="Parked and Diverged Revisions">
@@ -453,7 +451,6 @@
                   <span>Click or press Enter/Space on any row to inspect tree &amp; ref state</span>
                 </div>
               </section>
-
               <section class="card" id="bridge-diff-card" aria-label="Unified Tree Diff">
                 <div class="card-header">
                   <h2 class="panel-heading">Unified Tree Diff</h2>
@@ -468,7 +465,6 @@
                 <div class="bridge-diff-body" id="bridge-diff-body" tabindex="0" role="tabpanel" data-focus-side="ord"></div>
               </section>
             </div>
-
             <!-- 3. Right Side-by-Side Ref & Tree Inspector (420px) -->
             <aside class="card" aria-label="Ref and Tree Inspector">
               <div class="card-header">
@@ -524,7 +520,6 @@
           </div>
         </div>
       </section>
-
       <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <h1 class="sr-only">Offline Proofs Inspector</h1>
@@ -543,7 +538,6 @@
                 </div>
               </div>
             </aside>
-
             <!-- Center Verification Table -->
             <section class="card" aria-label="Offline Verification Checks">
               <div class="card-header">
@@ -554,7 +548,6 @@
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
               <div class="kv-table" id="proof-detail-meta"></div>
-
               <!-- Fault & Tamper Simulator Toolbar -->
               <section class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
                 <div class="fault-simulator-head">
@@ -568,7 +561,6 @@
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
                 </div>
               </section>
-
               <!-- Live Warrant Scope Path Tester -->
               <section class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
                 <div class="warrant-tester-row">
@@ -578,7 +570,6 @@
                 </div>
                 <div class="warrant-result" id="scope-test-result"></div>
               </section>
-
               <!-- Verification Checklist -->
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
@@ -624,6 +615,7 @@
                 <button class="filter-pill is-active" data-filter="all" aria-pressed="true" type="button">All</button>
                 <button class="filter-pill" data-filter="human" aria-pressed="false" type="button">Human</button>
                 <button class="filter-pill" data-filter="agent" aria-pressed="false" type="button">Agent</button>
+                <button class="filter-pill" data-filter="bridge" aria-pressed="false" type="button">Bridge</button>
               </div>
             </section>
 
@@ -1252,7 +1244,7 @@
               </div>
               <div class="card-section">
                 <div class="notice-bar">
-                  Strictly local pin management. <code class="mono">ord hosted</code> never contacts a remote server and never relaxes offline proof verification.
+                  Offline by default. Default <code class="mono">ord</code> builds keep <code class="mono">ord hosted</code> strictly offline; opt-in <code class="mono">--features hosted-client</code> enables TLS appliance sync and HTTPS bundle fetches without relaxing offline proof verification.
                 </div>
               </div>
             </aside>
@@ -1319,7 +1311,7 @@
         <div class="shell-footer-links">
           <a href="index.html">Unified Shell</a>
           <a href="index.html#action-log">Action Log</a>
-          <a href="Home.html">Working Copy</a>
+          <a href="index.html#working-copy">Working Copy</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="TryIt.html">Try It</a>
           <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -1337,6 +1329,9 @@
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
+  <script src="./view-agent-ops.js"></script>
+  <script src="./view-trust-hosted.js"></script>
+  <script src="./cli-drawer.js"></script>
   <script src="./app.js"></script>
   <script src="./pr-workbench.js"></script>
 </body>
