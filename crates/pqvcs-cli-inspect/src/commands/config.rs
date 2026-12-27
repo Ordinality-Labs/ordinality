@@ -15,21 +15,23 @@
 use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::Profile;
 
-use crate::commands::{difftool, editor, mergetool, RunContext};
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
-    global_preferences_path, local_preferences_path, parse_diff_context,
-    read_preferences_if_exists, tokenize_alias_value, validate_agent_pref_value, write_preferences,
-    LayeredPreferences, LogTemplate, PrefKey, PrefScope, Preferences,
+    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
+    LayeredPreferences, PrefKey, PrefScope, Preferences,
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
     DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
-use crate::term::{validate_pager_command, ColorChoice, Style, TimePref};
+use crate::term::Style;
+
+mod validate;
+use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
 #[derive(Debug, Subcommand)]
@@ -641,70 +643,6 @@ enum ParsedUpdate {
     LockTimeoutMs(u64),
     AutoPackLooseObjects(u64),
     AutoPackLooseBytes(u64),
-}
-
-fn validate_pref_value(
-    key: &PrefKey,
-    value: &str,
-    existing_tool_cmd: Option<&str>,
-) -> Result<(), CliError> {
-    let key_str = key.as_key_string();
-    crate::prefs::validate_raw_value(&key_str, value)?;
-    match key {
-        PrefKey::CoreEditor => editor::validate_editor_value(value),
-        PrefKey::UserName | PrefKey::UserEmail => {
-            if value.trim().is_empty() {
-                return Err(bad(&key_str, "value cannot be empty or whitespace-only"));
-            }
-            Ok(())
-        }
-        PrefKey::UiColor => {
-            if ColorChoice::parse(value).is_none() {
-                return Err(bad("ui.color", "expected 'auto', 'always', or 'never'"));
-            }
-            Ok(())
-        }
-        PrefKey::UiPager => validate_pager_command(value),
-        PrefKey::UiTime => {
-            if TimePref::parse(value).is_none() {
-                return Err(bad("ui.time", "expected 'auto', 'relative', or 'utc'"));
-            }
-            Ok(())
-        }
-        PrefKey::DiffContext => {
-            let _ = parse_diff_context(value)?;
-            Ok(())
-        }
-        PrefKey::DiffTool => difftool::validate_tool(value, existing_tool_cmd),
-        PrefKey::DiffToolCmd => difftool::validate_tool_cmd(value),
-        PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
-        PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
-        PrefKey::LogDefaultRevset => {
-            if value.trim().is_empty() {
-                return Err(bad("log.default_revset", "revset cannot be empty"));
-            }
-            Ok(())
-        }
-        PrefKey::LogTemplate => {
-            let _ = LogTemplate::parse(value)?;
-            Ok(())
-        }
-        PrefKey::AgentDefaultName
-        | PrefKey::AgentDefaultHours
-        | PrefKey::AgentDefaultScope
-        | PrefKey::AgentDenyPaths
-        | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
-        PrefKey::Alias(_) => {
-            let _ = tokenize_alias_value(value)?;
-            Ok(())
-        }
-        PrefKey::RevsetAlias(_) => {
-            if value.trim().is_empty() {
-                return Err(bad(&key_str, "revset alias target cannot be empty"));
-            }
-            Ok(())
-        }
-    }
 }
 
 fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {

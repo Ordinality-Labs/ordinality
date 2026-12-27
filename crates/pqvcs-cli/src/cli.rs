@@ -81,9 +81,10 @@ use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
 use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
-use crate::term::{ColorChoice, Presentation, TimeChoice, UiPreferences, Verbosity};
+use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
+use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{help_topic_text, CLI_AFTER_HELP};
 

@@ -5,19 +5,20 @@
 //! [`crate::display::escape`] before being wrapped in ANSI SGR sequences.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Write};
-#[cfg(any(windows, test))]
-use std::path::Path;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::io::{self, IsTerminal};
 
 use clap::ValueEnum;
 
 use crate::console::VtEnableResult;
 use crate::error::CliError;
 use pqvcs_cli_core::prefs::{LayeredPreferences, PrefKey};
-use pqvcs_cli_core::repo::bad;
+
+mod pager;
+mod time;
+
+use pager::split_pager_command;
+#[cfg(test)]
+use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
 /// acceptance rules (Requirements 11.6, 12.3).
@@ -28,10 +29,6 @@ pub const HEX_PREFIX: usize = 12;
 pub const CHANGE_PREFIX: usize = 8;
 /// Hex digits of a Run_ID prefix.
 pub const RUN_PREFIX: usize = 8;
-
-/// Default pager program and arguments when neither `ORD_PAGER` nor `PAGER` is set.
-const DEFAULT_PAGER_PROGRAM: &str = "less";
-const DEFAULT_PAGER_ARGS: &[&str] = &["-FRX"];
 
 /// Global `--color` flag value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
@@ -894,346 +891,58 @@ fn common_ascii_prefix_len(a: &str, b: &str) -> usize {
 /// Formats a millisecond Unix timestamp according to `mode`, using `now_ms` as
 /// the reference clock when `mode` is [`TimeFormat::Relative`].
 pub fn format_timestamp(ms: u64, mode: TimeFormat, now_ms: u64) -> String {
-    match mode {
-        TimeFormat::Utc => format_utc_time(ms),
-        TimeFormat::Relative => format_relative_time(ms, now_ms),
-    }
+    time::format_timestamp_impl(ms, mode, now_ms)
 }
 
 /// Formats `ms` as `YYYY-MM-DDTHH:MM:SSZ` (UTC), or `ms:<n>` past year 9999.
 pub fn format_utc_time(ms: u64) -> String {
-    civil_parts(ms).map_or_else(
-        || format!("ms:{ms}"),
-        |(year, month, day, hour, minute, second)| {
-            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
-        },
-    )
+    time::format_utc_time_impl(ms)
 }
 
 /// Formats `ms` as `YYYY-MM-DD` (UTC), or `ms:<n>` past year 9999.
 pub fn format_utc_date(ms: u64) -> String {
-    civil_parts(ms).map_or_else(
-        || format!("ms:{ms}"),
-        |(year, month, day, _, _, _)| format!("{year:04}-{month:02}-{day:02}"),
-    )
+    time::format_utc_date_impl(ms)
 }
 
 /// Formats `ms` relative to `now_ms` using checked/saturating arithmetic:
 /// `just now`, `Nm ago`, `Nh ago`, `Nd ago`, future `in Nm`/`in Nh`/`in Nd`,
 /// or `YYYY-MM-DD` when 30 days or more away.
 pub fn format_relative_time(ms: u64, now_ms: u64) -> String {
-    const SECS_PER_MINUTE: u64 = 60;
-    const SECS_PER_HOUR: u64 = 3_600;
-    const SECS_PER_DAY: u64 = 86_400;
-    const SECS_PER_30_DAYS: u64 = 2_592_000;
-
-    let (is_future, diff_ms) = if ms > now_ms {
-        (true, ms.saturating_sub(now_ms))
-    } else {
-        (false, now_ms.saturating_sub(ms))
-    };
-    let secs = diff_ms.checked_div(1000).unwrap_or(0);
-    if secs < SECS_PER_MINUTE {
-        return "just now".to_owned();
-    }
-    if secs < SECS_PER_HOUR {
-        let mins = secs.checked_div(SECS_PER_MINUTE).unwrap_or(0);
-        return if is_future {
-            format!("in {mins}m")
-        } else {
-            format!("{mins}m ago")
-        };
-    }
-    if secs < SECS_PER_DAY {
-        let hours = secs.checked_div(SECS_PER_HOUR).unwrap_or(0);
-        return if is_future {
-            format!("in {hours}h")
-        } else {
-            format!("{hours}h ago")
-        };
-    }
-    if secs < SECS_PER_30_DAYS {
-        let days = secs.checked_div(SECS_PER_DAY).unwrap_or(0);
-        return if is_future {
-            format!("in {days}d")
-        } else {
-            format!("{days}d ago")
-        };
-    }
-    format_utc_date(ms)
-}
-
-/// The proleptic Gregorian `(year, month, day, hour, minute, second)` of `ms`,
-/// by Howard Hinnant's days-to-civil algorithm, with checked arithmetic throughout.
-fn civil_parts(ms: u64) -> Option<(u64, u64, u64, u64, u64, u64)> {
-    let secs = ms.checked_div(1000)?;
-    let days = secs.checked_div(86_400)?;
-    let in_day = secs.checked_rem(86_400)?;
-    let hour = in_day.checked_div(3600)?;
-    let minute = in_day.checked_rem(3600)?.checked_div(60)?;
-    let second = in_day.checked_rem(60)?;
-
-    // Days from 0000-03-01.
-    let z = days.checked_add(719_468)?;
-    let era = z.checked_div(146_097)?;
-    let day_of_era = z.checked_rem(146_097)?;
-    let year_of_era = day_of_era
-        .checked_sub(day_of_era.checked_div(1460)?)?
-        .checked_add(day_of_era.checked_div(36_524)?)?
-        .checked_sub(day_of_era.checked_div(146_096)?)?
-        .checked_div(365)?;
-    let day_of_year = day_of_era.checked_sub(
-        year_of_era
-            .checked_mul(365)?
-            .checked_add(year_of_era.checked_div(4)?)?
-            .checked_sub(year_of_era.checked_div(100)?)?,
-    )?;
-    let mp = day_of_year
-        .checked_mul(5)?
-        .checked_add(2)?
-        .checked_div(153)?;
-    let day = day_of_year
-        .checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?
-        .checked_add(1)?;
-    let month = if mp < 10 {
-        mp.checked_add(3)?
-    } else {
-        mp.checked_sub(9)?
-    };
-    let mut year = year_of_era.checked_add(era.checked_mul(400)?)?;
-    if month <= 2 {
-        year = year.checked_add(1)?;
-    }
-    if year > 9999 {
-        return None;
-    }
-    Some((year, month, day, hour, minute, second))
+    time::format_relative_time_impl(ms, now_ms)
 }
 
 /// Writes `text` directly to standard output. A closed pipe (`BrokenPipe`)
 /// ends the output quietly.
 pub fn print_direct(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(CliError::Io {
-            path: PathBuf::from("standard output"),
-            source: e,
-        }),
-        _ => Ok(()),
-    }
+    pager::print_direct_impl(text)
 }
 
 /// Writes `text` through a pager when `presentation.pager` is true and a pager
 /// command can be resolved and spawned; otherwise falls back cleanly to direct
 /// standard output. Suppressed when `presentation.is_quiet()` is true.
 pub fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    print_paged_with_cmd(text, presentation, None)
+    pager::print_paged_with_cmd_impl(text, presentation, None)
 }
 
 /// Writes `text` through a pager when `presentation.pager` is true, consulting
 /// `ORD_PAGER`, `PAGER`, `configured_pager` (`ui.pager`), and finally the
 /// built-in default pager. Falls back cleanly to direct standard output if
 /// paging is disabled or the pager binary cannot be spawned.
-pub fn print_paged_with_cmd(
+pub(crate) fn print_paged_with_cmd(
     text: &str,
     presentation: Presentation,
     configured_pager: Option<&str>,
 ) -> Result<(), CliError> {
-    if presentation.is_quiet() || text.is_empty() {
-        return Ok(());
-    }
-    if !presentation.pager {
-        return print_direct(text);
-    }
-    let Some((program, args)) = resolve_pager_command(configured_pager) else {
-        return print_direct(text);
-    };
-    if try_run_pager(&program, &args, text)? {
-        Ok(())
-    } else {
-        print_direct(text)
-    }
+    pager::print_paged_with_cmd_impl(text, presentation, configured_pager)
 }
 
 /// Validates a `ui.pager` preference value: accepts `auto`, `never`, or a
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
-    if matches!(value, "auto" | "never") {
-        return Ok(());
-    }
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(bad(
-            "ui.pager",
-            "expected 'auto', 'never', or a non-empty pager command",
-        ));
-    }
-    let mut quote: Option<char> = None;
-    for ch in trimmed.chars() {
-        match quote {
-            Some(q) if ch == q => quote = None,
-            Some(_) => {}
-            None if ch == '\'' || ch == '"' => quote = Some(ch),
-            None => {}
-        }
-    }
-    if quote.is_some() {
-        return Err(bad("ui.pager", "unterminated quote in pager command"));
-    }
-    if split_pager_command(trimmed).is_none() {
-        return Err(bad(
-            "ui.pager",
-            "expected 'auto', 'never', or a non-empty pager command",
-        ));
-    }
-    Ok(())
+    pager::validate_pager_command_impl(value)
 }
 
-/// Resolves the pager command from `ORD_PAGER`, then `PAGER`, then `configured_pager`
-/// (`ui.pager`), defaulting to `less -FRX` (and on Windows also probing Git for
-/// Windows's bundled `usr\bin\less.exe` and `bin\less.exe` when `less` is not on
-/// `PATH`). An explicitly empty or whitespace-only env value or `ui.pager = never`
-/// disables paging.
-fn resolve_pager_command(configured_pager: Option<&str>) -> Option<(String, Vec<String>)> {
-    if let Ok(spec) = crate::env::var("ORD_PAGER") {
-        return split_pager_command(&spec);
-    }
-    if let Ok(spec) = crate::env::var("PAGER") {
-        return split_pager_command(&spec);
-    }
-    match configured_pager.map(str::trim) {
-        Some("never") => None,
-        Some("auto") | None => default_pager_command(),
-        Some(custom) => split_pager_command(custom),
-    }
-}
-
-fn default_pager_args() -> Vec<String> {
-    DEFAULT_PAGER_ARGS.iter().map(|s| (*s).to_owned()).collect()
-}
-
-#[cfg(not(windows))]
-fn default_pager_command() -> Option<(String, Vec<String>)> {
-    Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()))
-}
-
-#[cfg(windows)]
-fn default_pager_command() -> Option<(String, Vec<String>)> {
-    let path_less = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM));
-    let git_exe = crate::env::var_os("ORD_GIT")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| crate::executable::find_on_path(OsStr::new("git")));
-    resolve_windows_default_pager(path_less, git_exe.as_deref())
-}
-
-/// Resolves the default Windows pager when `ORD_PAGER` and `PAGER` are unset:
-/// prefers `less` on `PATH`, then probes `usr\bin\less.exe` and `bin\less.exe`
-/// relative to the selected Git executable, returning `None` if neither exists.
-#[cfg(any(windows, test))]
-fn resolve_windows_default_pager(
-    path_less: Option<PathBuf>,
-    git_exe: Option<&Path>,
-) -> Option<(String, Vec<String>)> {
-    if path_less.is_some() {
-        return Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()));
-    }
-    let less_exe = git_exe.and_then(find_windows_less_relative_to_git)?;
-    Some((less_exe.to_str()?.to_owned(), default_pager_args()))
-}
-
-/// Probes `usr\bin\less.exe` and `bin\less.exe` relative to ancestors of
-/// `git_exe`, matching `find_windows_sh` in `pqvcs-cli-git/src/hooks.rs`.
-#[cfg(any(windows, test))]
-fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
-    let mut cursor = git_exe.parent();
-    while let Some(dir) = cursor {
-        for rel in [
-            Path::new("usr").join("bin").join("less.exe"),
-            Path::new("bin").join("less.exe"),
-        ] {
-            let candidate = dir.join(rel);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        cursor = dir.parent();
-    }
-    None
-}
-
-/// Splits a pager command string on ASCII whitespace, supporting basic single
-/// and double quotes without external dependencies.
-fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut in_word = false;
-
-    for ch in spec.chars() {
-        match quote {
-            Some(q) if ch == q => {
-                quote = None;
-            }
-            Some(_) => {
-                current.push(ch);
-            }
-            None if ch == '\'' || ch == '"' => {
-                quote = Some(ch);
-                in_word = true;
-            }
-            None if ch.is_ascii_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut current));
-                    in_word = false;
-                }
-            }
-            None => {
-                current.push(ch);
-                in_word = true;
-            }
-        }
-    }
-    if in_word {
-        words.push(current);
-    }
-    let mut iter = words.into_iter();
-    let program = iter.next()?;
-    if program.is_empty() {
-        return None;
-    }
-    Some((program, iter.collect()))
-}
-
-/// Attempts to spawn `program` with `args` and pipe `text` into its stdin.
-/// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
-/// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
-fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let mut command = crate::executable::command_for(OsStr::new(program), None);
-    command.args(args).stdin(Stdio::piped());
-
-    let Ok(mut child) = command.spawn() else {
-        return Ok(false);
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        match stdin
-            .write_all(text.as_bytes())
-            .and_then(|()| stdin.flush())
-        {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => {
-                drop(stdin);
-                let _ = child.wait();
-                return Err(CliError::Io {
-                    path: PathBuf::from(program),
-                    source: e,
-                });
-            }
-            _ => {}
-        }
-    }
-    let _ = child.wait();
-    Ok(true)
-}
-
+#[cfg(test)]
+mod prefs_tests;
 #[cfg(test)]
 mod tests;

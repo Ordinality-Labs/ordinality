@@ -24,11 +24,11 @@ use super::save::{paths_for_repo, print_snapshot_warnings};
 use super::{open_index_read_only, RunContext};
 use crate::error::CliError;
 use crate::json;
-use crate::prefs::{resolve_diff_context, LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_scoped;
+use pqvcs_cli_core::prefs::{resolve_diff_context, LayeredPreferences, PrefKey};
 
 /// Arguments of `ord diff`.
 #[derive(Debug, Default, Args)]

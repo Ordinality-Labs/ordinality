@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 
-use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
 
 mod agent;
+mod alias;
 mod template;
 use agent::merge_additive_deny;
 pub use agent::{
@@ -53,19 +53,19 @@ pub const MAX_REVSET_ALIAS_DEPTH: usize = 16;
 pub const DEFAULT_LOG_REVSET: &str = "@";
 
 /// Built-in default color mode for `ui.color`.
-pub const DEFAULT_UI_COLOR: &str = "auto";
+const DEFAULT_UI_COLOR: &str = "auto";
 
 /// Built-in default pager mode for `ui.pager`.
-pub const DEFAULT_UI_PAGER: &str = "auto";
+const DEFAULT_UI_PAGER: &str = "auto";
 
 /// Built-in default timestamp format mode for `ui.time`.
-pub const DEFAULT_UI_TIME: &str = "auto";
+const DEFAULT_UI_TIME: &str = "auto";
 
 /// Built-in default unified diff context line count for `diff.context`.
-pub const DEFAULT_DIFF_CONTEXT: usize = 3;
+const DEFAULT_DIFF_CONTEXT: usize = 3;
 
 /// Built-in default unified diff context line count as a string.
-pub const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
+const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
 
 /// Environment variable overriding the user-global configuration directory.
 pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
@@ -805,80 +805,7 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
 /// Splits a command alias value into `ord` argument tokens without invoking a
 /// shell. Supports single quotes, double quotes, and backslash escapes.
 pub fn tokenize_alias_value(input: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(bad("alias", "unterminated quote"));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    if tokens.is_empty() {
-        return Err(bad("alias", "alias expansion is empty"));
-    }
-    Ok(tokens)
+    alias::tokenize_alias_value_impl(input)
 }
 
 /// Expands a command alias `name` into an `ord` argument vector, enforcing
@@ -889,46 +816,7 @@ pub fn expand_command_alias(
     name: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Option<Vec<String>>, CliError> {
-    if is_builtin_command(name) {
-        return Ok(None);
-    }
-    let Some(initial) = aliases.get(name) else {
-        return Ok(None);
-    };
-
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(name.to_owned());
-    let mut expanded = tokenize_alias_value(initial)?;
-    let mut depth: usize = 1;
-
-    loop {
-        let Some(head) = expanded.first().cloned() else {
-            return Err(bad(name, "alias expansion is empty"));
-        };
-        if is_builtin_command(&head) {
-            return Ok(Some(expanded));
-        }
-        let Some(next_raw) = aliases.get(&head) else {
-            return Ok(Some(expanded));
-        };
-        if !seen.insert(head.clone()) {
-            return Err(bad(
-                &format!("alias.{name}"),
-                &format!("recursive alias cycle at '{}'", escape(head.as_bytes())),
-            ));
-        }
-        if depth >= MAX_COMMAND_ALIAS_DEPTH {
-            return Err(bad(
-                &format!("alias.{name}"),
-                &format!("alias expansion exceeded maximum depth ({MAX_COMMAND_ALIAS_DEPTH})"),
-            ));
-        }
-        let mut next_tokens = tokenize_alias_value(next_raw)?;
-        let tail = expanded.split_off(1);
-        next_tokens.extend(tail);
-        expanded = next_tokens;
-        depth = depth.saturating_add(1);
-    }
+    alias::expand_command_alias_impl(name, aliases)
 }
 
 /// Supported placeholders in an `ord log` formatting template.
