@@ -9,6 +9,7 @@ mod cli_verify_scope;
 mod m8_evidence;
 mod m8_protected;
 mod proof_verify;
+mod proof_verify_anchor_config;
 mod proof_verify_contract;
 mod proof_verify_crypto;
 mod prop_display;

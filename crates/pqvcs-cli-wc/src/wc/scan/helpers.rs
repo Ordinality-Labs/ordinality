@@ -250,6 +250,27 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(super) fn take_symlink_metadata_log_state() -> Option<Vec<std::path::PathBuf>> {
+    SYMLINK_METADATA_LOG.with(|log| log.borrow_mut().take())
+}
+
+#[cfg(test)]
+pub(super) fn set_symlink_metadata_log_state(state: Option<Vec<std::path::PathBuf>>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        *log.borrow_mut() = state;
+    });
+}
+
+#[cfg(test)]
+pub(super) fn append_symlink_metadata_log(paths: Vec<std::path::PathBuf>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(existing) = log.borrow_mut().as_mut() {
+            existing.extend(paths);
+        }
+    });
+}
+
 pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     #[cfg(test)]
     SYMLINK_METADATA_LOG.with(|log| {
@@ -378,8 +399,30 @@ pub(super) fn has_nested_repository(abs: &Path, names: &[DirListingEntry]) -> io
     }
 }
 
+pub(super) fn build_watch_seen_from_state<'a>(
+    opaque_submodules: &'a [Vec<u8>],
+    old_state: &'a WcState,
+) -> HashSet<&'a [u8]> {
+    let mut watch_seen: HashSet<&'a [u8]> = HashSet::new();
+    for path in opaque_submodules {
+        watch_seen.insert(path.as_slice());
+    }
+    for (path, rec) in old_state.records.iter() {
+        if matches!(
+            rec.state,
+            PathState::Unmaterialized { .. }
+                | PathState::Pending { .. }
+                | PathState::ConflictWritten { written: None, .. }
+        ) {
+            watch_seen.insert(path);
+        }
+    }
+    watch_seen
+}
+
 /// Applies the tracked scan delta onto `old_state` when persistence is needed
 /// and returns `(save_state, state_delta)`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_state_delta(
     old_state: &mut WcState,
     visited_records: &[bool],
@@ -388,6 +431,8 @@ pub(super) fn finalize_state_delta(
     changed: bool,
     state_existed: bool,
     started: u64,
+    new_base_tree: Option<ObjectId>,
+    has_empty_dirs: bool,
 ) -> (bool, Option<WcStateDelta>) {
     let deletes: Vec<Vec<u8>> = old_state
         .records
@@ -398,23 +443,34 @@ pub(super) fn finalize_state_delta(
         .collect();
     let records_changed = !upserts.is_empty() || !deletes.is_empty();
     let gains_freshness = !records_changed && gains_freshness;
+    let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
+    if records_changed {
+        old_state.records.apply_delta(&upserts_vec, &deletes);
+    }
+    let new_summary_flags = if new_base_tree.is_some() {
+        old_state.summary_flags_from_records(has_empty_dirs)
+    } else {
+        0
+    };
+    let base_changed =
+        old_state.base_tree != new_base_tree || old_state.summary_flags != new_summary_flags;
     let save_state = changed
         || !state_existed
         || records_changed
+        || base_changed
         || gains_freshness
         || old_state.journal_had_truncated_tail();
     let state_delta = if save_state {
-        let upserts_vec: Vec<(Vec<u8>, WcRecord)> = upserts.into_iter().collect();
         old_state.written_ms = started;
-        if records_changed {
-            old_state.records.apply_delta(&upserts_vec, &deletes);
-        }
+        old_state.set_base_tree(new_base_tree.clone(), new_summary_flags);
         if state_existed {
-            Some(if records_changed {
+            Some(if records_changed || base_changed {
                 WcStateDelta::Records {
                     written_ms: started,
                     upserts: upserts_vec,
                     deletes,
+                    base_tree: new_base_tree,
+                    summary_flags: new_summary_flags,
                 }
             } else {
                 WcStateDelta::TimestampOnly {
@@ -649,6 +705,7 @@ fn scan_revision_with_rules_options(
         cached_wc_state,
         check_portability,
         retain_snapshot_tree,
+        None,
     )?;
     batch.finish()?;
     Ok(scan)
@@ -714,6 +771,7 @@ pub fn scan_revision_with_store_scoped(
         None,
         true,
         false,
+        None,
     )
 }
 
@@ -769,6 +827,57 @@ pub fn scan_revision_with_store_and_rules_options(
         cached_wc_state,
         true,
         retain_snapshot_tree,
+        None,
+    )
+}
+
+/// Read-only working-copy scan comparing the files on disk against an explicit
+/// `base_tree` (for example `BisectState.checked_out_tree` during an active
+/// bisect) without trusting the on-disk `.ord/wc-state` stat cache.
+pub fn scan_revision_with_store_against_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    base_tree: &ObjectId,
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        &[],
+        &[],
+        &[],
+        scan_store,
+        None,
+        git_rules,
+        Some(WcState::default()),
+        true,
+        false,
+        Some(base_tree),
+    )
+}
+
+/// Read-only working-copy scan for `ord status --no-snapshot`, skipping
+/// duplicate Step 6 portability checks and retaining [`SnapshotTreeState`].
+pub fn scan_revision_with_store_for_status(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        &[],
+        &[],
+        &[],
+        scan_store,
+        None,
+        git_rules,
+        None,
+        false,
+        true,
+        None,
     )
 }
 

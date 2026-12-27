@@ -39,7 +39,7 @@ pub(crate) const AUTO_PACK_LOOSE_OBJECTS_ENV: &str = "ORD_AUTO_PACK_LOOSE_OBJECT
 pub(crate) const AUTO_PACK_LOOSE_BYTES_ENV: &str = "ORD_AUTO_PACK_LOOSE_BYTES";
 /// Internal hidden CLI verb used to invoke the detached background auto-pack
 /// worker process.
-pub const INTERNAL_AUTO_PACK_WORKER_ARG: &str = "__auto-pack-worker";
+const INTERNAL_AUTO_PACK_WORKER_ARG: &str = "__auto-pack-worker";
 
 /// Summary of an automatic post-save compaction run.
 #[derive(Debug, Clone, PartialEq, Eq)]

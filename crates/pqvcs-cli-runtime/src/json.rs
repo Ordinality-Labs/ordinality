@@ -10,7 +10,8 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::CliError;
-pub use pqvcs_kernel::json::{IoSink, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
+use pqvcs_kernel::json::IoSink;
+pub use pqvcs_kernel::json::{Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.

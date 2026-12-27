@@ -16,14 +16,13 @@ use pqvcs_kernel::KernelError;
 
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
-use crate::term::Style;
+use crate::term::{format_utc_time, Style};
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -123,10 +122,12 @@ pub(in crate::commands) struct ExportInput<'a> {
     pub tag_map: &'a HashMap<ObjectId, Vec<String>>,
     pub remote_map: &'a HashMap<ObjectId, Vec<String>>,
     pub working_copy: Option<&'a ObjectId>,
-    pub idx: &'a OpIndex,
 }
 
-pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> String {
+pub(in crate::commands) fn render_export_format<S: ObjectStore>(
+    input: &ExportInput<'_>,
+    listing: &mut Listing<'_, S>,
+) -> String {
     let mut export_nodes = Vec::with_capacity(input.ordered.len());
     for id in input.ordered {
         let Some(change) = input.changes.get(id) else {
@@ -134,11 +135,13 @@ pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> Stri
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let run_id = input
+        let run_id = listing
             .idx
             .creator(id)
             .and_then(|op| op.run.as_deref())
             .map(|run| hex_prefix(run, RUN_PREFIX));
+        let (time, signer, _tag) = listing.revision_origin(id, change);
+        let timestamp = format_utc_time(time);
         let is_agent = run_id.is_some();
         let kind = classify_node(is_wc, has_conflict, is_agent);
         let branches = input.branch_map.get(id).cloned().unwrap_or_default();
@@ -156,6 +159,8 @@ pub(in crate::commands) fn render_export_format(input: &ExportInput<'_>) -> Stri
             change_prefix: prefix(&change.id.render(), CHANGE_PREFIX).to_owned(),
             rev_prefix: hex_prefix(id.digest(), HEX_PREFIX),
             description: escape(&change.description),
+            signer,
+            timestamp,
             branches,
             tags,
             remotes,
@@ -249,7 +254,9 @@ pub(super) fn changed_git_refs(
         )
         .collect();
     refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
+    if previous.is_none_or(|sync| {
+        sync.head != current.head || sync.workspace_heads() != current.workspace_heads()
+    }) {
         let mut out = vec![b"HEAD".to_vec()];
         out.extend(refs);
         out
@@ -284,45 +291,71 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
     )
 }
 
-/// Replays recorded Git sync operations once to populate per-operation summaries
-/// (and returns the reconstructed [`Mapping`]).
-pub(super) fn load_git_operations(
-    repo: &Repo,
+/// Decodes and caches a `GitSyncRecord` in `git_sync_records` on demand.
+pub(super) fn ensure_git_sync_record(
+    store: &impl ObjectStore,
+    sync_id: &ObjectId,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<(), CliError> {
+    if !git_sync_records.contains_key(sync_id) {
+        let bytes = store.get(sync_id)?;
+        let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
+        git_sync_records.insert(sync_id.clone(), sync);
+    }
+    Ok(())
+}
+
+/// Resolves operation summary metadata for the Git sync at `op_position` by
+/// decoding only its `GitSyncRecord` and immediate predecessor.
+pub(super) fn resolve_git_operation_info(
     store: &impl ObjectStore,
     idx: &OpIndex,
-) -> Result<(Mapping, HashMap<usize, GitOperationInfo>), CliError> {
-    let git_op_positions: Vec<usize> = idx
-        .ops()
-        .iter()
-        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(|op| op.position)
-        .collect();
-    if git_op_positions.len() != idx.git_syncs().len() {
-        return Err(CliError::GitData(
-            "git sync operation has no Git_Sync_Record output",
-        ));
+    op_position: usize,
+    git_sync_positions: &mut Option<Vec<usize>>,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<GitOperationInfo, CliError> {
+    let missing = || CliError::GitData("git sync operation has no Git_Sync_Record output");
+    let positions = match git_sync_positions {
+        Some(positions) => positions,
+        None => {
+            let collected: Vec<usize> = idx
+                .ops()
+                .iter()
+                .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+                .map(|op| op.position)
+                .collect();
+            if collected.len() != idx.git_syncs().len() {
+                return Err(missing());
+            }
+            git_sync_positions.insert(collected)
+        }
+    };
+    let sync_index = positions
+        .binary_search(&op_position)
+        .map_err(|_| missing())?;
+    let sync_id = idx.git_syncs().get(sync_index).ok_or_else(missing)?;
+    let prev_sync_id = sync_index
+        .checked_sub(1)
+        .and_then(|prev| idx.git_syncs().get(prev));
+    ensure_git_sync_record(store, sync_id, git_sync_records)?;
+    if let Some(prev_id) = prev_sync_id {
+        ensure_git_sync_record(store, prev_id, git_sync_records)?;
     }
-    let mut git_operations = HashMap::new();
-    let mapping = mapping::load_single_pass_with_store(
-        repo,
-        store,
-        idx,
-        |sync_index, previous, sync| {
-            let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
-                "git sync operation has no Git_Sync_Record output",
-            ))?;
-            git_operations.insert(
-                position,
-                GitOperationInfo {
-                    commits: sync.commits.len(),
-                    refs_since_previous_sync: changed_git_refs(previous, sync),
-                },
-            );
-            Ok(())
-        },
-        |_sync, _commit_id, _commit| Ok(()),
-    )?;
-    Ok((mapping, git_operations))
+    let sync = git_sync_records
+        .get(sync_id)
+        .ok_or(CliError::GitData("git sync record not loaded"))?;
+    let previous = match prev_sync_id {
+        Some(prev_id) => Some(
+            git_sync_records
+                .get(prev_id)
+                .ok_or(CliError::GitData("git sync record not loaded"))?,
+        ),
+        None => None,
+    };
+    Ok(GitOperationInfo {
+        commits: sync.commits.len(),
+        refs_since_previous_sync: changed_git_refs(previous, sync),
+    })
 }
 
 pub(crate) use pqvcs_cli_engine::commands::log_helpers::format_stat_bar;
@@ -411,7 +444,7 @@ pub(super) fn revision_patch_lines(
         parent_tree.as_ref(),
         &change.tree,
         path_filters,
-        repo.config().case_insensitive,
+        repo.config().name_folding(),
         super::super::diff::DiffOptions::default(),
     )?;
     if diffs.is_empty() {

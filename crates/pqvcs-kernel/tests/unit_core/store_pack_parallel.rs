@@ -37,10 +37,12 @@ fn parallel_pack_objects_is_byte_identical_to_sequential_stream_across_batches()
         payloads.insert(id, encoded);
     }
 
-    // FsStore::pack_objects uses write_pack_stream_parallel across bounded batches.
+    // FsStore::pack_objects sorts by digest and uses write_pack_stream_parallel across bounded batches.
     let par_summary = store.pack_objects(&ids).unwrap();
+    let mut sorted_ids = ids.clone();
+    sorted_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
     let seq_packs_dir = dir_seq.path().join("packs");
-    let seq_summary = write_pack_stream(&seq_packs_dir, HashAlgorithm::Sha384, ids.clone(), |id| {
+    let seq_summary = write_pack_stream(&seq_packs_dir, HashAlgorithm::Sha384, sorted_ids, |id| {
         Ok(payloads.get(id).unwrap().clone())
     })
     .unwrap();
