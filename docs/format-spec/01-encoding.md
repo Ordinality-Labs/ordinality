@@ -192,6 +192,8 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `history/view.txt`, `history/view-v2.txt` | View v1 and tagged View v2 encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) |
+| `history/wc-state-journal.txt` | WC_State delta journal encodings (`.ord/wc-state.journal`, `pqvcs/wcjrn/v1\0\0`) |
+| `history/head.txt` | Local HEAD state encodings (`.ord/head`) |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,

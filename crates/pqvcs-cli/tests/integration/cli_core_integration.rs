@@ -35,4 +35,6 @@ mod cli_tag;
 mod cli_usage;
 mod cli_workspace;
 mod common_tests;
+mod golden_head;
 mod golden_wc_state;
+mod golden_wc_state_journal;

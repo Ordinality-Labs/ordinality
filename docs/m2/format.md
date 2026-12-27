@@ -810,20 +810,25 @@ Size limits, writing, and defensive reading:
 | 2.6 | size | `u64` |
 | 2.7 | modification time | `u64`, nanoseconds |
 | 2.8 | reason | `bytes` (non-empty for states 2 and 3, empty otherwise) |
-| 3 | fingerprints *(optional)* | `list` of Unix file fingerprints, parallel to `paths` (same length and order), omitted when no path has a fingerprint |
+| 3 | fingerprints *(optional)* | `list` of platform file fingerprints (`Unix` or `Windows`), parallel to `paths` (same length and order), omitted when no path has a fingerprint |
 
-**Optional trailing Unix fingerprints (field 3).** Each element of field 3 starts with a `u64` presence tag:
+**Optional trailing platform fingerprints (field 3).** Each element of field 3 starts with a `u64` tag:
 
 - `0`: absent (no further bytes for this path).
-- `1`: present, followed by four `u64` values in order:
+- `1`: Unix (`stat` / `fstat`), followed by four `u64` values in order:
   - `dev` (`u64`): device ID (`st_dev`);
   - `ino` (`u64`): inode number (`st_ino`);
   - `ctime_ns` (`u64`): status-change time in nanoseconds since the Unix epoch (`st_ctime` / `st_ctime_nsec`, or `0` when unknown or before the epoch);
   - `mode` (`u64`): raw file mode bits (`st_mode`), which MUST fit in `u32` (`<= 0xffffffff`).
+- `2`: Windows (`GetFileInformationByHandle`), followed by four `u64` values in order:
+  - `volume_serial` (`u64`): volume serial number (`dwVolumeSerialNumber`), which MUST fit in `u32` (`<= 0xffffffff`);
+  - `file_index` (`u64`): 64-bit file index (`(nFileIndexHigh << 32) | nFileIndexLow`);
+  - `creation_time_ns` (`u64`): creation time in nanoseconds since the Unix epoch (`ftCreationTime`, or `0` when unknown or before the epoch);
+  - `file_attributes` (`u64`): raw non-reparse regular file attributes (`dwFileAttributes`), which MUST fit in `u32` (`<= 0xffffffff`).
 
-A writer emits field 3 if and only if at least one record has a present fingerprint (`Some(...)`); otherwise the file ends immediately after field 2. A decoder checks whether bytes remain after field 2: if none remain, every path has an absent fingerprint; if bytes remain, it decodes field 3 and requires EOF immediately after, rejecting any tag other than `0` or `1`, any `mode > u32::MAX`, any list whose length differs from `paths.len()`, and any trailing list in which every entry is `0` (all absent).
+A writer emits field 3 if and only if at least one record has a present fingerprint (`Some(...)`); otherwise the file ends immediately after field 2. A decoder checks whether bytes remain after field 2: if none remain, every path has an absent fingerprint; if bytes remain, it decodes field 3 and requires EOF immediately after, rejecting any tag outside `0..=2`, any `mode > u32::MAX`, any `volume_serial > u32::MAX`, any `file_attributes > u32::MAX`, any list whose length differs from `paths.len()`, and any trailing list in which every entry is `0` (all absent).
 
-#### Worked examples: `WC_State` with Unix fingerprints
+#### Worked examples: `WC_State` with platform fingerprints
 
 Vector `wc-state.txt`, case `with-fingerprints`: two normal files (`a.txt` with mode `0o100644` and `run.sh` with mode `0o100755`), both with present Unix fingerprints.
 
@@ -895,7 +900,244 @@ Vector `wc-state.txt`, case `mixed-fingerprints`: two paths (`a.txt` with a pres
 0000000000000000                    ;   fp[1]: absent
 ```
 
+Vector `wc-state.txt`, case `windows-fingerprints`: two normal files (`a.txt` with `FILE_ATTRIBUTE_ARCHIVE` = `0x20` and `notes.md` with `ARCHIVE | READONLY` = `0x21`), both with Windows tag `2` fingerprints.
+
+```hex wc-state.txt windows-fingerprints encoding
+70717663732f776373746174652f763100  ; domain tag "pqvcs/wcstate/v1", then 0x00
+0000019af0f59000                    ; 1 written time (ms)
+00000002                            ; 2 paths: list of 2
+00000005 612e747874                 ;   2.1 path enc("a.txt")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[0]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+000000000000002a                    ;   2.6 size 42
+187e773b2bf40000                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000008 6e6f7465732e6d64           ;   2.1 path enc("notes.md")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[1]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+0000000000000080                    ;   2.6 size 128
+187e773b678eca00                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000002                            ; 3 fingerprints: list of 2
+0000000000000002                    ;   fp[0]: tag 2 (Windows)
+000000001a2b3c4d                    ;   fp[0].volume_serial = 0x1a2b3c4d
+00010000000004d2                    ;   fp[0].file_index = 0x00010000000004d2
+187e773b2bf40000                    ;   fp[0].creation_time_ns
+0000000000000020                    ;   fp[0].file_attributes = 0x20
+0000000000000002                    ;   fp[1]: tag 2 (Windows)
+000000001a2b3c4d                    ;   fp[1].volume_serial = 0x1a2b3c4d
+00010000000004d3                    ;   fp[1].file_index = 0x00010000000004d3
+187e773b678eca00                    ;   fp[1].creation_time_ns
+0000000000000021                    ;   fp[1].file_attributes = 0x21
+```
+
+Vector `wc-state.txt`, case `mixed-platform-fingerprints`: three paths combining a Unix tag `1` fingerprint (`a.txt`), a Windows tag `2` fingerprint (`b.txt`), and an absent tag `0` fingerprint (`link`).
+
+```hex wc-state.txt mixed-platform-fingerprints encoding
+70717663732f776373746174652f763100  ; domain tag "pqvcs/wcstate/v1", then 0x00
+0000019af0f5a000                    ; 1 written time (ms)
+00000003                            ; 2 paths: list of 3
+00000005 612e747874                 ;   2.1 path enc("a.txt")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[0]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+000000000000002a                    ;   2.6 size 42
+187e773b2bf40000                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000005 622e747874                 ;   2.1 path enc("b.txt")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000001                    ;   2.3 kind 1 file
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[1]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+0000000000000040                    ;   2.6 size 64
+187e773b678eca00                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000004 6c696e6b                   ;   2.1 path enc("link")
+0000000000000001                    ;   2.2 state 1 normal
+0000000000000003                    ;   2.3 kind 3 symlink
+00000006 736861333834               ;   2.4 target: enc("sha384")
+00000030 {target_digest[2]}         ;   2.4 target: enc(digest)
+00000000                            ;   2.5 disk content: absent
+0000000000000009                    ;   2.6 size 9
+187e773ba3299400                    ;   2.7 modification time (ns)
+00000000                            ;   2.8 reason: empty
+00000003                            ; 3 fingerprints: list of 3
+0000000000000001                    ;   fp[0]: tag 1 (Unix)
+0000000000000007                    ;   fp[0].dev = 7
+0000000000000bb9                    ;   fp[0].ino = 3001
+187e773b2bf40000                    ;   fp[0].ctime_ns
+00000000000081a4                    ;   fp[0].mode = 0o100644
+0000000000000002                    ;   fp[1]: tag 2 (Windows)
+000000001a2b3c4d                    ;   fp[1].volume_serial = 0x1a2b3c4d
+00010000000004d4                    ;   fp[1].file_index = 0x00010000000004d4
+187e773b678eca00                    ;   fp[1].creation_time_ns
+0000000000000020                    ;   fp[1].file_attributes = 0x20
+0000000000000000                    ;   fp[2]: tag 0 (absent)
+```
+
 An independent verifier never needs this file.
+
+### WC_State delta journal (`.ord/wc-state.journal`)
+
+`.ord/wc-state.journal` is an optional append-only binary delta journal layered on top of `.ord/wc-state` so small working-copy updates avoid rewriting the entire base cache. Like `.ord/wc-state`, it is strictly local-only, never exchanged, never hashed, and never signed, and an independent M2 verifier never needs it.
+
+The layout implemented in `crates/pqvcs-cli-core/src/wc/state/journal.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state-journal.txt`) is a standalone CRC32C-checksummed binary format—not an M1 canonical domain tag (`pqvcs/wcjrn/v1\0\0` is a fixed 16-byte magic header and is not in `DomainTag::ALL`). All multi-byte integers are big-endian.
+
+**Fixed 40-byte header** (bound to the base `.ord/wc-state` generation):
+
+| Offset | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| `0..16` | magic header | `"pqvcs/wcjrn/v1\0\0"` (16 bytes) | exact match |
+| `16..24` | `base_len` | `u64` big-endian | compared with base `.ord/wc-state` byte length |
+| `24..32` | `base_written_ms` | `u64` big-endian | compared with base `.ord/wc-state` `written_ms` |
+| `32..36` | `base_crc32c` | `u32` big-endian | compared with CRC32C of base `.ord/wc-state` bytes |
+| `36..40` | `header_crc32c` | `u32` big-endian | must equal CRC32C of bytes `0..36` |
+
+**Checksummed frames** (one or more frames immediately following byte 40):
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| 1 | `payload_len` | `u32` big-endian | byte length of `payload` |
+| 2 | `payload` | `[u8; payload_len]` | begins with 1-byte `u8` frame kind (`1` or `2`); no trailing bytes inside payload |
+| 3 | `frame_crc32c` | `u32` big-endian | must equal CRC32C of `payload_len \|\| payload` (`4 + payload_len` bytes) |
+
+**Frame payload kinds:**
+
+- **Kind `1` (`TimestampOnly`)**: `0x01` (`u8`) followed by `written_ms` (`u64` big-endian) — 9-byte payload, 17 bytes total on disk. Updates `WcState.written_ms` without modifying records.
+- **Kind `2` (`Records`)**: `0x02` (`u8`), `written_ms` (`u64` big-endian), `upsert_count` (`u32` big-endian), `upsert_count` upsert records, `delete_count` (`u32` big-endian), and `delete_count` deleted paths (each a `u32` length-prefixed byte string validated against Tree_Entry path rules). Each upsert record encodes:
+  - `path` (`bytes`), `state` (`u64`), `kind` (`u64`), optional `target` (Object_ID), optional `disk` (Object_ID), `size` (`u64`), `mtime_ns` (`u64`), `reason` (`bytes`)—with the same field validation as `WC_State`;
+  - inline fingerprint starting with a **1-byte `u8` tag** and compact `u32` widths (unlike `pqvcs/wcstate/v1`, which widens these to `u64`):
+    - `0x00`: absent (no further bytes);
+    - `0x01` (`Unix`): `dev` (`u64`), `ino` (`u64`), `ctime_ns` (`u64`), `mode` (`u32`, 4 bytes);
+    - `0x02` (`Windows`): `volume_serial` (`u32`, 4 bytes), `file_index` (`u64`), `creation_time_ns` (`u64`), `file_attributes` (`u32`, 4 bytes).
+
+Replay, generation binding, and compaction rules:
+
+- **Base-generation mismatch**: if the 40-byte header has valid magic and `header_crc32c` but `(base_len, base_written_ms, base_crc32c)` does not match the current `.ord/wc-state` on disk, the journal belongs to a superseded base snapshot and is ignored without error.
+- **Header and mid-journal errors**: a truncated header (`< 40` bytes), wrong magic, bad `header_crc32c`, empty journal (no frames after a matching header), mid-journal frame CRC32C mismatch (bytes remain after the damaged frame), unknown frame kind, unknown fingerprint tag (`> 2`), or invalid payload inside a checksum-valid frame is a decode error.
+- **Torn tail recovery**: if the final frame is truncated or fails its CRC32C check (for example after a crash mid-append), all preceding checksum-valid frames are replayed and the torn tail is discarded; the state marks `needs_compaction` so the next write compacts `.ord/wc-state`.
+- **Compaction thresholds**: before appending a frame of `frame_len` bytes, if `needs_compaction` is set, or the resulting frame count exceeds `256` (`JOURNAL_MAX_FRAMES`), or `new_len * 10 > base_len` (the journal would exceed 10% of the base `.ord/wc-state` file size), the writer compacts by atomically replacing `.ord/wc-state` and removing `.ord/wc-state.journal`.
+- **Atomic creation and append**: creating a new journal writes header + first frame to a sibling temporary file (`wc-state.journal.tmp-<suffix>`) and renames it into place (`rename_with_retry`); subsequent frames are appended in place.
+
+#### Worked examples: `WC_State` delta journal
+
+Vector `wc-state-journal.txt`, case `timestamp-only`: a 40-byte header bound to an 8-file base `.ord/wc-state` (`base_len = 933` = `0x3a5`) followed by one 17-byte `TimestampOnly` frame (kind `1`).
+
+```hex wc-state-journal.txt timestamp-only encoding
+70717663732f77636a726e2f76310000    ; magic "pqvcs/wcjrn/v1\0\0" (16 bytes)
+00000000000003a5                    ; base_len = 933
+0000019af0f57000                    ; base_written_ms
+95f9a883                            ; base_crc32c
+1ade077d                            ; header_crc32c (CRC32C of preceding 36 bytes)
+00000009                            ; frame 0 payload_len = 9
+01                                  ; frame 0 kind = 1 (TimestampOnly)
+0000019af0f58000                    ; frame 0 written_ms
+a4a366af                            ; frame 0 frame_crc32c
+```
+
+Vector `wc-state-journal.txt`, case `records-and-timestamp`: a 40-byte header bound to a 44-file base `.ord/wc-state` (`base_len = 5001` = `0x1389`), a `Records` frame (kind `2`) upserting a Unix-fingerprinted file (`a.txt`), a Windows-fingerprinted file (`b.txt`), and a symlink with no fingerprint (`link`) while deleting `f00.txt`, followed by a `TimestampOnly` frame (kind `1`).
+
+```hex wc-state-journal.txt records-and-timestamp encoding
+70717663732f77636a726e2f76310000    ; magic "pqvcs/wcjrn/v1\0\0" (16 bytes)
+0000000000001389                    ; base_len = 5001
+0000019af0f57000                    ; base_written_ms
+6380b918                            ; base_crc32c
+e13a25d9                            ; header_crc32c
+0000019f                            ; frame 0 payload_len = 415
+02                                  ; frame 0 kind = 2 (Records)
+0000019af0f58000                    ; frame 0 written_ms
+00000003                            ; upsert_count = 3
+00000005 612e747874                 ;   upsert[0].path = "a.txt"
+0000000000000001                    ;   upsert[0].state = 1 (normal)
+0000000000000001                    ;   upsert[0].kind = 1 (file)
+00000006 736861333834               ;   upsert[0].target: "sha384"
+00000030 {upsert_target_digest[0]}  ;   upsert[0].target: 48-byte digest
+00000000                            ;   upsert[0].disk: absent
+000000000000002a                    ;   upsert[0].size = 42
+187e773b2bf40000                    ;   upsert[0].mtime_ns
+00000000                            ;   upsert[0].reason: empty
+01                                  ;   upsert[0].fp tag = 1 (Unix)
+0000000000000007                    ;   upsert[0].fp.dev = 7
+00000000000003e9                    ;   upsert[0].fp.ino = 1001
+187e773b2bf40000                    ;   upsert[0].fp.ctime_ns
+000081a4                            ;   upsert[0].fp.mode = 0o100644 (u32, 4 bytes)
+00000005 622e747874                 ;   upsert[1].path = "b.txt"
+0000000000000001                    ;   upsert[1].state = 1 (normal)
+0000000000000001                    ;   upsert[1].kind = 1 (file)
+00000006 736861333834               ;   upsert[1].target: "sha384"
+00000030 {upsert_target_digest[1]}  ;   upsert[1].target: 48-byte digest
+00000000                            ;   upsert[1].disk: absent
+0000000000000040                    ;   upsert[1].size = 64
+187e773b678eca00                    ;   upsert[1].mtime_ns
+00000000                            ;   upsert[1].reason: empty
+02                                  ;   upsert[1].fp tag = 2 (Windows)
+1a2b3c4d                            ;   upsert[1].fp.volume_serial = 0x1a2b3c4d (u32, 4 bytes)
+00010000000004d2                    ;   upsert[1].fp.file_index = 0x00010000000004d2
+187e773b678eca00                    ;   upsert[1].fp.creation_time_ns
+00000020                            ;   upsert[1].fp.file_attributes = 0x20 (u32, 4 bytes)
+00000004 6c696e6b                   ;   upsert[2].path = "link"
+0000000000000001                    ;   upsert[2].state = 1 (normal)
+0000000000000003                    ;   upsert[2].kind = 3 (symlink)
+00000006 736861333834               ;   upsert[2].target: "sha384"
+00000030 {upsert_target_digest[2]}  ;   upsert[2].target: 48-byte digest
+00000000                            ;   upsert[2].disk: absent
+0000000000000009                    ;   upsert[2].size = 9
+187e773ba3299400                    ;   upsert[2].mtime_ns
+00000000                            ;   upsert[2].reason: empty
+00                                  ;   upsert[2].fp tag = 0 (absent)
+00000001                            ; delete_count = 1
+00000007 6630302e747874             ;   delete[0] = "f00.txt"
+8965c07d                            ; frame 0 frame_crc32c
+00000009                            ; frame 1 payload_len = 9
+01                                  ; frame 1 kind = 1 (TimestampOnly)
+0000019af0f59000                    ; frame 1 written_ms
+9b66972e                            ; frame 1 frame_crc32c
+```
+
+### Local HEAD state (`.ord/head`)
+
+`.ord/head` records whether the local working copy is attached to a named branch in `View.branches` or explicitly detached, together with a bounded local transition log so `ord undo` and `ord redo` can restore prior HEAD state. It is strictly local-only, never exchanged, never hashed, and never signed, and an independent M2 verifier never needs it.
+
+The line-based format implemented in `crates/pqvcs-cli-core/src/head.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/head.txt`) splits on LF (`0x0a`) and strips an optional trailing CR (`0x0d`) from each line:
+
+| Line | Syntax | Decoder checks |
+| --- | --- | --- |
+| 1 (required) | `attached <branch>` or `detached` | file non-empty; `<branch>` non-empty (raw branch name bytes without `refs/heads/`) |
+| 2..N (optional) | `history <op_id> <before>` | blank lines ignored; `<op_id>` non-empty valid UTF-8 (rendered `Object_ID`, e.g. `sha384:<96 hex>`); `<before>` is `none`, `detached`, or `attached <branch hex>` (valid non-empty hex-encoded branch bytes); any other line is rejected |
+
+Size limits, history bounds, and atomic writes:
+
+- **Maximum file size (`MAX_HEAD_BYTES`)**: `32,768` bytes (`32 KiB`). Readers use bounded regular-file reads and reject non-regular files or files larger than `32 KiB`; writers also reject serialized output exceeding `32 KiB`.
+- **History entry cap (`MAX_HISTORY_ENTRIES`)**: `64` entries. Recording a transition for `op_id` removes any prior entry with the same `op_id`, appends the new entry, and drops the oldest entries from the front when the list exceeds `64`. `lookup_before` scans entries from newest to oldest.
+- **Branch-name hex encoding in history**: writers serialize `before = Some(LocalHead::Attached(name))` as `attached <lowercase hex of name>` so arbitrary branch name bytes never collide with line delimiters.
+- **Atomic writes and locking**: writers require `LockMode::Write`, write to a sibling temporary file (`head.tmp-<suffix>`), call `sync_all`, replace `.ord/head` via `rename_with_retry`, and flush the parent `.ord` directory (`flush_dir`).
+
+#### Worked examples: `.ord/head`
+
+Vector `head.txt`, case `attached-with-history`: attached to `feat/auth` with one recorded transition from absent HEAD (`none`).
+
+```hex head.txt attached-with-history encoding
+617474616368656420 666561742f61757468 0a          ; "attached feat/auth\n"
+686973746f727920 {history_op_id[0]} 20 6e6f6e65 0a ; "history <op_id[0]> none\n"
+```
+
+Vector `head.txt`, case `detached-with-history`: detached HEAD with three history entries covering `none`, `detached`, and `attached <hex("feat/auth")>`.
+
+```hex head.txt detached-with-history encoding
+6465746163686564 0a                                                      ; "detached\n"
+686973746f727920 {history_op_id[0]} 20 6e6f6e65 0a                       ; "history <op_id[0]> none\n"
+686973746f727920 {history_op_id[1]} 20 6465746163686564 0a               ; "history <op_id[1]> detached\n"
+686973746f727920 {history_op_id[2]} 20 617474616368656420 363636353631373432663631373537343638 0a ; "history <op_id[2]> attached 666561742f61757468\n"
+```
 
 ### Local label and trust store (`key-trust`, draft)
 
@@ -938,4 +1180,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table and that every `ConflictOrigin` code is documented in section 7.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix, Windows, and mixed-platform fingerprints) against `WcState::decode` and `WcState::encode`, `crates/pqvcs-cli/tests/integration/golden_wc_state_journal.rs` verifies `wc-state-journal.txt` against `.ord/wc-state.journal` writes and replay, and `crates/pqvcs-cli/tests/integration/golden_head.rs` verifies `head.txt` against `.ord/head` transitions and reads.

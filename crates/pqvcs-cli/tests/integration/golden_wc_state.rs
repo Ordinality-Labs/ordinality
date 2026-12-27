@@ -20,14 +20,6 @@ impl Case {
         &value.1
     }
 
-    fn all(&self, key: &str) -> Vec<&[u8]> {
-        self.fields
-            .iter()
-            .filter(|(k, _)| k == key)
-            .map(|(_, v)| v.as_slice())
-            .collect()
-    }
-
     fn u64(&self, key: &str) -> u64 {
         be_u64(self.one(key))
     }
@@ -69,53 +61,72 @@ fn opt_object_id(alg: &[u8], digest: &[u8]) -> Option<ObjectId> {
     Some(ObjectId::from_digest(alg, digest).expect("valid digest"))
 }
 
-fn build_wc_state(case: &Case) -> WcState {
-    let paths = case.all("path");
-    let states = case.all("state");
-    let kinds = case.all("kind");
-    let target_algs = case.all("target_alg");
-    let target_digests = case.all("target_digest");
-    let disk_algs = case.all("disk_alg");
-    let disk_digests = case.all("disk_digest");
-    let sizes = case.all("size");
-    let mtime_nss = case.all("mtime_ns");
-    let reasons = case.all("reason");
-    let fp_presents = case.all("fp_present");
-    let fp_devs = case.all("fp_dev");
-    let fp_inos = case.all("fp_ino");
-    let fp_ctime_nss = case.all("fp_ctime_ns");
-    let fp_modes = case.all("fp_mode");
+fn record_field<'a>(case_id: &str, group: &'a [(String, Vec<u8>)], key: &str) -> &'a [u8] {
+    let mut it = group.iter().filter(|(k, _)| k == key);
+    let value = it
+        .next()
+        .unwrap_or_else(|| panic!("{case_id}: record missing {key}"));
+    assert!(it.next().is_none(), "{case_id}: record repeated {key}");
+    &value.1
+}
 
-    let count = paths.len();
-    assert_eq!(states.len(), count);
-    assert_eq!(kinds.len(), count);
-    assert_eq!(target_algs.len(), count);
-    assert_eq!(target_digests.len(), count);
-    assert_eq!(disk_algs.len(), count);
-    assert_eq!(disk_digests.len(), count);
-    assert_eq!(sizes.len(), count);
-    assert_eq!(mtime_nss.len(), count);
-    assert_eq!(reasons.len(), count);
-    let has_fps = !fp_presents.is_empty();
-    let expected_fp_len = if has_fps { count } else { 0 };
-    assert_eq!(fp_presents.len(), expected_fp_len);
-    assert_eq!(fp_devs.len(), expected_fp_len);
-    assert_eq!(fp_inos.len(), expected_fp_len);
-    assert_eq!(fp_ctime_nss.len(), expected_fp_len);
-    assert_eq!(fp_modes.len(), expected_fp_len);
+fn opt_record_field<'a>(
+    case_id: &str,
+    group: &'a [(String, Vec<u8>)],
+    key: &str,
+) -> Option<&'a [u8]> {
+    let mut it = group.iter().filter(|(k, _)| k == key);
+    let value = it.next()?;
+    assert!(it.next().is_none(), "{case_id}: record repeated {key}");
+    Some(&value.1)
+}
+
+fn build_wc_state(case: &Case) -> WcState {
+    let mut groups: Vec<&[(String, Vec<u8>)]> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, (key, _)) in case.fields.iter().enumerate() {
+        if key == "path" {
+            if let Some(prev) = start {
+                groups.push(&case.fields[prev..idx]);
+            }
+            start = Some(idx);
+        } else if matches!(key.as_str(), "encoding" | "sha384" | "sha512")
+            && let Some(prev) = start.take()
+        {
+            groups.push(&case.fields[prev..idx]);
+        }
+    }
+    if let Some(prev) = start {
+        groups.push(&case.fields[prev..]);
+    }
+
+    let has_fps = groups
+        .iter()
+        .any(|g| opt_record_field(&case.id, g, "fp_present").is_some());
 
     let mut records = BTreeMap::new();
-    for i in 0..count {
-        let kind_code = be_u64(kinds[i]);
-        let target = opt_object_id(target_algs[i], target_digests[i]);
-        let disk = opt_object_id(disk_algs[i], disk_digests[i]);
+    for (i, group) in groups.iter().enumerate() {
+        let path = record_field(&case.id, group, "path");
+        let state_code = be_u64(record_field(&case.id, group, "state"));
+        let kind_code = be_u64(record_field(&case.id, group, "kind"));
+        let target = opt_object_id(
+            record_field(&case.id, group, "target_alg"),
+            record_field(&case.id, group, "target_digest"),
+        );
+        let disk = opt_object_id(
+            record_field(&case.id, group, "disk_alg"),
+            record_field(&case.id, group, "disk_digest"),
+        );
+        let size = be_u64(record_field(&case.id, group, "size"));
+        let mtime_ns = be_u64(record_field(&case.id, group, "mtime_ns"));
+        let reason = record_field(&case.id, group, "reason").to_vec();
+
         let entry = match (EntryKind::from_code(kind_code), target) {
             (Some(kind), Some(target)) => Some(Entry { kind, target }),
             (None, None) if kind_code == 0 => None,
             _ => panic!("{}: invalid entry kind/target at index {i}", case.id),
         };
-        let reason = reasons[i].to_vec();
-        let state = match be_u64(states[i]) {
+        let state = match state_code {
             1 => PathState::Normal(entry.expect("normal entry")),
             2 => PathState::Unmaterialized {
                 entry: entry.expect("unmaterialized entry"),
@@ -136,35 +147,51 @@ fn build_wc_state(case: &Case) -> WcState {
             other => panic!("{}: unknown state code {other}", case.id),
         };
         let fingerprint = if has_fps {
-            match be_u64(fp_presents[i]) {
+            let tag = be_u64(record_field(&case.id, group, "fp_present"));
+            match tag {
                 0 => {
-                    assert!(
-                        fp_devs[i].is_empty(),
-                        "{}: absent fp_dev must be empty",
-                        case.id
-                    );
-                    assert!(
-                        fp_inos[i].is_empty(),
-                        "{}: absent fp_ino must be empty",
-                        case.id
-                    );
-                    assert!(
-                        fp_ctime_nss[i].is_empty(),
-                        "{}: absent fp_ctime_ns must be empty",
-                        case.id
-                    );
-                    assert!(
-                        fp_modes[i].is_empty(),
-                        "{}: absent fp_mode must be empty",
-                        case.id
-                    );
+                    for absent_key in [
+                        "fp_dev",
+                        "fp_ino",
+                        "fp_ctime_ns",
+                        "fp_mode",
+                        "fp_volume_serial",
+                        "fp_file_index",
+                        "fp_creation_time_ns",
+                        "fp_file_attributes",
+                    ] {
+                        if let Some(v) = opt_record_field(&case.id, group, absent_key) {
+                            assert!(
+                                v.is_empty(),
+                                "{}: absent {absent_key} must be empty",
+                                case.id
+                            );
+                        }
+                    }
                     None
                 }
                 1 => Some(WcFingerprint::Unix {
-                    dev: be_u64(fp_devs[i]),
-                    ino: be_u64(fp_inos[i]),
-                    ctime_ns: be_u64(fp_ctime_nss[i]),
-                    mode: u32::try_from(be_u64(fp_modes[i])).expect("u32 fingerprint mode"),
+                    dev: be_u64(record_field(&case.id, group, "fp_dev")),
+                    ino: be_u64(record_field(&case.id, group, "fp_ino")),
+                    ctime_ns: be_u64(record_field(&case.id, group, "fp_ctime_ns")),
+                    mode: u32::try_from(be_u64(record_field(&case.id, group, "fp_mode")))
+                        .expect("u32 fingerprint mode"),
+                }),
+                2 => Some(WcFingerprint::Windows {
+                    volume_serial: u32::try_from(be_u64(record_field(
+                        &case.id,
+                        group,
+                        "fp_volume_serial",
+                    )))
+                    .expect("u32 fingerprint volume_serial"),
+                    file_index: be_u64(record_field(&case.id, group, "fp_file_index")),
+                    creation_time_ns: be_u64(record_field(&case.id, group, "fp_creation_time_ns")),
+                    file_attributes: u32::try_from(be_u64(record_field(
+                        &case.id,
+                        group,
+                        "fp_file_attributes",
+                    )))
+                    .expect("u32 fingerprint file_attributes"),
                 }),
                 other => panic!("{}: unknown fp_present tag {other}", case.id),
             }
@@ -172,11 +199,11 @@ fn build_wc_state(case: &Case) -> WcState {
             None
         };
         records.insert(
-            paths[i].to_vec(),
+            path.to_vec(),
             WcRecord {
                 state,
-                size: be_u64(sizes[i]),
-                mtime_ns: be_u64(mtime_nss[i]),
+                size,
+                mtime_ns,
                 fingerprint,
             },
         );
@@ -190,10 +217,25 @@ fn wc_state_vectors() {
     let cases = parse(include_str!(
         "../../../pqvcs-kernel/vectors/history/wc-state.txt"
     ));
-    assert_eq!(cases.len(), 4);
+    let mut saw_unix = false;
+    let mut saw_windows = false;
+    let mut saw_mixed_platform = false;
+
     for case in &cases {
         let expected_encoding = case.one("encoding");
         let built = build_wc_state(case);
+
+        let has_unix = built
+            .records
+            .values()
+            .any(|r| matches!(r.fingerprint, Some(WcFingerprint::Unix { .. })));
+        let has_windows = built
+            .records
+            .values()
+            .any(|r| matches!(r.fingerprint, Some(WcFingerprint::Windows { .. })));
+        saw_unix |= has_unix;
+        saw_windows |= has_windows;
+        saw_mixed_platform |= has_unix && has_windows;
 
         let decoded = WcState::decode(expected_encoding).expect("decode wc-state vector");
         assert_eq!(decoded, built, "{}: decoded state", case.id);
@@ -218,4 +260,52 @@ fn wc_state_vectors() {
             case.id
         );
     }
+
+    assert!(saw_unix, "wc-state.txt must cover Unix tag 1 fingerprints");
+    assert!(
+        saw_windows,
+        "wc-state.txt must cover Windows tag 2 fingerprints"
+    );
+    assert!(
+        saw_mixed_platform,
+        "wc-state.txt must cover mixed Unix/Windows fingerprints"
+    );
+}
+
+#[test]
+fn wc_state_rejects_unknown_fingerprint_tag_and_out_of_range_u32_fields() {
+    let cases = parse(include_str!(
+        "../../../pqvcs-kernel/vectors/history/wc-state.txt"
+    ));
+    let win_case = cases
+        .iter()
+        .find(|c| c.id == "windows-fingerprints")
+        .expect("windows-fingerprints case");
+    let valid = win_case.one("encoding");
+
+    // In `windows-fingerprints`, the trailing fingerprint section for 2 entries is
+    // 4 (list len) + 2 * (5 * 8) = 84 bytes at the end of `valid`.
+    let fp_start = valid.len() - 80;
+
+    // Tag 3 must be rejected.
+    let mut bad_tag = valid.to_vec();
+    bad_tag[fp_start..fp_start + 8].copy_from_slice(&3u64.to_be_bytes());
+    assert!(WcState::decode(&bad_tag).is_err(), "tag 3 must be rejected");
+
+    // volume_serial > u32::MAX must be rejected.
+    let mut bad_vol = valid.to_vec();
+    bad_vol[fp_start + 8..fp_start + 16].copy_from_slice(&(u64::from(u32::MAX) + 1).to_be_bytes());
+    assert!(
+        WcState::decode(&bad_vol).is_err(),
+        "volume_serial > u32::MAX must be rejected"
+    );
+
+    // file_attributes > u32::MAX must be rejected.
+    let mut bad_attrs = valid.to_vec();
+    bad_attrs[fp_start + 32..fp_start + 40]
+        .copy_from_slice(&(u64::from(u32::MAX) + 1).to_be_bytes());
+    assert!(
+        WcState::decode(&bad_attrs).is_err(),
+        "file_attributes > u32::MAX must be rejected"
+    );
 }
