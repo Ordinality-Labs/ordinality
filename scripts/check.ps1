@@ -595,6 +595,7 @@ try {
     $ciStepOwner = @{
         Format = "static"
         LegacyNames = "static"
+        ThirdPartyNotice = "static"
         NoPathAttrs = "static"
         WildcardReexports = "static"
         PythonImports = "static"
@@ -2067,6 +2068,7 @@ try {
 
     $runFormat = Test-StepEnabled "Format"
     $runLegacyNames = Test-StepEnabled "LegacyNames"
+    $runThirdPartyNotice = Test-StepEnabled "ThirdPartyNotice"
     $runNoPathAttrs = Test-StepEnabled "NoPathAttrs"
     $runWildcardReexports = Test-StepEnabled "WildcardReexports"
     $runPythonImports = Test-StepEnabled "PythonImports"
@@ -2077,7 +2079,7 @@ try {
     $runBuildFirewall = Test-StepEnabled "BuildFirewall"
     $runCargoDeny = Test-StepEnabled "CargoDeny"
     $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runCargoDeny
-    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
+    $hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runThirdPartyNotice -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runCargoDeny
 
     $localWorkspaceRoot = (Get-Location).Path
     $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -2158,7 +2160,7 @@ try {
         }
 
         $localPreClippyPython = $null
-        if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
+        if ($runFormat -or $runLegacyNames -or $runThirdPartyNotice -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet) {
             $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
         }
 
@@ -2174,20 +2176,18 @@ try {
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
             $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 4; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
         }
-        if ($runNoPathAttrs) {
-            $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"
-            $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") })
+        if ($runThirdPartyNotice) {
+            $prefix = Join-Path $localPreClippyTmpDir "third_party_notice"
+            $localPreClippyOrderedSteps.Add(@{ Name = "third-party notice check"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 4; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/update-third-party-notice.py", "--check") })
         }
+        if ($runNoPathAttrs) { $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"; $localPreClippyOrderedSteps.Add(@{ Name = "no #[path] attributes"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-no-path-attrs.py") }) }
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"
-            $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py") })
+            $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py") })
         }
         if ($runPythonImports) {
             $prefix = Join-Path $localPreClippyTmpDir "python_imports"
-            $localPreClippyOrderedSteps.Add(@{ Name = "python import hygiene check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py") })
+            $localPreClippyOrderedSteps.Add(@{ Name = "python import hygiene check"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 6; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-python-imports.py") })
         }
         if ($runCliMldsaCfg) {
             $prefix = Join-Path $localPreClippyTmpDir "cli_mldsa_cfg"

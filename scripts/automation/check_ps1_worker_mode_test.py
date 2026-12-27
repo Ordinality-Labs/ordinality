@@ -84,6 +84,7 @@ class CheckPs1WorkerModeMixin:
             "python_imports",
             "wildcard_reexports",
             "legacy_names",
+            "third_party_notice",
             "file_size_ratchet",
             "cli_mldsa_cfg",
             "archive_bin_allowlist",

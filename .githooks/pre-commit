@@ -210,6 +210,7 @@ m8_lab=true
 binary_replay=true
 sentry_sidecar=true
 pulumi=true
+third_party_notice=true
 affected_crates=""
 staged_files=""
 fail_open=true
@@ -225,6 +226,7 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
             binary_replay=false
             sentry_sidecar=false
             pulumi=false
+            third_party_notice=false
             fail_open=false
         elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
@@ -266,6 +268,22 @@ if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
                 binary_replay="$parsed_binary_replay"
                 sentry_sidecar="${parsed_sentry_sidecar:-true}"
                 pulumi="${parsed_pulumi:-true}"
+                third_party_notice=false
+                if [ "$deps" = "true" ]; then
+                    third_party_notice=true
+                else
+                    while IFS= read -r _staged_path; do
+                        _staged_path="${_staged_path%$(printf '\r')}"
+                        case "$_staged_path" in
+                            NOTICE|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py)
+                                third_party_notice=true
+                                break
+                                ;;
+                        esac
+                    done <<EOF
+$staged_files
+EOF
+                fi
                 affected_crates="$parsed_affected_crates"
                 fail_open=false
             fi
@@ -385,8 +403,8 @@ if [ "$hygiene_rc" -ne 0 ]; then
     exit "$hygiene_rc"
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ]; then
-    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, or Pulumi files changed; skipping remaining checks\n'
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$pulumi" = "false" ] && [ "$third_party_notice" = "false" ]; then
+    printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, binary replay, Sentry sidecar, Pulumi, or third-party notice files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -514,7 +532,7 @@ if [ "$pulumi" = "true" ]; then
     fi
 fi
 
-if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ]; then
+if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$sentry_sidecar" = "false" ] && [ "$third_party_notice" = "false" ]; then
     exit 0
 fi
 
@@ -1108,6 +1126,7 @@ step_rc() {
 
 pid_firewall=""
 pid_deny=""
+pid_notice=""
 if [ "$deps" = "true" ]; then
     if ! command -v cargo-deny >/dev/null 2>&1; then
         printf 'FAILED [pre-commit]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
@@ -1145,7 +1164,11 @@ if [ "$deps" = "true" ]; then
     pid_firewall=$!
     run_bg_step "$pre_commit_tmp/deny" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check &
     pid_deny=$!
-    pre_commit_bg_pids="$pid_firewall $pid_deny"
+    run_bg_step "$pre_commit_tmp/third_party_notice" without_hook_git_environment "$python_bin" scripts/update-third-party-notice.py --check &
+    pid_notice=$!
+    pre_commit_bg_pids="$pid_firewall $pid_deny $pid_notice"
+elif [ "$third_party_notice" = "true" ]; then
+    step "third-party notice check" without_hook_git_environment "$python_bin" scripts/update-third-party-notice.py --check
 fi
 
 clippy_rc=0
@@ -1179,6 +1202,8 @@ if [ "$deps" = "true" ]; then
     wait "$pid_firewall" || rc_firewall=$?
     rc_deny=0
     wait "$pid_deny" || rc_deny=$?
+    rc_notice=0
+    wait "$pid_notice" || rc_notice=$?
     pre_commit_bg_pids=""
 
     deps_rc=0
@@ -1187,6 +1212,11 @@ if [ "$deps" = "true" ]; then
     flush_bg_step "cargo deny check" "$pre_commit_tmp/deny" "$rc_deny" || deny_flush_rc=$?
     if [ "$deps_rc" -eq 0 ] && [ "$deny_flush_rc" -ne 0 ]; then
         deps_rc="$deny_flush_rc"
+    fi
+    notice_flush_rc=0
+    flush_bg_step "third-party notice check" "$pre_commit_tmp/third_party_notice" "$rc_notice" || notice_flush_rc=$?
+    if [ "$deps_rc" -eq 0 ] && [ "$notice_flush_rc" -ne 0 ]; then
+        deps_rc="$notice_flush_rc"
     fi
     if [ "$clippy_rc" -ne 0 ]; then
         exit "$clippy_rc"

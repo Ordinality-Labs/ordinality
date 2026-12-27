@@ -172,6 +172,7 @@ def copy_hook_support_into(
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
         ("scripts/check-cli-docs-coverage.py", False),
+        ("scripts/update-third-party-notice.py", False),
         ("docs/prototypes/prototype_audit.py", False),
     ):
         target = repo / relative

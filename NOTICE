@@ -21,6 +21,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
     pqvcs-evidence-gate-adapter::pqvcs-evidence-gate-adapter
     pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
+    pqvcs-hosted-service::pqvcs-appliance
     pqvcs-hosted-service::pqvcs-hosted-service
     pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
     pqvcs-m8-production-service::pqvcs-m8-production-service
@@ -38,11 +39,27 @@ retained because Cargo models them as normal dependencies and their
 expansions are compiled into the artifacts. This is intentionally
 conservative while release packaging is still being decided.
 
-The resulting list has 62 packages.
+The resulting list has 80 packages.
 
 THIRD-PARTY PACKAGES
 
+anstream 1.0.1
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/anstyle.git
+
 anstyle 1.0.15
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/anstyle.git
+
+anstyle-parse 1.0.1
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/anstyle.git
+
+anstyle-query 1.1.6
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/anstyle.git
+
+anstyle-wincon 3.0.12
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-cli/anstyle.git
 
@@ -53,6 +70,10 @@ aws-lc-rs 1.19.0
 aws-lc-sys 0.47.0
   License: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)
   Repository: https://github.com/aws/aws-lc-rs
+
+bit-vec 0.9.1
+  License: Apache-2.0 OR MIT
+  Repository: https://github.com/contain-rs/bit-vec
 
 bitflags 2.13.2
   License: MIT OR Apache-2.0
@@ -70,6 +91,10 @@ clap_builder 4.6.10
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
 
+clap_complete 4.6.10
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/clap-rs/clap
+
 clap_derive 4.6.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
@@ -78,9 +103,17 @@ clap_lex 1.1.2
   License: MIT OR Apache-2.0
   Repository: https://github.com/clap-rs/clap
 
+colorchoice 1.0.6
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rust-cli/anstyle.git
+
 crc32c 0.6.9
   License: MIT OR Apache-2.0
   Repository: https://github.com/zowens/crc32c
+
+deranged 0.5.9
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/jhpratt/deranged
 
 errno 0.3.15
   License: MIT OR Apache-2.0
@@ -110,6 +143,14 @@ hex 0.4.3
   License: MIT OR Apache-2.0
   Repository: https://github.com/KokaKiwi/rust-hex
 
+is_executable 1.0.6
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/fitzgen/is_executable
+
+is_terminal_polyfill 1.70.2
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/polyfill-rs/is_terminal_polyfill
+
 itoa 1.0.19
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/itoa
@@ -130,9 +171,21 @@ memchr 2.8.3
   License: Unlicense OR MIT
   Repository: https://github.com/BurntSushi/memchr
 
+num-conv 0.2.2
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/jhpratt/num-conv
+
 once_cell 1.21.4
   License: MIT OR Apache-2.0
   Repository: https://github.com/matklad/once_cell
+
+once_cell_polyfill 1.70.2
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/polyfill-rs/once_cell_polyfill
+
+powerfmt 0.2.1
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/jhpratt/powerfmt
 
 proc-macro2 1.0.107
   License: MIT OR Apache-2.0
@@ -149,6 +202,10 @@ r-efi 6.0.0
 rand_core 0.10.1
   License: MIT OR Apache-2.0
   Repository: https://github.com/rust-random/rand_core
+
+rcgen 0.14.12
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/rustls/rcgen
 
 ring 0.17.14
   License: Apache-2.0 AND ISC
@@ -186,6 +243,14 @@ serde_json 1.0.157
   License: MIT OR Apache-2.0
   Repository: https://github.com/serde-rs/json
 
+shlex 2.0.1
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/comex/rust-shlex
+
+strsim 0.11.1
+  License: MIT
+  Repository: https://github.com/rapidfuzz/strsim-rs
+
 subtle 2.6.1
   License: BSD-3-Clause
   Repository: https://github.com/dalek-cryptography/subtle
@@ -201,6 +266,14 @@ thiserror 2.0.21
 thiserror-impl 2.0.21
   License: MIT OR Apache-2.0
   Repository: https://github.com/dtolnay/thiserror
+
+time 0.3.55
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/time-rs/time
+
+time-core 0.1.9
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/time-rs/time
 
 tinyvec 1.13.3
   License: Zlib OR Apache-2.0 OR MIT
@@ -222,19 +295,15 @@ untrusted 0.9.0
   License: ISC
   Repository: https://github.com/briansmith/untrusted
 
+utf8parse 0.2.2
+  License: Apache-2.0 OR MIT
+  Repository: https://github.com/alacritty/vte
+
 wasi 0.11.1+wasi-snapshot-preview1
   License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
   Repository: https://github.com/bytecodealliance/wasi
 
-windows-link 0.101.0
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/microsoft/windows-rs
-
 windows-link 0.2.1
-  License: MIT OR Apache-2.0
-  Repository: https://github.com/microsoft/windows-rs
-
-windows-sys 0.101.0
   License: MIT OR Apache-2.0
   Repository: https://github.com/microsoft/windows-rs
 
@@ -281,6 +350,10 @@ windows_x86_64_gnullvm 0.52.6
 windows_x86_64_msvc 0.52.6
   License: MIT OR Apache-2.0
   Repository: https://github.com/microsoft/windows-rs
+
+yasna 0.6.0
+  License: MIT OR Apache-2.0
+  Repository: https://github.com/qnighy/yasna.rs
 
 zeroize 1.9.2
   License: Apache-2.0 OR MIT

@@ -643,7 +643,9 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             ("scripts/rust_lexer.py", "false", "false", "true", "false"),
             ("scripts/privacy-guard.py", "false", "false", "true", "false"),
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
+            ("NOTICE", "false", "false", "false", "false"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
+            ("scripts/update_third_party_notice.py", "false", "false", "false", "false"),
         )
         for path, expected_deps, expected_pins, expected_automation, expected_cache_pruning in excluded_cases:
             with self.subTest(path=path):
@@ -662,6 +664,12 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                         "sign_action": "false",
                     },
                 )
+        for notice_path in ("NOTICE", "scripts/update-third-party-notice.py", "scripts/update_third_party_notice.py"):
+            with self.subTest(notice_static_script=notice_path):
+                meta = self.run_classify_stdin(f"{notice_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(meta["static_scripts"], "true")
+                self.assertEqual((meta["rust"], meta["linux_rust"], meta["windows_rust"], meta["macos_rust"], meta["deps"]), ("false", "false", "false", "false", "false"))
+                self.assertEqual(meta["tier"], "automation")
 
         # CodeQL mode must continue analyzing sidecar and CodeQL config paths.
         for path in (

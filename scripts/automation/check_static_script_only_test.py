@@ -71,6 +71,7 @@ class CheckShCiStaticScriptOnlyMixin:
                     self.assertNotIn(skipped, plain)
                 for expected in (
                     "==> legacy naming guard",
+                    "==> third-party notice check",
                     "==> no #[path] attributes",
                     "==> wildcard re-export check",
                     "==> python import hygiene check",

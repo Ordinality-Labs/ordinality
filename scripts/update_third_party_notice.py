@@ -181,13 +181,41 @@ def generate(metadata: dict) -> str:
     return "\n".join(lines)
 
 
+def _has_cached_aws_lc_license(metadata: dict) -> bool:
+    packages = {package["id"]: package for package in metadata["packages"]}
+    _, selected_ids = normal_dependency_closure(metadata)
+    aws_lc = next(
+        (packages[pid] for pid in selected_ids if packages[pid]["name"] == AWS_LC_SYS),
+        None,
+    )
+    if aws_lc is None:
+        return False
+    return (Path(aws_lc["manifest_path"]).parent / "LICENSE").is_file()
+
+
+def load_cargo_metadata() -> dict:
+    offline = subprocess.run(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--offline"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if offline.returncode == 0:
+        metadata = json.loads(offline.stdout)
+        if _has_cached_aws_lc_license(metadata):
+            return metadata
+
+    subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, check=True)
+    return cargo_json("metadata", "--locked", "--format-version", "1")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail if NOTICE differs from the generated text")
     args = parser.parse_args()
 
-    subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, check=True)
-    metadata = cargo_json("metadata", "--locked", "--format-version", "1")
+    metadata = load_cargo_metadata()
     generated = generate(metadata)
 
     if args.check:

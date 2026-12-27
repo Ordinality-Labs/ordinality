@@ -917,6 +917,50 @@ class PreCommitHooksTest(
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi|run typecheck") for line in npm_lines))
         self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi/policy|run build") for line in npm_lines))
 
+    def test_pre_commit_runs_third_party_notice_check_on_notice_script_and_deps(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        notice_log = self.tmp_root / "notice.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NOTICE_LOG=notice_log)
+
+        write_text(
+            self.repo / "scripts" / "update-third-party-notice.py",
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "Path(os.environ['HOOK_TEST_NOTICE_LOG']).open('a', encoding='utf-8').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "if os.environ.get('HOOK_TEST_NOTICE_STALE') == '1':\n"
+            "    print('NOTICE is stale; run scripts/update-third-party-notice.py', file=sys.stderr)\n"
+            "    raise SystemExit(1)\n"
+            "print('NOTICE is up to date')\n",
+        )
+        git(self.repo, "add", "scripts/update-third-party-notice.py")
+        res_script = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_script.returncode, 0, res_script.stdout + res_script.stderr)
+        self.assertIn("third-party notice check", res_script.stdout)
+        self.assertEqual(notice_log.read_text(encoding="utf-8").splitlines(), ["--check"])
+        self.assertFalse(cargo_log.exists())
+
+        notice_log.unlink()
+        write_text(self.repo / "NOTICE", "stale\n")
+        git(self.repo, "reset", "HEAD", "scripts/update-third-party-notice.py")
+        git(self.repo, "add", "NOTICE")
+        stale_env = dict(env, HOOK_TEST_NOTICE_STALE="1")
+        res_stale = self.run_hook(".githooks/pre-commit", stale_env)
+        self.assertNotEqual(res_stale.returncode, 0)
+        self.assertIn("NOTICE is stale", res_stale.stderr)
+        self.assertEqual(notice_log.read_text(encoding="utf-8").splitlines(), ["--check"])
+        self.assertFalse(cargo_log.exists())
+
+        notice_log.unlink()
+        git(self.repo, "reset", "HEAD", "NOTICE")
+        write_text(self.repo / "Cargo.lock", "version = 4\n")
+        git(self.repo, "add", "Cargo.lock")
+        res_deps_stale = self.run_hook(".githooks/pre-commit", stale_env)
+        self.assertNotEqual(res_deps_stale.returncode, 0)
+        self.assertIn("NOTICE is stale", res_deps_stale.stderr)
+        self.assertEqual(notice_log.read_text(encoding="utf-8").splitlines(), ["--check"])
+
 
 if __name__ == "__main__":
     unittest.main()
