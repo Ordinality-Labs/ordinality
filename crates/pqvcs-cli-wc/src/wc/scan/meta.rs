@@ -2,7 +2,9 @@
 //! and deferred child path construction (`LazyPath`) for working-copy scans.
 
 use std::borrow::Cow;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 #[cfg(unix)]
