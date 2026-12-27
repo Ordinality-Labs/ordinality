@@ -517,6 +517,7 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
             "scripts/test_check_unused_cargo_deps.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/test_check_wildcard_reexports.py",
+            "scripts/rust_lexer.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
             "scripts/check-cli-mldsa-cfg.py",
