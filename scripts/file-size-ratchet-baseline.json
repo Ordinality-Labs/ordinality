@@ -227,7 +227,6 @@
     "crates/pqvcs-cli-hosted/src/hosted/render.rs": 93,
     "crates/pqvcs-cli-hosted/src/hosted_online.rs": 65,
     "crates/pqvcs-cli-inspect/src/commands/bisect.rs": 42,
-    "crates/pqvcs-cli-inspect/src/commands/bisect/dag.rs": 161,
     "crates/pqvcs-cli-inspect/src/commands/bisect/render.rs": 134,
     "crates/pqvcs-cli-inspect/src/commands/bisect/state.rs": 111,
     "crates/pqvcs-cli-inspect/src/commands/bugreport/redact.rs": 42,
