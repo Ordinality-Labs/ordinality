@@ -1,58 +1,15 @@
 //! M8-2.2 protected CLI proof composition and replay evidence.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::LazyLock;
 
 use crate::m8_evidence::{self, BuildOptions, SubstituteOptions};
-use aws_lc_rs::digest;
+use pqvcs_cli::InProcessOutput;
 use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind};
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .to_path_buf()
-}
-
-fn run_evidence_helper(
-    root: &Path,
-    v1_proof: &Path,
-    git_evidence: &Path,
-    output: &Path,
-    self_contained: bool,
-) {
-    let mut command = Command::new("python3");
-    command
-        .arg(root.join("docs/m7/protected_journey_evidence.py"))
-        .arg("--v1-proof")
-        .arg(v1_proof)
-        .arg("--git-evidence")
-        .arg(git_evidence)
-        .arg("--output-dir")
-        .arg(output)
-        .arg("--epoch")
-        .arg("0")
-        .arg("--tree-size")
-        .arg("1");
-    if self_contained {
-        command.arg("--self-contained");
-    } else {
-        command
-            .arg("--object-source")
-            .arg(v1_proof.parent().unwrap().join("store-objects"));
-    }
-    let out = command.output().unwrap();
-    assert!(
-        out.status.success(),
-        "evidence helper: {}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 fn compose_with_ord(
     v1_proof: &Path,
@@ -60,7 +17,7 @@ fn compose_with_ord(
     signer_anchors: &Path,
     output: &Path,
     external: bool,
-) -> Output {
+) -> InProcessOutput {
     compose_with_ord_anchors(
         v1_proof,
         artifact,
@@ -78,28 +35,31 @@ fn compose_with_ord_anchors(
     output: &Path,
     external: bool,
     witness_anchors: Option<&Path>,
-) -> Output {
-    let mut command = Command::new(binary());
-    command
-        .args(["proof", "protect"])
-        .arg(v1_proof)
-        .arg("--descriptor")
-        .arg(artifact.join("descriptor.bin"))
-        .arg("--reconciliation")
-        .arg(artifact.join("reconciliation.bin"))
-        .arg("--evaluation-time")
-        .arg("150")
-        .arg("--trust-anchors")
-        .arg(signer_anchors)
-        .arg("--output")
-        .arg(output);
+) -> InProcessOutput {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("proof"),
+        OsString::from("protect"),
+        v1_proof.as_os_str().to_os_string(),
+        OsString::from("--descriptor"),
+        artifact.join("descriptor.bin").into_os_string(),
+        OsString::from("--reconciliation"),
+        artifact.join("reconciliation.bin").into_os_string(),
+        OsString::from("--evaluation-time"),
+        OsString::from("150"),
+        OsString::from("--trust-anchors"),
+        signer_anchors.as_os_str().to_os_string(),
+        OsString::from("--output"),
+        output.as_os_str().to_os_string(),
+    ];
     if let Some(anchors) = witness_anchors {
-        command.arg("--witness-trust-anchors").arg(anchors);
+        args.push(OsString::from("--witness-trust-anchors"));
+        args.push(anchors.as_os_str().to_os_string());
     }
     if external {
-        command.arg("--object-root").arg(artifact.join("objects"));
+        args.push(OsString::from("--object-root"));
+        args.push(artifact.join("objects").into_os_string());
     }
-    command.output().unwrap()
+    pqvcs_cli::run_in_process(output.parent().unwrap(), &args)
 }
 
 fn verify_proof(
@@ -107,38 +67,43 @@ fn verify_proof(
     objects: Option<&Path>,
     signer_anchors: &Path,
     witness_anchors: Option<&Path>,
-) -> Output {
-    let mut command = Command::new(binary());
-    command
-        .args(["proof", "verify"])
-        .arg(proof)
-        .arg("--trust-anchors")
-        .arg(signer_anchors);
+) -> InProcessOutput {
+    let mut args: Vec<OsString> = vec![
+        OsString::from("proof"),
+        OsString::from("verify"),
+        proof.as_os_str().to_os_string(),
+        OsString::from("--trust-anchors"),
+        signer_anchors.as_os_str().to_os_string(),
+    ];
     if let Some(objects) = objects {
-        command.arg("--object-root").arg(objects);
+        args.push(OsString::from("--object-root"));
+        args.push(objects.as_os_str().to_os_string());
     }
     if let Some(anchors) = witness_anchors {
-        command.arg("--witness-trust-anchors").arg(anchors);
+        args.push(OsString::from("--witness-trust-anchors"));
+        args.push(anchors.as_os_str().to_os_string());
     }
-    command
-        .arg("--evaluation-time")
-        .arg("150")
-        .arg("--json")
-        .output()
-        .unwrap()
+    args.push(OsString::from("--evaluation-time"));
+    args.push(OsString::from("150"));
+    args.push(OsString::from("--json"));
+    pqvcs_cli::run_in_process(proof.parent().unwrap(), &args)
 }
 
-fn tree_snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(root).unwrap() {
+fn collect_tree_snapshot(root: &Path, current: &Path, entries: &mut Vec<(PathBuf, Vec<u8>)>) {
+    for entry in fs::read_dir(current).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_file() {
-            entries.push((
-                path.file_name().unwrap().to_string_lossy().into_owned(),
-                fs::read(path).unwrap(),
-            ));
+        if path.is_dir() {
+            collect_tree_snapshot(root, &path, entries);
+        } else if path.is_file() {
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            entries.push((rel, fs::read(&path).unwrap()));
         }
     }
+}
+
+fn tree_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut entries = Vec::new();
+    collect_tree_snapshot(root, root, &mut entries);
     entries.sort();
     entries
 }
@@ -169,61 +134,148 @@ fn write_replay_export(
     export
 }
 
-#[cfg(unix)]
-fn pinned_ord_binary() -> (&'static Path, &'static str) {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-
-    static SHIM: LazyLock<(TestDir, PathBuf, String)> = LazyLock::new(|| {
-        let dir = TestDir::new_executable("m8-replay-ord-shim");
-        let shim_path = dir.path().join("ord");
-        let ord = binary();
-        let ord = std::path::absolute(&ord).unwrap_or(ord);
-        let mut script = Vec::from(&b"#!/bin/sh\nexec '"[..]);
-        for &byte in ord.as_os_str().as_bytes() {
-            if byte == b'\'' {
-                script.extend_from_slice(b"'\\''");
-            } else {
-                script.push(byte);
-            }
-        }
-        script.extend_from_slice(b"' \"$@\"\n");
-        fs::write(&shim_path, &script).unwrap();
-        fs::set_permissions(&shim_path, fs::Permissions::from_mode(0o755)).unwrap();
-        let ord_digest = digest::digest(&digest::SHA384, &script);
-        let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
-        (dir, shim_path, pin)
-    });
-    let (_, path, pin) = &*SHIM;
-    (path.as_path(), pin.as_str())
-}
-
-#[cfg(not(unix))]
-fn pinned_ord_binary() -> (&'static Path, &'static str) {
-    static ORD_SHA384_PIN: LazyLock<(PathBuf, String)> = LazyLock::new(|| {
-        let ord = binary();
-        let ord_bytes = fs::read(&ord).unwrap();
-        let ord_digest = digest::digest(&digest::SHA384, &ord_bytes);
-        let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
-        (ord, pin)
-    });
-    let (path, pin) = &*ORD_SHA384_PIN;
-    (path.as_path(), pin.as_str())
-}
-
-fn run_replay_runner(root: &Path, exports: &[PathBuf]) -> Output {
-    let (ord, ord_pin) = pinned_ord_binary();
-    let mut command = Command::new("python3");
-    command
-        .arg(root.join("scripts/m8_replay.py"))
-        .arg("--ord-binary")
-        .arg(ord)
-        .arg("--ord-sha384")
-        .arg(ord_pin);
-    for export in exports {
-        command.arg("--export").arg(export);
+fn copy_export(source: &Path, target: &Path) {
+    fs::create_dir_all(target).unwrap();
+    fs::copy(source.join("change.ocp"), target.join("change.ocp")).unwrap();
+    let signers = source.join("signers");
+    if signers.is_dir() {
+        copy_dir(&signers, &target.join("signers"));
     }
-    command.output().unwrap()
+    let trust_anchors = source.join("trust-anchors.bin");
+    if trust_anchors.is_file() {
+        fs::copy(&trust_anchors, target.join("trust-anchors.bin")).unwrap();
+    }
+    let objects = source.join("objects");
+    if objects.is_dir() {
+        copy_dir(&objects, &target.join("objects"));
+    }
+}
+
+fn verify_replay_stage(cwd: &Path, object_root: bool, evaluation_time_ms: u64) -> InProcessOutput {
+    let before = tree_snapshot(cwd);
+    let mut args: Vec<OsString> = vec![
+        OsString::from("proof"),
+        OsString::from("verify"),
+        OsString::from("change.ocp"),
+    ];
+    if cwd.join("signers").is_dir() {
+        args.push(OsString::from("--trust-anchors"));
+        args.push(OsString::from("signers"));
+    }
+    if object_root {
+        args.push(OsString::from("--object-root"));
+        args.push(OsString::from("objects"));
+    }
+    if cwd.join("trust-anchors.bin").is_file() {
+        args.push(OsString::from("--witness-trust-anchors"));
+        args.push(OsString::from("trust-anchors.bin"));
+    }
+    args.push(OsString::from("--evaluation-time"));
+    args.push(OsString::from(evaluation_time_ms.to_string()));
+    args.push(OsString::from("--json"));
+    let output = pqvcs_cli::run_in_process(cwd, &args);
+    assert_eq!(
+        tree_snapshot(cwd),
+        before,
+        "proof verification mutated the isolated export at {}",
+        cwd.display()
+    );
+    output
+}
+
+fn collect_relative_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(current).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_relative_files(root, &path, out);
+        } else if path.is_file() {
+            out.push(path.strip_prefix(root).unwrap().to_path_buf());
+        }
+    }
+}
+
+fn verify_replay_export(work: &Path, source: &Path, evaluation_time_ms: u64) {
+    assert!(
+        source.is_dir(),
+        "export directory missing: {}",
+        source.display()
+    );
+    assert!(
+        source.join("change.ocp").is_file(),
+        "export lacks change.ocp: {}",
+        source.display()
+    );
+    let name = source.file_name().unwrap().to_string_lossy();
+    let has_objects = source.join("objects").is_dir();
+
+    let stage = work.join(name.as_ref());
+    copy_export(source, &stage);
+    let plain = verify_replay_stage(&stage, false, evaluation_time_ms);
+
+    if has_objects {
+        assert_eq!(
+            plain.exit_code,
+            3,
+            "external export without --object-root must exit 3: stdout={}, stderr={}",
+            String::from_utf8_lossy(&plain.stdout),
+            String::from_utf8_lossy(&plain.stderr)
+        );
+
+        let object_run = verify_replay_stage(&stage, true, evaluation_time_ms);
+        assert_eq!(
+            object_run.exit_code,
+            0,
+            "external export with --object-root must exit 0: stdout={}, stderr={}",
+            String::from_utf8_lossy(&object_run.stdout),
+            String::from_utf8_lossy(&object_run.stderr)
+        );
+
+        let objects_dir = stage.join("objects");
+        let mut object_files = Vec::new();
+        collect_relative_files(&objects_dir, &objects_dir, &mut object_files);
+        object_files.sort();
+        assert!(
+            !object_files.is_empty(),
+            "object-root export has an empty inventory"
+        );
+        let victim = &object_files[0];
+
+        let missing_stage = work.join(format!("{name}-missing"));
+        copy_export(source, &missing_stage);
+        fs::remove_file(missing_stage.join("objects").join(victim)).unwrap();
+        let missing = verify_replay_stage(&missing_stage, true, evaluation_time_ms);
+        assert_eq!(
+            missing.exit_code,
+            3,
+            "missing dependency must exit 3: stdout={}, stderr={}",
+            String::from_utf8_lossy(&missing.stdout),
+            String::from_utf8_lossy(&missing.stderr)
+        );
+
+        let altered_stage = work.join(format!("{name}-altered"));
+        copy_export(source, &altered_stage);
+        let victim_path = altered_stage.join("objects").join(victim);
+        let mut victim_bytes = fs::read(&victim_path).unwrap();
+        assert!(!victim_bytes.is_empty(), "object inventory entry is empty");
+        victim_bytes[0] ^= 1;
+        fs::write(&victim_path, &victim_bytes).unwrap();
+        let altered = verify_replay_stage(&altered_stage, true, evaluation_time_ms);
+        assert_ne!(
+            altered.exit_code,
+            0,
+            "altered inventory entry must fail verification: stdout={}, stderr={}",
+            String::from_utf8_lossy(&altered.stdout),
+            String::from_utf8_lossy(&altered.stderr)
+        );
+    } else {
+        assert_eq!(
+            plain.exit_code,
+            0,
+            "inline export without --object-root must exit 0: stdout={}, stderr={}",
+            String::from_utf8_lossy(&plain.stdout),
+            String::from_utf8_lossy(&plain.stderr)
+        );
+    }
 }
 
 struct PreparedV1Case {
@@ -234,14 +286,22 @@ struct PreparedV1Case {
     case_dir: PathBuf,
 }
 
+fn shared_v1_case() -> &'static PreparedV1Case {
+    static BASELINE: LazyLock<(TestDir, PreparedV1Case)> = LazyLock::new(|| {
+        let dir = TestDir::new("m8-protected-baseline");
+        let case = prepare_v1_case(&dir, "baseline", b"m8 baseline git evidence");
+        (dir, case)
+    });
+    &BASELINE.1
+}
+
 fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case {
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
     let ord = pqvcs_cli_test_support::git::colocated_repo(name);
     fs::write(ord.work().join("human.txt"), evidence).unwrap();
-    let mut create = ord.command(["proof", "create", "--json"]);
-    pqvcs_cli_test_support::git::isolate_git(&mut create, &ord);
-    let create = create.output().unwrap();
+    let create =
+        pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["proof", "create", "--json"]);
     assert!(
         create.status.success(),
         "{}",
@@ -279,39 +339,17 @@ fn prepare_signer_anchors(dir: &TestDir, name: &str) -> PathBuf {
     let case = dir.path().join(name);
     fs::create_dir_all(&case).unwrap();
     let ord = OrdHarness::new(name);
-    assert!(ord.command(["init"]).output().unwrap().status.success());
+    assert!(ord.run_in_process(["init", "--no-git"]).status.success());
     let trust_anchors = case.join("trust-anchors");
     copy_dir(&ord.work().join(".ord/signers"), &trust_anchors);
     trust_anchors
 }
 
-fn prepare_case_python(
-    dir: &TestDir,
-    name: &str,
+fn prepare_case_from(
+    prepared: &PreparedV1Case,
+    artifact: PathBuf,
     self_contained: bool,
-    evidence: &[u8],
 ) -> (PathBuf, PathBuf, PathBuf) {
-    let root = workspace_root();
-    let prepared = prepare_v1_case(dir, name, evidence);
-    let artifact = prepared.case_dir.join("artifact");
-    run_evidence_helper(
-        &root,
-        &prepared.v1,
-        &prepared.git_evidence,
-        &artifact,
-        self_contained,
-    );
-    (prepared.v1, artifact, prepared.trust_anchors)
-}
-
-fn prepare_case_native(
-    dir: &TestDir,
-    name: &str,
-    self_contained: bool,
-    evidence: &[u8],
-) -> (PathBuf, PathBuf, PathBuf) {
-    let prepared = prepare_v1_case(dir, name, evidence);
-    let artifact = prepared.case_dir.join("artifact");
     m8_evidence::build_evidence(&BuildOptions {
         v1_proof: &prepared.v1,
         git_evidence: &prepared.git_evidence,
@@ -324,7 +362,32 @@ fn prepare_case_native(
         cut_sizes: &[],
         prior_receipts: &[],
     });
-    (prepared.v1, artifact, prepared.trust_anchors)
+    (
+        prepared.v1.clone(),
+        artifact,
+        prepared.trust_anchors.clone(),
+    )
+}
+
+fn prepare_case_shared(
+    dir: &TestDir,
+    name: &str,
+    self_contained: bool,
+) -> (PathBuf, PathBuf, PathBuf) {
+    let case = dir.path().join(name);
+    fs::create_dir_all(&case).unwrap();
+    prepare_case_from(shared_v1_case(), case.join("artifact"), self_contained)
+}
+
+fn prepare_case_native(
+    dir: &TestDir,
+    name: &str,
+    self_contained: bool,
+    evidence: &[u8],
+) -> (PathBuf, PathBuf, PathBuf) {
+    let prepared = prepare_v1_case(dir, name, evidence);
+    let artifact = prepared.case_dir.join("artifact");
+    prepare_case_from(&prepared, artifact, self_contained)
 }
 
 fn copy_dir(source: &Path, target: &Path) {
@@ -357,10 +420,8 @@ fn hardlink_dir(source: &Path, target: &Path) {
 fn m8_protected_compose_and_replay_both_closure_encodings() {
     let dir = TestDir::new("m8-protected-closures");
 
-    // Keep one Python evidence-helper invocation end-to-end to preserve
-    // cross-implementation wire compatibility with Rust.
     let (v1, external_artifact, external_signer_anchors) =
-        prepare_case_python(&dir, "external", false, b"m8 external git evidence");
+        prepare_case_shared(&dir, "external", false);
     let external_proof = dir.path().join("protected-external.ocp");
     let compose = compose_with_ord(
         &v1,
@@ -369,8 +430,9 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &external_proof,
         true,
     );
-    assert!(
-        compose.status.success(),
+    assert_eq!(
+        compose.exit_code,
+        0,
         "compose external stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&compose.stdout),
         String::from_utf8_lossy(&compose.stderr)
@@ -393,8 +455,9 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &external_signer_anchors,
         Some(&external_anchors),
     );
-    assert!(
-        first.status.success(),
+    assert_eq!(
+        first.exit_code,
+        0,
         "external verify stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
@@ -405,7 +468,7 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &external_signer_anchors,
         Some(&external_anchors),
     );
-    assert!(second.status.success());
+    assert_eq!(second.exit_code, 0);
     assert_eq!(first.stdout, second.stdout);
     let first_stdout = String::from_utf8_lossy(&first.stdout);
     assert!(first_stdout.contains("\"accepted\":true"), "{first_stdout}");
@@ -416,7 +479,7 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
     assert_eq!(tree_snapshot(&replay_dir), before);
 
     let (inline_v1, inline_artifact, inline_signer_anchors) =
-        prepare_case_native(&dir, "inline", true, b"m8 inline git evidence");
+        prepare_case_shared(&dir, "inline", true);
     let inline_proof = dir.path().join("protected-inline.ocp");
     let compose = compose_with_ord(
         &inline_v1,
@@ -425,8 +488,9 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &inline_proof,
         false,
     );
-    assert!(
-        compose.status.success(),
+    assert_eq!(
+        compose.exit_code,
+        0,
         "compose inline stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&compose.stdout),
         String::from_utf8_lossy(&compose.stderr)
@@ -438,8 +502,9 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &inline_signer_anchors,
         Some(&inline_anchors),
     );
-    assert!(
-        first.status.success(),
+    assert_eq!(
+        first.exit_code,
+        0,
         "inline verify stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&first.stdout),
         String::from_utf8_lossy(&first.stderr)
@@ -450,7 +515,7 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
         &inline_signer_anchors,
         Some(&inline_anchors),
     );
-    assert!(second.status.success());
+    assert_eq!(second.exit_code, 0);
     assert_eq!(first.stdout, second.stdout);
 
     let exports = vec![
@@ -471,45 +536,28 @@ fn m8_protected_compose_and_replay_both_closure_encodings() {
             &inline_anchors,
         ),
     ];
-    let replay = run_replay_runner(&workspace_root(), &exports);
-    assert!(
-        replay.status.success(),
-        "m8 replay stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&replay.stdout),
-        String::from_utf8_lossy(&replay.stderr)
-    );
-    let replay_stdout = String::from_utf8_lossy(&replay.stdout);
-    for needle in [
-        "\"status\":\"passed\"",
-        "\"self-contained-command\"",
-        "\"object-root-command\"",
-        "\"missing-dependency\"",
-        "\"altered-inventory-entry\"",
-        "synthetic local compatibility evidence only",
-    ] {
-        assert!(
-            replay_stdout.contains(needle),
-            "missing {needle}: {replay_stdout}"
-        );
+    let replay_work = dir.path().join("replay-work");
+    fs::create_dir(&replay_work).unwrap();
+    for export in &exports {
+        verify_replay_export(&replay_work, export, 150);
     }
 }
 
 #[test]
 fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
     let dir = TestDir::new("m8-protected-negatives");
-    let (v1, base, base_signer_anchors) =
-        prepare_case_native(&dir, "base", false, b"base witness evidence");
+    let (v1, base, base_signer_anchors) = prepare_case_shared(&dir, "base", false);
     let base_witness_anchors = base.join("trust-anchors.bin");
     let protected = dir.path().join("protected.ocp");
     let compose = compose_with_ord(&v1, &base, &base_signer_anchors, &protected, true);
-    assert!(compose.status.success(), "{compose:?}");
+    assert_eq!(compose.exit_code, 0, "{compose:?}");
 
     // Without witness trust anchors, both `ord proof protect` and `ord proof verify` must fail closed.
     let no_anchor_out = dir.path().join("no-anchor.ocp");
     let no_anchor_compose =
         compose_with_ord_anchors(&v1, &base, &base_signer_anchors, &no_anchor_out, true, None);
-    assert!(
-        !no_anchor_compose.status.success(),
+    assert_ne!(
+        no_anchor_compose.exit_code, 0,
         "protect without trust anchors must fail closed: {no_anchor_compose:?}"
     );
     assert!(!no_anchor_out.exists());
@@ -520,11 +568,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         &base_signer_anchors,
         None,
     );
-    assert_eq!(
-        no_anchor_verify.status.code(),
-        Some(1),
-        "{no_anchor_verify:?}"
-    );
+    assert_eq!(no_anchor_verify.exit_code, 1, "{no_anchor_verify:?}");
     assert!(no_anchor_verify.stdout.is_empty(), "{no_anchor_verify:?}");
     let no_anchor_text = String::from_utf8_lossy(&no_anchor_verify.stderr);
     assert!(
@@ -550,7 +594,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         &base_signer_anchors,
         Some(&base_witness_anchors),
     );
-    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+    assert_eq!(missing.exit_code, 3, "{missing:?}");
     assert!(missing.stdout.is_empty(), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("\"status\":\"incomplete\""));
 
@@ -589,7 +633,7 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
         &base_signer_anchors,
         Some(&substituted.join("trust-anchors.bin")),
     );
-    assert_eq!(mismatch.status.code(), Some(1), "{mismatch:?}");
+    assert_eq!(mismatch.exit_code, 1, "{mismatch:?}");
     assert!(mismatch.stdout.is_empty(), "{mismatch:?}");
     let text = String::from_utf8_lossy(&mismatch.stderr);
     assert!(
@@ -601,28 +645,30 @@ fn m8_protected_missing_dependency_and_exact_witness_mismatch() {
 #[test]
 fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
     let dir = TestDir::new("m8-protected-crypto-refusals");
-    let (v1, artifact, trust_anchors) =
-        prepare_case_native(&dir, "forged", true, b"m8 forged signature test");
+    let (v1, artifact, trust_anchors) = prepare_case_shared(&dir, "forged", true);
     let unrelated_anchors = prepare_signer_anchors(&dir, "other");
 
     // 1. Missing --trust-anchors / --repo must fail closed and not create output.
     let no_anchors_out = dir.path().join("no-anchors.ocp");
-    let missing_anchors = Command::new(binary())
-        .args(["proof", "protect"])
-        .arg(&v1)
-        .arg("--descriptor")
-        .arg(artifact.join("descriptor.bin"))
-        .arg("--reconciliation")
-        .arg(artifact.join("reconciliation.bin"))
-        .arg("--witness-trust-anchors")
-        .arg(artifact.join("trust-anchors.bin"))
-        .arg("--evaluation-time")
-        .arg("150")
-        .arg("--output")
-        .arg(&no_anchors_out)
-        .output()
-        .unwrap();
-    assert!(!missing_anchors.status.success());
+    let missing_anchors = pqvcs_cli::run_in_process(
+        dir.path(),
+        [
+            OsString::from("proof"),
+            OsString::from("protect"),
+            v1.as_os_str().to_os_string(),
+            OsString::from("--descriptor"),
+            artifact.join("descriptor.bin").into_os_string(),
+            OsString::from("--reconciliation"),
+            artifact.join("reconciliation.bin").into_os_string(),
+            OsString::from("--witness-trust-anchors"),
+            artifact.join("trust-anchors.bin").into_os_string(),
+            OsString::from("--evaluation-time"),
+            OsString::from("150"),
+            OsString::from("--output"),
+            no_anchors_out.as_os_str().to_os_string(),
+        ],
+    );
+    assert_ne!(missing_anchors.exit_code, 0);
     assert!(!no_anchors_out.exists());
 
     // 2. Empty trust-anchors directory must fail closed and not create output.
@@ -630,13 +676,13 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
     fs::create_dir(&empty_anchors).unwrap();
     let empty_out = dir.path().join("empty-anchors.ocp");
     let empty_res = compose_with_ord(&v1, &artifact, &empty_anchors, &empty_out, false);
-    assert!(!empty_res.status.success());
+    assert_ne!(empty_res.exit_code, 0);
     assert!(!empty_out.exists());
 
     // 3. Unrelated trust anchors must refuse the signature and not create output.
     let wrong_out = dir.path().join("wrong-anchors.ocp");
     let wrong_res = compose_with_ord(&v1, &artifact, &unrelated_anchors, &wrong_out, false);
-    assert!(!wrong_res.status.success());
+    assert_ne!(wrong_res.exit_code, 0);
     assert!(
         String::from_utf8_lossy(&wrong_res.stderr).contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
         "stderr: {}",
@@ -708,7 +754,7 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
 
     let forged_out = dir.path().join("forged-protected-v2.ocp");
     let forged_res = compose_with_ord(&forged_v1, &artifact, &trust_anchors, &forged_out, false);
-    assert!(!forged_res.status.success());
+    assert_ne!(forged_res.exit_code, 0);
     let stderr = String::from_utf8_lossy(&forged_res.stderr);
     assert!(
         stderr.contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
@@ -723,8 +769,7 @@ fn m8_protected_refuses_forged_signatures_and_missing_trust_anchors() {
 #[test]
 fn proof_protect_exits_zero_on_broken_pipe() {
     let dir = TestDir::new("m8-protect-broken-pipe");
-    let (v1, artifact, trust_anchors) =
-        prepare_case_native(&dir, "pipe", true, b"pipe-protected\n");
+    let (v1, artifact, trust_anchors) = prepare_case_shared(&dir, "pipe", true);
     let out_path = dir.path().join("protected-pipe.ocp");
 
     let mut child = Command::new(binary())
