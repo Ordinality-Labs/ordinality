@@ -908,3 +908,86 @@ fn worker_count_is_capped_for_small_multi_chunk_files_and_respects_batch_bytes()
         assert_eq!(read_file(&reader_store, &reader_id).unwrap(), data);
     }
 }
+
+#[test]
+fn store_file_reader_duplicate_heavy_streams_and_fs_batch_reclaim_buffers() {
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+    let block = filler(128 << 10);
+    let mut dup_heavy = Vec::with_capacity(3 * MIB);
+    for _ in 0..24 {
+        dup_heavy.extend_from_slice(&block);
+    }
+
+    let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let expected_id = store_file(&ref_store, HashAlgorithm::Sha384, &dup_heavy, &params).unwrap();
+    let expected_manifest = ref_store.get(&expected_id).unwrap();
+
+    // 1. MemoryStore: initial ingest + 100%-duplicate re-ingest match store_file.
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    for _ in 0..2 {
+        let (id, len) = store_file_reader(
+            &mem,
+            HashAlgorithm::Sha384,
+            ShortReader::new(&dup_heavy, 16 << 10),
+            &params,
+        )
+        .unwrap();
+        assert_eq!(id, expected_id);
+        assert_eq!(len, dup_heavy.len() as u64);
+        assert_eq!(mem.get(&id).unwrap(), expected_manifest);
+    }
+    assert_eq!(read_file(&mem, &expected_id).unwrap(), dup_heavy);
+
+    // 2. FsStoreBatch: initial ingest + 100%-duplicate re-ingest match store_file.
+    let dir = crate::test_dir::TestDir::new("chunk-reader-dup-heavy-fs-batch");
+    let fs_store = pqvcs_kernel::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    for _ in 0..2 {
+        let batch = fs_store.batch();
+        let (id, len) = store_file_reader(
+            &batch,
+            HashAlgorithm::Sha384,
+            ShortReader::new(&dup_heavy, 16 << 10),
+            &params,
+        )
+        .unwrap();
+        batch.finish().unwrap();
+        assert_eq!(id, expected_id);
+        assert_eq!(len, dup_heavy.len() as u64);
+        assert_eq!(fs_store.get(&id).unwrap(), expected_manifest);
+    }
+    assert_eq!(read_file(&fs_store, &expected_id).unwrap(), dup_heavy);
+
+    // 3. Direct put_prepared_batch_reclaim returns cleared buffers on FsStore/FsStoreBatch
+    //    and leaves MemoryStore on the default no-reclaim implementation.
+    let make_prepared = || {
+        (0..4usize)
+            .map(|i| prepare_chunk(HashAlgorithm::Sha384, &vec![i as u8 + 1; 4_096]).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (mem_ids, mem_reclaimed) = mem.put_prepared_batch_reclaim(make_prepared()).unwrap();
+    assert_eq!(mem_ids.len(), 4);
+    assert!(mem_reclaimed.is_empty());
+
+    let (fs_ids, fs_reclaimed) = fs_store
+        .put_prepared_batch_reclaim(make_prepared())
+        .unwrap();
+    assert_eq!(fs_ids, mem_ids);
+    assert_eq!(fs_reclaimed.len(), 4);
+    assert!(fs_reclaimed
+        .iter()
+        .all(|b| b.is_empty() && b.capacity() >= 4_096));
+
+    let batch = fs_store.batch();
+    let (batch_ids, batch_reclaimed) = batch.put_prepared_batch_reclaim(make_prepared()).unwrap();
+    batch.finish().unwrap();
+    assert_eq!(batch_ids, mem_ids);
+    assert_eq!(batch_reclaimed.len(), 4);
+    assert!(batch_reclaimed
+        .iter()
+        .all(|b| b.is_empty() && b.capacity() >= 4_096));
+}
