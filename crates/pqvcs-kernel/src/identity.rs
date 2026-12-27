@@ -798,6 +798,45 @@ impl VerifiedDelegation {
     }
 }
 
+/// Validates the non-cryptographic pre-signature invariants of a decoded
+/// delegation payload in exact [`verify_delegation`] error precedence:
+/// 1. `record.delegator == delegator.key_id()` ([`DelegationError::BadSignature`]);
+/// 2. `header.profile == profile` ([`KernelError::ProfileMismatch`]);
+/// 3. algorithm and component `Key_ID`s ([`DelegationError::BadSignature`]).
+pub(crate) fn validate_decoded_delegation_pre_sig(
+    header: &SignedHeader,
+    record: &DelegationRecord,
+    signature: &Signature,
+    profile: Profile,
+    delegator: &ParsedVerifyKey,
+) -> Result<(), KernelError> {
+    if record.delegator != delegator.key_id() {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if header.profile != profile {
+        return Err(KernelError::ProfileMismatch {
+            expected: profile,
+            found: header.profile.id().to_vec(),
+        });
+    }
+    if header.alg != signature.alg() || signature.alg().profile() != profile {
+        return Err(DelegationError::BadSignature.into());
+    }
+    if !delegator.matches_component_key_ids(&header.component_key_ids) {
+        return Err(DelegationError::BadSignature.into());
+    }
+    Ok(())
+}
+
+/// Validates that a delegation's validity window does not exceed
+/// [`MAX_DELEGATION_MS`], returning [`DelegationError::TooLong`] otherwise.
+pub(crate) fn validate_delegation_duration(record: &DelegationRecord) -> Result<(), KernelError> {
+    if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
+        return Err(DelegationError::TooLong.into());
+    }
+    Ok(())
+}
+
 /// Verifies an already-decoded delegation payload using a pre-parsed delegator
 /// key and reusable verification scratch state.
 ///
@@ -815,31 +854,14 @@ pub(crate) fn verify_decoded_delegation(
     delegator: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
 ) -> Result<(), KernelError> {
-    if record.delegator != delegator.key_id() {
-        return Err(DelegationError::BadSignature.into());
-    }
-    if header.profile != profile {
-        return Err(KernelError::ProfileMismatch {
-            expected: profile,
-            found: header.profile.id().to_vec(),
-        });
-    }
-    if header.alg != signature.alg() || signature.alg().profile() != profile {
-        return Err(DelegationError::BadSignature.into());
-    }
-    if !delegator.matches_component_key_ids(&header.component_key_ids) {
-        return Err(DelegationError::BadSignature.into());
-    }
+    validate_decoded_delegation_pre_sig(header, record, signature, profile, delegator)?;
     if delegator
         .verify_signature(scratch, payload, signature)
         .is_err()
     {
         return Err(DelegationError::BadSignature.into());
     }
-    if record.expiry.saturating_sub(record.not_before) > MAX_DELEGATION_MS {
-        return Err(DelegationError::TooLong.into());
-    }
-    Ok(())
+    validate_delegation_duration(record)
 }
 
 /// Checks a signed delegation (Requirements 11.6, 11.8) and returns its record:

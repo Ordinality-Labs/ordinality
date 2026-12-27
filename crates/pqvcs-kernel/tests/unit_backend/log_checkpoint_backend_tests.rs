@@ -718,3 +718,243 @@ fn shared_verified_certificate_verifies_concurrently_across_threads() {
         }
     });
 }
+
+#[test]
+fn parallel_verify_checkpoint_preserves_root_signature_precedence() {
+    let clock = Arc::new(FixedClock::new(1_500));
+    let mut default_log = log(&clock);
+    let root = TestRootSigner::new(false).unwrap();
+    let other_root = TestRootSigner::new(false).unwrap();
+    let log_key = KeyPair::generate(Profile::Default).unwrap();
+    let other_key = KeyPair::generate(Profile::Default).unwrap();
+    let strict_key = KeyPair::generate(Profile::Strict).unwrap();
+
+    let cp = default_log.close_batch(&log_key).unwrap();
+    let valid_cert = certificate(&root, &log_key, 1_000, 2_000);
+    let corrupt_root_sig = |c: &SignedLogKeyCertificate| -> SignedLogKeyCertificate {
+        let mut bad = c.clone();
+        let mut sig_bytes = bad.signature.signature.bytes().to_vec();
+        sig_bytes[0] ^= 1;
+        bad.signature.signature = Signature::new(bad.signature.signature.alg(), sig_bytes);
+        bad
+    };
+    let assert_root_sig_wins =
+        |test_cp: &SignedRecord<Checkpoint>, test_cert: &SignedLogKeyCertificate, label: &str| {
+            let err = verify_checkpoint(test_cp, test_cert, root.public_key(), Profile::Default)
+                .unwrap_err();
+            assert!(
+                matches!(err, KernelError::Signature(_)),
+                "{label}: expected Signature, got {err:?}"
+            );
+            check_all_verifiers_match(
+                test_cp,
+                test_cert,
+                root.public_key(),
+                Profile::Default,
+                label,
+            );
+        };
+
+    let bad_root_cert = corrupt_root_sig(&valid_cert);
+    let mut malformed_cert = bad_root_cert.clone();
+    malformed_cert.certificate = b"not-a-valid-certificate".to_vec();
+    assert_root_sig_wins(&cp, &malformed_cert, "bad root sig + malformed cert");
+
+    let wrong_root_id_bytes = LogKeyCertificate {
+        log_public_key: log_key.public().clone(),
+        not_before: 1_000,
+        not_after: 2_000,
+        root_key_id: other_root.public_key().key_id(),
+    }
+    .encode()
+    .unwrap();
+    let wrong_root_id_cert = SignedLogKeyCertificate {
+        signature: other_root
+            .sign(&pqvcs_kernel::root::log_key_certificate_digest(&wrong_root_id_bytes).unwrap())
+            .unwrap(),
+        certificate: wrong_root_id_bytes,
+    };
+    assert_root_sig_wins(&cp, &wrong_root_id_cert, "bad root sig + wrong root_key_id");
+
+    let malformed_cp =
+        SignedRecord::<Checkpoint>::from_parts(b"not-a-checkpoint".to_vec(), cp.signature.clone());
+    assert_root_sig_wins(&malformed_cp, &bad_root_cert, "bad root sig + malformed cp");
+    assert_root_sig_wins(
+        &cp,
+        &corrupt_root_sig(&certificate(&root, &other_key, 1_000, 2_000)),
+        "bad root sig + wrong log_key_id",
+    );
+    assert_root_sig_wins(
+        &cp,
+        &corrupt_root_sig(&certificate(&root, &log_key, 0, 1_499)),
+        "bad root sig + expired timestamp",
+    );
+
+    let wrong_header_profile_cp = SignedRecord::<Checkpoint>::from_parts(
+        Payload {
+            header: SignedHeader::for_key(strict_key.public()),
+            record: cp.decode_record().unwrap(),
+        }
+        .encode()
+        .unwrap(),
+        strict_key.sign(&cp.payload).unwrap(),
+    );
+    assert_root_sig_wins(
+        &wrong_header_profile_cp,
+        &bad_root_cert,
+        "bad root sig + wrong header profile",
+    );
+
+    let wrong_alg_cp = SignedRecord::<Checkpoint>::from_parts(
+        cp.payload.clone(),
+        Signature::new(
+            pqvcs_kernel::crypto::SigAlgorithm::MlDsa87,
+            cp.signature.bytes().to_vec(),
+        ),
+    );
+    assert_root_sig_wins(
+        &wrong_alg_cp,
+        &bad_root_cert,
+        "bad root sig + wrong header alg",
+    );
+
+    let wrong_ids_cp = SignedRecord::<Checkpoint>::from_parts(
+        Payload {
+            header: SignedHeader::for_key(other_key.public()),
+            record: cp.decode_record().unwrap(),
+        }
+        .encode()
+        .unwrap(),
+        cp.signature.clone(),
+    );
+    assert_root_sig_wins(
+        &wrong_ids_cp,
+        &bad_root_cert,
+        "bad root sig + wrong component key ids",
+    );
+
+    // Distinct SigErrors: root Malformed must precede checkpoint MlDsaFailed.
+    let mut malformed_root_sig_cert = valid_cert.clone();
+    malformed_root_sig_cert.signature.signature =
+        Signature::new(valid_cert.signature.signature.alg(), vec![0u8; 4]);
+    let bad_cp_sig = SignedRecord::<Checkpoint>::from_parts(
+        cp.payload.clone(),
+        other_key.sign(&cp.payload).unwrap(),
+    );
+    let err = verify_checkpoint(
+        &bad_cp_sig,
+        &malformed_root_sig_cert,
+        root.public_key(),
+        Profile::Default,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KernelError::Signature(pqvcs_kernel::SigError::Malformed)
+        ),
+        "expected root Malformed to precede checkpoint MlDsaFailed, got {err:?}"
+    );
+    check_all_verifiers_match(
+        &bad_cp_sig,
+        &malformed_root_sig_cert,
+        root.public_key(),
+        Profile::Default,
+        "malformed root sig + bad cp sig",
+    );
+
+    // Step 1a ProfileMismatch still precedes bad root signature and malformed inputs.
+    let err = verify_checkpoint(
+        &malformed_cp,
+        &malformed_cert,
+        root.public_key(),
+        Profile::Strict,
+    )
+    .unwrap_err();
+    assert!(matches!(err, KernelError::ProfileMismatch { .. }));
+    check_all_verifiers_match(
+        &malformed_cp,
+        &malformed_cert,
+        root.public_key(),
+        Profile::Strict,
+        "wrong expected root profile + malformed inputs",
+    );
+}
+
+#[test]
+fn strict_root_and_mixed_profile_verifiers_match() {
+    let clock = Arc::new(FixedClock::new(1_500));
+    let mut default_log = log(&clock);
+    let mut strict_log = log_of(Profile::Strict, &clock);
+
+    let strict_root = KeyPair::generate(Profile::Strict).unwrap();
+    let default_root = TestRootSigner::new(false).unwrap();
+    let strict_log_key = KeyPair::generate(Profile::Strict).unwrap();
+    let default_log_key = KeyPair::generate(Profile::Default).unwrap();
+
+    let strict_cp = strict_log.close_batch(&strict_log_key).unwrap();
+    let default_cp = default_log.close_batch(&default_log_key).unwrap();
+
+    let sign_with_strict_root = |log_key: &KeyPair, not_before: u64, not_after: u64| {
+        let cert_bytes = LogKeyCertificate {
+            log_public_key: log_key.public().clone(),
+            not_before,
+            not_after,
+            root_key_id: strict_root.key_id(),
+        }
+        .encode()
+        .unwrap();
+        let digest = pqvcs_kernel::root::log_key_certificate_digest(&cert_bytes).unwrap();
+        SignedLogKeyCertificate {
+            certificate: cert_bytes,
+            signature: pqvcs_kernel::root::RootSignature {
+                signature: strict_root.sign(&digest).unwrap(),
+                one_time_index: None,
+            },
+        }
+    };
+
+    check_all_verifiers_match(
+        &strict_cp,
+        &sign_with_strict_root(&strict_log_key, 1_000, 2_000),
+        strict_root.public(),
+        Profile::Strict,
+        "strict root + strict log valid",
+    );
+    check_all_verifiers_match(
+        &strict_cp,
+        &sign_with_strict_root(&strict_log_key, 0, 1_499),
+        strict_root.public(),
+        Profile::Strict,
+        "strict root + strict log expired",
+    );
+    check_all_verifiers_match(
+        &default_cp,
+        &sign_with_strict_root(&default_log_key, 1_000, 2_000),
+        strict_root.public(),
+        Profile::Strict,
+        "strict root + default log valid",
+    );
+
+    let default_root_strict_cert = certificate(&default_root, &strict_log_key, 1_000, 2_000);
+    check_all_verifiers_match(
+        &strict_cp,
+        &default_root_strict_cert,
+        default_root.public_key(),
+        Profile::Default,
+        "default root + strict log valid",
+    );
+    let mut bad_strict_cp_sig = strict_cp.signature.bytes().to_vec();
+    bad_strict_cp_sig[0] ^= 1;
+    let bad_strict_cp = SignedRecord::<Checkpoint>::from_parts(
+        strict_cp.payload.clone(),
+        Signature::new(strict_cp.signature.alg(), bad_strict_cp_sig),
+    );
+    check_all_verifiers_match(
+        &bad_strict_cp,
+        &default_root_strict_cert,
+        default_root.public_key(),
+        Profile::Default,
+        "default root + strict log bad cp sig",
+    );
+}

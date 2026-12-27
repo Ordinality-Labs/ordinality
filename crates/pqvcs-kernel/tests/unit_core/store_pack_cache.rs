@@ -497,3 +497,90 @@ fn consolidation_drops_old_pack_handles_and_serves_reads_from_new_pack() {
     assert_eq!(store.pack_cache().open_handle_count(), 1);
     assert!(store.pack_cache().delta_cache_entries() > 0);
 }
+
+#[test]
+fn leaf_delta_reads_cache_bases_without_caching_leaf_payloads() {
+    let dir = TestDir::new("pack-cache-no-leaf-clone");
+    let packs = dir.path().join("packs");
+
+    let base_text: String = (0..128)
+        .map(|i| format!("line_{i:03}_shared_payload_content\n"))
+        .collect();
+    let mut objects = Vec::new();
+    for rev in 0..8 {
+        let mut text = base_text.clone();
+        text.push_str(&format!("// leaf revision {rev}\n"));
+        objects.push(make_blob(text.as_bytes()));
+    }
+
+    pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = PackCache::new(packs);
+
+    // Read every object; leaf delta payloads must not be inserted into the base cache.
+    for (id, expected) in &objects {
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert!(
+        cache.delta_cache_entries() > 0 && cache.delta_cache_entries() < objects.len(),
+        "expected only delta bases cached, got {} entries for {} objects",
+        cache.delta_cache_entries(),
+        objects.len()
+    );
+    let entries_after_first_pass = cache.delta_cache_entries();
+    let bytes_after_first_pass = cache.delta_cache_bytes();
+
+    // A second pass hits cached bases without growing the cache.
+    for (id, expected) in &objects {
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert_eq!(cache.delta_cache_entries(), entries_after_first_pass);
+    assert_eq!(cache.delta_cache_bytes(), bytes_after_first_pass);
+}
+
+#[test]
+fn concurrent_v2_delta_reads_across_small_and_large_frames() {
+    let dir = TestDir::new("pack-cache-v2-concurrent");
+    let packs = dir.path().join("packs");
+
+    // Mix small (< 4 KiB) and large (> 4 KiB incompressible) delta families.
+    let mut objects = Vec::new();
+    let small_base = b"small-delta-base-".repeat(64);
+    for i in 0..10u8 {
+        let mut payload = small_base.clone();
+        payload.extend_from_slice(&[i; 16]);
+        objects.push(make_blob(&payload));
+    }
+
+    let mut large_base = vec![0u8; 12 * 1024];
+    aws_lc_rs::rand::fill(&mut large_base).unwrap();
+    for i in 0..6u8 {
+        let mut payload = large_base.clone();
+        payload.extend_from_slice(&[i; 32]);
+        objects.push(make_blob(&payload));
+    }
+
+    pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = Arc::new(PackCache::new(packs));
+    let snapshot = cache.read_snapshot().unwrap();
+
+    std::thread::scope(|scope| {
+        for t in 0..8usize {
+            let cache = Arc::clone(&cache);
+            let snapshot = &snapshot;
+            let objects = &objects;
+            scope.spawn(move || {
+                for round in 0..3 {
+                    for (idx, (id, expected)) in objects.iter().enumerate() {
+                        let got = if (t + round + idx) % 2 == 0 {
+                            cache.get(id).unwrap()
+                        } else {
+                            snapshot.get(id).unwrap()
+                        };
+                        assert_eq!(got.as_deref(), Some(expected.as_slice()));
+                    }
+                }
+            });
+        }
+    });
+    assert!(cache.delta_cache_bytes() > 0);
+}

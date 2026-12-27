@@ -912,3 +912,77 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
         12
     );
 }
+
+#[test]
+fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {
+    let dir = TestDir::new("pack-v2-frame-windows");
+    let packs = dir.path().join("packs");
+
+    // Small (< 4 KiB) incompressible base + delta, and large (> 4 KiB) incompressible base + delta.
+    let mut small_base = vec![0u8; 512];
+    aws_lc_rs::rand::fill(&mut small_base).unwrap();
+    let mut small_child = small_base.clone();
+    small_child.extend_from_slice(b"-small-tail");
+
+    let mut large_base = vec![0u8; 10_240];
+    aws_lc_rs::rand::fill(&mut large_base).unwrap();
+    let mut large_child = large_base.clone();
+    large_child.extend_from_slice(b"-large-tail");
+
+    let objects: Vec<(ObjectId, Vec<u8>)> = [small_base, small_child, large_base, large_child]
+        .into_iter()
+        .map(|content| {
+            let encoded = Blob { content }.encode().unwrap();
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &encoded);
+            (id, encoded)
+        })
+        .collect();
+
+    let summary = write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = pqvcs_kernel::store::pack_cache::PackCache::new(packs.clone());
+    for (id, expected) in &objects {
+        assert_eq!(get_from_packs(&packs, id).unwrap(), Some(expected.clone()));
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+
+    // Near-EOF tiny pack (< 4 KiB total file size) and truncated-frame rejection.
+    let near_dir = TestDir::new("pack-v2-near-eof");
+    let near_packs = near_dir.path().join("packs");
+    let base_tiny = Blob {
+        content: vec![b'N'; 128],
+    }
+    .encode()
+    .unwrap();
+    let mut child_tiny = vec![b'N'; 128];
+    child_tiny.extend_from_slice(b"!");
+    let child_tiny = Blob {
+        content: child_tiny,
+    }
+    .encode()
+    .unwrap();
+    let base_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &base_tiny);
+    let child_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &child_tiny);
+    let near_sum = write_pack(
+        &near_packs,
+        HashAlgorithm::Sha384,
+        vec![
+            (base_id.clone(), base_tiny.clone()),
+            (child_id.clone(), child_tiny.clone()),
+        ],
+    )
+    .unwrap();
+    assert!(near_sum.pack_bytes < 4096);
+    assert_eq!(
+        get_from_packs(&near_packs, &child_id).unwrap(),
+        Some(child_tiny)
+    );
+
+    // Truncate inside the first entry header (< ENTRY_HEADER_LEN bytes after HEADER_LEN).
+    let orig = fs::read(&near_sum.pack_path).unwrap();
+    fs::write(&near_sum.pack_path, &orig[..HEADER_LEN + 4]).unwrap();
+    assert!(matches!(
+        get_from_packs(&near_packs, &base_id),
+        Err(KernelError::Integrity(ref got)) if *got == base_id
+    ));
+    let _ = summary;
+}

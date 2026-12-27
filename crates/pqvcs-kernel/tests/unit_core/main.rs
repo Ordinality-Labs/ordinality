@@ -24,3 +24,4 @@ mod store;
 mod store_fs;
 mod store_pack;
 mod store_pack_cache;
+mod store_pack_delta;
