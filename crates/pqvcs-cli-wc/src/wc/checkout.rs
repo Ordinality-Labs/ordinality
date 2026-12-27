@@ -27,7 +27,7 @@
 //! The invariant: no byte that isn't in the Object_Store is replaced or
 //! removed, and nothing is written outside the Working_Copy root.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
@@ -60,7 +60,7 @@ use crate::wc::state::fingerprint_of_metadata;
 use crate::wc::state::WcFingerprint;
 #[cfg(test)]
 use crate::wc::state::WcRecords;
-use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
+use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState, WcStateDelta};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, EmptyDirs, TreeCache, TreePatch};
@@ -576,8 +576,10 @@ pub fn retry_pending_with_state(
         }
     }
 
-    let (report, next) = ctx.into_report_and_state();
-    next.save(repo)?;
+    let (report, mut next, delta) = ctx.into_report_and_state();
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     Ok((report, Some(next)))
 }
 
@@ -1929,8 +1931,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// Applies the recorded delta overlay onto `old` in place and returns the
-    /// checkout report together with the resulting [`WcState`].
-    fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
+    /// checkout report, resulting [`WcState`], and incremental [`WcStateDelta`]
+    /// when any records changed.
+    fn into_report_and_state(mut self) -> (CheckoutReport, WcState, Option<WcStateDelta>) {
         let mut upserts = Vec::new();
         let mut deletes = Vec::new();
         for (path, change) in self.next_delta {
@@ -1940,7 +1943,16 @@ impl<'a> Ctx<'a> {
             }
         }
         self.old.records.apply_delta(&upserts, &deletes);
-        (self.report, self.old)
+        let delta = if upserts.is_empty() && deletes.is_empty() {
+            None
+        } else {
+            Some(WcStateDelta::Records {
+                written_ms: self.old.written_ms,
+                upserts,
+                deletes,
+            })
+        };
+        (self.report, self.old, delta)
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -3014,41 +3026,7 @@ impl Drop for StagedGuard {
     }
 }
 
-enum PreparedWrite {
-    Skip,
-    Leave,
-    Unmat(Vec<u8>),
-    Pending(&'static [u8]),
-    Staged {
-        abs: PathBuf,
-        staged: Staged,
-        pending_sync: PendingSync,
-    },
-}
-
-impl PreparedWrite {
-    fn cleanup(&mut self) {
-        if let Self::Staged {
-            staged,
-            pending_sync,
-            ..
-        } = self
-        {
-            drop(std::mem::take(pending_sync));
-            staged.cleanup();
-        }
-    }
-}
-
-struct BatchGuard(VecDeque<PreparedWrite>);
-
-impl Drop for BatchGuard {
-    fn drop(&mut self) {
-        for item in &mut self.0 {
-            item.cleanup();
-        }
-    }
-}
+use self::staging::{BatchGuard, PreparedWrite};
 
 /// Parent for rescue revisions: active workspace's WC revision before the op.
 fn rescue_parent(repo: &Repo, idx: &OpIndex) -> Result<ObjectId, CliError> {
@@ -3382,8 +3360,10 @@ fn run(
         }
     }
     ctx.flush_dirty_dirs()?;
-    let (report, next) = ctx.into_report_and_state();
-    next.save(repo)?;
+    let (report, mut next, delta) = ctx.into_report_and_state();
+    if delta.is_some() || !next.has_on_disk_base() {
+        next.save_with_delta(repo, delta.as_ref())?;
+    }
     repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
     Ok((report, next))
@@ -3394,6 +3374,7 @@ mod fs_ops;
 mod parents;
 pub(crate) mod plan;
 mod prepass;
+mod staging;
 mod sync;
 #[cfg(unix)]
 use self::dir_cache::DirLookup;
@@ -3402,6 +3383,8 @@ use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 #[cfg(test)]
 mod dir_cache_tests;
+#[cfg(test)]
+mod journal_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]
