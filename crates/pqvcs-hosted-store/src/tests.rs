@@ -38,6 +38,46 @@ fn schema_defines_append_only_journal_table() {
 }
 
 #[test]
+fn schema_defines_composite_audit_scope_subject_id_index() {
+    assert!(SCHEMA_SQL.contains(
+        "CREATE INDEX IF NOT EXISTS audit_scope_subject_id ON pqvcs_hosted_store.audit(scope_key,subject,audit_id)"
+    ));
+    assert!(
+        !SCHEMA_SQL.contains("CONCURRENTLY"),
+        "SCHEMA_SQL runs inside a transaction in install_schema and must not use CONCURRENTLY"
+    );
+}
+
+#[test]
+fn hosted_audit_replay_default_incremental_filters_by_cursor() {
+    struct StubReplay(Vec<Vec<u8>>);
+    impl HostedAuditReplay for StubReplay {
+        fn read_audit_payloads(&mut self, _subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let mut stub = StubReplay(vec![b"ev1".to_vec(), b"ev2".to_vec(), b"ev3".to_vec()]);
+    assert_eq!(
+        stub.read_audit_payloads_after(b"sub", -1),
+        Err(StorageFailure::BoundsExceeded)
+    );
+    assert_eq!(
+        stub.read_audit_payloads_after(b"sub", 0),
+        Ok(vec![
+            (1, b"ev1".to_vec()),
+            (2, b"ev2".to_vec()),
+            (3, b"ev3".to_vec()),
+        ])
+    );
+    assert_eq!(
+        stub.read_audit_payloads_after(b"sub", 2),
+        Ok(vec![(3, b"ev3".to_vec())])
+    );
+    assert_eq!(stub.read_audit_payloads_after(b"sub", 3), Ok(Vec::new()));
+}
+
+#[test]
 fn outbox_is_bounded_by_aggregate_bytes() {
     let outbox = vec![
         vec![0; MAX_RECORD_BYTES / 2],

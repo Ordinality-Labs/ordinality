@@ -290,6 +290,11 @@ pub(crate) trait FencedOperationExecutor {
         request: OperationRequest,
     ) -> Result<TransactionSuccess, TransactionFailure>;
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure>;
+    fn read_audit_payloads_after(
+        &mut self,
+        subject: &[u8],
+        after_audit_id: i64,
+    ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure>;
     fn abort_pending_operation(
         &mut self,
         operation: &[u8],
@@ -319,6 +324,14 @@ where
     }
     fn read_audit_payloads(&mut self, subject: &[u8]) -> Result<Vec<Vec<u8>>, StorageFailure> {
         TransactionCoordinator::read_audit_payloads(self, subject)
+    }
+
+    fn read_audit_payloads_after(
+        &mut self,
+        subject: &[u8],
+        after_audit_id: i64,
+    ) -> Result<Vec<(i64, Vec<u8>)>, StorageFailure> {
+        TransactionCoordinator::read_audit_payloads_after(self, subject, after_audit_id)
     }
 
     fn abort_pending_operation(

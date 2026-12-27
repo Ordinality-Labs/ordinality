@@ -1,3 +1,4 @@
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
 use pqvcs_hosted_net::{HostedResponse, TransportError};
@@ -5,6 +6,7 @@ use pqvcs_hosted_store::transaction::{
     CommitInput, OperationIntent, OperationRequest, TransactionDisposition, TransactionFailure,
     TransactionSuccess,
 };
+use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::put_u64;
 use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_server_ops::hosted_operations::{
@@ -71,6 +73,19 @@ pub fn hosted_scope_digest(scope: &CoreScope) -> Result<[u8; 48], TransportError
 pub(crate) struct ControlPlaneAuditState {
     pub(crate) binding: ControlPlaneOperationsAudit,
     pub(crate) chains: BTreeMap<[u8; 48], AuditChain>,
+    pub(crate) last_audit_id: i64,
+    pub(crate) applied_revision: u64,
+}
+
+pub(crate) struct ReplayedAuditState {
+    pub(crate) chains: BTreeMap<[u8; 48], AuditChain>,
+    pub(crate) last_audit_id: i64,
+    pub(crate) applied_revision: u64,
+}
+
+pub(crate) enum AuditReplayError {
+    Store(StorageFailure),
+    Validation(&'static str),
 }
 
 pub(crate) struct ControlPlaneAtomicCommitter<'a> {
@@ -232,24 +247,29 @@ pub(crate) fn control_plane_effect_digest(state: &[u8], result: &[u8]) -> [u8; 4
     sha384(&preimage)
 }
 
-pub(crate) fn replay_control_plane_audit_chains(
+pub(crate) fn replay_subject_audit_chains(
+    subject: &[u8],
     binding: ControlPlaneOperationsAudit,
     payloads: &[Vec<u8>],
     expected_revision: u64,
-) -> Result<BTreeMap<[u8; 48], AuditChain>, TransportError> {
+) -> Result<BTreeMap<[u8; 48], AuditChain>, AuditReplayError> {
     let _ = AuditChain::new(binding.scope_digest)
-        .map_err(|_| rej("control-plane audit scope invalid"))?;
-    let expected_subject = sha384(SUBJECT);
+        .map_err(|_| AuditReplayError::Validation("audit scope invalid"))?;
+    let expected_subject = sha384(subject);
     let mut grouped: BTreeMap<[u8; 48], Vec<AuditEvent>> = BTreeMap::new();
     for (index, payload) in payloads.iter().enumerate() {
         let event = AuditEvent::decode(payload)
-            .map_err(|_| rej("control-plane audit replay decode failure"))?;
+            .map_err(|_| AuditReplayError::Validation("audit replay decode failure"))?;
         let expected_event_revision = (index as u64) + 1;
         if event.fact().subject_digest != expected_subject {
-            return Err(rej("control-plane audit replay subject mismatch"));
+            return Err(AuditReplayError::Validation(
+                "audit replay subject mismatch",
+            ));
         }
         if event.fact().revision != expected_event_revision {
-            return Err(rej("control-plane audit replay revision mismatch"));
+            return Err(AuditReplayError::Validation(
+                "audit replay revision mismatch",
+            ));
         }
         grouped
             .entry(event.fact().scope_digest)
@@ -258,25 +278,146 @@ pub(crate) fn replay_control_plane_audit_chains(
     }
     if payloads.is_empty() {
         if expected_revision != 0 {
-            return Err(rej(
-                "control-plane audit replay missing events for committed revision",
+            return Err(AuditReplayError::Validation(
+                "audit replay missing events for committed revision",
             ));
         }
         return Ok(BTreeMap::new());
     }
     if (payloads.len() as u64) != expected_revision {
-        return Err(rej(
-            "control-plane audit replay event count does not match state revision",
+        return Err(AuditReplayError::Validation(
+            "audit replay event count does not match state revision",
         ));
     }
     let mut chains = BTreeMap::new();
     for (scope_digest, events) in grouped {
         let chain = AuditChain::replay(&events)
-            .map_err(|_| rej("control-plane audit replay linkage failure"))?;
+            .map_err(|_| AuditReplayError::Validation("audit replay linkage failure"))?;
         if chain.scope_digest() != &scope_digest {
-            return Err(rej("control-plane audit scope mismatch"));
+            return Err(AuditReplayError::Validation("audit scope mismatch"));
         }
         chains.insert(scope_digest, chain);
     }
     Ok(chains)
+}
+
+pub(crate) fn replay_subject_audit_rows(
+    subject: &[u8],
+    binding: ControlPlaneOperationsAudit,
+    rows: &[(i64, Vec<u8>)],
+    expected_revision: u64,
+) -> Result<ReplayedAuditState, AuditReplayError> {
+    let mut last_audit_id = 0i64;
+    let mut payloads = Vec::with_capacity(rows.len());
+    for (audit_id, payload) in rows {
+        if *audit_id <= last_audit_id {
+            return Err(AuditReplayError::Validation(
+                "audit replay cursor not strictly increasing",
+            ));
+        }
+        last_audit_id = *audit_id;
+        payloads.push(payload.clone());
+    }
+    let chains = replay_subject_audit_chains(subject, binding, &payloads, expected_revision)?;
+    Ok(ReplayedAuditState {
+        chains,
+        last_audit_id,
+        applied_revision: expected_revision,
+    })
+}
+
+fn try_incremental_audit_reload(
+    subject: &[u8],
+    audit_state: &ControlPlaneAuditState,
+    rows: &[(i64, Vec<u8>)],
+    expected_revision: u64,
+) -> Option<ReplayedAuditState> {
+    AuditChain::new(audit_state.binding.scope_digest).ok()?;
+    if expected_revision < audit_state.applied_revision {
+        return None;
+    }
+    let expected_subject = sha384(subject);
+    let mut next_chains = audit_state.chains.clone();
+    let mut next_last_audit_id = audit_state.last_audit_id;
+    let mut next_applied_revision = audit_state.applied_revision;
+    let mut last_seen_revision: Option<u64> = None;
+
+    for (audit_id, payload) in rows {
+        if *audit_id <= next_last_audit_id {
+            return None;
+        }
+        let event = AuditEvent::decode(payload).ok()?;
+        if event.fact().subject_digest != expected_subject {
+            return None;
+        }
+        let rev = event.fact().revision;
+        if rev == 0 || (audit_state.last_audit_id > 0 && rev <= 1) {
+            return None;
+        }
+        if let Some(prev) = last_seen_revision
+            && rev != prev.checked_add(1)?
+        {
+            return None;
+        }
+        if rev <= next_applied_revision {
+            last_seen_revision = Some(rev);
+            next_last_audit_id = *audit_id;
+            continue;
+        }
+        if rev != next_applied_revision.checked_add(1)? {
+            return None;
+        }
+        let scope_digest = event.fact().scope_digest;
+        let chain = match next_chains.entry(scope_digest) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let fresh = AuditChain::new(scope_digest).ok()?;
+                entry.insert(fresh)
+            }
+        };
+        chain.accept_committed(event).ok()?;
+        if chain.scope_digest() != &scope_digest {
+            return None;
+        }
+        next_applied_revision = rev;
+        last_seen_revision = Some(rev);
+        next_last_audit_id = *audit_id;
+    }
+
+    if next_applied_revision != expected_revision {
+        return None;
+    }
+    Some(ReplayedAuditState {
+        chains: next_chains,
+        last_audit_id: next_last_audit_id,
+        applied_revision: next_applied_revision,
+    })
+}
+
+pub(crate) fn reload_subject_audit_chains_incremental(
+    subject: &[u8],
+    audit_state: &ControlPlaneAuditState,
+    executor: &mut dyn FencedOperationExecutor,
+    expected_revision: u64,
+) -> Result<ReplayedAuditState, AuditReplayError> {
+    if expected_revision >= audit_state.applied_revision {
+        let rows = executor
+            .read_audit_payloads_after(subject, audit_state.last_audit_id)
+            .map_err(AuditReplayError::Store)?;
+        if let Some(updated) =
+            try_incremental_audit_reload(subject, audit_state, &rows, expected_revision)
+        {
+            return Ok(updated);
+        }
+    }
+    let payloads = executor
+        .read_audit_payloads(subject)
+        .map_err(AuditReplayError::Store)?;
+    let chains =
+        replay_subject_audit_chains(subject, audit_state.binding, &payloads, expected_revision)?;
+    Ok(ReplayedAuditState {
+        chains,
+        last_audit_id: 0,
+        applied_revision: expected_revision,
+    })
 }

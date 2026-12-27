@@ -27,7 +27,7 @@ use crate::control_plane::{
 use crate::control_plane_audit::{
     control_plane_effect_digest, hosted_scope_digest, operations_actor_alias,
     operations_audit_action, operations_audit_outcome, operations_audit_response,
-    replay_control_plane_audit_chains, ControlPlaneAtomicCommitter,
+    reload_subject_audit_chains_incremental, AuditReplayError, ControlPlaneAtomicCommitter,
 };
 
 impl<S: HostedStateStore> Plane<S> {
@@ -81,18 +81,23 @@ impl<S: HostedStateStore> Plane<S> {
 
     pub(super) fn reload_durable_state_and_audit(&mut self) -> Result<(), TransportError> {
         let loaded = Self::load_journal_events(&mut self.store)?;
-        let replayed_chains = if let Some(audit_state) = self.operations_audit.as_ref() {
-            let audit_payloads = self
+        let replayed_audit = if let Some(audit_state) = self.operations_audit.as_ref() {
+            let executor = self
                 .transaction_executor
                 .as_mut()
-                .ok_or_else(|| rej("transactional control-plane executor absent"))?
-                .read_audit_payloads(SUBJECT)
-                .map_err(store_err)?;
-            Some(replay_control_plane_audit_chains(
-                audit_state.binding,
-                &audit_payloads,
-                loaded.revision,
-            )?)
+                .ok_or_else(|| rej("transactional control-plane executor absent"))?;
+            Some(
+                reload_subject_audit_chains_incremental(
+                    SUBJECT,
+                    audit_state,
+                    &mut **executor,
+                    loaded.revision,
+                )
+                .map_err(|err| match err {
+                    AuditReplayError::Store(e) => store_err(e),
+                    AuditReplayError::Validation(msg) => rej(format!("control-plane {msg}")),
+                })?,
+            )
         } else {
             None
         };
@@ -133,9 +138,12 @@ impl<S: HostedStateStore> Plane<S> {
         self.request_index = new_index;
         self.revision = loaded.revision;
         self.fence = loaded.fence;
-        if let (Some(audit_state), Some(chains)) = (self.operations_audit.as_mut(), replayed_chains)
+        if let (Some(audit_state), Some(replayed)) =
+            (self.operations_audit.as_mut(), replayed_audit)
         {
-            audit_state.chains = chains;
+            audit_state.chains = replayed.chains;
+            audit_state.last_audit_id = replayed.last_audit_id;
+            audit_state.applied_revision = replayed.applied_revision;
         }
         self.pending_read_delta = ReadStateDelta::FullSync;
         Ok(())
@@ -439,6 +447,7 @@ impl<S: HostedStateStore> Plane<S> {
             } else {
                 if let Some(audit_state) = self.operations_audit.as_mut() {
                     audit_state.chains.insert(scope_digest, scope_chain);
+                    audit_state.applied_revision = next_revision;
                 }
                 CommitOutcome::Accepted(
                     committer

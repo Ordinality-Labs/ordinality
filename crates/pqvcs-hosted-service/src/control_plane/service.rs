@@ -28,7 +28,8 @@ use crate::control_plane::{
     ReadStateDelta, SUBJECT,
 };
 use crate::control_plane_audit::{
-    replay_control_plane_audit_chains, ControlPlaneAuditState, ControlPlaneOperationsAudit,
+    replay_subject_audit_rows, AuditReplayError, ControlPlaneAuditState,
+    ControlPlaneOperationsAudit,
 };
 use crate::payload;
 
@@ -96,18 +97,24 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
         if plane.transaction_executor.is_some() {
             return Err(rej("control-plane transaction executor already installed"));
         }
-        let audit_payloads = transaction_store
-            .read_audit_payloads(SUBJECT)
+        let audit_rows = transaction_store
+            .read_audit_payloads_after(SUBJECT, 0)
             .map_err(store_err)?;
-        let chains =
-            replay_control_plane_audit_chains(operations_audit, &audit_payloads, plane.revision)?;
+        let replayed =
+            replay_subject_audit_rows(SUBJECT, operations_audit, &audit_rows, plane.revision)
+                .map_err(|err| match err {
+                    AuditReplayError::Store(e) => store_err(e),
+                    AuditReplayError::Validation(msg) => rej(format!("control-plane {msg}")),
+                })?;
         plane.transaction_executor = Some(Box::new(TransactionCoordinator::new(
             transaction_store,
             coverage,
         )));
         plane.operations_audit = Some(ControlPlaneAuditState {
             binding: operations_audit,
-            chains,
+            chains: replayed.chains,
+            last_audit_id: replayed.last_audit_id,
+            applied_revision: replayed.applied_revision,
         });
         plane.pending_read_delta = ReadStateDelta::ScopesOnly;
         self.sync_read_state(&mut plane)?;
