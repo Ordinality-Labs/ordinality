@@ -42,6 +42,7 @@ CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",
     "test_ci_scope_treeless_fallback",
+    "test_ci_scope_visual_tools",
     "test_ci_scope_workflow_contracts",
     "test_ci_scope_workflows",
 )
@@ -56,6 +57,7 @@ GITHOOKS_MODULES: tuple[str, ...] = (
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
+    "CONTRIBUTING.md": ("test_required_checks",),
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
@@ -80,6 +82,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/ruleset-sync.yml": (
+        "test_check_action_pins",
+        "test_required_checks",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/stitch-loop-sync.yml": (
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
@@ -87,13 +95,19 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": ("test_storefront_sync", "test_workflow_permissions"),
-    ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
+    ".github/workflows/storefront-drift.yml": (
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/storefront-sync.yml": (
         "test_check_action_pins",
         "test_storefront_sync",
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
+    "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
     ".github/workflows/refresh-windows-shard-weights.yml": (
@@ -118,11 +132,21 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".github/workflows/nightly.yml": ("test_ci_scope_action_cold", "test_workflow_cache_keys"),
+    ".github/workflows/nightly.yml": (
+        "test_aws_lc_prefix",
+        "test_ci_scope_action_cold",
+        "test_workflow_cache_keys",
+    ),
     ".github/workflows/preview-release.yml": (
         "test_ci_scope_workflow_contracts",
         "test_workflow_cache_keys",
     ),
+    ".github/workflows/release.yml": (
+        "test_ci_scope_visual_tools",
+        "test_ci_scope_workflow_contracts",
+        "test_workflow_cache_keys",
+    ),
+    "scripts/automation/required_checks_support.py": ("test_required_checks",),
     "scripts/automation/ruleset_sync.py": ("test_required_checks",),
     ".github/workflows/codeql.yml": ("test_ci_scope_workflows", "test_workflow_cache_keys"),
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
@@ -131,6 +155,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
+        "test_ci_scope_visual_tools",
         "test_ci_scope_workflow_contracts",
         "test_ci_scope_workflows",
         "test_configure_windows_lld_link",
@@ -221,6 +246,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
+    "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist",),
@@ -274,14 +300,17 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
     ),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
+    "actions/restore-aws-lc-prefix/action.yml": ("test_aws_lc_prefix", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
-    "actions/sign/action.yml": ("test_workflow_cache_keys",),
+    "actions/sign/action.yml": ("test_sign_action_contracts", "test_workflow_cache_keys"),
+    "actions/sign/run.sh": ("test_sign_action_contracts",),
     "actions/verify-proof/action.yml": ("test_ci_scope_action_cold", "test_workflow_cache_keys"),
     "actions/verify-proof/run.sh": ("test_ci_scope_action_cold",),
     ".cargo/config.toml": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_ci_scope_workflow_contracts",
+        "test_enterprise_license_manifests",
         "test_repro_paths",
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
@@ -313,12 +342,16 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_stitch_loop_sync_hardening",
     ),
-    "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
+    "scripts/automation/storefront_audit.py": (
+        "test_storefront_audit",
+        "test_storefront_drift_issue",
+    ),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
     "scripts/automation/check_ps1_partitioner_test.py": ("test_check_ps1",),
     "scripts/automation/prune_target_cache_clippy_test.py": ("test_prune_target_cache",),
     "scripts/automation/prune_target_cache_macos_test.py": ("test_prune_target_cache",),
+    "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_script_only_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_workers_contract_test.py": ("test_check_static_workers",),
@@ -417,7 +450,12 @@ def select_modules_for_paths(
                     break
 
         if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
-            mapped = ("test_ci_scope", "test_manifest_bench_harness", "test_repro_paths")
+            mapped = (
+                "test_ci_scope",
+                "test_enterprise_license_manifests",
+                "test_manifest_bench_harness",
+                "test_repro_paths",
+            )
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]

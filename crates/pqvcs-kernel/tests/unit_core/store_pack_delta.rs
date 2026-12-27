@@ -6,7 +6,8 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::pack::{
     get_from_packs, write_pack, write_v1_pack, COMP_LZ4, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW,
-    COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, TRAILER_LEN,
+    COMP_OFS_DELTA_ZSTD, COMP_RAW, COMP_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+    TRAILER_LEN,
 };
 
 #[test]
@@ -63,9 +64,9 @@ fn v2_pack_handles_unrelated_random_and_shifted_versioned_chunks() {
     let mut raw_count = 0usize;
     while pos < body_len {
         match v2_bytes[pos] {
-            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 => delta_count += 1,
+            COMP_OFS_DELTA_RAW | COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => delta_count += 1,
             COMP_RAW => raw_count += 1,
-            COMP_LZ4 => {}
+            COMP_LZ4 | COMP_ZSTD => {}
             other => panic!("unexpected comp mode {other}"),
         }
         let stored_len =

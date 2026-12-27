@@ -151,6 +151,7 @@ E5_BINARY_REPLAY_PATTERNS = (
 # secondary-lane expansion when paired with a scoped crate change.
 NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/workflows/*",
+    "book.toml",
     "docs/*",
     "*.md",
     ".kiro/*",
@@ -241,6 +242,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
+    "scripts/cli_docs_drift.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
     "scripts/test_artifact_schemas_batch.py",
@@ -298,7 +300,15 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/generate_firewall_graph.py",
     "actions/cargo-registry-cache/*",
     "actions/export-gha-cache-env/*",
+    "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
+)
+
+# Subset of NON_SECONDARY_CI_CONFIG_PATTERNS that change workspace-wide rustfmt
+# or clippy lint rules and therefore must still fail closed in compute_worker_plan.
+WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS = (
+    "rustfmt.toml",
+    "clippy.toml",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
@@ -694,42 +704,31 @@ def resolve_lane_name(lane: str) -> str:
 
 
 def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
-    """Return sorted repo-relative Cargo/Rust input files in `lane`'s transitive closure."""
+    """Return sorted repo-relative Cargo manifest/config/build-script inputs in `lane`'s transitive closure."""
     canonical = resolve_lane_name(lane)
     member_dir_to_pkg, closures = load_workspace_closures(repo_root)
     pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
     roots, non_root_deps = closures[canonical]
 
     inputs: set[Path] = set()
-    for global_rel in ("Cargo.toml", ".cargo/config.toml"):
+    for global_rel in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml"):
         candidate = repo_root / global_rel
         if candidate.is_file():
             inputs.add(Path(global_rel))
 
-    def add_crate_inputs(pkg: str, *, include_non_lib: bool) -> None:
+    for pkg in sorted(roots | non_root_deps):
         member_rel = Path(pkg_to_member_dir[pkg])
         member_abs = repo_root / member_rel
-        manifest_abs = member_abs / "Cargo.toml"
-        if manifest_abs.is_file():
-            inputs.add(member_rel / "Cargo.toml")
-        for rs_abs in sorted(member_abs.rglob("*.rs")):
-            if not rs_abs.is_file():
-                continue
-            rel_inside = rs_abs.relative_to(member_abs).as_posix()
-            if not include_non_lib and rel_inside.startswith(NON_LIB_DEP_PREFIXES):
-                continue
-            inputs.add(member_rel / rel_inside)
-
-    for pkg in sorted(roots):
-        add_crate_inputs(pkg, include_non_lib=True)
-    for pkg in sorted(non_root_deps):
-        add_crate_inputs(pkg, include_non_lib=False)
+        for crate_rel in ("Cargo.toml", "build.rs"):
+            candidate = member_abs / crate_rel
+            if candidate.is_file():
+                inputs.add(member_rel / crate_rel)
 
     return sorted(inputs, key=lambda p: p.as_posix())
 
 
 def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
-    """Compute a deterministic SHA-256 content hash over `lane`'s crate dependency closure."""
+    """Compute a deterministic SHA-256 content hash over `lane`'s manifest and build-script closure."""
     digest = hashlib.sha256()
     for rel_path in collect_lane_cache_inputs(repo_root, lane):
         posix_rel = rel_path.as_posix()
@@ -791,6 +790,10 @@ def compute_worker_plan(repo_root: Path, paths: Iterable[str]) -> WorkerPlan:
                 break
         elif _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
             pass
+        elif _matches_any(path, NON_SECONDARY_CI_CONFIG_PATTERNS) and not _matches_any(
+            path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS
+        ):
+            pass
         else:
             parts = path.split("/")
             if (
@@ -840,8 +843,8 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help=(
             "Print a SHA-256 content hash over only the specified secondary lane's "
-            "transitive crate dependency closure (e.g. NoDefaultBackend, FaultInjection, E5, "
-            "NoDefaultTests, FaultTests)."
+            "transitive crate dependency closure manifests, lockfile, Cargo config, and build.rs "
+            "(e.g. NoDefaultBackend, FaultInjection, E5, NoDefaultTests, FaultTests)."
         ),
     )
     parser.add_argument(

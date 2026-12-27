@@ -25,7 +25,7 @@ use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
 use super::config::GitConfig;
-use super::objects::CatFile;
+use super::objects::{CatFile, LooseWriter};
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::CliError;
@@ -46,9 +46,8 @@ pub use snapshot::{snapshot_index, CapturedIndex, IndexSnapshot};
 
 #[doc(hidden)]
 pub mod lock;
-use lock::{
-    nul_join, recover_interrupted_index_update, retry_loop, trim_newline, OwnedIndexLock, TempIndex,
-};
+pub(crate) use lock::recover_interrupted_index_update;
+use lock::{nul_join, retry_loop, trim_newline, OwnedIndexLock, TempIndex};
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
@@ -492,6 +491,13 @@ fn capture_staged_with_session(
                 || unborn_empty_index
             {
                 return Ok((CaptureRead::Cached(tree), snapshot));
+            }
+            let writer = LooseWriter::new(git.common_dir().join("objects"), tree.format());
+            if let Some(written) =
+                dirc::write_staged_tree_for_snapshot(&snapshot, expected_format, &writer)?
+            {
+                writer.flush()?;
+                return Ok((CaptureRead::Cached(written), snapshot));
             }
         }
         let temp = TempIndex::new(git.git_dir());

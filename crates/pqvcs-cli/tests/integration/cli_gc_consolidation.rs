@@ -8,7 +8,7 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::Blob;
-use pqvcs_kernel::store::pack::write_v1_pack;
+use pqvcs_kernel::store::pack::{write_v1_pack, write_v2_pack};
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::OrdHarness;
@@ -108,7 +108,7 @@ fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let packs = repo.store().list_packs().unwrap();
     assert_eq!(packs.len(), 1);
-    assert_eq!(packs[0].format_version, 2);
+    assert_eq!(packs[0].format_version, 3);
     drop(repo);
 
     assert_ok(&ord.run_in_process(["verify"]), "verify after gc");
@@ -173,7 +173,7 @@ fn gc_prunes_unreachable_packed_objects_and_upgrades_v1_packs() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let packs = repo.store().list_packs().unwrap();
         assert_eq!(packs.len(), 1);
-        assert_eq!(packs[0].format_version, 2);
+        assert_eq!(packs[0].format_version, 3);
         assert!(
             !repo.store().contains(&unreachable_id).unwrap(),
             "unreachable packed object must be pruned during consolidation"
@@ -225,10 +225,58 @@ fn gc_upgrades_single_v1_pack_even_with_no_new_loose_objects() {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let packs = repo.store().list_packs().unwrap();
         assert_eq!(packs.len(), 1);
-        assert_eq!(packs[0].format_version, 2);
+        assert_eq!(packs[0].format_version, 3);
     }
 
     assert_ok(&ord.run_in_process(["verify"]), "verify after v1 upgrade");
+}
+
+#[test]
+fn gc_upgrades_single_v2_pack_to_v3_even_with_no_new_loose_objects() {
+    let ord = OrdHarness::shared("gc-upgrade-single-v2");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("hello.txt"), b"hello v2 pack\n".repeat(64)).unwrap();
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+
+    // Replace all loose objects with a single legacy v2 packfile.
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let store = repo.store();
+        let loose = store.list_loose_objects().unwrap();
+        let mut objs = Vec::with_capacity(loose.len());
+        let mut ids = Vec::with_capacity(loose.len());
+        for (id, _) in loose {
+            let bytes = store.get(&id).unwrap();
+            ids.push(id.clone());
+            objs.push((id, bytes));
+        }
+        write_v2_pack(&store.packs_dir(), store.alg(), objs).unwrap();
+        store.remove_loose_objects(&ids).unwrap();
+        let packs = store.list_packs().unwrap();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].format_version, 2);
+    }
+
+    // Verify reads work seamlessly on v2 packs before GC.
+    assert_ok(&ord.run_in_process(["verify"]), "verify on v2 pack");
+
+    // `ord gc` upgrades the single v2 pack to v3.
+    let gc_out = ord.run_in_process(["gc", "--json"]);
+    assert_ok(&gc_out, "gc v2 upgrade");
+    let gc_stdout = String::from_utf8(gc_out.stdout).unwrap();
+    assert!(
+        gc_stdout.contains("\"packs_consolidated\":1"),
+        "{gc_stdout}"
+    );
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let packs = repo.store().list_packs().unwrap();
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].format_version, 3);
+    }
+
+    assert_ok(&ord.run_in_process(["verify"]), "verify after v2 upgrade");
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
@@ -248,8 +296,8 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 #[test]
 fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
     use pqvcs_kernel::store::pack::{
-        COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
-        TRAILER_LEN,
+        COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_CRC_LEN,
+        ENTRY_HEADER_LEN, HEADER_LEN, TRAILER_LEN,
     };
 
     let ord_a = OrdHarness::shared("gc-locality-det-a");
@@ -328,7 +376,7 @@ fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
     let mut delta_entries = 0usize;
     while pos < body_len {
         let comp = pack_bytes_a[pos];
-        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_LZ4 {
+        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_LZ4 || comp == COMP_OFS_DELTA_ZSTD {
             delta_entries += 1;
         }
         let stored_len =
@@ -340,5 +388,76 @@ fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
     assert!(
         delta_entries >= expected_edited_revs,
         "expected at least {expected_edited_revs} delta entries, got {delta_entries}"
+    );
+}
+
+#[test]
+fn gc_groups_cross_directory_copies_into_v3_offset_deltas() {
+    use pqvcs_kernel::store::pack::{
+        COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN,
+        TRAILER_LEN,
+    };
+
+    let ord = OrdHarness::shared("gc-cross-dir-deltas");
+    assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
+    assert_ok(
+        &ord.run_in_process(["config", "set", "auto_pack_loose_objects", "0"]),
+        "disable auto_pack",
+    );
+
+    // Create 40 unrelated files across directories to exceed the 16-entry DeltaWindow,
+    // plus 8 near-identical copies of `shared.rs` in widely separated directories.
+    let mut base_body = String::with_capacity(8192);
+    for line in 0..160usize {
+        base_body.push_str(&format!(
+            "pub fn shared_logic_{line:03}(a: u64, b: u64) -> u64 {{ a.wrapping_mul({line} + 1).wrapping_add(b) }}\n"
+        ));
+    }
+
+    for i in 0..40usize {
+        let dir = ord.work().join(format!("pkg_{i:02}/src"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut filler = String::with_capacity(8192);
+        for line in 0..160usize {
+            filler.push_str(&format!(
+                "pub fn unique_pkg_{i:02}_fn_{line:03}() -> u64 {{ {} }}\n",
+                i * 1000 + line
+            ));
+        }
+        fs::write(dir.join(format!("mod_{i:02}.rs")), filler).unwrap();
+        if i % 5 == 0 {
+            let mut copy = base_body.clone();
+            copy.push_str(&format!("// copy in pkg_{i:02}\n"));
+            fs::write(dir.join("shared.rs"), copy).unwrap();
+        }
+    }
+
+    assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
+    assert_ok(&ord.run_in_process(["gc"]), "gc");
+    assert_ok(&ord.run_in_process(["verify"]), "verify");
+
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let packs = repo.store().list_packs().unwrap();
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].format_version, 3);
+
+    let pack_bytes = fs::read(&packs[0].pack_path).unwrap();
+    assert_eq!(&pack_bytes[..8], b"ORDPACK\x03");
+    let body_len = pack_bytes.len() - TRAILER_LEN;
+    let mut pos = HEADER_LEN;
+    let mut delta_entries = 0usize;
+    while pos < body_len {
+        let comp = pack_bytes[pos];
+        if comp == COMP_OFS_DELTA_RAW || comp == COMP_OFS_DELTA_ZSTD {
+            delta_entries += 1;
+        }
+        let stored_len =
+            u32::from_be_bytes(pack_bytes[pos + 5..pos + 9].try_into().unwrap()) as usize;
+        pos += ENTRY_HEADER_LEN + stored_len + ENTRY_CRC_LEN;
+    }
+    assert_eq!(pos, body_len);
+    assert!(
+        delta_entries >= 7,
+        "expected at least 7 cross-directory offset-delta entries for 8 shared.rs copies, got {delta_entries}"
     );
 }

@@ -1,6 +1,7 @@
 //! `ord tag {list, set, delete}`: lightweight tags stored in `View` and synced
 //! with colocated Git `refs/tags/*`.
 
+use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
@@ -112,6 +113,8 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => None,
     };
 
+    let mut changes: HashMap<&ObjectId, Change> = HashMap::new();
+
     if ctx.is_json() {
         let tag_count = view.as_ref().map_or(0, |v| v.tags().len());
         let capacity = 128usize.saturating_add(tag_count.saturating_mul(224));
@@ -120,7 +123,7 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_array("tags", |arr| -> Result<(), CliError> {
                     if let Some(view) = &view {
                         for (name, rev) in view.tags() {
-                            let change = load_change(&repo, rev)?;
+                            let change = load_change_cached(&repo, &mut changes, rev)?;
                             let name_esc = crate::display::escape_cow(name);
                             let rev_str = format_object_id(rev);
                             let change_id = change.id.render();
@@ -140,11 +143,12 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut rows = Vec::new();
     if let Some(view) = &view {
+        rows.reserve(view.tags().len());
         for (name, rev) in view.tags() {
-            let change = load_change(&repo, rev)?;
+            let change = load_change_cached(&repo, &mut changes, rev)?;
             let change_id = change.id.render();
             let rev_hex = hex::encode(rev.digest());
-            rows.push((name, change_id, rev_hex, change));
+            rows.push((name, change_id, rev_hex, rev));
         }
     }
     let change_unique = shortest_unique_prefixes(
@@ -160,7 +164,10 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let now_ms = SystemClock.now();
 
     let mut out = String::new();
-    for (name, change_id, rev_hex, change) in &rows {
+    for (name, change_id, rev_hex, rev) in &rows {
+        let Some(change) = changes.get(rev) else {
+            continue;
+        };
         let change_u = change_unique
             .get(change_id)
             .copied()
@@ -547,6 +554,17 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
     Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+}
+
+fn load_change_cached<'c, 'k>(
+    repo: &Repo,
+    cache: &'c mut HashMap<&'k ObjectId, Change>,
+    id: &'k ObjectId,
+) -> Result<&'c Change, CliError> {
+    match cache.entry(id) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => Ok(entry.insert(load_change(repo, id)?)),
+    }
 }
 
 fn format_object_id(id: &ObjectId) -> String {

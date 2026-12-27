@@ -147,10 +147,17 @@ fn caret_diagnostics_styled_templates_and_dsl_help() {
     for func in [
         "all(",
         "heads(",
+        "roots(",
         "ancestors(",
         "descendants(",
         "children(",
         "parents(",
+        "fork_point(",
+        "working_copies(",
+        "trunk(",
+        "mutable(",
+        "immutable(",
+        "bookmarks(",
         "conflicts(",
         "files(",
         "diff_contains(",
@@ -162,6 +169,8 @@ fn caret_diagnostics_styled_templates_and_dsl_help() {
         "mine(",
         "after(",
         "before(",
+        "A::B",
+        "<workspace>@",
     ] {
         assert!(
             revsets_help.contains(func),
@@ -182,6 +191,7 @@ fn caret_diagnostics_styled_templates_and_dsl_help() {
         "{signer}",
         "{description}",
         "{desc}",
+        "{description_first_line}",
         "{branches}",
         "{tags}",
         "{git}",
@@ -189,10 +199,173 @@ fn caret_diagnostics_styled_templates_and_dsl_help() {
         "{git_committer}",
         "{op_tag}",
         "{working_copy}",
+        "{conflict}",
+        "{empty}",
+        "{immutable}",
+        "{parents}",
+        "{workspaces}",
+        "if(cond, then[, else])",
+        "separate(sep, a, b, ...)",
+        "label(style, expr)",
+        "truncate_end(width, expr)",
     ] {
         assert!(
             templates_help.contains(placeholder),
             "missing {placeholder} in ord help templates"
         );
     }
+}
+
+#[test]
+fn revset_parity_and_hybrid_templates_end_to_end() {
+    let ord = OrdHarness::new("revset-parity-templates");
+    ok(ord.run(["init", "--no-git"]));
+    std::fs::write(ord.work().join("f.txt"), b"base\n").unwrap();
+    ok(ord.run(["save", "-m", "base commit"]));
+
+    // Create a feature branch above main (trunk).
+    ok(ord.run(["branch", "create", "feat"]));
+    ok(ord.run(["switch", "feat"]));
+    std::fs::write(ord.work().join("f.txt"), b"feature\n").unwrap();
+    ok(ord.run(["save", "-m", "first line\nsecond line"]));
+    // `@` is now a fresh empty working-copy change on top of `first line`.
+
+    // 1. Revset parity queries succeed with accurate sets.
+    let trunk_to_wc = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "trunk()..@",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert!(trunk_to_wc.contains("first line"), "{trunk_to_wc}");
+    assert!(!trunk_to_wc.contains("base commit"), "{trunk_to_wc}");
+    assert!(!trunk_to_wc.contains("second line"), "{trunk_to_wc}");
+
+    let wc_only = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "working_copies()",
+        "-T",
+        "{workspaces} {empty}",
+    ])));
+    assert!(wc_only.contains("default@ empty"), "{wc_only}");
+
+    let imm = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "immutable()",
+        "-T",
+        "{immutable} {description_first_line}",
+    ])));
+    assert!(imm.contains("immutable base commit"), "{imm}");
+    assert!(!imm.contains("first line"), "{imm}");
+
+    let mut_only = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "mutable()",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert!(mut_only.contains("first line"), "{mut_only}");
+    assert!(!mut_only.contains("base commit"), "{mut_only}");
+
+    let dag_anc = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "::default@",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert!(dag_anc.contains("base commit"), "{dag_anc}");
+    assert!(dag_anc.contains("first line"), "{dag_anc}");
+
+    let dag_range = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "main::default@",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert!(dag_range.contains("base commit"), "{dag_range}");
+    assert!(dag_range.contains("first line"), "{dag_range}");
+
+    let bms = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "bookmarks()",
+        "-T",
+        "{branches}",
+    ])));
+    assert!(bms.contains("main"), "{bms}");
+    assert!(bms.contains("feat"), "{bms}");
+
+    let rts = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "roots(mutable())",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert_eq!(rts.trim(), "first line");
+
+    let fp = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        "fork_point(main | @)",
+        "-T",
+        "{description_first_line}",
+    ])));
+    assert_eq!(fp.trim(), "base commit");
+
+    // 2. Hybrid expression combinators render accurately with ANSI parity.
+    let expr_tpl = r#"separate(" ", if(empty, label("warning", "(empty)"), truncate_end(5, description_first_line)), workspaces)"#;
+    let plain = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "--color=never",
+        "-r",
+        "mutable()",
+        "-T",
+        expr_tpl,
+    ])));
+    assert!(plain.contains("(empty) default@"), "{plain}");
+    assert!(plain.contains("first"), "{plain}");
+    assert!(!plain.contains("first line"), "{plain}");
+    assert!(!plain.contains('\x1b'), "{plain}");
+
+    let colored = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "--color=always",
+        "-r",
+        "mutable()",
+        "-T",
+        expr_tpl,
+    ])));
+    assert!(colored.contains("\x1b["), "{colored}");
+    assert_eq!(strip_ansi(&colored), plain);
+
+    // 3. {parents} renders parent hex prefix on child commits.
+    let parents_out = text(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-r",
+        "default@",
+        "-T",
+        "{parents}",
+    ])));
+    assert_eq!(parents_out.trim().len(), 12, "{parents_out}");
 }

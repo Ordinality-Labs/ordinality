@@ -39,8 +39,8 @@ use crate::commands::shelve::{
 };
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
-    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs,
-    WorkspaceUpdateStaleArgs,
+    WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
+    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
@@ -146,7 +146,11 @@ pub(in crate::cli) enum NestedChild {
     RehearsePr,
     WorkspaceAdd,
     WorkspaceList,
+    WorkspaceRoot,
+    WorkspaceRename,
+    WorkspaceRemove,
     WorkspaceForget,
+    WorkspacePrune,
     WorkspaceUpdateStale,
     ShelvePush,
     ShelveList,
@@ -265,7 +269,11 @@ impl NestedChild {
             (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
             (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
+            (TopCommand::Workspace, "root") => Some(Self::WorkspaceRoot),
+            (TopCommand::Workspace, "rename") => Some(Self::WorkspaceRename),
+            (TopCommand::Workspace, "remove") => Some(Self::WorkspaceRemove),
             (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
+            (TopCommand::Workspace, "prune") => Some(Self::WorkspacePrune),
             (TopCommand::Workspace, "update-stale") => Some(Self::WorkspaceUpdateStale),
             (TopCommand::Shelve, "push") => Some(Self::ShelvePush),
             (TopCommand::Shelve, "list") => Some(Self::ShelveList),
@@ -393,7 +401,11 @@ impl NestedChild {
             Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
             Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
             Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
+            Self::WorkspaceRoot => WorkspaceRootArgs::augment_args(ClapCommand::new("root")),
+            Self::WorkspaceRename => WorkspaceRenameArgs::augment_args(ClapCommand::new("rename")),
+            Self::WorkspaceRemove => WorkspaceRemoveArgs::augment_args(ClapCommand::new("remove")),
             Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
+            Self::WorkspacePrune => WorkspacePruneArgs::augment_args(ClapCommand::new("prune")),
             Self::WorkspaceUpdateStale => {
                 WorkspaceUpdateStaleArgs::augment_args(ClapCommand::new("update-stale"))
             }
@@ -519,7 +531,11 @@ impl NestedChild {
             Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
+            Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",
+            Self::WorkspaceRename => "Rename a secondary workspace in the View, local registry, and workspace pointer",
+            Self::WorkspaceRemove => "Remove a secondary workspace directory, registry entry, and View entry",
             Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",
+            Self::WorkspacePrune => "Prune stale secondary workspaces whose directories no longer exist on disk",
             Self::WorkspaceUpdateStale => "Update a stale workspace working copy to match its current revision in the View",
             Self::ShelvePush => "Snapshot uncommitted edits into a named signed stash and restore the working copy to `@-`",
             Self::ShelveList => "List active signed stashes and any legacy local shelves",
@@ -750,8 +766,20 @@ impl NestedChild {
             Self::WorkspaceList => Command::Workspace(WorkspaceCommand::List(
                 WorkspaceListArgs::from_arg_matches(matches)?,
             )),
+            Self::WorkspaceRoot => Command::Workspace(WorkspaceCommand::Root(
+                WorkspaceRootArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceRename => Command::Workspace(WorkspaceCommand::Rename(
+                WorkspaceRenameArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceRemove => Command::Workspace(WorkspaceCommand::Remove(
+                WorkspaceRemoveArgs::from_arg_matches(matches)?,
+            )),
             Self::WorkspaceForget => Command::Workspace(WorkspaceCommand::Forget(
                 WorkspaceForgetArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspacePrune => Command::Workspace(WorkspaceCommand::Prune(
+                WorkspacePruneArgs::from_arg_matches(matches)?,
             )),
             Self::WorkspaceUpdateStale => Command::Workspace(WorkspaceCommand::UpdateStale(
                 WorkspaceUpdateStaleArgs::from_arg_matches(matches)?,

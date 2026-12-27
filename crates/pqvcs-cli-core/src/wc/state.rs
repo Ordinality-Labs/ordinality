@@ -39,6 +39,7 @@ use crate::temp_name;
 mod journal;
 mod records;
 mod scoped;
+mod summary;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
@@ -46,7 +47,8 @@ pub use records::{FlatEntries, WcRecords};
 #[cfg(test)]
 use journal::JOURNAL_MAX_FRAMES;
 use journal::{
-    encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
+    encode_frame, encode_header, replay_journal, resolve_base_crc32c, JournalMeta,
+    JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
 };
 
 /// The cache's file name in `.ord`.
@@ -354,16 +356,6 @@ pub(crate) fn journal_path_for(base_file: &Path) -> PathBuf {
 }
 
 impl WcState {
-    /// Summary flag: the bound `base_tree` contains opaque empty-directory markers.
-    pub const FLAG_HAS_EMPTY_DIRS: u64 = 1 << 0;
-    /// Summary flag: the bound `base_tree` contains submodule entries.
-    pub const FLAG_HAS_SUBMODULES: u64 = 1 << 1;
-    /// Summary flag: the bound `base_tree` contains conflict entries.
-    pub const FLAG_HAS_CONFLICTS: u64 = 1 << 2;
-    /// Bitmask of all defined summary flags.
-    pub const KNOWN_SUMMARY_FLAGS: u64 =
-        Self::FLAG_HAS_EMPTY_DIRS | Self::FLAG_HAS_SUBMODULES | Self::FLAG_HAS_CONFLICTS;
-
     /// An empty cache taken at `written_ms`.
     pub fn new(written_ms: u64) -> Self {
         Self {
@@ -384,54 +376,6 @@ impl WcState {
             summary_flags: 0,
             journal_meta: None,
         }
-    }
-
-    /// Whether the bound `base_tree` has opaque empty-directory markers.
-    pub fn has_empty_dirs(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_EMPTY_DIRS != 0
-    }
-
-    /// Whether the bound `base_tree` has submodule entries.
-    pub fn has_submodules(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_SUBMODULES != 0
-    }
-
-    /// Whether the bound `base_tree` has conflict entries.
-    pub fn has_conflicts(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_CONFLICTS != 0
-    }
-
-    /// Binds (or clears) `base_tree` and its `summary_flags`.
-    pub fn set_base_tree(&mut self, base_tree: Option<ObjectId>, summary_flags: u64) {
-        match base_tree {
-            Some(tree) => {
-                self.base_tree = Some(tree);
-                self.summary_flags = summary_flags & Self::KNOWN_SUMMARY_FLAGS;
-            }
-            None => {
-                self.base_tree = None;
-                self.summary_flags = 0;
-            }
-        }
-    }
-
-    /// Computes summary flags from `self.records` combined with `has_empty_dirs`.
-    pub fn summary_flags_from_records(&self, has_empty_dirs: bool) -> u64 {
-        let mut flags = if has_empty_dirs {
-            Self::FLAG_HAS_EMPTY_DIRS
-        } else {
-            0
-        };
-        for rec in self.records.values() {
-            if let Some((kind, _)) = rec.state.entry_ref() {
-                match kind {
-                    EntryKind::Submodule => flags |= Self::FLAG_HAS_SUBMODULES,
-                    EntryKind::Conflict => flags |= Self::FLAG_HAS_CONFLICTS,
-                    _ => {}
-                }
-            }
-        }
-        flags
     }
 
     /// Whether `self.records` is synchronized with `tree` and can materialize
@@ -480,28 +424,32 @@ impl WcState {
         })?;
         let base_len = bytes.len() as u64;
         let base_written_ms = state.written_ms;
-        let base_crc32c = pqvcs_kernel::crc32c(&bytes);
 
         let jpath = journal_path_for(file);
-        let (journal_exists, journal_len, journal_frames, needs_compaction) = match fs::read(&jpath)
-        {
-            Ok(jbytes) => {
-                match replay_journal(&mut state, base_len, base_written_ms, base_crc32c, &jbytes) {
-                    Ok(Some(replay)) => {
-                        (true, replay.valid_len, replay.frames, replay.truncated_tail)
-                    }
-                    Ok(None) => (false, 0, 0, false),
-                    Err(e) => {
-                        return Err(CliError::corrupt_local_metadata(
-                            jpath,
-                            format!("corrupt wc-state journal: {e}"),
-                        ));
+        let (base_crc32c, journal_exists, journal_len, journal_frames, needs_compaction) =
+            match fs::read(&jpath) {
+                Ok(jbytes) => {
+                    let crc = pqvcs_kernel::crc32c(&bytes);
+                    match replay_journal(&mut state, base_len, base_written_ms, crc, &jbytes) {
+                        Ok(Some(replay)) => (
+                            Some(crc),
+                            true,
+                            replay.valid_len,
+                            replay.frames,
+                            replay.truncated_tail,
+                        ),
+                        Ok(None) => (Some(crc), false, 0, 0, false),
+                        Err(e) => {
+                            return Err(CliError::corrupt_local_metadata(
+                                jpath,
+                                format!("corrupt wc-state journal: {e}"),
+                            ));
+                        }
                     }
                 }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (false, 0, 0, false),
-            Err(e) => return Err(CliError::io(jpath, e)),
-        };
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false, 0, 0, false),
+                Err(e) => return Err(CliError::io(jpath, e)),
+            };
 
         state.journal_meta = Some(JournalMeta {
             base_len,
@@ -546,7 +494,6 @@ impl WcState {
     fn save_base_to(&self, dir: &Path) -> Result<JournalMeta, CliError> {
         let bytes = self.encode()?;
         let base_len = bytes.len() as u64;
-        let base_crc32c = pqvcs_kernel::crc32c(&bytes);
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
@@ -569,7 +516,7 @@ impl WcState {
         Ok(JournalMeta {
             base_len,
             base_written_ms: self.written_ms,
-            base_crc32c,
+            base_crc32c: None,
             journal_exists: false,
             journal_len: 0,
             journal_frames: 0,
@@ -625,10 +572,14 @@ impl WcState {
                 Err(e) => return Err(CliError::io(jpath, e)),
             }
         }
-        // Creating a new journal file: write header + first frame to a staging
-        // temp file and atomically rename. As a rebuildable cache, it relies on
-        // the oplog durability boundary instead of blocking fsyncs.
-        let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
+        // Creating a new journal file: resolve base CRC32C lazily (falling back
+        // to base compaction if the base file vanished or changed size), then
+        // write header + first frame to a staging temp file and atomically rename.
+        let Some(base_crc32c) = resolve_base_crc32c(&dir.join(FILE_NAME), meta)? else {
+            self.journal_meta = Some(self.save_base_to(dir)?);
+            return Ok(());
+        };
+        let header = encode_header(meta.base_len, meta.base_written_ms, base_crc32c);
         let (temp, mut file) =
             temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_JOURNAL_TEMP_PREFIX)
                 .map_err(|(path, source)| CliError::io(path, source))?;
@@ -643,6 +594,7 @@ impl WcState {
             return Err(CliError::io(jpath, e));
         }
         self.journal_meta = Some(JournalMeta {
+            base_crc32c: Some(base_crc32c),
             journal_exists: true,
             journal_len: (JOURNAL_HEADER_LEN as u64).saturating_add(frame.len() as u64),
             journal_frames: 1,

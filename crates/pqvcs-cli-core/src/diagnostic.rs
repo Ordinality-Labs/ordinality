@@ -584,7 +584,7 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
         ),
         KernelError::Corrupt { index } => CliDiagnostic::with_hint(
             format!("operation log storage is corrupted at entry {index}"),
-            "run 'ord verify' to assess the damage and restore from a backup",
+            "run 'ord verify --repair --dry-run' or 'ord verify --repair' to assess or repair the damage, or restore from a backup",
         ),
         KernelError::AppendRollbackUncertain { source, rollback } => CliDiagnostic::with_hint(
             format!(
@@ -610,6 +610,22 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
         KernelError::ContextUnavailable => CliDiagnostic::with_hint(
             "ML-DSA context-string signing is not available in this build",
             "use a full default build of 'ord' or a repository profile supported by this build",
+        ),
+        KernelError::PackIndex { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack index {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "run 'ord doctor --fix' or 'ord verify --repair' to verify the packfile and rebuild its index",
+        ),
+        KernelError::PackFile { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack file {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "the packfile itself is damaged and cannot be rebuilt automatically; restore it from a known-good backup",
         ),
         KernelError::Io(source) => CliDiagnostic::with_hint(
             format!("repository storage I/O error: {}", format_io_summary(source)),

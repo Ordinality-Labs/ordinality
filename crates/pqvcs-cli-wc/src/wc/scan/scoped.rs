@@ -117,6 +117,8 @@ pub(super) fn scan_revision_read_only_scoped(
         skip_paths,
         skip_folded,
         watch_seen,
+        #[cfg(test)]
+        lookup_binary_searches: std::sync::atomic::AtomicUsize::new(0),
     };
     let mut scan = Scan {
         batch: scan_store,
@@ -139,13 +141,7 @@ pub(super) fn scan_revision_read_only_scoped(
 
     let excludes_read = scan.add_excludes(repo.root(), repo.dir(), git_rules.excludes.as_deref());
     if excludes_read {
-        let max_workers = parallel::default_worker_budget();
-        scan.walk_root(
-            repo.root(),
-            false,
-            max_workers,
-            parallel::PARALLEL_MIN_ENTRIES,
-        )?;
+        scan.walk_root(repo.root(), false, None, parallel::PARALLEL_MIN_ENTRIES)?;
         scan.flush_small_batch()?;
     }
     // `old` and `old_state` already contain only in-scope entries, so

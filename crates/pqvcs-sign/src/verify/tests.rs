@@ -400,20 +400,19 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
-fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
+fn build_test_oidc_fixture(
+    issuer: &str,
+    repo: &str,
+    eph: &pqvcs_kernel::crypto::KeyPair,
+    now_ms: u64,
+) -> (String, String) {
     use aws_lc_rs::rand::SystemRandom;
     use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
-    use pqvcs_kernel::artifact::{Claims, SignatureFile};
-    use pqvcs_kernel::clock::{Clock, SystemClock};
-    use pqvcs_kernel::crypto::{KeyPair, Profile};
-    use pqvcs_kernel::hash::HashAlgorithm;
 
     use crate::base64::encode_standard;
     use crate::display::escape;
     use crate::json::Json;
-    use crate::oidc::{OfflineJwks, OIDC_ATTESTATION_SCHEMA, OIDC_AUDIENCE_PREFIX};
-    use crate::oidc_pool::OidcVerifyPool;
+    use crate::oidc::{OIDC_ATTESTATION_SCHEMA, OIDC_AUDIENCE_PREFIX};
 
     let b64_url = |input: &[u8]| {
         encode_standard(input)
@@ -433,23 +432,10 @@ fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
         b64_url(&pub_raw[1..33]),
         b64_url(&pub_raw[33..65]),
     );
-    let issuer = "https://token.actions.githubusercontent.com";
-    let repo = "Ordinality-Labs/demo";
-    let jwks = OfflineJwks::parse(&format!(r#"{{"keys":[{jwk}]}}"#)).unwrap();
-    let resolver = JwksResolver::from_offline_jwks(issuer, jwks);
+    let jwks_json = format!(r#"{{"keys":[{jwk}]}}"#);
 
-    let dir = std::env::temp_dir().join(format!(
-        "pqvcs-sign-batch-oidc-inline-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-
-    let eph = KeyPair::generate(Profile::Default).unwrap();
     let eph_id = hex::encode(eph.key_id().as_bytes());
-    let now_ms = SystemClock.now();
     let now_secs = now_ms / 1000;
-
     let header = r#"{"alg":"ES256","typ":"JWT","kid":"batch-k1"}"#;
     let payload = format!(
         r#"{{"iss":"{issuer}","sub":"repo:{repo}:ref:refs/heads/main","aud":"{OIDC_AUDIENCE_PREFIX}{eph_id}","repository":"{repo}","iat":{},"nbf":{},"exp":{}}}"#,
@@ -505,6 +491,40 @@ fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
         ),
     ])
     .render();
+    (jwks_json, att_json)
+}
+
+/// Serializes unit tests that observe or dispatch to `OidcVerifyPool::global()`
+/// so `cargo test`'s in-process test threads do not race on `dispatch_count()`.
+static OIDC_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn make_test_jwks_resolver(issuer: &str, jwks_json: &str) -> JwksResolver {
+    let jwks = crate::oidc::OfflineJwks::parse(jwks_json).unwrap();
+    JwksResolver::from_offline_jwks(issuer, jwks)
+}
+
+#[test]
+fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
+    use pqvcs_kernel::artifact::{Claims, SignatureFile};
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use crate::oidc_pool::OidcVerifyPool;
+
+    let issuer = "https://token.actions.githubusercontent.com";
+    let repo = "Ordinality-Labs/demo";
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-sign-batch-oidc-inline-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let eph = KeyPair::generate(Profile::Default).unwrap();
+    let now_ms = SystemClock.now();
+    let (jwks_json, att_json) = build_test_oidc_fixture(issuer, repo, &eph, now_ms);
+    let resolver = make_test_jwks_resolver(issuer, &jwks_json);
 
     let mut files = Vec::new();
     for i in 0..4 {
@@ -533,48 +553,16 @@ fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
         files.push(path);
     }
 
-    let args = VerifyArgs {
-        files: files.clone(),
-        keys: Vec::new(),
-        key_files: Vec::new(),
-        oidc_issuer: Some(issuer.to_owned()),
-        oidc_repo: Some(repo.to_owned()),
-        oidc_subject: None,
-        oidc_jwks: None,
-        oidc_attestation: None,
-        offline: true,
-        ca_bundle: None,
-        tlog_proof: None,
-        tlog_key: None,
-        tlog_root: None,
-        tsa_cert: None,
-        revocation_file: None,
-        revocation_authorities: Vec::new(),
-        sig: None,
-        sig_dir: None,
-        digest: None,
-        profile: None,
-        name: None,
-        repo: None,
-        revision: None,
-        tag: None,
-        run: None,
-    };
-    let ctx = VerifyContext {
-        pins: Vec::new(),
-        revocations: None,
-        oidc_jwks: Some(resolver),
-        oidc_mode: true,
-        tsa_keys: None,
-        tlog_key: None,
-        tlog_root: None,
-        require_tlog: false,
-        batch_cache: BatchVerifyCache::default(),
-    };
+    let args = make_verify_args(files.clone(), Vec::new(), None, Some(issuer), Some(repo));
+    let ctx = make_verify_ctx(Vec::new(), Some(resolver), true, None);
 
+    let _pool_guard = OIDC_POOL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let before_par = OidcVerifyPool::global().dispatch_count();
     let par = verify_batch_with_workers(&files, &ctx, &args, 4);
     let after_par = OidcVerifyPool::global().dispatch_count();
+    drop(_pool_guard);
     assert_eq!(
         after_par, before_par,
         "batch workers with workers > 1 must execute OIDC checks inline without dispatching to OidcVerifyPool"
@@ -593,14 +581,122 @@ fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn write_test_tlog_proof(
+    sig_path: &Path,
+    sig_file: &SignatureFile,
+    tlog_key: &pqvcs_kernel::crypto::KeyPair,
+    integrated_time_ms: u64,
+) {
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::merkle::leaf_hash;
+
+    use crate::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
+
+    let stmt_id = sig_file.statement_id().unwrap().to_string();
+    let leaf_payload = tlog_leaf_payload(&sig_file.signed.payload, integrated_time_ms);
+    let root = leaf_hash(HashAlgorithm::Sha384, &leaf_payload);
+    let origin = "test.example/tlog";
+    let cp_payload = tlog_checkpoint_payload(
+        origin,
+        1,
+        HashAlgorithm::Sha384,
+        &root,
+        integrated_time_ms + 10,
+    );
+    let cp_sig = tlog_key.sign(&cp_payload).unwrap();
+    let json = render_tlog_proof_json(
+        &stmt_id,
+        0,
+        integrated_time_ms,
+        &[],
+        origin,
+        1,
+        HashAlgorithm::Sha384,
+        &root,
+        integrated_time_ms + 10,
+        tlog_key.public(),
+        &cp_sig,
+    );
+    let mut proof_path = sig_path.as_os_str().to_os_string();
+    proof_path.push(".tlog.json");
+    fs::write(PathBuf::from(proof_path), json).unwrap();
+}
+
+fn make_verify_args(
+    files: Vec<PathBuf>,
+    keys: Vec<KeyId>,
+    tlog_key: Option<KeyId>,
+    oidc_issuer: Option<&str>,
+    oidc_repo: Option<&str>,
+) -> VerifyArgs {
+    VerifyArgs {
+        files,
+        keys,
+        key_files: Vec::new(),
+        oidc_issuer: oidc_issuer.map(str::to_owned),
+        oidc_repo: oidc_repo.map(str::to_owned),
+        oidc_subject: None,
+        oidc_jwks: None,
+        oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key,
+        tlog_root: None,
+        tsa_cert: None,
+        revocation_file: None,
+        revocation_authorities: Vec::new(),
+        sig: None,
+        sig_dir: None,
+        digest: None,
+        profile: None,
+        name: None,
+        repo: None,
+        revision: None,
+        tag: None,
+        run: None,
+    }
+}
+
+fn make_verify_ctx(
+    pins: Vec<KeyId>,
+    oidc_jwks: Option<JwksResolver>,
+    oidc_mode: bool,
+    tlog_key: Option<KeyId>,
+) -> VerifyContext {
+    VerifyContext {
+        pins,
+        revocations: None,
+        oidc_jwks,
+        oidc_mode,
+        tsa_keys: None,
+        tlog_key,
+        tlog_root: None,
+        require_tlog: tlog_key.is_some(),
+        batch_cache: BatchVerifyCache::default(),
+    }
+}
+
+fn assert_same_verify_outcome(a: FileVerifyOutcome, b: FileVerifyOutcome, label: &str) {
+    match (a, b) {
+        (Ok(va), Ok(vb)) => assert_eq!(va, vb, "ok mismatch for {label}"),
+        (Err(ea), Err(eb)) => {
+            assert_eq!(
+                ea.stable_kind(),
+                eb.stable_kind(),
+                "kind mismatch for {label}"
+            );
+            assert_eq!(ea.to_string(), eb.to_string(), "msg mismatch for {label}");
+        }
+        (a, b) => panic!("outcome mismatch for {label}: {a:?} vs {b:?}"),
+    }
+}
+
 #[test]
 fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
     use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
     use pqvcs_kernel::crypto::{KeyPair, Profile, Signature};
     use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::merkle::leaf_hash;
-
-    use crate::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
 
     let dir = std::env::temp_dir().join(format!(
         "pqvcs-sign-verify-one-overlap-{}",
@@ -629,78 +725,14 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         (path, sig_path, sig_file)
     };
 
-    let write_tlog_proof = |sig_path: &Path, sig_file: &SignatureFile| {
-        let stmt_id = sig_file.statement_id().unwrap().to_string();
-        let integrated_time_ms = 1_700_000_000_500u64;
-        let leaf_payload = tlog_leaf_payload(&sig_file.signed.payload, integrated_time_ms);
-        let root = leaf_hash(HashAlgorithm::Sha384, &leaf_payload);
-        let origin = "test.example/tlog";
-        let cp_payload = tlog_checkpoint_payload(
-            origin,
-            1,
-            HashAlgorithm::Sha384,
-            &root,
-            integrated_time_ms + 10,
-        );
-        let cp_sig = tlog_key.sign(&cp_payload).unwrap();
-        let json = render_tlog_proof_json(
-            &stmt_id,
-            0,
-            integrated_time_ms,
-            &[],
-            origin,
-            1,
-            HashAlgorithm::Sha384,
-            &root,
-            integrated_time_ms + 10,
-            tlog_key.public(),
-            &cp_sig,
-        );
-        let mut proof_path = sig_path.as_os_str().to_os_string();
-        proof_path.push(".tlog.json");
-        fs::write(PathBuf::from(proof_path), json).unwrap();
-    };
-
-    let make_args = |path: &Path, tlog_key_id: Option<KeyId>, oidc_repo: Option<&str>| VerifyArgs {
-        files: vec![path.to_path_buf()],
-        keys: vec![key.key_id()],
-        key_files: Vec::new(),
-        oidc_issuer: None,
-        oidc_repo: oidc_repo.map(str::to_owned),
-        oidc_subject: None,
-        oidc_jwks: None,
-        oidc_attestation: None,
-        offline: true,
-        ca_bundle: None,
-        tlog_proof: None,
-        tlog_key: tlog_key_id,
-        tlog_root: None,
-        tsa_cert: None,
-        revocation_file: None,
-        revocation_authorities: Vec::new(),
-        sig: None,
-        sig_dir: None,
-        digest: None,
-        profile: None,
-        name: None,
-        repo: None,
-        revision: None,
-        tag: None,
-        run: None,
-    };
-
-    let assert_same_outcome = |a: FileVerifyOutcome, b: FileVerifyOutcome, label: &str| match (a, b)
-    {
-        (Ok(va), Ok(vb)) => assert_eq!(va, vb, "ok mismatch for {label}"),
-        (Err(ea), Err(eb)) => {
-            assert_eq!(
-                ea.stable_kind(),
-                eb.stable_kind(),
-                "kind mismatch for {label}"
-            );
-            assert_eq!(ea.to_string(), eb.to_string(), "msg mismatch for {label}");
-        }
-        (a, b) => panic!("outcome mismatch for {label}: {a:?} vs {b:?}"),
+    let make_args = |path: &Path, tlog_key_id: Option<KeyId>, oidc_repo: Option<&str>| {
+        make_verify_args(
+            vec![path.to_path_buf()],
+            vec![key.key_id()],
+            tlog_key_id,
+            None,
+            oidc_repo,
+        )
     };
 
     // 1. Valid small (64 KiB) and large (300 KiB >= 256 KiB) files: plain and pinned+tlog.
@@ -710,43 +742,23 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
     ] {
         let data = vec![0x3cu8; size];
         let (path, sig_path, sig_file) = write_signed(&format!("{label}.bin"), &data);
-        write_tlog_proof(&sig_path, &sig_file);
+        write_test_tlog_proof(&sig_path, &sig_file, &tlog_key, 1_700_000_000_500);
 
         // Plain mode
         let plain_args = make_args(&path, None, None);
-        let plain_ctx = VerifyContext {
-            pins: vec![key.key_id()],
-            revocations: None,
-            oidc_jwks: None,
-            oidc_mode: false,
-            tsa_keys: None,
-            tlog_key: None,
-            tlog_root: None,
-            require_tlog: false,
-            batch_cache: BatchVerifyCache::default(),
-        };
+        let plain_ctx = make_verify_ctx(vec![key.key_id()], None, false, None);
         let seq = verify_one_with_parallelism(&path, &plain_ctx, &plain_args, 1);
         let par = verify_one_with_parallelism(&path, &plain_ctx, &plain_args, 4);
         assert!(seq.is_ok(), "{label} plain seq failed: {seq:?}");
-        assert_same_outcome(seq, par, &format!("{label}-plain"));
+        assert_same_verify_outcome(seq, par, &format!("{label}-plain"));
 
         // Pinned-key + tlog mode
         let tlog_args = make_args(&path, Some(tlog_key.key_id()), None);
-        let tlog_ctx = VerifyContext {
-            pins: vec![key.key_id()],
-            revocations: None,
-            oidc_jwks: None,
-            oidc_mode: false,
-            tsa_keys: None,
-            tlog_key: Some(tlog_key.key_id()),
-            tlog_root: None,
-            require_tlog: true,
-            batch_cache: BatchVerifyCache::default(),
-        };
+        let tlog_ctx = make_verify_ctx(vec![key.key_id()], None, false, Some(tlog_key.key_id()));
         let seq = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 1);
         let par = verify_one_with_parallelism(&path, &tlog_ctx, &tlog_args, 4);
         assert!(seq.is_ok(), "{label} tlog seq failed: {seq:?}");
-        assert_same_outcome(seq, par, &format!("{label}-tlog"));
+        assert_same_verify_outcome(seq, par, &format!("{label}-tlog"));
     }
 
     // 2. Simultaneous bad signature + tampered large artifact: BadSignature wins in both modes.
@@ -769,21 +781,11 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
     fs::write(&bad_path, &tampered).unwrap();
 
     let plain_args = make_args(&bad_path, None, None);
-    let plain_ctx = VerifyContext {
-        pins: vec![key.key_id()],
-        revocations: None,
-        oidc_jwks: None,
-        oidc_mode: false,
-        tsa_keys: None,
-        tlog_key: None,
-        tlog_root: None,
-        require_tlog: false,
-        batch_cache: BatchVerifyCache::default(),
-    };
+    let plain_ctx = make_verify_ctx(vec![key.key_id()], None, false, None);
     let seq = verify_one_with_parallelism(&bad_path, &plain_ctx, &plain_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &plain_ctx, &plain_args, 4);
     assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "bad_signature");
-    assert_same_outcome(seq, par, "simultaneous-bad-sig-and-digest");
+    assert_same_verify_outcome(seq, par, "simultaneous-bad-sig-and-digest");
 
     // 3. Simultaneous bad tlog proof + bad signature + missing artifact: tlog error wins.
     let mut bad_tlog_path = bad_sig_path.as_os_str().to_os_string();
@@ -792,45 +794,25 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
     fs::remove_file(&bad_path).unwrap();
 
     let tlog_args = make_args(&bad_path, Some(tlog_key.key_id()), None);
-    let tlog_ctx = VerifyContext {
-        pins: vec![key.key_id()],
-        revocations: None,
-        oidc_jwks: None,
-        oidc_mode: false,
-        tsa_keys: None,
-        tlog_key: Some(tlog_key.key_id()),
-        tlog_root: None,
-        require_tlog: true,
-        batch_cache: BatchVerifyCache::default(),
-    };
+    let tlog_ctx = make_verify_ctx(vec![key.key_id()], None, false, Some(tlog_key.key_id()));
     let seq = verify_one_with_parallelism(&bad_path, &tlog_ctx, &tlog_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &tlog_ctx, &tlog_args, 4);
     assert_eq!(
         seq.as_ref().unwrap_err().stable_kind(),
         "tlog_verification_failed"
     );
-    assert_same_outcome(seq, par, "simultaneous-tlog-and-missing-artifact");
+    assert_same_verify_outcome(seq, par, "simultaneous-tlog-and-missing-artifact");
 
     // 4. Simultaneous OIDC failure + bad tlog proof + missing artifact: OIDC error wins.
     let oidc_args = make_args(&bad_path, Some(tlog_key.key_id()), Some("owner/repo"));
-    let oidc_ctx = VerifyContext {
-        pins: vec![key.key_id()],
-        revocations: None,
-        oidc_jwks: None,
-        oidc_mode: true,
-        tsa_keys: None,
-        tlog_key: Some(tlog_key.key_id()),
-        tlog_root: None,
-        require_tlog: true,
-        batch_cache: BatchVerifyCache::default(),
-    };
+    let oidc_ctx = make_verify_ctx(vec![key.key_id()], None, true, Some(tlog_key.key_id()));
     let seq = verify_one_with_parallelism(&bad_path, &oidc_ctx, &oidc_args, 1);
     let par = verify_one_with_parallelism(&bad_path, &oidc_ctx, &oidc_args, 4);
     assert_eq!(
         seq.as_ref().unwrap_err().stable_kind(),
         "oidc_verification_failed"
     );
-    assert_same_outcome(seq, par, "simultaneous-oidc-and-tlog");
+    assert_same_verify_outcome(seq, par, "simultaneous-oidc-and-tlog");
 
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -982,3 +964,6 @@ fn verify_one_enforces_cryptographically_bound_rekor_checkpoint_signatures() {
 
     fs::remove_dir_all(&dir).unwrap();
 }
+
+mod oidc_overlap;
+mod probe_deferral;
