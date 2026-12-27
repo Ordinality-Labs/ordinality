@@ -17,11 +17,11 @@ use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
 use self::proof::{append_proof_summary, load_and_verify_proof_for_branch};
-pub use self::proof::{check_proof_for_branch, ProofCheckOutcome, ProofReceiptSummary};
+pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 use self::stack::split_description;
 pub use self::stack::{
     branch_revision_and_description, collect_ordered_stack, collect_ordered_stack_without_git,
-    git_rev_parse_head, StackEntry,
+    git_rev_parse_head,
 };
 use super::RunContext;
 use crate::display::escape;
