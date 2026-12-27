@@ -1008,9 +1008,6 @@ where
         if winner != bytes {
             return Err(ObjectTransferError::CorruptWinner);
         }
-        if self.hasher.digest(&winner) != request.expected_digest {
-            return Err(ObjectTransferError::DigestMismatch);
-        }
         self.storage
             .sync_dir(&parent_path(storage_path))
             .map_err(ObjectTransferError::Storage)?;
