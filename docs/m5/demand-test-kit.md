@@ -118,13 +118,13 @@ replace, or add acceptance steps during a demand-test run.
    bash scripts/m5-demo-contract.sh --ord target/debug/ord
    ```
 
-   On Windows, first choose an approved isolation tool that executes a
-   supplied command with network access actually removed, and set
-   `$OfflineRunner` to its command prefix (or set `ORD_M5_OFFLINE_RUNNER`).
-   Then use the PowerShell wrapper and the Windows binary path:
+   On Windows, use the PowerShell wrapper and the Windows binary path
+   (`scripts/m5-demo-contract.ps1` automatically configures
+   `scripts/m7-offline.py run` for Step 6 when neither `--offline-runner` nor
+   `ORD_M5_OFFLINE_RUNNER` is provided):
 
    ```powershell
-   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner
+   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe
    ```
 
 3. Do not continue if the run reports `ERR_M5_CAPABILITY_MISSING` or
@@ -148,14 +148,17 @@ replace, or add acceptance steps during a demand-test run.
 
    ```powershell
    $DemoArchive = Join-Path $env:TEMP ("m5-demo-archive-" + [guid]::NewGuid())
-   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --offline-runner $OfflineRunner --archive-dir $DemoArchive
+   pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe --archive-dir $DemoArchive
    ```
 
-   Windows has no built-in `unshare` equivalent, so `$OfflineRunner` or
-   `ORD_M5_OFFLINE_RUNNER` must name the rehearsed isolation command. A proxy
-   variable or loopback-only test is not acceptable. On Linux the harness uses
-   `unshare` automatically when available; `--offline-runner` can still select
-   a stronger site-approved runner.
+   On Windows, `scripts/m5-demo-contract.ps1` automatically configures
+   `scripts/m7-offline.py run` (Windows Sandbox or a zero-network AppContainer)
+   when neither `--offline-runner` nor `ORD_M5_OFFLINE_RUNNER` is provided. On
+   Linux the harness uses `unshare` automatically when available. On either
+   platform, `--offline-runner` or `ORD_M5_OFFLINE_RUNNER` can optionally
+   override the default with a site-approved isolation tool that executes a
+   command with network access actually removed; a proxy variable or
+   loopback-only test is not acceptable.
 
    A passing run writes three files below the archive directory:
    `m5-demo-transcript.txt` (the same presenter transcript printed to the
