@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
@@ -19,11 +20,44 @@ use crate::term::CHANGE_PREFIX;
 use crate::wc::state::{FlatEntries, WcState};
 use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
 
+pub(super) struct LazyCurrentEntries {
+    effective_tree: ObjectId,
+    entries: Option<FlatEntries>,
+}
+
+impl LazyCurrentEntries {
+    pub(super) fn get(
+        &mut self,
+        cache: &mut TreeCache<'_>,
+        state: &WcState,
+    ) -> Result<&FlatEntries, CliError> {
+        if self.entries.is_none() {
+            let entries = if state.can_derive_flat_entries(&self.effective_tree) {
+                FlatEntries::from_wc_records(&state.records)
+            } else {
+                let mut entries = FlatEntries::new();
+                cache.flatten_entries(&self.effective_tree, &mut entries, None, EmptyDirs::Omit)?;
+                entries
+            };
+            self.entries = Some(entries);
+        }
+        self.entries
+            .as_ref()
+            .ok_or_else(|| CliError::from(KernelError::InvalidParams("missing status entries")))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_materialized(&self) -> bool {
+        self.entries.is_some()
+    }
+}
+
 pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) view: View,
     pub(super) change: Change,
+    pub(super) effective_tree: ObjectId,
     pub(super) cache: TreeCache<'a>,
-    pub(super) current_entries: FlatEntries,
+    pub(super) current_entries: LazyCurrentEntries,
 }
 
 pub(super) fn read_only_bridge(
@@ -55,11 +89,16 @@ fn finish_reused_snapshot<'a>(
     for path in &empty_dir_paths {
         entries.remove(path);
     }
+    let effective_tree = snapshot.working_copy.tree.clone();
     Ok(ResolvedStatusSnapshot {
         view: snapshot.view,
         change: snapshot.working_copy,
+        effective_tree: effective_tree.clone(),
         cache,
-        current_entries: entries,
+        current_entries: LazyCurrentEntries {
+            effective_tree,
+            entries: Some(entries),
+        },
     })
 }
 
@@ -68,7 +107,7 @@ pub(super) fn resolve_status_snapshot<'a>(
     store: &'a dyn ObjectStore,
     idx: &OpIndex,
     view_override: Option<View>,
-    tree_override: Option<&pqvcs_kernel::hash::ObjectId>,
+    tree_override: Option<&ObjectId>,
     bridge: &mut BridgeContext,
 ) -> Result<ResolvedStatusSnapshot<'a>, CliError> {
     let view = match view_override {
@@ -96,23 +135,17 @@ pub(super) fn resolve_status_snapshot<'a>(
         }
     };
     let change = load_change(store, repo.workspace_working_copy(&view)?)?;
-    let effective_tree = tree_override.unwrap_or(&change.tree);
-    let mut cache = TreeCache::new(store);
-    let current_entries = if let Some(state) = bridge
-        .wc_state()
-        .filter(|state| state.can_derive_flat_entries(effective_tree))
-    {
-        FlatEntries::from_wc_records(&state.records)
-    } else {
-        let mut entries = FlatEntries::new();
-        cache.flatten_entries(effective_tree, &mut entries, None, EmptyDirs::Omit)?;
-        entries
-    };
+    let effective_tree = tree_override.unwrap_or(&change.tree).clone();
+    let cache = TreeCache::new(store);
     Ok(ResolvedStatusSnapshot {
         view,
         change,
+        effective_tree: effective_tree.clone(),
         cache,
-        current_entries,
+        current_entries: LazyCurrentEntries {
+            effective_tree,
+            entries: None,
+        },
     })
 }
 
