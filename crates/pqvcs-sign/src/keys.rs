@@ -72,7 +72,7 @@ pub enum SignerBackendArg {
     OsKeychain,
     /// External PKCS#11 helper bridge (`pkcs11:...`; requires `PQVCS_PKCS11_HELPER`, no native HSM driver).
     Pkcs11,
-    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT`, no native cloud SDKs).
+    /// External cloud KMS helper or custom HTTPS proxy bridge (`kms://...`, `awskms://...`, `gcpkms://...`, `azurekms://...`; requires `PQVCS_KMS_HELPER` or `PQVCS_KMS_ENDPOINT` with `--features https-transport`, no native cloud SDKs).
     #[value(name = "cloud-kms")]
     CloudKms,
 }
@@ -138,7 +138,7 @@ pub(crate) struct KeyBaseArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
@@ -171,7 +171,7 @@ pub struct KeyArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
@@ -364,10 +364,21 @@ pub(crate) fn select_signer_with_env_and_mode(
                 }
             }
             KeyUri::Pkcs11 {
-                token, object, raw, ..
+                token,
+                object,
+                slot_id,
+                module_path,
+                raw,
             } => {
-                let signer = Pkcs11Signer::open(token.as_deref(), &object, &raw, &env)
-                    .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                let signer = Pkcs11Signer::open_with_options(
+                    token.as_deref(),
+                    &object,
+                    slot_id.as_deref(),
+                    module_path.as_deref(),
+                    &raw,
+                    &env,
+                )
+                .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
                 SelectedSigner {
                     signer: Box::new(signer),
                     source: KeySource::Pkcs11(raw),
@@ -378,6 +389,8 @@ pub(crate) fn select_signer_with_env_and_mode(
                 key_id,
                 raw,
             } => {
+                let has_helper = env("PQVCS_KMS_HELPER").is_some_and(|v| !v.is_empty());
+                let has_mock = env("PQVCS_KMS_MOCK_DIR").is_some_and(|v| !v.is_empty());
                 let signer: Box<dyn SignerBackend> = if let Some(ep) =
                     env(KMS_ENDPOINT_VAR).filter(|v| !v.is_empty())
                 {
@@ -391,6 +404,14 @@ pub(crate) fn select_signer_with_env_and_mode(
                     Box::new(HttpsKmsSigner::open(
                         &ep_str, &provider, &key_id, &raw, ca_bundle, bearer,
                     )?)
+                } else if has_helper || has_mock {
+                    let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
+                        .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
+                    Box::new(kms)
+                } else if matches!(provider.as_str(), "aws" | "gcp" | "azure") {
+                    crate::cloud_kms::open_native_cloud_kms(
+                        &provider, &key_id, &raw, ca_bundle, &env,
+                    )?
                 } else {
                     let kms = CloudKmsSigner::open(&provider, &key_id, &raw, &env)
                         .map_err(|e| ToolError::SignerBackend(e.to_string()))?;
