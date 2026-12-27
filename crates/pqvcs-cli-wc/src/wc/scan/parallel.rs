@@ -53,17 +53,30 @@ pub(super) const FILE_CHUNK_SIZE: usize = 64;
 
 /// Returns the bounded parallel worker budget for this process.
 pub(super) fn default_worker_budget() -> usize {
+    #[cfg(test)]
+    WORKER_BUDGET_PROBES.with(|c| c.set(c.get().saturating_add(1)));
     pqvcs_kernel::store::worker_budget(MAX_PARALLEL_WORKERS)
 }
 
 #[cfg(test)]
 std::thread_local! {
     static LAST_SCAN_BG_THREADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WORKER_BUDGET_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 pub(super) fn last_scan_bg_threads() -> usize {
     LAST_SCAN_BG_THREADS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn reset_worker_budget_probe_count() {
+    WORKER_BUDGET_PROBES.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn worker_budget_probe_count() -> usize {
+    WORKER_BUDGET_PROBES.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -268,9 +281,13 @@ fn estimated_scoped_entries(input: &ScanInput<'_>) -> usize {
 }
 
 /// Decides whether the scan is eligible for parallel dispatch before touching
-/// the filesystem.
-fn should_enter_parallel(input: &ScanInput<'_>, max_workers: usize, min_entries: usize) -> bool {
-    if max_workers <= 1 {
+/// the filesystem or probing `default_worker_budget()`.
+fn should_enter_parallel(
+    input: &ScanInput<'_>,
+    worker_override: Option<usize>,
+    min_entries: usize,
+) -> bool {
+    if worker_override.is_some_and(|w| w <= 1) {
         return false;
     }
     if min_entries == 0 {
@@ -317,23 +334,23 @@ impl<'a> Scan<'a> {
         &mut self,
         root: &Path,
         initial_in_scope: bool,
-        max_workers: usize,
+        worker_override: Option<usize>,
         min_entries: usize,
     ) -> Result<(), CliError> {
         #[cfg(test)]
         record_bg_threads(0);
 
-        if !should_enter_parallel(&self.input, max_workers, min_entries) {
+        if !should_enter_parallel(&self.input, worker_override, min_entries) {
             return self.walk(root, b"", false, initial_in_scope);
         }
-        self.walk_parallel(root, initial_in_scope, max_workers, min_entries)
+        self.walk_parallel(root, initial_in_scope, worker_override, min_entries)
     }
 
     fn walk_parallel(
         &mut self,
         root: &Path,
         initial_in_scope: bool,
-        max_workers: usize,
+        worker_override: Option<usize>,
         min_entries: usize,
     ) -> Result<(), CliError> {
         #[cfg(test)]
@@ -379,13 +396,18 @@ impl<'a> Scan<'a> {
                 min_entries.saturating_add(FILE_CHUNK_SIZE.saturating_sub(1)) / FILE_CHUNK_SIZE,
             );
             if queued >= min_tasks.max(2) {
+                let max_workers = worker_override.unwrap_or_else(default_worker_budget);
                 queued.saturating_sub(1).min(max_workers.saturating_sub(1))
             } else {
                 0
             }
         } else if self.input.old.len() >= min_entries || min_entries == 0 {
+            let max_workers = worker_override.unwrap_or_else(default_worker_budget);
             max_workers.saturating_sub(1)
+        } else if queued <= 1 {
+            0
         } else {
+            let max_workers = worker_override.unwrap_or_else(default_worker_budget);
             queued.saturating_sub(1).min(max_workers.saturating_sub(1))
         };
 

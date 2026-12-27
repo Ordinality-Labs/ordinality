@@ -61,7 +61,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     for args in [
         &["log", "-n", "1"][..],
         &["file", "list"][..],
-        &["who"][..],
+        &["who", "note.txt"][..],
         &["git", "push", "--dry-run"][..],
         &["git", "mapping", "--json"][..],
     ] {
@@ -88,7 +88,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     let ord_before_drift = snapshot_tree(&ord.work().join(".ord"));
     let git_before_drift = snapshot_tree(&ord.work().join(".git"));
 
-    // Gated commands (`--json` without JSON warnings, `-q`, and `--ops`) must emit empty stderr.
+    // Gated commands (`--json` without JSON warnings, `-q`, `--ops`, and key-only `who`) must emit empty stderr.
     for args in [
         &["log", "-n", "1", "--json"][..],
         &["log", "-n", "1", "-q"][..],
@@ -98,6 +98,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
         &["file", "show", "note.txt", "-q"][..],
         &["file", "annotate", "note.txt", "--json"][..],
         &["file", "search", "hello", "--json"][..],
+        &["who"][..],
         &["who", "--json"][..],
         &["who", "note.txt", "--json"][..],
         &["who", "-q"][..],
@@ -118,7 +119,7 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     for args in [
         &["log", "-n", "1"][..],
         &["file", "list"][..],
-        &["who"][..],
+        &["who", "note.txt"][..],
         &["git", "push", "--dry-run"][..],
         &["git", "mapping"][..],
         &["git", "mapping", "--json"][..],
