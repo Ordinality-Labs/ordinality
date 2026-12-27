@@ -111,7 +111,8 @@ pwsh scripts/m5-demo-contract.ps1 --ord target\debug\ord.exe
 ```
 
 Do not treat `--mode self-test` as proof that the compiled `ord` binary works:
-`--mode self-test` is only a harness rehearsal (`production_evidence: false`).
+`--mode self-test` exercises the harness with a simulated binary without running
+the compiled `ord` binary.
 If a run reports `ERR_M5_CAPABILITY_MISSING`, rebuild `pqvcs-cli` or check that
 `--ord` points to the compiled binary.
 

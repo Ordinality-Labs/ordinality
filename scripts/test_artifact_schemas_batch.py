@@ -19,6 +19,7 @@ from scripts.test_artifact_schemas import (
 )
 from scripts.validate_artifact_schemas import (
     main as validator_main,
+    resolve_pointer,
     run_batch,
     validate_metaschema,
 )
@@ -177,6 +178,37 @@ class ArtifactSchemaBatchTests(unittest.TestCase):
         self.assertEqual(mock_meta.call_count, 1)
         responses = [json.loads(line) for line in stream_out.getvalue().splitlines()]
         self.assertEqual(responses, [{"ok": True, "errors": []}] * 3)
+
+    def test_validate_artifact_schemas_batch_caches_ref_pointers_per_schema(
+        self,
+    ) -> None:
+        schema_path = REPO_ROOT / "artifacts/evidence-gate/platform-artifact.schema.json"
+        requests = [
+            json.dumps({"schema": str(schema_path), "instance": build_platform_artifact("linux")}),
+            json.dumps({"schema": str(schema_path), "instance": build_platform_artifact("windows")}),
+        ]
+        stream_out = io.StringIO()
+        with mock.patch(
+            "scripts.validate_artifact_schemas.resolve_pointer",
+            wraps=resolve_pointer,
+        ) as mock_resolve:
+            exit_code = run_batch(requests, stream_out)
+            calls_for_two = mock_resolve.call_count
+
+        stream_out_one = io.StringIO()
+        with mock.patch(
+            "scripts.validate_artifact_schemas.resolve_pointer",
+            wraps=resolve_pointer,
+        ) as mock_resolve_one:
+            exit_code_one = run_batch(requests[:1], stream_out_one)
+            calls_for_one = mock_resolve_one.call_count
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(exit_code_one, 0)
+        # Second request for the same schema must reuse cached $ref targets with zero extra lookups.
+        self.assertEqual(calls_for_two, calls_for_one)
+        responses = [json.loads(line) for line in stream_out.getvalue().splitlines()]
+        self.assertEqual(responses, [{"ok": True, "errors": []}] * 2)
 
     def test_validate_artifact_schemas_cli_rejects_conflicting_batch_flags(self) -> None:
         schema_path = REPO_ROOT / "artifacts/evidence-gate/platform-artifact.schema.json"
