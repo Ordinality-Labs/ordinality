@@ -108,6 +108,16 @@ impl BisectState {
         repo.dir().join(STATE_FILE)
     }
 
+    /// Returns `LockMode::Read` when `.ord/bisect-state.json` exists in
+    /// `ord_dir`, or `LockMode::Write` otherwise.
+    pub(crate) fn status_lock_mode(ord_dir: &Path) -> crate::repo::LockMode {
+        if ord_dir.join(STATE_FILE).exists() {
+            crate::repo::LockMode::Read
+        } else {
+            crate::repo::LockMode::Write
+        }
+    }
+
     /// Returns `true` when an active bisect state file exists in `repo`.
     pub(crate) fn exists(repo: &Repo) -> bool {
         Self::path(repo).exists()

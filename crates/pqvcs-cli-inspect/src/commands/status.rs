@@ -72,14 +72,11 @@ fn status_with_output(
     if args.no_snapshot {
         return status_read_only(ctx, emit);
     }
-    {
-        let repo = ctx.open_repo(LockMode::Read)?;
-        if BisectState::exists(&repo) {
-            return status_read_only_with_repo(&repo, ctx, emit);
-        }
+    let repo = ctx.open_repo_with_mode_selector(BisectState::status_lock_mode)?;
+    if repo.lock_mode() == LockMode::Read || BisectState::exists(&repo) {
+        return status_read_only_with_repo(&repo, ctx, emit);
     }
     let is_json = ctx.is_json();
-    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {

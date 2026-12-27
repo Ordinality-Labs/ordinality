@@ -6,6 +6,7 @@
 
 pub(crate) mod github;
 pub(crate) mod gitlab;
+pub(crate) mod parallel;
 pub mod remote;
 
 use clap::ValueEnum;
@@ -337,7 +338,7 @@ pub(crate) enum PlannedForgeOp<'a> {
 
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), and future forges.
-pub(crate) trait ForgeAdapter: std::fmt::Debug {
+pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// The forge kind handled by this adapter.
     #[allow(dead_code)]
     fn kind(&self) -> ForgeKind;

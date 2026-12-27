@@ -22,7 +22,7 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::wc::state::Entry;
@@ -256,7 +256,7 @@ struct BatchState {
 }
 
 struct SyncBatch {
-    aborted: AtomicBool,
+    first_err_idx: AtomicUsize,
     state: Mutex<BatchState>,
     done_cv: Condvar,
 }
@@ -264,7 +264,7 @@ struct SyncBatch {
 impl SyncBatch {
     fn new(total: usize) -> Self {
         Self {
-            aborted: AtomicBool::new(false),
+            first_err_idx: AtomicUsize::new(usize::MAX),
             state: Mutex::new(BatchState {
                 remaining: total,
                 first_err: None,
@@ -274,8 +274,8 @@ impl SyncBatch {
     }
 
     fn finish_one(&self, result: Result<(), (usize, CliError)>) {
-        if result.is_err() {
-            self.aborted.store(true, Ordering::Release);
+        if let Err((idx, _)) = &result {
+            self.first_err_idx.fetch_min(*idx, Ordering::AcqRel);
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Err((idx, err)) = result
@@ -332,7 +332,7 @@ impl PoolCore {
                 }
             };
 
-            if queued.batch.aborted.load(Ordering::Acquire) {
+            if queued.task.idx() > queued.batch.first_err_idx.load(Ordering::Acquire) {
                 drop(queued.task);
                 queued.batch.finish_one(Ok(()));
                 continue;

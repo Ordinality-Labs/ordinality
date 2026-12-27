@@ -37,6 +37,7 @@ CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 
 CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope",
+    "test_ci_scope_action_cold",
     "test_ci_scope_automation_runner",
     "test_ci_scope_gha_events",
     "test_ci_scope_secondary_lanes",
@@ -117,7 +118,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".github/workflows/nightly.yml": ("test_workflow_cache_keys",),
+    ".github/workflows/nightly.yml": ("test_ci_scope_action_cold", "test_workflow_cache_keys"),
     ".github/workflows/preview-release.yml": (
         "test_ci_scope_workflow_contracts",
         "test_workflow_cache_keys",
@@ -127,6 +128,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
+        "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
         "test_ci_scope_secondary_lanes",
         "test_ci_scope_workflow_contracts",
@@ -275,7 +277,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
-    "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
+    "actions/verify-proof/action.yml": ("test_ci_scope_action_cold", "test_workflow_cache_keys"),
+    "actions/verify-proof/run.sh": ("test_ci_scope_action_cold",),
     ".cargo/config.toml": ("test_githooks_launcher_env",),
     "Cargo.toml": (
         "test_ci_scope_workflow_contracts",

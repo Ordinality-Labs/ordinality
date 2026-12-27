@@ -2,7 +2,7 @@
 //! per-user short-lived mTLS credential issuance, per-user revocation, and
 //! tamper-evident SIEM JSONL audit export.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -549,6 +549,7 @@ pub fn exchange_oidc_token(
 
         // Update service-config.json so the running/reloaded service admits this user's mTLS peer.
         let mut svc_cfg = load_service_config_json(appliance_dir)?;
+        let expired_secret_files = prune_expired_credentials(&mut state, &mut svc_cfg, now_ms);
         let peer_scopes: Vec<Value> = authorized_repos
             .iter()
             .map(|r| {
@@ -590,6 +591,7 @@ pub fn exchange_oidc_token(
             revoked_at_ms: None,
         });
         save_iam_state(appliance_dir, &state)?;
+        delete_expired_secret_files(appliance_dir, &expired_secret_files);
 
         exporter.append_governance_event(
             now_ms,
@@ -657,6 +659,7 @@ fn revoke_user_credential_locked(
 
     for cred in &mut state.issued_credentials {
         if !cred.revoked
+            && cred.expires_at_ms > now_ms
             && (cred.subject == subject_or_identity
                 || cred.peer_identity == subject_or_identity
                 || cred
@@ -698,8 +701,10 @@ fn revoke_user_credential_locked(
             });
         }
     }
+    let expired_secret_files = prune_expired_credentials(&mut state, &mut svc_cfg, now_ms);
     save_service_config_json(appliance_dir, &svc_cfg)?;
     save_iam_state(appliance_dir, &state)?;
+    delete_expired_secret_files(appliance_dir, &expired_secret_files);
 
     let scope_digest = primary_scope_digest(&state)?;
     let exporter = JsonlAuditExporter::new(appliance_dir.join(&state.audit_jsonl_file));
@@ -736,6 +741,105 @@ pub fn export_audit_jsonl(
         write_file(out, content.as_bytes(), false)?;
     }
     Ok(content)
+}
+
+fn prune_expired_credentials(
+    state: &mut ApplianceIamState,
+    svc_cfg: &mut Value,
+    now_ms: u64,
+) -> Vec<String> {
+    let mut active = Vec::with_capacity(state.issued_credentials.len());
+    let mut expired = Vec::new();
+    for cred in state.issued_credentials.drain(..) {
+        if cred.expires_at_ms <= now_ms {
+            expired.push(cred);
+        } else {
+            active.push(cred);
+        }
+    }
+    state.issued_credentials = active;
+    if expired.is_empty() {
+        return Vec::new();
+    }
+
+    let active_identities: HashSet<&str> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.peer_identity.as_str())
+        .collect();
+    let active_digests: HashSet<String> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.leaf_digest_hex.to_ascii_lowercase())
+        .collect();
+    let active_secret_files: HashSet<&str> = state
+        .issued_credentials
+        .iter()
+        .map(|cred| cred.secret_file.as_str())
+        .collect();
+
+    let mut expired_identities = HashSet::with_capacity(expired.len());
+    let mut expired_digests = HashSet::with_capacity(expired.len());
+    let mut expired_secret_files = Vec::with_capacity(expired.len());
+    for cred in &expired {
+        if !active_identities.contains(cred.peer_identity.as_str()) {
+            expired_identities.insert(cred.peer_identity.as_str());
+        }
+        let digest_lower = cred.leaf_digest_hex.to_ascii_lowercase();
+        if !active_digests.contains(&digest_lower) {
+            expired_digests.insert(digest_lower);
+        }
+        if !active_secret_files.contains(cred.secret_file.as_str()) {
+            expired_secret_files.push(cred.secret_file.clone());
+        }
+    }
+
+    if let Some(tls) = svc_cfg.get_mut("tls") {
+        if let Some(peers) = tls.get_mut("peers").and_then(Value::as_array_mut) {
+            peers.retain(|peer| {
+                peer.get("identity")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| !expired_identities.contains(id))
+            });
+        }
+        if let Some(revoked_arr) = tls
+            .get_mut("revokedLeafDigestsHex")
+            .and_then(Value::as_array_mut)
+        {
+            revoked_arr.retain(|v| {
+                v.as_str()
+                    .is_none_or(|s| !expired_digests.contains(&s.to_ascii_lowercase()))
+            });
+        }
+    }
+
+    expired_secret_files
+}
+
+fn delete_expired_secret_files(appliance_dir: &Path, secret_files: &[String]) {
+    for secret_rel in secret_files {
+        if is_user_secret_rel_path(secret_rel) {
+            let _ = fs::remove_file(appliance_dir.join(secret_rel));
+        }
+    }
+}
+
+fn is_user_secret_rel_path(rel: &str) -> bool {
+    let mut components = Path::new(rel).components();
+    matches!(
+        (
+            components.next(),
+            components.next(),
+            components.next(),
+            components.next(),
+        ),
+        (
+            Some(std::path::Component::Normal(a)),
+            Some(std::path::Component::Normal(b)),
+            Some(std::path::Component::Normal(_)),
+            None,
+        ) if a == "secrets" && b == "users"
+    )
 }
 
 fn primary_scope_digest(state: &ApplianceIamState) -> Result<[u8; 48], String> {

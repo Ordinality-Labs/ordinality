@@ -11,7 +11,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_wire::hosted_bundle::SignedEnrollmentBundle;
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
     SystemRandom::new().fill(&mut buf).expect("rng");
     buf
@@ -80,7 +80,7 @@ fn bootstrap_provisions_valid_configs_and_signed_bundle() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn tls13_http_request(
+pub(super) fn tls13_http_request(
     addr: std::net::SocketAddr,
     ca_der: &[u8],
     server_name: &str,
