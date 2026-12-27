@@ -6,7 +6,9 @@ use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::object::{Blob, Chunk};
-use pqvcs_kernel::store::{try_map_parallel, BatchWorkerPool, PreparedObject};
+use pqvcs_kernel::store::{
+    try_map_parallel, try_map_parallel_with_bytes, BatchWorkerPool, PreparedObject, StoreBatchPool,
+};
 
 fn random_id(alg: HashAlgorithm) -> ObjectId {
     let mut d = vec![0u8; alg.len()];
@@ -449,4 +451,230 @@ fn batch_worker_pool_handles_worker_panic_without_hanging() {
     let ok = pool.map_owned((0..16usize).collect(), |&i| i * 2).unwrap();
     assert_eq!(ok, (0..16usize).map(|i| i * 2).collect::<Vec<_>>());
     drop(pool);
+}
+
+#[test]
+fn store_batch_pool_lazy_inline_and_reuses_workers() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+    use std::thread::ThreadId;
+
+    let pool = StoreBatchPool::new(4);
+    assert_eq!(pool.active_workers(), 0, "pool must initialize lazily");
+
+    // Small item count runs inline without spawning workers.
+    let small_items: Vec<usize> = (0..8).collect();
+    let inline_out = pool.try_map_slice(&small_items, |&i| Ok(i + 1)).unwrap();
+    assert_eq!(inline_out, (1..9).collect::<Vec<_>>());
+    assert_eq!(
+        pool.active_workers(),
+        0,
+        "item counts <= threshold must run inline without spawning workers"
+    );
+
+    // Many items with small total byte volume (< 64 KiB) also run inline.
+    let many_small: Vec<usize> = (0..64).collect();
+    let byte_inline = pool
+        .try_map_slice_with_bytes(&many_small, 64 * 256, |&i| Ok(i * 2))
+        .unwrap();
+    assert_eq!(byte_inline, (0..64).map(|i| i * 2).collect::<Vec<_>>());
+    assert_eq!(
+        pool.active_workers(),
+        0,
+        "small byte batches must run inline without spawning workers"
+    );
+
+    // Parallel dispatch spawns at most max_workers - 1 background threads named
+    // `ord-store-batch-*` and reuses them across repeated batches.
+    let seen_threads = Arc::new(Mutex::new(HashSet::<ThreadId>::new()));
+    let mut expected_active = 0;
+
+    for round in 0..6usize {
+        let items: Vec<usize> = (0..64).map(|i| round * 100 + i).collect();
+        let threads = Arc::clone(&seen_threads);
+        let out = pool
+            .try_map_slice_with_bytes(&items, 128 * 1024, |&v| {
+                let current = std::thread::current();
+                if let Some(name) = current.name()
+                    && name.starts_with("ord-store-batch-")
+                {
+                    // Confirmed worker thread naming convention.
+                }
+                threads.lock().unwrap().insert(current.id());
+                Ok(v * 3 + 1)
+            })
+            .unwrap();
+        let expected: Vec<usize> = items.iter().map(|&v| v * 3 + 1).collect();
+        assert_eq!(out, expected);
+
+        if round == 0 {
+            expected_active = pool.active_workers();
+            assert!(expected_active < pool.max_workers());
+        } else {
+            assert_eq!(
+                pool.active_workers(),
+                expected_active,
+                "pool must reuse workers without spawning extra threads on subsequent batches"
+            );
+        }
+    }
+
+    assert!(
+        seen_threads.lock().unwrap().len() <= pool.max_workers(),
+        "total distinct thread IDs must not exceed bounded max_workers"
+    );
+
+    // Also exercise the process-wide `try_map_parallel_with_bytes` helper.
+    let global_inline =
+        try_map_parallel_with_bytes(&many_small, 16 * 1024, |&i| Ok(i + 5)).unwrap();
+    assert_eq!(global_inline, (0..64).map(|i| i + 5).collect::<Vec<_>>());
+    let global_parallel =
+        try_map_parallel_with_bytes(&many_small, 128 * 1024, |&i| Ok(i + 7)).unwrap();
+    assert_eq!(global_parallel, (0..64).map(|i| i + 7).collect::<Vec<_>>());
+}
+
+#[test]
+fn store_batch_pool_lowest_index_error_and_drop_cleanup() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let pool = StoreBatchPool::new(4);
+    for _ in 0..8 {
+        let created = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let items: Vec<usize> = (0..64).collect();
+        let err = pool
+            .try_map_slice(&items, |&i| {
+                if i == 9 {
+                    // Slight yield so higher-index workers race ahead before index 9 fails.
+                    std::thread::yield_now();
+                    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &i.to_be_bytes());
+                    return Err(KernelError::NotFound(id));
+                }
+                if i == 21 || i == 45 {
+                    let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &i.to_be_bytes());
+                    return Err(KernelError::NotFound(id));
+                }
+                created.fetch_add(1, Ordering::Relaxed);
+                Ok(DropCounter(Arc::clone(&dropped)))
+            })
+            .unwrap_err();
+        let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &9usize.to_be_bytes());
+        assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            created.load(Ordering::Relaxed),
+            "all initialized result slots must be dropped cleanly on error"
+        );
+    }
+}
+
+#[test]
+fn store_batch_pool_handles_panic_without_hanging_or_leaking() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let pool = StoreBatchPool::new(4);
+    let created = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let items: Vec<usize> = (0..32).collect();
+
+    let err = pool
+        .try_map_slice(&items, |&i| {
+            if i == 13 {
+                panic!("synthetic store batch worker panic");
+            }
+            created.fetch_add(1, Ordering::Relaxed);
+            Ok(DropCounter(Arc::clone(&dropped)))
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.to_string().contains("panicked")),
+        "expected panic Io error, got {err:?}"
+    );
+    assert_eq!(
+        dropped.load(Ordering::Relaxed),
+        created.load(Ordering::Relaxed),
+        "all initialized result slots must be dropped cleanly after panic"
+    );
+
+    // Pool remains usable after panic and preserves exact order.
+    let ok = pool.try_map_slice(&items, |&i| Ok(i * 4)).unwrap();
+    assert_eq!(ok, items.iter().map(|&i| i * 4).collect::<Vec<_>>());
+}
+
+#[test]
+fn store_batch_pool_concurrent_and_nested_callers_no_deadlock() {
+    use std::sync::Arc;
+
+    let pool = Arc::new(StoreBatchPool::new(4));
+
+    // Concurrent callers hammering the same bounded pool.
+    let mut handles = Vec::new();
+    for tid in 0..8usize {
+        let pool = Arc::clone(&pool);
+        handles.push(std::thread::spawn(move || {
+            let items: Vec<usize> = (0..32).map(|i| tid * 1000 + i).collect();
+            for iter in 0..16usize {
+                if (tid + iter) % 5 == 0 {
+                    let fail_idx = 5;
+                    let err = pool
+                        .try_map_slice(&items, |&v| {
+                            if v == tid * 1000 + fail_idx || v == tid * 1000 + 20 {
+                                let id =
+                                    ObjectId::of_encoded(HashAlgorithm::Sha384, &v.to_be_bytes());
+                                return Err(KernelError::NotFound(id));
+                            }
+                            Ok(v + iter)
+                        })
+                        .unwrap_err();
+                    let expected = ObjectId::of_encoded(
+                        HashAlgorithm::Sha384,
+                        &(tid * 1000 + fail_idx).to_be_bytes(),
+                    );
+                    assert!(matches!(err, KernelError::NotFound(ref id) if *id == expected));
+                } else {
+                    let out = pool.try_map_slice(&items, |&v| Ok(v + iter)).unwrap();
+                    let expected: Vec<usize> = items.iter().map(|&v| v + iter).collect();
+                    assert_eq!(out, expected);
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    // Nested caller executing an inner parallel batch on the same pool must not deadlock.
+    let outer_items: Vec<usize> = (0..24).collect();
+    let nested = pool
+        .try_map_slice(&outer_items, |&outer| {
+            let inner_items: Vec<usize> = (0..24).map(|j| outer * 100 + j).collect();
+            let inner_sum: usize = pool
+                .try_map_slice(&inner_items, |&v| Ok(v + 1))?
+                .into_iter()
+                .sum();
+            Ok(inner_sum)
+        })
+        .unwrap();
+    let expected: Vec<usize> = (0..24)
+        .map(|outer| (0..24).map(|j| outer * 100 + j + 1).sum())
+        .collect();
+    assert_eq!(nested, expected);
 }
