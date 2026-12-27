@@ -9,17 +9,16 @@ use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch, SignatureFile,
-    VerifiedArtifact, VerifyOptions,
+    verify_artifact, verify_artifact_concurrent, ArtifactDigest, ArtifactVerifier,
+    ArtifactVerifyScratch, SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::{Canonical, Decoder};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::{ArtifactError, SigError};
+use pqvcs_kernel::ArtifactError;
 
 use crate::display::escape;
 use crate::error::ToolError;
@@ -32,7 +31,8 @@ use crate::oidc::{
 };
 use crate::output::{BatchOut, OutputMode};
 use crate::regular_file::{
-    open_regular_file, read_regular_file_bounded, read_signature_regular_file,
+    open_regular_file, open_regular_file_with_metadata, read_regular_file_bounded,
+    read_signature_regular_file,
 };
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
@@ -44,13 +44,20 @@ use crate::verify_output::{
     print_claims, write_claims_fields, write_verified_fields, write_verified_human,
 };
 
+mod batch;
 mod cache;
+#[cfg(test)]
+use batch::size_hint;
+use batch::{batch_worker_count, verify_batch_with_workers};
 pub(crate) use cache::{BatchVerifyCache, CheckpointCacheKey};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
 /// Minimum number of files in a batch before spawning scoped worker threads.
 const PARALLEL_BATCH_THRESHOLD: usize = 2;
+/// Minimum regular-file length in bytes before overlapping Step 6 signature
+/// verification with Step 7 streaming hashing in single-file verification.
+const PARALLEL_HASH_SIG_THRESHOLD: u64 = 256 * 1024;
 
 /// Flags for `pqvcs-sign verify`.
 #[derive(Debug, Args)]
@@ -73,10 +80,10 @@ pub struct VerifyArgs {
         required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
     )]
     pub key_files: Vec<PathBuf>,
-    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions).
+    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -85,10 +92,10 @@ pub struct VerifyArgs {
     /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
     #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
-    /// Disable online HTTPS OIDC discovery; require explicit --oidc-jwks or cached JWKS.
+    /// Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit --oidc-jwks or cached JWKS.
     #[arg(long)]
     pub offline: bool,
-    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE).
+    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Explicit transparency log proof file (requires --tlog-key or --tlog-root; default: <FILE>.pqsig.tlog.json when pinned; one input only).
@@ -433,20 +440,20 @@ fn verify_oidc_witnessed_times(
     Ok(())
 }
 
-/// Verifies a single file against `ctx` and `args`.
-fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
-    let sig_path = resolve_sig_path(input, args)?;
-    let sig = read_sig(&sig_path)?;
-    let attested = verify_oidc_for_sig(&sig_path, ctx, args, false)?;
-    let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+fn available_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+}
 
-    let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
-    let effective_pins: &[KeyId] = match &oidc_pin {
-        Some(p) => p,
-        None => &ctx.pins,
-    };
-
-    let file = open_regular_file(input)?;
+fn verify_artifact_file(
+    input: &Path,
+    sig: &[u8],
+    effective_pins: &[KeyId],
+    args: &VerifyArgs,
+    allow_concurrent: bool,
+) -> Result<VerifiedArtifact, ToolError> {
+    let (file, meta) = open_regular_file_with_metadata(input)?;
     let expected_name = match &args.name {
         Some(n) => n.as_bytes().to_vec(),
         None => input.file_name().map(name_bytes).unwrap_or_default(),
@@ -461,15 +468,86 @@ fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerif
         expected_tag: args.tag.as_deref().map(str::as_bytes),
         expected_run: args.run.as_deref().map(str::as_bytes),
     };
-    let v = verify_artifact(&sig, &mut BufReader::new(file), &opts).map_err(|e| match e {
+    let mut reader = BufReader::new(file);
+    let result = if allow_concurrent && meta.len() >= PARALLEL_HASH_SIG_THRESHOLD {
+        verify_artifact_concurrent(sig, &mut reader, &opts)
+    } else {
+        verify_artifact(sig, &mut reader, &opts)
+    };
+    result.map_err(|e| match e {
         ArtifactError::Io(source) => io_error(input, source),
         other => other.into(),
-    })?;
+    })
+}
+
+/// Verifies a single file against `ctx` and `args`, overlapping independent
+/// verification stages when `parallelism >= 2` while preserving strict serial
+/// error precedence.
+fn verify_one_with_parallelism(
+    input: &Path,
+    ctx: &VerifyContext,
+    args: &VerifyArgs,
+    parallelism: usize,
+) -> FileVerifyOutcome {
+    let sig_path = resolve_sig_path(input, args)?;
+    let sig = read_sig(&sig_path)?;
+    let has_tlog_anchor = ctx.tlog_key.is_some() || ctx.tlog_root.is_some();
+    let can_overlap = parallelism >= 2;
+
+    let (attested, tlog, v) = if !ctx.oidc_mode && has_tlog_anchor && can_overlap {
+        let (tlog_res, artifact_res) = std::thread::scope(|scope| {
+            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+            let artifact_res = verify_artifact_file(input, &sig, &ctx.pins, args, true);
+            let tlog_res = match tlog_handle.join() {
+                Ok(res) => res,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (tlog_res, artifact_res)
+        });
+        let tlog = tlog_res?;
+        let v = artifact_res?;
+        (None, tlog, v)
+    } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
+        let (oidc_res, tlog_res) = std::thread::scope(|scope| {
+            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+            let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, false);
+            let tlog_res = match tlog_handle.join() {
+                Ok(res) => res,
+                Err(payload) => std::panic::resume_unwind(payload),
+            };
+            (oidc_res, tlog_res)
+        });
+        let attested = oidc_res?;
+        let tlog = tlog_res?;
+        let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+        let effective_pins: &[KeyId] = match &oidc_pin {
+            Some(p) => p,
+            None => &ctx.pins,
+        };
+        let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
+        (attested, tlog, v)
+    } else {
+        let attested = verify_oidc_for_sig(&sig_path, ctx, args, false)?;
+        let tlog = verify_tlog_for_sig(&sig_path, &sig, ctx, args)?;
+        let oidc_pin = attested.as_ref().map(|a| [a.key_id]);
+        let effective_pins: &[KeyId] = match &oidc_pin {
+            Some(p) => p,
+            None => &ctx.pins,
+        };
+        let v = verify_artifact_file(input, &sig, effective_pins, args, can_overlap)?;
+        (attested, tlog, v)
+    };
+
     if let Some(ref rev) = ctx.revocations {
         rev.check_not_revoked(&v.key_id)?;
     }
     verify_oidc_witnessed_times(&v, attested.as_ref(), tlog.as_ref())?;
     Ok((sig_path, v, attested, tlog))
+}
+
+/// Verifies a single file against `ctx` and `args`.
+fn verify_one(input: &Path, ctx: &VerifyContext, args: &VerifyArgs) -> FileVerifyOutcome {
+    verify_one_with_parallelism(input, ctx, args, available_parallelism())
 }
 
 fn extract_statement_payload(sig_bytes: &[u8]) -> Result<&[u8], ToolError> {
@@ -553,161 +631,12 @@ fn verify_one_with(
     Ok((sig_path, v, attested, tlog))
 }
 
-/// Selects the worker count for multi-file batch verification, falling back to
-/// inline sequential execution for small batches or single-core hosts.
-fn batch_worker_count(file_count: usize) -> usize {
-    if file_count < PARALLEL_BATCH_THRESHOLD {
-        return 1;
-    }
-    std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(file_count)
-}
-
-fn verify_batch_chunk(
-    verifier: &ArtifactVerifier,
-    files: &[PathBuf],
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-    out: &mut [Option<FileVerifyOutcome>],
-) {
-    let mut scratch = match ArtifactVerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            for slot in out {
-                *slot = Some(Err(ToolError::Verify(ArtifactError::BadSignature(
-                    e.clone(),
-                ))));
-            }
-            return;
-        }
-    };
-    for (input, slot) in files.iter().zip(out.iter_mut()) {
-        *slot = Some(verify_one_with(input, ctx, args, verifier, &mut scratch));
-    }
-}
-
-/// Best-effort regular-file size hint for LPT batch scheduling.
-///
-/// Uses [`std::fs::symlink_metadata`] so symlinks are never followed during
-/// scheduling; missing, non-regular, or unreadable paths fall back to `0` so
-/// [`open_regular_file`] remains the authoritative check.
-fn size_hint(path: &Path) -> u64 {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_file)
-        .map_or(0, |meta| meta.len())
-}
-
 /// Returns original item indices ordered by descending size (Longest Processing
 /// Time first), breaking ties by ascending original index.
 pub(crate) fn lpt_order(sizes: impl IntoIterator<Item = u64>) -> Vec<usize> {
     let mut indexed: Vec<(usize, u64)> = sizes.into_iter().enumerate().collect();
     indexed.sort_by_key(|&(idx, size)| (Reverse(size), idx));
     indexed.into_iter().map(|(idx, _)| idx).collect()
-}
-
-fn verify_batch_worker(
-    verifier: &ArtifactVerifier,
-    files: &[PathBuf],
-    order: &[usize],
-    next: &AtomicUsize,
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-) -> Vec<(usize, FileVerifyOutcome)> {
-    let mut results = Vec::new();
-    let mut scratch = match ArtifactVerifyScratch::new() {
-        Ok(s) => s,
-        Err(e) => {
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&orig_idx) = order.get(pos) else {
-                    break;
-                };
-                results.push((
-                    orig_idx,
-                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
-                ));
-            }
-            return results;
-        }
-    };
-    loop {
-        let pos = next.fetch_add(1, Ordering::Relaxed);
-        let Some(&orig_idx) = order.get(pos) else {
-            break;
-        };
-        let Some(input) = files.get(orig_idx) else {
-            continue;
-        };
-        results.push((
-            orig_idx,
-            verify_one_with(input, ctx, args, verifier, &mut scratch),
-        ));
-    }
-    results
-}
-
-/// Verifies `files` using `workers` threads (inline when `workers <= 1`),
-/// returning per-file outcomes in exact input argument order without writing
-/// to stdout or stderr from worker threads.
-fn verify_batch_with_workers(
-    files: &[PathBuf],
-    ctx: &VerifyContext,
-    args: &VerifyArgs,
-    workers: usize,
-) -> Vec<FileVerifyOutcome> {
-    if files.is_empty() {
-        return Vec::new();
-    }
-    let verifier = ArtifactVerifier::new();
-    let mut slots: Vec<Option<FileVerifyOutcome>> =
-        std::iter::repeat_with(|| None).take(files.len()).collect();
-    let workers = workers.max(1).min(files.len());
-    if workers <= 1 {
-        verify_batch_chunk(&verifier, files, ctx, args, &mut slots);
-    } else {
-        let order = lpt_order(files.iter().map(|p| size_hint(p)));
-        let next = AtomicUsize::new(0);
-        let worker_results = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers.saturating_sub(1))
-                .map(|_| {
-                    let verifier = &verifier;
-                    let order = &order;
-                    let next = &next;
-                    scope
-                        .spawn(move || verify_batch_worker(verifier, files, order, next, ctx, args))
-                })
-                .collect();
-            let mut all = Vec::with_capacity(workers);
-            all.push(verify_batch_worker(
-                &verifier, files, &order, &next, ctx, args,
-            ));
-            for handle in handles {
-                match handle.join() {
-                    Ok(res) => all.push(res),
-                    Err(payload) => std::panic::resume_unwind(payload),
-                }
-            }
-            all
-        });
-        for batch in worker_results {
-            for (orig_idx, outcome) in batch {
-                if let Some(slot) = slots.get_mut(orig_idx) {
-                    *slot = Some(outcome);
-                }
-            }
-        }
-    }
-    slots
-        .into_iter()
-        .map(|slot| {
-            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
-                SigError::Malformed,
-            ))))
-        })
-        .collect()
 }
 
 /// `pqvcs-sign verify`: verifies one or more files (Requirement 9), formatting
@@ -928,24 +857,32 @@ pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), Too
 
     match mode {
         OutputMode::Human => {
-            outln!("not verified: this only shows what the file says");
-            outln!("  file       {}", args.signature.display());
-            outln!(
+            let mut out = BatchOut::default();
+            out.line(format_args!(
+                "not verified: this only shows what the file says"
+            ));
+            out.line(format_args!("  file       {}", args.signature.display()));
+            out.line(format_args!(
                 "  profile    {} ({})",
                 profile_name(statement.header.profile),
                 escape(statement.header.alg.id())
-            );
-            outln!("  key        {}", hex::encode(s.signer.key_id().as_bytes()));
-            outln!("  digest     {}", s.digest);
-            outln!("  length     {}", s.length);
-            outln!("  statement  {statement_id}");
-            outln!("claims made by the signer (not checked by anyone):");
-            print_claims(&s.claims)?;
-            outln!(
+            ));
+            out.line(format_args!(
+                "  key        {}",
+                hex::encode(s.signer.key_id().as_bytes())
+            ));
+            out.line(format_args!("  digest     {}", s.digest));
+            out.line(format_args!("  length     {}", s.length));
+            out.line(format_args!("  statement  {statement_id}"));
+            out.line(format_args!(
+                "claims made by the signer (not checked by anyone):"
+            ));
+            print_claims(&mut out, &s.claims);
+            out.line(format_args!(
                 "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
                  Key_ID the project publishes, not the one above."
-            );
-            Ok(())
+            ));
+            out.finish()
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {
@@ -971,5 +908,7 @@ pub fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<(), Too
     }
 }
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod tests;
