@@ -407,3 +407,66 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         "",
                     )
                     test_case.assertIn(AWS_LC_PREFIX_VALID_GUARD, step_if)
+
+
+def assert_release_and_nightly_restore_shared_rust_caches_readonly(
+    test_case: unittest.TestCase,
+    iter_workflow_and_action_files,
+    extract_steps,
+    strip_yaml_scalar,
+    cargo_registry_cache_action: str,
+) -> None:
+    by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
+    release_text = by_rel[".github/workflows/release.yml"].read_text(encoding="utf-8")
+    release_steps = extract_steps(release_text)
+    reg_steps = [
+        s
+        for s in release_steps
+        if s.uses_raw and strip_yaml_scalar(s.uses_raw) == cargo_registry_cache_action
+    ]
+    test_case.assertEqual(len(reg_steps), 1, "release.yml must call ./actions/cargo-registry-cache once")
+    test_case.assertEqual(reg_steps[0].with_inputs.get("save"), "false")
+    test_case.assertLess(
+        release_text.index("uses: ./actions/setup-rust-toolchain"),
+        release_text.index(f"uses: {cargo_registry_cache_action}"),
+    )
+    test_case.assertLess(
+        release_text.index(f"uses: {cargo_registry_cache_action}"),
+        release_text.index("cargo build --locked --profile release-dist"),
+    )
+
+    nightly_text = by_rel[".github/workflows/nightly.yml"].read_text(encoding="utf-8")
+    tier4_match = re.search(
+        r"^  tier4_rust:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        nightly_text,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tier4_match, "missing tier4_rust job in nightly.yml")
+    assert tier4_match is not None
+    tier4_body = tier4_match.group(1)
+    tier4_steps = extract_steps(tier4_body)
+    save_steps = [
+        s
+        for s in tier4_steps
+        if s.uses_raw and strip_yaml_scalar(s.uses_raw).startswith("actions/cache/save@")
+    ]
+    test_case.assertEqual(save_steps, [], "nightly.yml tier4_rust must stay restore-only")
+    for token in (
+        "key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0",
+        "uses: ./actions/export-gha-cache-env",
+        "SCCACHE_GHA_RW_MODE: READ_ONLY",
+        "run: scripts/sccache-probe.sh",
+        "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+        "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
+        "scripts/aws-lc-prefix.py cache-key",
+        "path: ~/.cache/aws-lc-prefix",
+        "scripts/aws-lc-prefix.py verify",
+        "--allow-missing",
+        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+        "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
+        "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+    ):
+        test_case.assertIn(token, tier4_body)
+    test_case.assertNotIn("READ_WRITE", tier4_body)
+    test_case.assertNotIn("taiki-e/install-action", tier4_body)
+
