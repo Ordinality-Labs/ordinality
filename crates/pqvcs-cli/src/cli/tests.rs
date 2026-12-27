@@ -984,3 +984,8 @@ fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
         );
     }
 }
+
+#[test]
+fn prerendered_top_level_help_matches_build_cli_command_byte_for_byte() {
+    super::help::tests::assert_prerendered_top_level_help_parity();
+}

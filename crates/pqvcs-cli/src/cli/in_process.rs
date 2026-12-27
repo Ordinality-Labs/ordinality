@@ -63,6 +63,25 @@ where
                 stderr: stderr_buf.take_bytes(),
             };
         }
+        if let Some(top_help) = super::help::resolve_top_level_help(
+            &raw_args,
+            || base_ctx.stdout_is_terminal(),
+            || base_ctx.stderr_is_terminal(),
+        ) {
+            match top_help.stream {
+                super::help::TopLevelHelpStream::Stdout => {
+                    let _ = base_ctx.write_stdout(top_help.text);
+                }
+                super::help::TopLevelHelpStream::Stderr => {
+                    base_ctx.write_stderr(top_help.text);
+                }
+            }
+            return InProcessOutput {
+                exit_code: i32::from(top_help.exit_code),
+                stdout: stdout_buf.take_bytes(),
+                stderr: stderr_buf.take_bytes(),
+            };
+        }
         if let Some(fast) = match_fast_path(rest) {
             let is_json = fast.is_json();
             let ui_prefs = if is_json {
