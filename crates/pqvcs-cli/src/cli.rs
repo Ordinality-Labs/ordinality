@@ -1,20 +1,19 @@
 //! Argument parsing and top-level command dispatch shared by the `ord` and
 //! `ord-fault` binaries.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod alias;
 #[cfg(test)]
 mod alias_tests;
+mod binary;
 mod color;
 #[cfg(test)]
 mod color_tests;
+mod command_name;
 mod complete;
 #[cfg(test)]
 mod complete_tests;
@@ -24,6 +23,7 @@ mod fast_path;
 mod fast_path_tests;
 mod help;
 mod in_process;
+mod metadata;
 #[cfg(test)]
 mod shallow_help_tests;
 #[cfg(test)]
@@ -31,20 +31,23 @@ mod tests;
 #[cfg(test)]
 mod version_tests;
 
+pub use binary::run_binary;
 use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
-use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
+use command_name::command_name;
+use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
+use metadata::{command_label, supports_json};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
-use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::agent::{self, AgentArgs};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
-use crate::commands::branch::{self, BranchArgs, BranchCommand};
+use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::completions::{self, CompletionsArgs};
 use crate::commands::config::{self, ConfigCommand};
@@ -77,7 +80,7 @@ use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
 use crate::commands::split::{self, SplitArgs};
 use crate::commands::squash::{self, SquashArgs};
-use crate::commands::stash::{self, StashArgs, StashCommand};
+use crate::commands::stash::{self, StashArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -92,7 +95,7 @@ use crate::prefs::LayeredPreferences;
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
-use pqvcs_cli_core::helpers;
+use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
 use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT};
@@ -145,6 +148,13 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
+    /// Disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
+    #[arg(
+        long = "non-interactive",
+        global = true,
+        help_heading = "Global Options"
+    )]
+    non_interactive: bool,
     /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
     #[arg(
         long = "lock-timeout",
@@ -173,39 +183,7 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
-}
+use dispatch::parse_lock_timeout;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -229,7 +207,7 @@ enum Command {
     Init(InitArgs),
     /// Clone a Git repository and initialize Ordinality colocation in one step.
     Clone(CloneArgs),
-    /// Fetch from a Git remote and integrate upstream commits into the active branch.
+    /// Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged).
     Pull(PullArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
@@ -322,6 +300,9 @@ enum Command {
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
+    /// Manage Git sparse-checkout patterns in a colocated repository.
+    #[command(subcommand)]
+    Sparse(SparseCommand),
     /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
     #[command(subcommand)]
     Pr(PrCommand),
@@ -362,207 +343,6 @@ fn is_json_mode(cli: &Cli) -> bool {
             &cli.command,
             Command::Provenance(args) if args.format == ProvenanceFormat::Json
         )
-}
-
-fn command_name(command: &Command) -> &'static str {
-    match command {
-        Command::Init(_) => "init",
-        Command::Clone(_) => "clone",
-        Command::Pull(_) => "pull",
-        Command::Status(_) => "status",
-        Command::Diff(_) => "diff",
-        Command::Show(_) => "show",
-        Command::RangeDiff(_) => "range-diff",
-        Command::Save(_) => "save",
-        Command::Describe(_) => "describe",
-        Command::Squash(_) => "squash",
-        Command::Absorb(_) => "absorb",
-        Command::Split(_) => "split",
-        Command::Abandon(_) => "abandon",
-        Command::Rebase(_) => "rebase",
-        Command::Merge(_) => "merge",
-        Command::Duplicate(_) => "duplicate",
-        Command::CherryPick(_) => "cherry-pick",
-        Command::Resolve(_) => "resolve",
-        Command::Restore(_) => "restore",
-        Command::Shelve(cmd) => match cmd {
-            ShelveCommand::Push(_) => "shelve push",
-            ShelveCommand::List(_) => "shelve list",
-            ShelveCommand::Show(_) => "shelve show",
-            ShelveCommand::Apply(_) => "shelve apply",
-            ShelveCommand::Pop(_) => "shelve pop",
-            ShelveCommand::Drop(_) => "shelve drop",
-        },
-        Command::Apply(_) => "apply",
-        Command::Undo(_) => "undo",
-        Command::Redo(_) => "redo",
-        Command::Log(_) => "log",
-        Command::Evolog(_) => "evolog",
-        Command::Op(cmd) => match cmd {
-            OpCommand::Log(_) => "op log",
-            OpCommand::Show(_) => "op show",
-            OpCommand::Diff(_) => "op diff",
-            OpCommand::Restore(_) => "op restore",
-        },
-        Command::Who(_) => "who",
-        Command::Verify(_) => "verify",
-        Command::Provenance(_) => "provenance",
-        Command::Gc(_) => "gc",
-        Command::Doctor(_) => "doctor",
-        Command::Config(cmd) => match cmd {
-            ConfigCommand::List(_) => "config list",
-            ConfigCommand::Get(_) => "config get",
-            ConfigCommand::Set(_) => "config set",
-            ConfigCommand::Unset(_) => "config unset",
-            ConfigCommand::Path(_) => "config path",
-        },
-        Command::Proof(cmd) => match cmd {
-            ProofCommand::Create(_) => "proof create",
-            ProofCommand::Warrant(_) => "proof warrant",
-            ProofCommand::Verify(_) => "proof verify",
-            ProofCommand::Protect(_) => "proof protect",
-            ProofCommand::Show(_) => "proof show",
-        },
-        Command::Version(_) => "version",
-        Command::Agent(args) => match &args.subcommand {
-            Some(AgentCommand::List(_)) => "agent list",
-            Some(AgentCommand::Show(_)) => "agent show",
-            Some(AgentCommand::Diff(_)) => "agent diff",
-            Some(AgentCommand::Policy(_)) => "agent policy",
-            Some(AgentCommand::Close(_)) => "agent close",
-            None => "agent",
-        },
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_) => "hosted preview",
-            HostedCommand::Enroll(_) => "hosted enroll",
-            HostedCommand::Unenroll(_) => "hosted unenroll",
-            HostedCommand::Status(_) => "hosted status",
-            HostedCommand::TrustPublisher(_) => "hosted trust-publisher",
-            HostedCommand::PolicyImport(_) => "hosted policy-import",
-            HostedCommand::DisableSync => "hosted disable-sync",
-            HostedCommand::EnableSync => "hosted enable-sync",
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_) => "hosted policy-pull",
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::ProofPush(_) => "hosted proof-push",
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::SyncStatus(_) => "hosted sync-status",
-        },
-        Command::Git(cmd) => match cmd {
-            GitCommand::Colocate(_) => "git colocate",
-            GitCommand::Sync(_) => "git sync",
-            GitCommand::Clone(_) => "git clone",
-            GitCommand::Fetch(_) => "git fetch",
-            GitCommand::Pull(_) => "git pull",
-            GitCommand::Push(_) => "git push",
-            GitCommand::Lfs(_) => "git lfs",
-            GitCommand::Submodule(_) => "git submodule",
-            GitCommand::Mapping(_) => "git mapping",
-        },
-        Command::Pr(cmd) => match cmd {
-            PrCommand::Check(_) => "pr check",
-            PrCommand::List(_) => "pr list",
-            PrCommand::View(_) => "pr view",
-            PrCommand::Create(_) => "pr create",
-            PrCommand::Review(_) => "pr review",
-            PrCommand::Merge(_) => "pr merge",
-        },
-        Command::File(cmd) => match cmd {
-            FileCommand::Annotate(_) => "file annotate",
-            FileCommand::Show(_) => "file show",
-            FileCommand::List(_) => "file list",
-            FileCommand::Search(_) => "file search",
-        },
-        Command::Blame(_) => "file annotate",
-        Command::Branch(args) => match &args.subcommand {
-            None | Some(BranchCommand::List(_)) => "branch list",
-            Some(BranchCommand::Create(_)) => "branch create",
-            Some(BranchCommand::Set(_)) => "branch set",
-            Some(BranchCommand::Delete(_)) => "branch delete",
-        },
-        Command::Switch(_) => "switch",
-        Command::Stash(args) => match &args.subcommand {
-            None | Some(StashCommand::List(_)) => "stash list",
-            Some(StashCommand::Push(_)) => "stash push",
-            Some(StashCommand::Pop(_)) => "stash pop",
-            Some(StashCommand::Show(_)) => "stash show",
-            Some(StashCommand::Drop(_)) => "stash drop",
-        },
-        Command::Tag(cmd) => match cmd {
-            TagCommand::List(_) => "tag list",
-            TagCommand::Set(_) => "tag set",
-            TagCommand::Delete(_) => "tag delete",
-        },
-        Command::Key(cmd) => match cmd {
-            KeyCommand::Export(_) => "key export",
-            KeyCommand::ExportManifest(_) => "key export-manifest",
-            KeyCommand::Import(_) => "key import",
-            KeyCommand::Rotate(_) => "key rotate",
-            KeyCommand::Revoke(_) => "key revoke",
-            KeyCommand::List(_) => "key list",
-            KeyCommand::Label(_) => "key label",
-            KeyCommand::Trust(_) => "key trust",
-            KeyCommand::Untrust(_) => "key untrust",
-        },
-        Command::Rehearse(cmd) => match cmd {
-            RehearseCommand::Inventory(_) => "rehearse inventory",
-            RehearseCommand::Pairs(_) => "rehearse pairs",
-            RehearseCommand::Plan(_) => "rehearse plan",
-            RehearseCommand::Package(_) => "rehearse package",
-            RehearseCommand::Pr(_) => "rehearse pr",
-        },
-        Command::Bisect(cmd) => match cmd {
-            BisectCommand::Start(_) => "bisect start",
-            BisectCommand::Good(_) => "bisect good",
-            BisectCommand::Bad(_) => "bisect bad",
-            BisectCommand::Skip(_) => "bisect skip",
-            BisectCommand::Run(_) => "bisect run",
-            BisectCommand::Status(_) => "bisect status",
-            BisectCommand::Reset(_) => "bisect reset",
-        },
-        Command::Workspace(cmd) => match cmd {
-            WorkspaceCommand::Add(_) => "workspace add",
-            WorkspaceCommand::List(_) => "workspace list",
-            WorkspaceCommand::Forget(_) => "workspace forget",
-            WorkspaceCommand::UpdateStale(_) => "workspace update-stale",
-        },
-        Command::Completions(_) => "completions",
-        Command::Bugreport(_) => "bugreport",
-    }
-}
-
-fn supports_json(command: &Command) -> bool {
-    match command {
-        Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
-            false
-        }
-        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
-        Command::Agent(args) if args.subcommand.is_none() => false,
-        Command::Op(OpCommand::Restore(_)) => false,
-        Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(
-            args.subcommand,
-            None | Some(StashCommand::List(_) | StashCommand::Show(_))
-        ),
-        Command::Proof(ProofCommand::Protect(_)) => false,
-        Command::Hosted(cmd) => match &**cmd {
-            HostedCommand::Preview(_)
-            | HostedCommand::Status(_)
-            | HostedCommand::PolicyImport(_) => true,
-            #[cfg(feature = "hosted-client")]
-            HostedCommand::PolicyPull(_)
-            | HostedCommand::ProofPush(_)
-            | HostedCommand::SyncStatus(_) => true,
-            HostedCommand::Enroll(_)
-            | HostedCommand::Unenroll(_)
-            | HostedCommand::TrustPublisher(_)
-            | HostedCommand::DisableSync
-            | HostedCommand::EnableSync => false,
-        },
-        Command::Tag(_) => true,
-        Command::Key(cmd) => matches!(cmd, KeyCommand::List(_)),
-        _ => true,
-    }
 }
 
 fn load_ui_preferences(
@@ -637,7 +417,8 @@ fn run_with_sinks(
             Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
             None => base,
         }
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_non_interactive(cli.global.non_interactive);
         return version::version(a, &ctx);
     }
     let resolved = match caller_cwd {
@@ -653,6 +434,7 @@ fn run_with_sinks(
         None => resolved,
     }
     .with_presentation(presentation)
+    .with_non_interactive(cli.global.non_interactive)
     .with_pager_cmd(pager_cmd)
     .with_lock_timeout(cli.global.lock_timeout)
     .with_command_label(command_label(&cli.command));
@@ -703,6 +485,7 @@ fn run_with_sinks(
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
+        Command::Sparse(command) => sparse::sparse(command, &ctx),
         Command::Pr(command) => match command {
             PrCommand::Check(args) => pr_check::pr_check(args, &ctx),
             PrCommand::Create(args) if args.check => {
@@ -723,225 +506,6 @@ fn run_with_sinks(
     }
 }
 
-fn command_label(command: &Command) -> &'static str {
-    match command {
-        Command::Init(_) => "init",
-        Command::Clone(_) => "clone",
-        Command::Pull(_) => "pull",
-        Command::Status(_) => "status",
-        Command::Diff(_) => "diff",
-        Command::Show(_) => "show",
-        Command::RangeDiff(_) => "range-diff",
-        Command::Save(_) => "save",
-        Command::Describe(_) => "describe",
-        Command::Squash(_) => "squash",
-        Command::Absorb(_) => "absorb",
-        Command::Split(_) => "split",
-        Command::Abandon(_) => "abandon",
-        Command::Rebase(_) => "rebase",
-        Command::Merge(_) => "merge",
-        Command::Duplicate(_) => "duplicate",
-        Command::CherryPick(_) => "cherry-pick",
-        Command::Resolve(_) => "resolve",
-        Command::Restore(_) => "restore",
-        Command::Apply(_) => "apply",
-        Command::Undo(_) => "undo",
-        Command::Redo(_) => "redo",
-        Command::Log(_) => "log",
-        Command::Evolog(_) => "evolog",
-        Command::Op(_) => "op",
-        Command::Who(_) => "who",
-        Command::Verify(_) => "verify",
-        Command::Provenance(_) => "provenance",
-        Command::Gc(_) => "gc",
-        Command::Config(_) => "config",
-        Command::Proof(_) => "proof",
-        Command::Version(_) => "version",
-        Command::Agent(_) => "agent",
-        Command::Hosted(_) => "hosted",
-        Command::Git(_) => "git",
-        Command::Pr(_) => "pr",
-        Command::File(_) => "file",
-        Command::Blame(_) => "blame",
-        Command::Branch(_) => "branch",
-        Command::Switch(_) => "switch",
-        Command::Stash(_) => "stash",
-        Command::Tag(_) => "tag",
-        Command::Key(_) => "key",
-        Command::Rehearse(_) => "rehearse",
-        Command::Bisect(_) => "bisect",
-        Command::Workspace(_) => "workspace",
-        Command::Shelve(_) => "shelve",
-        Command::Doctor(_) => "doctor",
-        Command::Completions(_) => "completions",
-        Command::Bugreport(_) => "bugreport",
-    }
-}
-
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
-}
-
-fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
-    if fast.command == FastPathCommand::Version
-        && fast.change_dir.is_empty()
-        && fast.repository.is_none()
-    {
-        let presentation = Presentation {
-            verbosity: fast.verbosity(),
-            ..if fast.is_json() {
-                Presentation::json()
-            } else {
-                Presentation::plain()
-            }
-        };
-        presentation.verbose("running command: version");
-        let ctx = RunContext::without_directory(presentation);
-        let result = version::version(&VersionArgs {}, &ctx);
-        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
-    }
-    let is_json = fast.is_json();
-    let ui_prefs = if is_json {
-        UiPreferences::default()
-    } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
-    };
-    let presentation = Presentation::resolve_with_prefs(
-        fast.color,
-        fast.no_pager,
-        None,
-        is_json,
-        fast.verbosity(),
-        &ui_prefs,
-    );
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
-    if result.is_ok() {
-        return ExitCode::SUCCESS;
-    }
-    let ctx = match RunContext::current() {
-        Ok(ctx) => ctx.with_presentation(presentation),
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
-        }
-    };
-    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
-}
-
-/// Parse command-line arguments and execute the requested `ord` subcommand,
-/// returning the process exit code (0 success, 1 failure, 2 usage error,
-/// 3 incomplete proof evidence).
-pub fn run_binary() -> ExitCode {
-    if complete::try_handle_env_completion() {
-        return ExitCode::SUCCESS;
-    }
-    crate::ensure_dead_run_closer_registered();
-    let raw_args: Vec<OsString> = std::env::args_os().collect();
-    if let Some(rest) = raw_args.get(1..) {
-        if let Some(topic_text) = help_topic_text(rest) {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
-            return ExitCode::SUCCESS;
-        }
-        if let Some(top_help) = help::resolve_top_level_help(
-            &raw_args,
-            || std::io::IsTerminal::is_terminal(&std::io::stdout()),
-            || std::io::IsTerminal::is_terminal(&std::io::stderr()),
-        ) {
-            return top_help.write_and_exit_code();
-        }
-        if let Some(fast) = match_fast_path(rest) {
-            return execute_fast_path_binary(&fast);
-        }
-    }
-
-    let (early_color, early_json) = color::scan_color_and_json(&raw_args);
-    let expanded_args = match expand_cli_aliases_from(None, raw_args) {
-        Ok(args) => args,
-        Err(e) => {
-            let stderr_color = Presentation::resolve_stderr_color_with_prefs(
-                early_color,
-                early_json,
-                &UiPreferences::default(),
-            );
-            let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Some(rest) = expanded_args.get(1..)
-        && let Some(fast) = match_fast_path(rest)
-    {
-        return execute_fast_path_binary(&fast);
-    }
-    let cli = match dispatch::parse_cli_from(&expanded_args) {
-        Ok(cli) => cli,
-        Err(err) => {
-            if dispatch::targets_proof_verify(&expanded_args)
-                && !matches!(
-                    err.kind(),
-                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-                )
-            {
-                let _ = err.print();
-                return ExitCode::from(64);
-            }
-            err.exit();
-        }
-    };
-    let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
-    let json_cmd = json_command(&cli);
-    if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = Cli::command();
-        cmd.error(
-            ErrorKind::ArgumentConflict,
-            "--json can't be combined with --quiet",
-        )
-        .exit();
-    }
-    let verbosity =
-        Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);
-    let ui_prefs = if json_cmd.is_some() {
-        UiPreferences::default()
-    } else {
-        load_ui_preferences(
-            None,
-            &cli.global.change_dir,
-            cli.global.repository.as_deref(),
-        )
-    };
-    let presentation = Presentation::resolve_with_prefs(
-        cli.global.color,
-        cli.global.no_pager,
-        cli.global.time,
-        json_cmd.is_some(),
-        verbosity,
-        &ui_prefs,
-    );
-    let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-    let ctx = RunContext::current();
-    match ctx {
-        Ok(ctx) => {
-            let ctx = ctx.with_presentation(presentation);
-            ExitCode::from(finish_exit_code(
-                run_with_sinks(
-                    &cli,
-                    Some(ctx.work_dir()),
-                    None,
-                    presentation,
-                    ui_prefs.pager,
-                ),
-                json_cmd,
-                is_proof_verify,
-                &ctx,
-            ))
-        }
-        Err(e) => {
-            let rendered = e.diagnostic().render_terminal();
-            helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
-            ExitCode::FAILURE
-        }
-    }
 }

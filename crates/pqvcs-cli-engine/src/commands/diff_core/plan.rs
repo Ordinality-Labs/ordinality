@@ -40,7 +40,7 @@ pub fn plan_tree_diffs(
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
     include: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     find_renames: Option<u8>,
     find_copies: Option<u8>,
 ) -> Result<Vec<PlannedDiffEntry>, CliError> {
@@ -51,7 +51,7 @@ pub fn plan_tree_diffs(
     };
 
     let changed_paths: BTreeSet<Vec<u8>> = tree_diff.keys().cloned().collect();
-    let selected = select_changed_paths(&changed_paths, include, case_insensitive)?;
+    let selected = select_changed_paths(&changed_paths, include, folding)?;
 
     let rename_threshold = find_renames.or(find_copies);
     if rename_threshold.is_none() && find_copies.is_none() {
