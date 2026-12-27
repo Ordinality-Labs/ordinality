@@ -789,56 +789,29 @@ fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
     );
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-/// A real terminal decline through util-linux `script` on Linux. Windows has
-/// no standard-library ConPTY API; the confirmation decision itself is also
+/// A real terminal decline through a direct Unix PTY. Windows has no
+/// standard-library ConPTY API; the confirmation decision itself is also
 /// unit-tested in undo_run.rs on every platform.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn terminal_question_declined_applies_nothing() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
     let ord = OrdHarness::shared("undo-run-tty-decline");
     init_repo(&ord);
     let info = standard_run(&ord, [0x72; 16]);
     let count = operations(&ord).len();
-    let command_text = format!(
-        "cd {} && {} undo --run {}",
-        shell_quote(&ord.work().to_string_lossy()),
-        shell_quote(&pqvcs_cli_test_support::binary().to_string_lossy()),
-        shell_quote(&run_hex_prefix(&info)),
-    );
-    let spawned = Command::new("script")
-        .args(["-q", "-e", "-c", &command_text, "/dev/null"])
-        .env("PQVCS_KEY_DIR", ord.key_dir())
-        .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("could not start script: {e}"),
-    };
-    child.stdin.as_mut().unwrap().write_all(b"n\n").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
+    let run_prefix = run_hex_prefix(&info);
+    let out = crate::unix_pty::run_ord_in_pty(&ord, &["undo", "--run", &run_prefix], b"n\n");
+    assert_eq!(out.status.code(), Some(0), "{}", out.text);
+    assert!(
+        out.text.contains("Undo these changes? [y/N/d/s]"),
         "{}",
-        String::from_utf8_lossy(&out.stderr)
+        out.text
     );
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Undo these changes? [y/N/d/s]"), "{text}");
-    assert!(text.contains("not undoing; no changes applied"), "{text}");
+    assert!(
+        out.text.contains("not undoing; no changes applied"),
+        "{}",
+        out.text
+    );
     assert_eq!(read_work(&ord, "revert.txt"), b"agent revert\n");
     assert!(ord.work().join("added.txt").exists());
     assert_eq!(operations(&ord).len(), count);
