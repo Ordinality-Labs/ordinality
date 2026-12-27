@@ -383,7 +383,7 @@ fn verify_rejects_a_sync_record_that_lists_a_child_before_its_parent() {
     let (_ord, mut h) = history("verify-git-child-first");
     let base_rev = revision(&h, 1, &[]);
     let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
-    let child_rev = revision(&h, 2, &[]);
+    let child_rev = revision(&h, 2, std::slice::from_ref(&base_rev));
     let (_child_git, child_record) = store_commit(&h, &child_rev, &[base_git], "child");
 
     import(&mut h, &[child_record, base_record], &[child_rev, base_rev]);

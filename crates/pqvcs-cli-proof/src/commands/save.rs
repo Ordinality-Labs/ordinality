@@ -311,6 +311,12 @@ fn save_with_terminal_and_input(
             let hooks_ran = crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)?;
             if hooks_ran {
                 crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    &repo_root,
+                    &config,
+                    crate::hooks::HookStage::PreSave,
+                );
             }
             let final_message = crate::hooks::run_commit_msg(
                 &repo_root,
@@ -376,6 +382,17 @@ fn save_with_terminal_and_input(
                     resolved_message = Some(final_msg);
                 }
                 repo = ctx.open_repo(LockMode::Write)?;
+            } else {
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::PreSave,
+                );
+                crate::hooks::warn_skipped_tracked_hook(
+                    repo.root(),
+                    repo.config(),
+                    crate::hooks::HookStage::CommitMsg,
+                );
             }
         }
         let pre_editor_scan = (!hooks_ran).then_some(patch_pre_scan).flatten();
@@ -801,7 +818,13 @@ fn save_with_terminal_and_input(
                     ctx.write_warning(&err.to_string());
                 }
             }
-            Ok(false) => {}
+            Ok(false) => {
+                crate::hooks::warn_skipped_tracked_hook(
+                    &post_save_root,
+                    &post_save_config,
+                    crate::hooks::HookStage::PostSave,
+                );
+            }
             Err(err) => {
                 ctx.write_warning(&err.to_string());
             }

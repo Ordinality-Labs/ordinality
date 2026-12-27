@@ -9,12 +9,12 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+use pqvcs_cli_wc::wc::scan::snapshot_with_rules_and_options;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_wc::wc::scan::{file_open_count, reset_file_open_count};
 pub use pqvcs_cli_wc::wc::scan::{
     record_scan, record_scan_returning_state, scan_revision_with_rules, snapshot_with_rules,
-    snapshot_with_rules_and_options, verify_wc_matches_state, RevisionScan, SnapshotReport,
-    Warning,
+    verify_wc_matches_state, RevisionScan, SnapshotReport, Warning,
 };
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -57,12 +57,12 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
-/// runs `portability_warnings` (skipped by `ord status`, which runs
-/// `portability_warnings` once over the full tree in `collect_status`).
+/// runs `portability_warnings` and whether [`SnapshotTreeState`] is retained in
+/// `ctx` (used by `ord status`).
 pub(crate) fn snapshot_with_context_options(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -70,6 +70,7 @@ pub(crate) fn snapshot_with_context_options(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
     check_portability: bool,
+    retain_snapshot_tree: bool,
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
@@ -82,6 +83,7 @@ pub(crate) fn snapshot_with_context_options(
         rules,
         cached_wc_state,
         check_portability,
+        retain_snapshot_tree,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
@@ -125,6 +127,7 @@ pub fn snapshot_preserving_conflicts_with_context(
         rules,
         cached_wc_state,
         true,
+        false,
     )?;
     ctx.set_wc_state(state);
     if let Some(tree) = snapshot_tree {
