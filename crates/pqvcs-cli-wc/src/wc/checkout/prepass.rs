@@ -6,6 +6,8 @@ use std::ffi::OsStr;
 use std::io;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
+#[cfg(windows)]
+use std::path::Path;
 
 use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -183,10 +185,11 @@ impl<'a> Ctx<'a> {
         Ok(Some(disk))
     }
 
-    /// Attempts to satisfy Step 3 regular-file inspection on Windows using an
-    /// already-captured [`pqvcs_cli_core::windows_file_info::WindowsFileInfo`]
-    /// (without reading file bytes) when `.ord/wc-state` recorded a settled
-    /// strong Windows fingerprint and the recorded object exists in the store.
+    /// Attempts to satisfy Step 3 regular-file inspection on Windows by
+    /// checking `.ord/wc-state` settled fingerprint eligibility in memory and
+    /// querying metadata via [`pqvcs_cli_core::windows_file_info::regular_file_info_for_path`]
+    /// (`access_mode(0)`, without following reparse points or requesting
+    /// data-read access) when the recorded object exists in the store.
     #[cfg(windows)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_settled_prepass_windows(
@@ -195,7 +198,7 @@ impl<'a> Ctx<'a> {
         old: &WcState,
         observed_ns: u64,
         prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
-        info: &pqvcs_cli_core::windows_file_info::WindowsFileInfo,
+        abs: &Path,
         path: &[u8],
     ) -> Result<Option<Disk>, CliError> {
         let Some(rec) = old.records.get(path) else {
@@ -238,6 +241,10 @@ impl<'a> Ctx<'a> {
         if !settled {
             return Ok(None);
         }
+        let Ok(Some(info)) = pqvcs_cli_core::windows_file_info::regular_file_info_for_path(abs)
+        else {
+            return Ok(None);
+        };
         if info.volume_serial != volume_serial
             || info.file_index != file_index
             || info.size != rec.size
@@ -261,7 +268,7 @@ impl<'a> Ctx<'a> {
             mtime: info.mtime_ns,
             readonly: info.is_readonly(),
         };
-        let fp = FileFingerprint::from_windows_info(info);
+        let fp = FileFingerprint::from_windows_info(&info);
         let disk = Disk::File {
             stat,
             content: Some(recorded_id),

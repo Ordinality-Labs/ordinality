@@ -26,6 +26,7 @@ mod in_process;
 mod metadata;
 #[cfg(test)]
 mod shallow_help_tests;
+mod startup;
 #[cfg(test)]
 mod startup_cache_tests;
 #[cfg(test)]
@@ -37,12 +38,13 @@ pub use binary::run_binary;
 use in_process::finish_exit_code;
 pub use in_process::{run_in_process, InProcessOutput};
 
-use alias::expand_cli_aliases_from;
+use alias::expand_cli_aliases_with_state;
 #[cfg(test)]
-use alias::scan_leading_for_alias;
+use alias::{expand_cli_aliases_from, scan_leading_for_alias};
 use command_name::command_name;
 use fast_path::{execute_fast_path_binary, match_fast_path, run_fast_path, FastPath};
 use metadata::{command_label, supports_json};
+use startup::{StartupPrefsMode, StartupState, StartupUiContext};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -93,12 +95,9 @@ use crate::commands::who::{self, WhoArgs};
 use crate::commands::workspace::{self, WorkspaceCommand};
 use crate::commands::{cherry_pick, CherryPickArgs};
 use crate::commands::{undo_revision, undo_run, verify, OutputBuffer, RunContext};
-use crate::prefs::LayeredPreferences;
-use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice, Verbosity};
 use crate::CliError;
 use pqvcs_cli_mutate::commands::sparse::{self, SparseCommand};
-use pqvcs_cli_runtime::term::UiPreferences;
 
 use self::help::{
     help_topic_text, CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT,
@@ -341,52 +340,22 @@ fn is_json_mode(cli: &Cli) -> bool {
         )
 }
 
-#[derive(Default)]
-struct StartupUiContext {
-    ui_prefs: UiPreferences,
-    resolved_ctx: Option<RunContext>,
+fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
+    match command {
+        Command::Version(_) | Command::Completions(_) => StartupPrefsMode::None,
+        Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
+        _ => StartupPrefsMode::Repository,
+    }
 }
 
-fn is_repo_independent_command(command: &Command) -> bool {
-    matches!(command, Command::Version(_) | Command::Completions(_))
-}
-
+#[cfg(test)]
 fn load_ui_preferences(
     caller_cwd: Option<&Path>,
     change_dir: &[PathBuf],
     repository: Option<&Path>,
 ) -> StartupUiContext {
-    if !change_dir.is_empty() && repository.is_some() {
-        return StartupUiContext::default();
-    }
-    let resolved = match caller_cwd {
-        Some(cwd) => RunContext::resolve_from(cwd, change_dir, repository),
-        None => RunContext::resolve(change_dir, repository),
-    };
-    let Ok(ctx) = resolved else {
-        return StartupUiContext::default();
-    };
-    let (ctx, repo_dir) = match Repo::discover_repo(ctx.repo_dir()) {
-        Ok(discovered) => {
-            let repo_dir = discovered.as_ref().map(|d| d.repo_dir.clone());
-            (ctx.with_discovered_repo(discovered), repo_dir)
-        }
-        Err(_) => (ctx, None),
-    };
-    match LayeredPreferences::load(repo_dir.as_deref()) {
-        Ok(layered) => {
-            let ui_prefs = UiPreferences::from_layered(&layered);
-            let ctx = ctx.with_layered_preferences(repo_dir, layered);
-            StartupUiContext {
-                ui_prefs,
-                resolved_ctx: Some(ctx),
-            }
-        }
-        Err(_) => StartupUiContext {
-            ui_prefs: UiPreferences::default(),
-            resolved_ctx: Some(ctx),
-        },
-    }
+    let mut state = StartupState::new(caller_cwd);
+    state.load_ui_preferences(change_dir, repository, StartupPrefsMode::Repository)
 }
 
 fn run_with_sinks(
