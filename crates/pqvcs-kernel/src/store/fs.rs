@@ -255,17 +255,6 @@ impl FsStore {
         self.read_loose_or_pack_fallback(id)
     }
 
-    pub(super) fn get_with_index_snapshot(
-        &self,
-        id: &ObjectId,
-        snapshot: &PackIndexSnapshot,
-    ) -> Result<Vec<u8>, KernelError> {
-        if let Some(bytes) = self.pack_cache.get_with_index_snapshot(id, snapshot)? {
-            return Ok(bytes);
-        }
-        self.read_loose_or_pack_fallback(id)
-    }
-
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn pack_cache(&self) -> &PackCache {
