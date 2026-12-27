@@ -402,12 +402,19 @@ fn push_with_terminal_and_input(
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
-    checkout::checkout(&repo, &mut idx, &signer, &current.tree, &remaining_wc_tree).map_err(
-        |source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        },
-    )?;
+    let (_, wc_state) = checkout::checkout_with_state(
+        &repo,
+        &mut idx,
+        &signer,
+        &current.tree,
+        &remaining_wc_tree,
+        bridge.take_wc_state(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })?;
+    bridge.set_wc_state(wc_state);
 
     let mut out = format!(
         "stashed {} {}",
@@ -552,17 +559,19 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     if needs_checkout {
-        checkout::checkout(
+        let (_, wc_state) = checkout::checkout_with_state(
             &repo,
             &mut idx,
             &signer,
             &plan.current_wc.tree,
             &plan.merged_tree,
+            bridge.take_wc_state(),
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
         })?;
+        bridge.set_wc_state(wc_state);
     }
 
     let mut out = format!(
