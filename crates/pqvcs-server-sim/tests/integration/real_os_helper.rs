@@ -33,9 +33,10 @@ fn target_profile_dir() -> PathBuf {
     workspace_root().join("target").join("debug")
 }
 
-/// Locates `real_os_sim_helper` via nextest/Cargo env overrides, or builds it on
-/// demand from `pqvcs-server-sim-helper` once per test process under a
-/// cross-process file lock.
+/// Locates `real_os_sim_helper` via nextest/Cargo env overrides, an already-built
+/// binary in the active target profile directory (for example, extracted from a
+/// nextest archive), or builds it on demand from `pqvcs-server-sim-helper` once
+/// per test process under a cross-process file lock.
 pub(crate) fn real_os_sim_helper_binary() -> PathBuf {
     static HELPER_BIN: OnceLock<PathBuf> = OnceLock::new();
 
@@ -51,6 +52,16 @@ pub(crate) fn real_os_sim_helper_binary() -> PathBuf {
     HELPER_BIN
         .get_or_init(|| {
             let profile_dir = target_profile_dir();
+            let filename = if cfg!(windows) {
+                "real_os_sim_helper.exe"
+            } else {
+                "real_os_sim_helper"
+            };
+            let binary = profile_dir.join(filename);
+            if binary.is_file() {
+                return binary;
+            }
+
             let tmp_dir = profile_dir.parent().unwrap_or(&profile_dir).join("tmp");
             fs::create_dir_all(&tmp_dir).unwrap_or_else(|error| {
                 panic!(
@@ -78,31 +89,29 @@ pub(crate) fn real_os_sim_helper_binary() -> PathBuf {
                 )
             });
 
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-            let status = Command::new(cargo)
-                .args([
-                    "build",
-                    "--locked",
-                    "-p",
-                    "pqvcs-server-sim-helper",
-                    "--bin",
-                    "real_os_sim_helper",
-                ])
-                .current_dir(workspace_root())
-                .status()
-                .expect("spawn cargo build for real_os_sim_helper");
-            let _ = lock_file.unlock();
-            assert!(
-                status.success(),
-                "cargo build --locked -p pqvcs-server-sim-helper --bin real_os_sim_helper failed"
-            );
-
-            let filename = if cfg!(windows) {
-                "real_os_sim_helper.exe"
+            if !binary.is_file() {
+                let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+                let status = Command::new(cargo)
+                    .args([
+                        "build",
+                        "--locked",
+                        "-p",
+                        "pqvcs-server-sim-helper",
+                        "--bin",
+                        "real_os_sim_helper",
+                    ])
+                    .current_dir(workspace_root())
+                    .status()
+                    .expect("spawn cargo build for real_os_sim_helper");
+                let _ = lock_file.unlock();
+                assert!(
+                    status.success(),
+                    "cargo build --locked -p pqvcs-server-sim-helper --bin real_os_sim_helper failed"
+                );
             } else {
-                "real_os_sim_helper"
-            };
-            let binary = profile_dir.join(filename);
+                let _ = lock_file.unlock();
+            }
+
             assert!(
                 binary.is_file(),
                 "real_os_sim_helper binary is missing at {}",
