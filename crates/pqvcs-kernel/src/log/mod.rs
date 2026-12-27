@@ -67,7 +67,49 @@ pub struct StoredEntry {
     pub signature: Signature,
 }
 
+/// Borrowed view of one stored log entry (`pqvcs/storedentry/v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoredEntryRef<'a> {
+    /// The canonical Server_Envelope bytes.
+    pub(crate) envelope: &'a [u8],
+    /// The canonical signed payload bytes the client signed.
+    pub(crate) payload: &'a [u8],
+    /// The client's signature algorithm.
+    pub(crate) sig_alg: SigAlgorithm,
+    /// The client's signature bytes over the payload.
+    pub(crate) signature_bytes: &'a [u8],
+}
+
 impl StoredEntry {
+    /// Decodes a canonical `StoredEntry` without allocating owned buffers.
+    pub(crate) fn decode_ref(bytes: &[u8]) -> Result<StoredEntryRef<'_>, DecodeError> {
+        let mut d = Decoder::new(bytes, Self::TAG)?;
+        let envelope = d.bytes()?;
+        let payload = d.bytes()?;
+        let alg = d.bytes()?;
+        let signature_bytes = d.bytes()?;
+        d.finish()?;
+        let sig_alg = SigAlgorithm::from_id(alg).ok_or(DecodeError::InvalidValue {
+            field: "signature algorithm id",
+        })?;
+        Ok(StoredEntryRef {
+            envelope,
+            payload,
+            sig_alg,
+            signature_bytes,
+        })
+    }
+
+    /// Returns a borrowed view of this stored entry.
+    pub(crate) fn as_ref(&self) -> StoredEntryRef<'_> {
+        StoredEntryRef {
+            envelope: &self.envelope,
+            payload: &self.payload,
+            sig_alg: self.signature.alg(),
+            signature_bytes: self.signature.bytes(),
+        }
+    }
+
     /// Exact encoded byte length of this entry, saturating on overflow (used as
     /// a buffer capacity hint).
     #[doc(hidden)]
@@ -124,19 +166,11 @@ impl Canonical for StoredEntry {
     /// [`DecodeError::InvalidValue`] if the signature algorithm ID is not one
     /// the kernel defines.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
-        let envelope = d.bytes()?.to_vec();
-        let payload = d.bytes()?.to_vec();
-        let alg = d.bytes()?;
-        let signature = d.bytes()?.to_vec();
-        d.finish()?;
-        let alg = SigAlgorithm::from_id(alg).ok_or(DecodeError::InvalidValue {
-            field: "signature algorithm id",
-        })?;
+        let entry = Self::decode_ref(bytes)?;
         Ok(Self {
-            envelope,
-            payload,
-            signature: Signature::new(alg, signature),
+            envelope: entry.envelope.to_vec(),
+            payload: entry.payload.to_vec(),
+            signature: Signature::new(entry.sig_alg, entry.signature_bytes.to_vec()),
         })
     }
 }
