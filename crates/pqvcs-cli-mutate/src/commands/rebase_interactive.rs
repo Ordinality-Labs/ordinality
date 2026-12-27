@@ -31,7 +31,7 @@ use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
@@ -285,31 +285,29 @@ fn abort_rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let original_wc_tree = load_change(repo.store(), &original_wc_rev)?.tree;
 
     let needs_checkout = current_wc_tree != original_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &current_wc_tree, &original_wc_tree)?;
-    }
-    let op = record(
+    let batch = repo.store().batch();
+    batch.put(&original_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        op_type::RESTORE,
-        &original_view,
-        std::slice::from_ref(&original_wc_rev),
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &current_wc_tree,
+            to: &original_wc_tree,
+            ops: &[PendingOp {
+                op_type: op_type::RESTORE,
+                view: &original_view,
+                created: std::slice::from_ref(&original_wc_rev),
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &current_wc_tree,
-            &original_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    let op = tx_result.op;
+    if let Some(wc_state) = tx_result.wc_state {
         bridge.set_wc_state(wc_state);
     }
     remove_state(&repo)?;
@@ -672,32 +670,34 @@ fn pause_rebase(state: &RebaseState, force: bool, ctx: &RunContext) -> Result<()
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), state.current_head.clone())?;
 
-    let needs_checkout = old_wc_tree != target_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &target_tree)?;
-    }
     let (pause_op_kind, pause_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![state.current_head.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let needs_checkout = old_wc_tree != target_tree;
+    let batch = repo.store().batch();
+    batch.put(&next_view.encode()?)?;
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        pause_op_kind,
-        &next_view,
-        &pause_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &target_tree,
+            ops: &[PendingOp {
+                op_type: pause_op_kind,
+                view: &next_view,
+                created: &pause_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &target_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     save_state(&repo, state)?;
     super::finish_with_context(&repo, &mut idx, &signer, None).map_err(|source| {
         CliError::RecordedThenFailed {
@@ -724,6 +724,7 @@ fn finish_interactive_rebase(
     let base_view = load_view(repo.store(), &state.original_view_id)?;
     let head_change = load_change(repo.store(), &state.current_head)?;
 
+    let batch = repo.store().batch();
     let final_wc_rev = if let Some(orig_empty_wc) = state.trailing_empty_wc.take() {
         let new_wc_change = Change {
             id: ChangeId::random()?,
@@ -733,7 +734,7 @@ fn finish_interactive_rebase(
             description: Vec::new(),
             time: SystemClock.now(),
         };
-        let new_wc_id = repo.store().put(&new_wc_change.encode()?)?;
+        let new_wc_id = batch.put(&new_wc_change.encode()?)?;
         state.rewritten.insert(orig_empty_wc, new_wc_id.clone());
         state.created.push(new_wc_id.clone());
         new_wc_id
@@ -750,36 +751,35 @@ fn finish_interactive_rebase(
                 .unwrap_or_else(|| id.clone())
         })
         .with_workspace_revision(repo.workspace_name().as_bytes(), final_wc_rev.clone())?;
+    batch.put(&next_view.encode()?)?;
 
-    let new_wc_tree = load_change(repo.store(), &final_wc_rev)?.tree;
+    let new_wc_tree = head_change.tree;
     let needs_checkout = old_wc_tree != new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &old_wc_tree, &new_wc_tree)?;
-    }
-
     let (final_op_kind, final_outputs): (u64, Vec<ObjectId>) = if state.created.is_empty() {
         (op_type::RESTORE, vec![final_wc_rev.clone()])
     } else {
         (op_type::REBASE, state.created.clone())
     };
-    let op = record(
+    let tx_result = checkout::execute_transaction(
         &repo,
         &mut idx,
-        signer.resolve()?,
-        final_op_kind,
-        &next_view,
-        &final_outputs,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &old_wc_tree,
+            to: &new_wc_tree,
+            ops: &[PendingOp {
+                op_type: final_op_kind,
+                view: &next_view,
+                created: &final_outputs,
+                second_input: None,
+            }],
+            batch: Some(batch),
+            wc_state: None,
+            head_transition: None,
+            skip_checkout: !needs_checkout,
+        },
     )?;
-
-    if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_wc_tree, &new_wc_tree).map_err(
-            |source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            },
-        )?;
-    }
+    let op = tx_result.op;
     remove_state(&repo)?;
 
     let rebased_count = state.created.len();
