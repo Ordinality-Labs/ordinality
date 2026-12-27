@@ -51,13 +51,29 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "name: linux-nextest-archive",
             "name: linux-e5-test-adapter",
             'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"',
+            "id: ord_cache",
+            "path: target/debug/ord",
             "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'",
+            "if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
             "uses: ./actions/setup-rust-toolchain",
+            "uses: ./actions/cargo-registry-cache",
+            "scripts/aws-lc-prefix.py cache-key",
+            "path: ~/.cache/aws-lc-prefix",
+            "scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix",
             "cargo build --locked -q -p pqvcs-cli --bin ord",
             'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
         ):
             self.assertIn(expected, linux_e5)
         self.assertNotIn("rust-target-", linux_e5)
+
+        linux_conformance_static = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
+        for expected in (
+            "if: env.PQVCS_RUN_AWS_LC_INTEGRATION != '0' && steps.boundary_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'",
+            "scripts/aws-lc-prefix.py cache-key",
+            "path: ~/.cache/aws-lc-prefix",
+            "scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix",
+        ):
+            self.assertIn(expected, linux_conformance_static)
 
         self.assertIn(
             "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",

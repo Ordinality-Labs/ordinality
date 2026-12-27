@@ -24,6 +24,7 @@
 
 pub mod error;
 pub mod file;
+mod helper_pool;
 pub mod signer;
 
 pub use error::KeyStoreError;
@@ -37,3 +38,5 @@ pub use signer::{
 mod backend_file_store_hooks;
 #[cfg(test)]
 mod backend_prop_keystore;
+#[cfg(all(test, unix))]
+mod helper_pool_tests;

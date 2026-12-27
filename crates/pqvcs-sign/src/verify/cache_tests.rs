@@ -593,7 +593,9 @@ fn run_rekor_batch_checkpoint_case(
 
     use crate::base64::encode_standard;
     use crate::json::Json;
-    use crate::rekor::{derive_rekor_key_id, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA};
+    use crate::rekor::{
+        derive_rekor_key_id, rekor_log_id_for_public_key, rfc6962_leaf_hash, REKOR_PROOF_SCHEMA,
+    };
 
     let dir = std::env::temp_dir().join(format!(
         "pqvcs-sign-rekor-batch-{label}-{}",
@@ -606,8 +608,8 @@ fn run_rekor_batch_checkpoint_case(
     let file_count = 16usize;
     let integrated_time = 1_750_000_000u64;
     let origin = format!("rekor.example.test - {label}");
-    let log_id = hex::encode(pk_bytes);
-    let log_key_id = derive_rekor_key_id(&log_id, &origin);
+    let log_id = rekor_log_id_for_public_key(pk_bytes).unwrap();
+    let log_key_id = derive_rekor_key_id(pk_bytes, &origin);
 
     let mut files = Vec::with_capacity(file_count);
     let mut stmt_ids = Vec::with_capacity(file_count);

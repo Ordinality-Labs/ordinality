@@ -75,7 +75,7 @@ fn convert_rekor_response_to_proof_is_byte_identical_and_matches_parsed_json() {
         r#"{{"entry-uuid-1":{{"body":"eyJ0ZXN0IjoxfQ==","integratedTime":1750000001,"logID":"deadbeef","logIndex":7,"verification":{{"signedEntryTimestamp":"c2V0LWJ5dGVz","inclusionProof":{{"checkpoint":"rekor.sigstore.dev - 1\n8\nAAAA\n\n\u2014 rekor.sigstore.dev AAAAAAAA\n","hashes":["{h0_hex}"],"logIndex":7,"rootHash":"{root_hex}","treeSize":8}}}}}}}}"#
     );
     let (rendered, parsed) =
-        convert_rekor_response_to_proof(&resp, "sha384:0123456789abcdef").unwrap();
+        convert_rekor_response_to_proof(&resp, "sha384:0123456789abcdef", None).unwrap();
 
     let expected = format!(
         concat!(
@@ -90,6 +90,11 @@ fn convert_rekor_response_to_proof_is_byte_identical_and_matches_parsed_json() {
     );
     assert_eq!(rendered, expected);
     assert_eq!(parse_json(&rendered).unwrap(), parsed);
+
+    let pk_hex = "11".repeat(32);
+    let (rendered_with_pk, parsed_with_pk) =
+        convert_rekor_response_to_proof(&resp, "sha384:0123456789abcdef", Some(&pk_hex)).unwrap();
+    assert_eq!(parse_json(&rendered_with_pk).unwrap(), parsed_with_pk);
 }
 
 #[test]
@@ -140,8 +145,8 @@ fn verify_rekor_proof_parsed_caches_ecdsa_p256_and_ed25519_and_enforces_anchors(
             "{note_body}\n\u{2014} rekor.example.test {}\n",
             encode_standard(&sig_with_hint)
         );
-        let log_id = hex::encode(&pk_bytes);
-        let log_key_id = derive_rekor_key_id(&log_id, &origin);
+        let log_id = rekor_log_id_for_public_key(&pk_bytes).unwrap();
+        let log_key_id = derive_rekor_key_id(&pk_bytes, &origin);
 
         let proof0_text = build_signed_rekor_proof_json(
             &stmt0_id,
