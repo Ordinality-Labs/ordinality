@@ -10,29 +10,34 @@ Usage:
 Fails when:
   - any non-allowlisted production or test source file exceeds `--max-lines`
     (default 1000),
-  - any allowlisted file exceeds its recorded baseline line count, or
+  - any allowlisted file exceeds its recorded baseline line count,
+  - any production Rust file contains inline `#[cfg(test)] mod <name> { ... }`
+    lines exceeding its recorded `inline_test_allowlist` cap (default 0), or
   - with `--check-slack`, any baseline entry is missing from disk, is at or
-    below `--max-lines`, or exceeds the file's current line count by more than
-    `--slack-tolerance` (default 0 lines).
+    below its default limit (`--max-lines` or 0 inline test lines), or exceeds
+    the file's current count by more than `--slack-tolerance` (default 0 lines).
 
 Tracked source files covered:
   - Production files:
-      * Rust files under `crates/*/src/**/*.rs` excluding dedicated test files
-        (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
-      * Python files under `scripts/`, `docs/`, and `.opencode/` excluding unit
-        test files (`test_*.py` or `*_test.py`).
+      * Rust files under `crates/*/src/**/*.rs` and `sidecars/*/src/**/*.rs`
+        excluding dedicated test files (`tests.rs`, `*_tests.rs`, or files
+        inside any `tests/` directory).
+      * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
+        `infra/`, and `actions/` excluding unit test files (`test_*.py` or
+        `*_test.py`).
       * Shell, PowerShell, JavaScript, TypeScript, CSS, and HTML files
-        (`.sh`, `.ps1`, `.js`, `.ts`, `.css`, `.html`) under `scripts/`, `docs/`,
-        and `.opencode/` excluding test scripts/files.
+        (`.sh`, `.ps1`, `.js`, `.ts`, `.css`, `.html`) under `scripts/`,
+        `docs/`, `.opencode/`, `editors/`, `infra/`, and `actions/` excluding
+        test scripts/files.
   - Test files:
-      * Rust files under `crates/*/tests/**/*.rs`, plus `tests.rs`, `*_tests.rs`,
-        and `crates/*/src/**/tests/**/*.rs`.
+      * Rust files under `crates/*/tests/**/*.rs` and `sidecars/*/tests/**/*.rs`,
+        plus `tests.rs`, `*_tests.rs`, and `{crates,sidecars}/*/src/**/tests/**/*.rs`.
       * Python test files (`test_*.py` or `*_test.py`) under `scripts/`, `docs/`,
-        and `.opencode/`.
+        `.opencode/`, `editors/`, `infra/`, and `actions/`.
       * Test scripts/files (e.g. `selftest.sh`, `*-test.*`, `*_test.*`,
         `test_*.*`, `test-*.*`, `*.test.*`, `*.spec.*`, or files under `tests/`)
-        with tracked script/web extensions under `scripts/`, `docs/`, and
-        `.opencode/`.
+        with tracked script/web extensions under `scripts/`, `docs/`,
+        `.opencode/`, `editors/`, `infra/`, and `actions/`.
 """
 
 from __future__ import annotations
@@ -40,18 +45,28 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scripts.rust_lexer import (
+    skip_balanced as _skip_balanced,
+    tokenize_rust as _tokenize_rust,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
 DEFAULT_MAX_LINES = 1000
-SCAN_ROOTS = ("crates", "scripts", "docs", ".opencode")
-SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode")
+DEFAULT_MAX_INLINE_TEST_LINES = 0
+RUST_ROOTS = ("crates", "sidecars")
+SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode")
+SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions")
 SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".ts", ".css", ".html")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
+TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
+_INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg\s*\([^)]*\btest\b")
 TIGHTEN_HINT = (
     "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
     "to lower caps and prune stale baseline entries."
@@ -64,6 +79,7 @@ class RatchetResult:
     test_checked: int = 0
     prod_allowlisted: int = 0
     test_allowlisted: int = 0
+    inline_test_allowlisted: int = 0
     violations: list[str] = field(default_factory=list)
     slack_violations: list[str] = field(default_factory=list)
 
@@ -77,7 +93,7 @@ class RatchetResult:
 
 
 def _is_script_or_web_test(parts: list[str], filename: str) -> bool:
-    """Return True if a tracked script or web file under scripts/, docs/, or .opencode/ is a test file."""
+    """Return True if a tracked script or web file under SCRIPT_AND_WEB_ROOTS is a test file."""
     if "tests" in parts[1:-1]:
         return True
     stem = filename.rsplit(".", 1)[0]
@@ -96,7 +112,7 @@ def classify_source(rel_posix: str) -> str | None:
     filename = parts[-1]
 
     if filename.endswith(".rs"):
-        if len(parts) < 4 or parts[0] != "crates":
+        if len(parts) < 4 or parts[0] not in RUST_ROOTS:
             return None
         if parts[2] == "tests":
             return "test"
@@ -138,6 +154,71 @@ def is_test_source(rel_posix: str) -> bool:
 def count_lines(path: Path) -> int:
     """Count lines in a binary-safe way (handles CRLF and embedded NUL bytes)."""
     return len(path.read_bytes().splitlines())
+
+
+def count_inline_test_lines(source: str) -> int:
+    """Count inclusive lines occupied by inline `#[cfg(test)] mod <name> { ... }` blocks.
+
+    Uses `scripts/rust_lexer.py` so comments, string/raw-string literals,
+    `#[cfg(test)]` struct fields/functions, `#[cfg(not(test))]`, and external
+    `#[cfg(test)] mod tests;` declarations are ignored.
+    """
+    if "test" not in source or "mod" not in source or "{" not in source:
+        return 0
+    if _INLINE_TEST_CFG_PREFILTER_RE.search(source) is None:
+        return 0
+
+    tokens = _tokenize_rust(
+        source,
+        skip_inner_attrs=True,
+        emit_attrs=True,
+        emit_strings=False,
+        coalesce_double_colon=True,
+    )
+    total = 0
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if tokens[i][0] == "ATTR":
+            test_attr_line: int | None = None
+            while i < n and tokens[i][0] == "ATTR":
+                if test_attr_line is None and TEST_CFG_RE.match(tokens[i][1]):
+                    test_attr_line = tokens[i][2]
+                i += 1
+            if test_attr_line is not None and i < n:
+                j = i
+                if tokens[j][0] == "IDENT" and tokens[j][1] == "pub":
+                    j += 1
+                    if j < n and tokens[j][0] == "PUNCT" and tokens[j][1] == "(":
+                        j = _skip_balanced(tokens, j, "(", ")")
+                if (
+                    j + 2 < n
+                    and tokens[j][0] == "IDENT"
+                    and tokens[j][1] == "mod"
+                    and tokens[j + 1][0] == "IDENT"
+                    and tokens[j + 2][0] == "PUNCT"
+                    and tokens[j + 2][1] == "{"
+                ):
+                    end_idx = _skip_balanced(tokens, j + 2, "{", "}")
+                    end_line = tokens[end_idx - 1][2]
+                    total += end_line - test_attr_line + 1
+                    i = end_idx
+                    continue
+            continue
+        i += 1
+    return total
+
+
+def _count_file_metrics(rel: str, full: Path, category: str) -> tuple[int, int]:
+    """Return `(total_lines, inline_test_lines)` for a source file in a single read."""
+    raw = full.read_bytes()
+    lines = len(raw.splitlines())
+    if category != "production" or not rel.endswith(".rs"):
+        return lines, 0
+    if b"test" not in raw or b"mod" not in raw or b"{" not in raw:
+        return lines, 0
+    source = raw.decode("utf-8", errors="surrogateescape")
+    return lines, count_inline_test_lines(source)
 
 
 def iter_source_files(
@@ -216,14 +297,15 @@ def _parse_allowlist_section(raw: dict[str, object], section: str, path: Path) -
     return parsed
 
 
-def load_baseline(path: Path) -> tuple[int, dict[str, int], dict[str, int]]:
+def load_baseline(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[str, int]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Baseline {path} must be a JSON object")
     max_lines = int(raw.get("max_lines", DEFAULT_MAX_LINES))
     allowlist = _parse_allowlist_section(raw, "allowlist", path)
     test_allowlist = _parse_allowlist_section(raw, "test_allowlist", path)
-    return max_lines, allowlist, test_allowlist
+    inline_test_allowlist = _parse_allowlist_section(raw, "inline_test_allowlist", path)
+    return max_lines, allowlist, test_allowlist, inline_test_allowlist
 
 
 def _save_baseline(
@@ -231,11 +313,13 @@ def _save_baseline(
     max_lines: int,
     allowlist: dict[str, int],
     test_allowlist: dict[str, int],
+    inline_test_allowlist: dict[str, int],
 ) -> None:
     payload = {
         "max_lines": max_lines,
         "allowlist": dict(sorted(allowlist.items())),
         "test_allowlist": dict(sorted(test_allowlist.items())),
+        "inline_test_allowlist": dict(sorted(inline_test_allowlist.items())),
     }
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
     baseline_path.write_text(
@@ -248,17 +332,21 @@ def _save_baseline(
 def write_baseline(root: Path, baseline_path: Path, max_lines: int) -> int:
     prod_entries: dict[str, int] = {}
     test_entries: dict[str, int] = {}
+    inline_test_entries: dict[str, int] = {}
     for rel, full, category in iter_source_files(root):
-        lines = count_lines(full)
+        lines, inline_lines = _count_file_metrics(rel, full, category)
         if lines > max_lines:
             if category == "production":
                 prod_entries[rel] = lines
             else:
                 test_entries[rel] = lines
-    _save_baseline(baseline_path, max_lines, prod_entries, test_entries)
+        if inline_lines > DEFAULT_MAX_INLINE_TEST_LINES:
+            inline_test_entries[rel] = inline_lines
+    _save_baseline(baseline_path, max_lines, prod_entries, test_entries, inline_test_entries)
     print(
         f"Wrote file-size ratchet baseline to {baseline_path} "
-        f"({len(prod_entries)} production files and {len(test_entries)} test files over {max_lines} lines)."
+        f"({len(prod_entries)} production files and {len(test_entries)} test files over {max_lines} lines; "
+        f"{len(inline_test_entries)} production Rust files with inline #[cfg(test)] modules)."
     )
     return 0
 
@@ -269,21 +357,25 @@ def tighten_baseline(
     max_lines_override: int | None = None,
 ) -> int:
     """Lower existing baseline caps and prune stale/missing entries without ever raising caps or adding files."""
-    baseline_max, allowlist, test_allowlist = load_baseline(baseline_path)
+    baseline_max, allowlist, test_allowlist, inline_test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
 
     current_prod: dict[str, int] = {}
     current_test: dict[str, int] = {}
+    current_inline: dict[str, int] = {}
     for rel, full, category in iter_source_files(root):
-        lines = count_lines(full)
+        lines, inline_lines = _count_file_metrics(rel, full, category)
         if category == "production":
             current_prod[rel] = lines
+            if rel.endswith(".rs"):
+                current_inline[rel] = inline_lines
         else:
             current_test[rel] = lines
 
     def tighten_section(
         existing: dict[str, int],
         current: dict[str, int],
+        default_limit: int,
     ) -> tuple[dict[str, int], int, int, int]:
         updated: dict[str, int] = {}
         removed = 0
@@ -294,7 +386,7 @@ def tighten_baseline(
                 removed += 1
                 continue
             lines = current[rel]
-            if lines <= max_lines:
+            if lines <= default_limit:
                 removed += 1
                 continue
             new_cap = min(cap, lines)
@@ -304,17 +396,25 @@ def tighten_baseline(
             updated[rel] = new_cap
         return updated, removed, lowered, slack_removed
 
-    new_prod, prod_removed, prod_lowered, prod_slack = tighten_section(allowlist, current_prod)
-    new_test, test_removed, test_lowered, test_slack = tighten_section(test_allowlist, current_test)
+    new_prod, prod_removed, prod_lowered, prod_slack = tighten_section(
+        allowlist, current_prod, max_lines
+    )
+    new_test, test_removed, test_lowered, test_slack = tighten_section(
+        test_allowlist, current_test, max_lines
+    )
+    new_inline, inline_removed, inline_lowered, inline_slack = tighten_section(
+        inline_test_allowlist, current_inline, DEFAULT_MAX_INLINE_TEST_LINES
+    )
 
-    _save_baseline(baseline_path, max_lines, new_prod, new_test)
-    total_removed = prod_removed + test_removed
-    total_lowered = prod_lowered + test_lowered
-    total_slack = prod_slack + test_slack
+    _save_baseline(baseline_path, max_lines, new_prod, new_test, new_inline)
+    total_removed = prod_removed + test_removed + inline_removed
+    total_lowered = prod_lowered + test_lowered + inline_lowered
+    total_slack = prod_slack + test_slack + inline_slack
     print(
         f"Tightened file-size ratchet baseline at {baseline_path}: "
         f"removed {total_removed} stale/missing entry(s), lowered {total_lowered} cap(s) "
-        f"(-{total_slack} slack lines); {len(new_prod)} production and {len(new_test)} test entries remain."
+        f"(-{total_slack} slack lines); {len(new_prod)} production, {len(new_test)} test, "
+        f"and {len(new_inline)} inline-test entries remain."
     )
     return 0
 
@@ -328,20 +428,40 @@ def check_ratchet(
     slack_tolerance: int = 0,
 ) -> RatchetResult:
     """Check production and test files (full workspace or explicit paths) against the ratchet baseline."""
-    baseline_max, allowlist, test_allowlist = load_baseline(baseline_path)
+    baseline_max, allowlist, test_allowlist, inline_test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
 
     files = iter_source_files(root, paths=paths)
     result = RatchetResult()
     scanned_prod: dict[str, int] = {}
     scanned_test: dict[str, int] = {}
+    scanned_inline: dict[str, int] = {}
 
     for rel, full, category in files:
-        lines = count_lines(full)
+        lines, inline_lines = _count_file_metrics(rel, full, category)
         if category == "production":
             result.prod_checked += 1
             scanned_prod[rel] = lines
             section_allowlist = allowlist
+            if rel.endswith(".rs"):
+                scanned_inline[rel] = inline_lines
+                if inline_lines > DEFAULT_MAX_INLINE_TEST_LINES:
+                    if rel not in inline_test_allowlist:
+                        result.violations.append(
+                            f"{rel}: {inline_lines} inline #[cfg(test)] module lines exceeds the "
+                            f"{DEFAULT_MAX_INLINE_TEST_LINES}-line limit (new inline #[cfg(test)] "
+                            "module; extract tests into a sibling tests.rs file declared with "
+                            "#[cfg(test)] mod tests;)"
+                        )
+                    else:
+                        inline_limit = inline_test_allowlist[rel]
+                        result.inline_test_allowlisted += 1
+                        if inline_lines > inline_limit:
+                            result.violations.append(
+                                f"{rel}: {inline_lines} inline #[cfg(test)] module lines exceeds "
+                                f"recorded inline_test_allowlist baseline of {inline_limit} lines "
+                                f"(+{inline_lines - inline_limit} lines)"
+                            )
         else:
             result.test_checked += 1
             scanned_test[rel] = lines
@@ -378,6 +498,7 @@ def check_ratchet(
             section_name: str,
             section_allowlist: dict[str, int],
             scanned: dict[str, int],
+            default_limit: int,
         ) -> None:
             for rel, cap in sorted(section_allowlist.items()):
                 if rel not in scanned:
@@ -387,9 +508,9 @@ def check_ratchet(
                         )
                     continue
                 lines = scanned[rel]
-                if lines <= max_lines:
+                if lines <= default_limit:
                     result.slack_violations.append(
-                        f"{rel}: stale {section_name} entry ({lines} lines <= {max_lines}-line limit; recorded cap {cap})"
+                        f"{rel}: stale {section_name} entry ({lines} lines <= {default_limit}-line limit; recorded cap {cap})"
                     )
                 elif cap - lines > slack_tolerance:
                     result.slack_violations.append(
@@ -397,8 +518,14 @@ def check_ratchet(
                         f"(slack tolerance {slack_tolerance})"
                     )
 
-        audit_section("allowlist", allowlist, scanned_prod)
-        audit_section("test_allowlist", test_allowlist, scanned_test)
+        audit_section("allowlist", allowlist, scanned_prod, max_lines)
+        audit_section("test_allowlist", test_allowlist, scanned_test, max_lines)
+        audit_section(
+            "inline_test_allowlist",
+            inline_test_allowlist,
+            scanned_inline,
+            DEFAULT_MAX_INLINE_TEST_LINES,
+        )
 
     return result
 
@@ -553,7 +680,8 @@ def main(argv: list[str]) -> int:
     print(
         f"File-size ratchet passed ({result.prod_checked} production files checked, "
         f"{result.test_checked} test files checked; "
-        f"{result.prod_allowlisted} production and {result.test_allowlisted} test "
+        f"{result.prod_allowlisted} production, {result.test_allowlisted} test, "
+        f"and {result.inline_test_allowlisted} inline-test "
         "allowlisted legacy files within baseline)."
     )
     return 0

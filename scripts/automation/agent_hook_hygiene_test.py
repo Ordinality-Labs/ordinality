@@ -26,14 +26,20 @@ TRACKED_HOOK_FILES: tuple[tuple[str, Path], ...] = (
 )
 
 from scripts.automation.agent_navigation_hygiene_support import (
+    ASYNC_TOOL_MATCHER_TOKENS,
     CLAUDE_EDIT_MATCHER_TOKENS,
+    CLAUDE_POST_TOOL_EXTENDED_MATCHERS,
+    CLAUDE_STOP_HOOK_EVENTS,
     HOOK_COMMAND_KEYS,
     MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
     MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
     MAX_CLAUDE_SESSION_START_TIMEOUT,
     _is_valid_bounded_timeout,
     _iter_hook_maps,
+    find_claude_hook_hygiene_violations,
 )
+
+CLAUDE_STOP_HOOK_EVENTS_LOWER = frozenset(event.lower() for event in CLAUDE_STOP_HOOK_EVENTS)
 
 MAX_TOOL_HOOK_TIMEOUT = 10
 MAX_NON_CLAUDE_HOOK_TIMEOUT = 30
@@ -47,7 +53,7 @@ MISSING_CLI_WARNING_MARKERS: tuple[str, ...] = (
 
 
 def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[str]:
-    """Validate bounded timeouts, async edit hooks, and silent missing-CLI fallback across editors."""
+    """Validate bounded timeouts, async tool/stop hooks, SessionStart hygiene, and silent fallback."""
     if not isinstance(payload, dict):
         return [f"{source}: top-level hook config must be an object"]
 
@@ -55,12 +61,18 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
     normalized_source = source.replace("\\", "/")
     is_claude = normalized_source.endswith(".claude/settings.json")
     is_copilot = normalized_source.endswith(".github/hooks/entire.json")
+    is_cursor = normalized_source.endswith(".cursor/hooks.json")
+    supports_async = not is_cursor and not is_copilot
 
     for hook_map in _iter_hook_maps(payload):
         for event_name, entries in hook_map.items():
             if not isinstance(event_name, str) or not isinstance(entries, list):
                 continue
             event_lower = event_name.lower()
+            is_session_start = event_lower == "sessionstart"
+            is_claude_stop = is_claude and event_lower in CLAUDE_STOP_HOOK_EVENTS_LOWER
+            sync_session_start_count = 0
+
             for idx, entry in enumerate(entries):
                 if not isinstance(entry, dict):
                     continue
@@ -70,8 +82,12 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                     if isinstance(matcher, str)
                     else set()
                 )
-                is_edit_pretool = event_lower == "pretooluse" and bool(
-                    matcher_tokens & CLAUDE_EDIT_MATCHER_TOKENS
+                is_async_tool_hook = event_lower in {"pretooluse", "posttooluse"} and bool(
+                    matcher_tokens & ASYNC_TOOL_MATCHER_TOKENS
+                )
+                is_claude_short_tool = is_claude and is_async_tool_hook and (
+                    event_lower == "pretooluse"
+                    or not (matcher_tokens & CLAUDE_POST_TOOL_EXTENDED_MATCHERS)
                 )
                 nested = entry.get("hooks")
                 hook_items: list[tuple[str, dict[str, Any]]] = []
@@ -89,17 +105,20 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                     if not is_command:
                         continue
 
+                    if is_session_start and hook.get("async") is not True:
+                        sync_session_start_count += 1
+
                     timeout_key = (
                         "timeoutSec"
                         if is_copilot or ("bash" in hook and "command" not in hook)
                         else "timeout"
                     )
                     timeout = hook.get(timeout_key)
-                    if is_claude:
-                        if is_edit_pretool:
+                    if is_session_start:
+                        max_timeout = MAX_CLAUDE_SESSION_START_TIMEOUT
+                    elif is_claude:
+                        if is_claude_short_tool:
                             max_timeout = MAX_CLAUDE_EDIT_HOOK_TIMEOUT
-                        elif event_lower == "sessionstart":
-                            max_timeout = MAX_CLAUDE_SESSION_START_TIMEOUT
                         else:
                             max_timeout = MAX_CLAUDE_COMMAND_HOOK_TIMEOUT
                     elif event_lower in {"pretooluse", "posttooluse"}:
@@ -113,9 +132,15 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                             f"{timeout_key!r} <= {max_timeout}s (got {timeout!r})"
                         )
 
-                    if is_edit_pretool and hook.get("async") is not True:
+                    if supports_async and is_async_tool_hook and hook.get("async") is not True:
                         violations.append(
-                            f"{source}: {loc} edit PreToolUse hook must set 'async': true "
+                            f"{source}: {loc} {event_name} tool hook must set 'async': true "
+                            f"(got {hook.get('async')!r})"
+                        )
+
+                    if is_claude_stop and hook.get("async") is not True:
+                        violations.append(
+                            f"{source}: {loc} {event_name} hook must set 'async': true "
                             f"(got {hook.get('async')!r})"
                         )
 
@@ -124,6 +149,11 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                         if not isinstance(cmd_value, str):
                             continue
                         lowered = cmd_value.lower()
+                        if is_session_start and "user-prompt-submit" in lowered:
+                            violations.append(
+                                f"{source}: {loc}.{cmd_key} invokes duplicate 'user-prompt-submit' "
+                                f"under {event_name}; run it only in UserPromptSubmit"
+                            )
                         matched_markers = [
                             marker for marker in MISSING_CLI_WARNING_MARKERS if marker in lowered
                         ]
@@ -133,6 +163,12 @@ def find_hook_hygiene_violations(payload: dict[str, Any], source: str) -> list[s
                                 f"{source}: {loc}.{cmd_key} emits missing-CLI warning "
                                 f"({markers_str}); missing 'entire' must exit silently"
                             )
+
+            if is_session_start and sync_session_start_count > 1:
+                violations.append(
+                    f"{source}: {event_name} chains {sync_session_start_count} synchronous "
+                    f"command hooks; expected at most 1"
+                )
     return violations
 
 
@@ -170,7 +206,12 @@ class AgentHookHygieneMixin:
                             {
                                 "matcher": "Agent",
                                 "hooks": [
-                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'exit 0'",
+                                        "async": True,
+                                        "timeout": 10,
+                                    }
                                 ],
                             },
                         ],
@@ -339,8 +380,320 @@ class AgentHookHygieneMixin:
                     }
                 },
             ),
+            (
+                "synchronous Agent PreToolUse hook in agents config",
+                ".agents/hooks.json",
+                {
+                    "entire": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Agent",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous Task PostToolUse hook in factory config",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "PostToolUse": [
+                            {
+                                "matcher": "Task",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous Skill PostToolUse hook in claude config",
+                ".claude/settings.json",
+                {
+                    "hooks": {
+                        "PostToolUse": [
+                            {
+                                "matcher": "Skill",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 30}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "synchronous Stop hook in claude config",
+                ".claude/settings.json",
+                {
+                    "hooks": {
+                        "Stop": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 30}
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "120s timeout in claude Stop hook",
+                ".claude/settings.json",
+                {
+                    "hooks": {
+                        "Stop": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'exit 0'",
+                                        "async": True,
+                                        "timeout": 120,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "chained synchronous SessionStart hooks in factory config",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10},
+                                    {"type": "command", "command": "sh -c 'exit 0'", "timeout": 10},
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "duplicate user-prompt-submit under SessionStart in factory config",
+                ".factory/settings.json",
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "matcher": "",
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": "sh -c 'exec entire hooks factoryai-droid user-prompt-submit'",
+                                        "timeout": 10,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                },
+            ),
         )
         for label, source, payload in regressions:
             with self.subTest(regression=label):
                 violations = find_hook_hygiene_violations(payload, source)
+                self.assertTrue(violations, f"expected violation for {label}")
+
+    def test_claude_settings_edit_hooks_are_async_and_all_hooks_have_bounded_timeouts(self) -> None:
+        payload = json.loads(CLAUDE_SETTINGS_PATH.read_text(encoding="utf-8"))
+        violations = find_claude_hook_hygiene_violations(payload, ".claude/settings.json")
+        self.assertEqual(violations, [], "\n".join(violations))
+
+    def test_claude_hook_hygiene_detector_catches_regressions(self) -> None:
+        self.assertEqual(MAX_CLAUDE_COMMAND_HOOK_TIMEOUT, 30)
+        base_payload: dict[str, Any] = {
+            "hooks": {
+                "PostToolUse": [
+                    {
+                        "matcher": "Agent",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    },
+                    {
+                        "matcher": "Skill",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    },
+                    {
+                        "matcher": "Bash",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    },
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 5,
+                            }
+                        ],
+                    },
+                    {
+                        "matcher": "Agent",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 10,
+                            }
+                        ],
+                    },
+                ],
+                "SessionStart": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 5}],
+                    }
+                ],
+                "SessionEnd": [
+                    {
+                        "matcher": "",
+                        "hooks": [{"type": "command", "command": "sh -c 'exit 0'", "timeout": 10}],
+                    }
+                ],
+                "Stop": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                ],
+                "StopFailure": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                ],
+                "SubagentStop": [
+                    {
+                        "matcher": "",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "sh -c 'exit 0'",
+                                "async": True,
+                                "timeout": 30,
+                            }
+                        ],
+                    }
+                ],
+            }
+        }
+        self.assertEqual(find_claude_hook_hygiene_violations(base_payload, "clean.json"), [])
+
+        regressions: list[tuple[str, dict[str, Any]]] = []
+
+        sync_edit = json.loads(json.dumps(base_payload))
+        del sync_edit["hooks"]["PreToolUse"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous edit hook", sync_edit))
+
+        slow_edit = json.loads(json.dumps(base_payload))
+        slow_edit["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("excessive edit timeout", slow_edit))
+
+        sync_pre_agent = json.loads(json.dumps(base_payload))
+        del sync_pre_agent["hooks"]["PreToolUse"][1]["hooks"][0]["async"]
+        regressions.append(("synchronous PreToolUse Agent hook", sync_pre_agent))
+
+        slow_pre_agent = json.loads(json.dumps(base_payload))
+        slow_pre_agent["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] = 30
+        regressions.append(("excessive PreToolUse Agent timeout", slow_pre_agent))
+
+        sync_post_agent = json.loads(json.dumps(base_payload))
+        del sync_post_agent["hooks"]["PostToolUse"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Agent hook", sync_post_agent))
+
+        sync_post_skill = json.loads(json.dumps(base_payload))
+        del sync_post_skill["hooks"]["PostToolUse"][1]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Skill hook", sync_post_skill))
+
+        sync_post_bash = json.loads(json.dumps(base_payload))
+        del sync_post_bash["hooks"]["PostToolUse"][2]["hooks"][0]["async"]
+        regressions.append(("synchronous PostToolUse Bash hook", sync_post_bash))
+
+        sync_stop = json.loads(json.dumps(base_payload))
+        del sync_stop["hooks"]["Stop"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous Stop hook", sync_stop))
+
+        sync_stop_failure = json.loads(json.dumps(base_payload))
+        del sync_stop_failure["hooks"]["StopFailure"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous StopFailure hook", sync_stop_failure))
+
+        sync_subagent_stop = json.loads(json.dumps(base_payload))
+        del sync_subagent_stop["hooks"]["SubagentStop"][0]["hooks"][0]["async"]
+        regressions.append(("synchronous SubagentStop hook", sync_subagent_stop))
+
+        slow_stop = json.loads(json.dumps(base_payload))
+        slow_stop["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 120
+        regressions.append(("120s Claude Stop timeout", slow_stop))
+
+        unbounded_session_end = json.loads(json.dumps(base_payload))
+        del unbounded_session_end["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"]
+        regressions.append(("unbounded SessionEnd", unbounded_session_end))
+
+        slow_session_start = json.loads(json.dumps(base_payload))
+        slow_session_start["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 30
+        regressions.append(("slow SessionStart", slow_session_start))
+
+        unbounded_bash = json.loads(json.dumps(base_payload))
+        del unbounded_bash["hooks"]["PostToolUse"][2]["hooks"][0]["timeout"]
+        regressions.append(("unbounded PostToolUse Bash", unbounded_bash))
+
+        missing_stop = json.loads(json.dumps(base_payload))
+        del missing_stop["hooks"]["Stop"]
+        regressions.append(("missing Stop lifecycle hook", missing_stop))
+
+        for label, payload in regressions:
+            with self.subTest(regression=label):
+                violations = find_claude_hook_hygiene_violations(payload, f"{label}.json")
                 self.assertTrue(violations, f"expected violation for {label}")
