@@ -235,6 +235,172 @@ fn three_way_synthesis_merges_clean_hunk_and_conflicts_overlapping_hunk() {
     );
 }
 
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn sample_apply_args(save: bool) -> super::ApplyArgs {
+    super::ApplyArgs {
+        strip: 1,
+        reverse: false,
+        check: false,
+        dry_run: false,
+        three_way: true,
+        save,
+        message: None,
+        no_verify: false,
+        force: false,
+        patches: Vec::new(),
+    }
+}
+
+fn sample_apply_plan(with_conflicts: bool) -> super::ApplyPlan {
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::{Change, ChangeId};
+
+    let tree = ObjectId::of_encoded(HashAlgorithm::Sha384, b"apply-test-tree");
+    let current = Change {
+        id: ChangeId([0x11; 16]),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: tree.clone(),
+        description: Vec::new(),
+        time: 0,
+    };
+    let mut files = vec![
+        super::FileOutcome {
+            path: b"new.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Created,
+            hunks: 1,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"src/lib.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Modified,
+            hunks: 2,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"old.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Deleted,
+            hunks: 1,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"dst.rs".to_vec(),
+            old_path: Some(b"src.rs".to_vec()),
+            status: super::FileOutcomeStatus::Renamed,
+            hunks: 0,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"img.png".to_vec(),
+            old_path: Some(b"orig.png".to_vec()),
+            status: super::FileOutcomeStatus::Copied,
+            hunks: 0,
+            binary: true,
+        },
+    ];
+    let mut conflicts = Vec::new();
+    if with_conflicts {
+        files.push(super::FileOutcome {
+            path: b"bad\x1bconflict.txt".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Conflicted,
+            hunks: 1,
+            binary: false,
+        });
+        conflicts.push(b"bad\x1bconflict.txt".to_vec());
+    }
+    super::ApplyPlan {
+        current,
+        target_tree: tree,
+        files,
+        conflicts,
+        hunks_applied: 4,
+        hunks_conflicted: usize::from(with_conflicts),
+    }
+}
+
+#[test]
+fn render_apply_human_preserves_plain_and_colored_parity_across_modes() {
+    use crate::term::Style;
+
+    // 1. Normal apply with --save and saved change prefix.
+    let plan_clean = sample_apply_plan(false);
+    let args_saved = sample_apply_args(true);
+    let plain_saved = super::render_apply_human(
+        "applied",
+        &args_saved,
+        &plan_clean,
+        Some("chg_1234"),
+        Style::plain(),
+    );
+    let colored_saved = super::render_apply_human(
+        "applied",
+        &args_saved,
+        &plan_clean,
+        Some("chg_1234"),
+        Style::colored(),
+    );
+    assert!(!plain_saved.contains('\x1b'));
+    assert!(colored_saved.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_saved), plain_saved);
+    assert!(plain_saved.starts_with("applied patch to 5 files (saved chg_1234)\n"));
+    assert!(plain_saved.contains("  copied orig.png -> img.png (binary)\n"));
+
+    // 2. --check mode with --save requested (no saved_change_id yet).
+    let plain_check =
+        super::render_apply_human("check ok", &args_saved, &plan_clean, None, Style::plain());
+    let colored_check =
+        super::render_apply_human("check ok", &args_saved, &plan_clean, None, Style::colored());
+    assert!(!plain_check.contains('\x1b'));
+    assert!(colored_check.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_check), plain_check);
+    assert!(plain_check.starts_with("check ok patch to 5 files (with --save)\n"));
+
+    // 3. --dry-run mode with conflicts and untrusted control bytes in path.
+    let plan_conflicted = sample_apply_plan(true);
+    let args_plain = sample_apply_args(false);
+    let plain_dry = super::render_apply_human(
+        "would apply",
+        &args_plain,
+        &plan_conflicted,
+        None,
+        Style::plain(),
+    );
+    let colored_dry = super::render_apply_human(
+        "would apply",
+        &args_plain,
+        &plan_conflicted,
+        None,
+        Style::colored(),
+    );
+    assert!(!plain_dry.contains('\x1b'));
+    assert!(colored_dry.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_dry), plain_dry);
+    assert!(plain_dry.contains("  conflicted bad\\x1bconflict.txt (1 hunk)\n"));
+    assert!(plain_dry.contains("conflicts (1) recorded; run 'ord resolve --list'"));
+    assert!(plain_dry.contains("  conflict bad\\x1bconflict.txt\n"));
+}
+
 #[test]
 fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_siblings() {
     use std::cell::RefCell;
