@@ -1,7 +1,7 @@
 //! Reusable in-memory range-diff summary helpers for cross-command
 //! orchestration (such as `ord pr check --compare` / `--predecessors`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -81,6 +81,7 @@ fn summarize_ordered_ranges(
         ctx.presentation(),
     )?;
     let mut tree_cache = TreeCache::new(&overlay);
+    let mut changes = HashMap::new();
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in left_ids {
         left_revs.push(load_revision_data(
@@ -88,6 +89,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
+            &mut changes,
             stored_wc,
             stored_wc,
             false,
@@ -102,6 +104,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
+            &mut changes,
             stored_wc,
             stored_wc,
             false,
@@ -185,24 +188,41 @@ pub fn summarize_compare(
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let left_set = revset::resolve_set_with(
+    let mut changes = HashMap::new();
+    let left_set = revset::resolve_set_with_cached(
         repo,
         &overlay,
         idx,
         Some(&stored_view),
         old_revset,
         &mut listing,
+        &mut changes,
     )?;
-    let right_set = revset::resolve_set_with(
+    let right_set = revset::resolve_set_with_cached(
         repo,
         &overlay,
         idx,
         Some(&stored_view),
         new_revset,
         &mut listing,
+        &mut changes,
     )?;
-    let left_ordered = order_oldest_first(&overlay, idx, Some(stored_wc), &left_set)?;
-    let right_ordered = order_oldest_first(&overlay, idx, Some(stored_wc), &right_set)?;
+    let left_ordered = order_oldest_first(
+        &overlay,
+        idx,
+        Some(stored_wc),
+        &left_set,
+        None,
+        &mut changes,
+    )?;
+    let right_ordered = order_oldest_first(
+        &overlay,
+        idx,
+        Some(stored_wc),
+        &right_set,
+        None,
+        &mut changes,
+    )?;
     summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered)
 }
 
@@ -224,7 +244,15 @@ pub fn summarize_predecessors(
     let stored_view =
         View::decode(&repo.store().get(stored_view_id)?).map_err(KernelError::from)?;
     let stored_wc = repo.workspace_working_copy(&stored_view)?;
-    let ordered = order_oldest_first(repo.store(), idx, Some(stored_wc), revisions)?;
+    let mut changes = HashMap::new();
+    let ordered = order_oldest_first(
+        repo.store(),
+        idx,
+        Some(stored_wc),
+        revisions,
+        None,
+        &mut changes,
+    )?;
 
     let mut left_ids = Vec::new();
     let mut right_ids = Vec::new();

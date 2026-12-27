@@ -79,7 +79,17 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync",
         "test_workflow_concurrency",
     ),
+    ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
+    ".github/workflows/pages.yml": ("test_storefront_sync", "test_workflow_permissions"),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
+    ".github/workflows/storefront-sync.yml": (
+        "test_check_action_pins",
+        "test_storefront_sync",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
+    "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
+    "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_windows_shard_weights",
@@ -95,6 +105,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_aws_lc_prefix",
         "test_ci_scope",
         "test_ci_scope_workflow_contracts",
         "test_required_checks",
