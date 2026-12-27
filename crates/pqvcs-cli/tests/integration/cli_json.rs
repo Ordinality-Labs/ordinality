@@ -7,14 +7,25 @@ fn version_identifies_ordinality_in_text_and_json() {
     let ord = OrdHarness::shared("json-version");
     let human = ord.run_in_process(["version"]);
     assert_eq!(human.status.code(), Some(0));
-    assert_eq!(stdout(&human), "ord 0.1.0 (Ordinality)\n");
+    let banner = stdout(&human);
+    assert_eq!(
+        banner,
+        format!("{}\n", pqvcs_cli::commands::version::VERSION_BANNER)
+    );
+    assert!(banner.starts_with(&format!("ord {} (", env!("CARGO_PKG_VERSION"))));
+    assert!(banner.ends_with(", Ordinality)\n"));
 
     let json = ord.run_in_process(["version", "--json"]);
     assert_eq!(json.status.code(), Some(0));
-    assert_eq!(
-        stdout(&json),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\",\"binary\":\"ord\",\"version\":\"0.1.0\",\"package\":\"pqvcs-cli\"}}\n"
+    let json_out = stdout(&json);
+    assert!(
+        json_out.starts_with(&format!(
+            "{{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{{\"product\":\"Ordinality\",\"binary\":\"ord\",\"version\":\"{}\",\"package\":\"pqvcs-cli\",\"commit\":\"",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{json_out}"
     );
+    assert!(json_out.ends_with("\"}}\n"), "{json_out}");
     assert!(json.stderr.is_empty());
 }
 
