@@ -56,7 +56,7 @@ class CheckShCiStaticScriptOnlyMixin:
                 self.assertIn("==> Rust static checks (skipped; --scope-linux-rust false)", plain)
                 self.assertIn("Linux CI static checks passed.", plain)
                 for skipped in (
-                    "==> cargo build (pqvcs-build-firewall)",
+                    "==> cargo build (pqvcs-build-firewall, aws_lc_primitive_boundary)",
                     "==> cargo metadata (shared static graph)",
                     "==> cargo clippy",
                     "==> cargo fmt --check",
