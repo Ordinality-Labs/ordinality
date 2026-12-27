@@ -1,7 +1,9 @@
 use pqvcs_cli_core::env::EnvGuard;
+#[cfg(unix)]
+use pqvcs_cli_core::executable::find_on_path;
 use pqvcs_cli_core::executable::{
-    command_for_script, find_on_path, find_powershell, is_bare_program, parse_pathext,
-    powershell_command, resolve_executable, windows_candidate_paths,
+    command_for_script, find_powershell, is_bare_program, parse_pathext, powershell_command,
+    resolve_executable, windows_candidate_paths,
 };
 use pqvcs_cli_core::ops::test_support::TestDir as OpsTestDir;
 use std::ffi::OsStr;

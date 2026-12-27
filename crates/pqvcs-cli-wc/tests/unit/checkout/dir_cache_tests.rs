@@ -1,9 +1,5 @@
 #![cfg(unix)]
-#[cfg(not(unix))]
-use pqvcs_cli_wc::wc::portable::windows_name_problem;
 use pqvcs_cli_wc::wc::portable::NameFolding;
-#[cfg(all(not(target_os = "linux"), not(windows)))]
-use pqvcs_cli_wc::wc::state::fingerprint_of_metadata;
 use pqvcs_cli_wc::wc::state::WcState;
 use pqvcs_cli_wc::wc::tree::TreeCache;
 use std::collections::BTreeSet;

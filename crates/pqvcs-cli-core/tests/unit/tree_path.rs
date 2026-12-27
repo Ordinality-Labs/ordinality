@@ -10,6 +10,8 @@ use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry as KernelTreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 fn names(root: &str, cwd: &str, path: &str) -> Result<Vec<String>, CliError> {
     repo_names(Path::new(root), Path::new(cwd), Path::new(path), false).map(|v| {

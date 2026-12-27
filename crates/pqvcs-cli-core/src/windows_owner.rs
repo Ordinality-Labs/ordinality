@@ -217,7 +217,8 @@ fn advapi32() -> io::Result<&'static Advapi32Api> {
 /// `FILE_FLAG_OPEN_REPARSE_POINT` and re-verify `is_real_dir` and ownership
 /// on that handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DirPrecheck {
+#[doc(hidden)]
+pub enum DirPrecheck {
     /// Path is missing, not a directory, or a reparse point.
     NotRealDir,
     /// Path appears to be a non-reparse directory, or `GetFileAttributesW`
@@ -226,7 +227,8 @@ pub(crate) enum DirPrecheck {
     OpenHandle,
 }
 
-fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
+#[doc(hidden)]
+pub fn classify_dir_attributes(attrs: u32, last_error: Option<i32>) -> DirPrecheck {
     if attrs == INVALID_FILE_ATTRIBUTES {
         return match last_error {
             Some(code)
@@ -373,7 +375,8 @@ pub struct Sid {
     len: u32,
 }
 
-fn validate_sid_len(len: u32) -> io::Result<u32> {
+#[doc(hidden)]
+pub fn validate_sid_len(len: u32) -> io::Result<u32> {
     if len == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -535,7 +538,8 @@ pub fn admin_member_query_count() -> usize {
 /// `ord` is a short-lived CLI process that never impersonates another user, so
 /// caching the SID for the process lifetime avoids repeated `OpenProcessToken`
 /// and `GetTokenInformation` syscalls. Transient query errors are not cached.
-pub(crate) fn current_process_sid() -> io::Result<&'static Sid> {
+#[doc(hidden)]
+pub fn current_process_sid() -> io::Result<&'static Sid> {
     if let Some(sid) = CURRENT_PROCESS_SID.get() {
         return Ok(sid);
     }
@@ -631,7 +635,8 @@ fn query_current_process_sid() -> io::Result<Sid> {
 ///
 /// The SID is fixed for the process lifetime, so caching avoids repeated
 /// `CreateWellKnownSid` calls. Transient errors are not cached.
-pub(crate) fn builtin_administrators_sid() -> io::Result<&'static Sid> {
+#[doc(hidden)]
+pub fn builtin_administrators_sid() -> io::Result<&'static Sid> {
     if let Some(sid) = BUILTIN_ADMINISTRATORS_SID.get() {
         return Ok(sid);
     }

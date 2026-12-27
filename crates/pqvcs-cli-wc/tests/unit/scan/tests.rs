@@ -15,7 +15,9 @@ use pqvcs_cli_wc::wc::scan::paths::{
 };
 #[cfg(all(debug_assertions, unix))]
 use pqvcs_cli_wc::wc::state::mtime_ns;
-use pqvcs_cli_wc::wc::state::{reason, Entry, FlatEntries, PathState, WcRecord, WcState};
+#[cfg(unix)]
+use pqvcs_cli_wc::wc::state::reason;
+use pqvcs_cli_wc::wc::state::{Entry, FlatEntries, PathState, WcRecord, WcState};
 use pqvcs_cli_wc::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::chunk::ChunkerParams;
@@ -35,10 +37,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::test_support::blob;
 use crate::test_support::{root, setup, snap_report as snap, write};
 use pqvcs_cli_core::ops::test_support::Fixture;
+#[cfg(unix)]
+use pqvcs_cli_wc::wc::scan::verify_wc_matches_state;
 use pqvcs_cli_wc::wc::scan::{
     file_open_count, reset_file_open_count, scan_revision_with_store,
     scan_revision_with_store_and_rules, scan_revision_with_store_scoped, snapshot_with,
-    snapshot_with_rules, verify_wc_matches_state, RevisionScan, SnapshotReport, Warning,
+    snapshot_with_rules, RevisionScan, SnapshotReport, Warning,
 };
 #[cfg(unix)]
 use pqvcs_cli_wc::wc::tree::build_tree;

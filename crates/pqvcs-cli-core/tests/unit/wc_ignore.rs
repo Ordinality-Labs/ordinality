@@ -1,6 +1,9 @@
+#[cfg(windows)]
+use pqvcs_cli_core::wc::ignore::git_excludes::system_config_file;
+#[cfg(unix)]
+use pqvcs_cli_core::wc::ignore::git_excludes::ExcludesSetting;
 use pqvcs_cli_core::wc::ignore::git_excludes::{
     configured_excludes_file, default_excludes_file, strip_comment, unquote, user_excludes_file,
-    ExcludesSetting,
 };
 use pqvcs_cli_core::wc::MAX_GIT_CONFIG_BYTES;
 use std::fs;

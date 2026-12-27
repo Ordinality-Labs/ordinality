@@ -2,26 +2,27 @@ use crate::test_support::{
     assert_no_temp_files, blob, current_tree, file, go, read, record_restore, root, setup,
     snap_changed as snap, write,
 };
+#[cfg(unix)]
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::test_support::Fixture;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_wc::wc::checkout::dir_cache::{checkout_probe, DirCache};
 use pqvcs_cli_wc::wc::checkout::fault::Point;
 use pqvcs_cli_wc::wc::checkout::sync::PendingSync;
+#[cfg(windows)]
+use pqvcs_cli_wc::wc::checkout::Disk;
 use pqvcs_cli_wc::wc::checkout::{
     abs_path, checkout, clash_losers, drop_probe, drop_records, drop_records_keeping, fault,
-    format_marker, is_real_dir, legacy_drop, listing_has_folded_name, load_flat, marker_path,
-    name_problem_for_platform, os_bytes, os_name_for_unix, parse_marker, plan_and_diff_trees,
-    put_path, reason, rescue_parent, resume_report, retry_pending_report, same_entry, temp_path,
-    Action, CheckoutReport, Ctx, Listing, Marker, MarkerDirty, Plan, PreparedWrite, Staged,
+    format_marker, legacy_drop, listing_has_folded_name, load_flat, marker_path,
+    name_problem_for_platform, os_bytes, parse_marker, plan_and_diff_trees, put_path, reason,
+    rescue_parent, resume_report, retry_pending_report, same_entry, temp_path, Action,
+    CheckoutReport, Ctx, Listing, Marker, MarkerDirty, Plan, PreparedWrite, Staged,
     REPOSITORY_ALIAS,
 };
-#[cfg(not(unix))]
-use pqvcs_cli_wc::wc::portable::windows_name_problem;
+#[cfg(unix)]
+use pqvcs_cli_wc::wc::checkout::{is_real_dir, os_name_for_unix};
 use pqvcs_cli_wc::wc::portable::Normalization;
 use pqvcs_cli_wc::wc::portable::{NameFolding, Problem};
-#[cfg(all(not(target_os = "linux"), not(windows)))]
-use pqvcs_cli_wc::wc::state::fingerprint_of_metadata;
 #[cfg(any(unix, windows))]
 use pqvcs_cli_wc::wc::state::WcFingerprint;
 #[cfg(debug_assertions)]
@@ -39,6 +40,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::io;
 use std::path::Path;
 #[cfg(any(debug_assertions, not(feature = "fault-injection")))]

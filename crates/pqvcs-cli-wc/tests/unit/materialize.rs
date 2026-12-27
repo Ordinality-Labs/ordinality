@@ -4,7 +4,9 @@ use std::fs;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+#[cfg(all(unix, not(target_os = "macos")))]
+use pqvcs_kernel::history::TreeEntry;
+use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use pqvcs_cli_wc::wc::materialize::{

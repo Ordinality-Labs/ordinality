@@ -6,6 +6,7 @@ use pqvcs_cli_engine::commands::mergetool::{
     PRESET_NAMES,
 };
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::fs;
 use std::path::PathBuf;
 
