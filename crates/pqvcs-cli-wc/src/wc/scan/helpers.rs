@@ -113,6 +113,9 @@ pub struct SnapshotReport {
     pub too_large: Vec<(Vec<u8>, u64)>,
     /// Warnings, in the order found.
     pub warnings: Vec<Warning>,
+    /// Number of tracked non-directory entries in the resulting working-copy
+    /// tree (matching `flatten(..., EmptyDirs::Omit).len()`).
+    pub tracked_files: usize,
 }
 
 /// What [`super::scan_revision`] found, before any Operation is recorded.

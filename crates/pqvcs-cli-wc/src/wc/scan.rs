@@ -210,6 +210,26 @@ fn scan_revision_with_store_and_rules_inner(
             None
         }
     };
+    // Compute tracked non-directory entry count matching `flatten(..., EmptyDirs::Omit).len()`.
+    let mut tracked_files = old
+        .iter()
+        .filter(|(_, entry)| entry.kind != EntryKind::Directory)
+        .count();
+    for (path, change) in &entry_delta {
+        let was_tracked = old
+            .get(path.as_slice())
+            .is_some_and(|entry| entry.kind != EntryKind::Directory);
+        let is_tracked = change
+            .as_ref()
+            .is_some_and(|entry| entry.kind != EntryKind::Directory);
+        match (was_tracked, is_tracked) {
+            (false, true) => tracked_files = tracked_files.saturating_add(1),
+            (true, false) => tracked_files = tracked_files.saturating_sub(1),
+            _ => {}
+        }
+    }
+    report.tracked_files = tracked_files;
+
     // Step 6.
     let added_paths: Vec<Vec<u8>> = if check_portability && !entry_delta.is_empty() {
         entry_delta

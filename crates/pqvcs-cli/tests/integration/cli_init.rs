@@ -314,3 +314,72 @@ fn init_colocated_reports_active_status_and_next_steps() {
     );
     assert!(ord.work().join(".ord/git/config").is_file());
 }
+
+#[test]
+fn init_tracked_files_matches_exact_count_across_empty_dirs_ignored_and_100_files() {
+    // 1. 0-file repository (--json).
+    let zero = OrdHarness::new("init-tracked-zero");
+    let out = zero.run(["init", "--no-git", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let json_text = text(&out.stdout);
+    assert!(
+        json_text.contains("\"tracked_files\":0"),
+        "expected 0 tracked files in JSON: {json_text}"
+    );
+
+    // 2. Empty directories + ignored files + tracked files (human output).
+    let mixed = OrdHarness::new("init-tracked-mixed");
+    fs::create_dir_all(mixed.work().join("empty_dir/nested_empty")).unwrap();
+    fs::write(
+        mixed.work().join(".gitignore"),
+        b"*.ignored\nignored_dir/\n",
+    )
+    .unwrap();
+    fs::write(mixed.work().join("skip.ignored"), b"ignored").unwrap();
+    fs::create_dir_all(mixed.work().join("ignored_dir")).unwrap();
+    fs::write(mixed.work().join("ignored_dir/secret.txt"), b"ignored").unwrap();
+    fs::write(mixed.work().join("kept.txt"), b"tracked").unwrap();
+    let out = mixed.run(["init", "--no-git"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out_text = text(&out.stdout);
+    // `.gitignore` + `kept.txt` = 2 tracked files; empty dirs and ignored files excluded.
+    assert!(
+        out_text.contains("tracked files: 2\n"),
+        "expected 2 tracked files, got: {out_text}"
+    );
+    assert_no_init_leftovers(&mixed);
+
+    // 3. 100-file colocated repository (--json + oplog sequence + bare .ord/.git marker).
+    let hundred = OrdHarness::new("init-tracked-100");
+    fs::create_dir_all(hundred.work().join("empty_only")).unwrap();
+    for i in 0..100 {
+        let dir = hundred.work().join(format!("pkg_{}", i / 25));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("file_{i}.txt")), format!("content {i}\n")).unwrap();
+    }
+    let mut cmd = hundred.command(["init", "--json"]);
+    isolate_git(&mut cmd, &hundred);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let json_text = text(&out.stdout);
+    assert!(
+        json_text.contains("\"tracked_files\":100"),
+        "expected 100 tracked files in JSON: {json_text}"
+    );
+    assert!(
+        json_text.contains("\"colocated\":true"),
+        "expected colocated=true in JSON: {json_text}"
+    );
+    assert_no_init_leftovers(&hundred);
+    assert!(hundred.work().join(".ord/.git/HEAD").is_file());
+    assert!(hundred.work().join(".ord/.git/config").is_file());
+    assert!(!hundred.work().join(".ord/.git/hooks").exists());
+
+    let repo = Repo::open(&hundred.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let types: Vec<u64> = idx.ops().iter().map(|op| op.op_type).collect();
+    assert_eq!(
+        types,
+        vec![op_type::INIT, op_type::SNAPSHOT, op_type::GIT_EXPORT]
+    );
+}

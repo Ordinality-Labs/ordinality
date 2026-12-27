@@ -1,6 +1,5 @@
 //! `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]` (Requirement 6).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,7 +7,6 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
 use pqvcs_cli_git::BridgeContextGitExt;
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::encoding::Canonical;
@@ -16,7 +14,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use super::save::id_prefix;
 use super::RunContext;
@@ -24,16 +21,18 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, Signer};
-use crate::ops::{record, OpIndex};
+use crate::ops::record;
+#[cfg(not(target_os = "linux"))]
+use crate::prefs::write_preferences;
+#[cfg(target_os = "linux")]
+use crate::prefs::write_preferences_unsynced;
 use crate::prefs::{
-    local_preferences_path, read_preferences_if_exists, validate_raw_value, write_preferences,
-    LayeredPreferences, PrefKey,
+    local_preferences_path, read_preferences_if_exists, validate_raw_value, LayeredPreferences,
+    PrefKey,
 };
-use crate::repo::{flush_dir, LockMode, Repo};
-use crate::temp_name;
+use crate::repo::{PublishedInitError, Repo};
 use crate::term::{Presentation, Style};
 use crate::wc::scan;
-use crate::wc::tree::{flatten, EmptyDirs};
 
 const KEY_PREFIX_CHARS: usize = 12;
 
@@ -90,38 +89,31 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let staging = make_staging_dir(&root)?;
-    let (op, signer) = match build_repository(&staging, &verified_key_store, hash, profile, ctx) {
+    let (repo, (op, signer)) = match Repo::init_and_populate(&root, hash, profile, |staged| {
+        build_repository(staged, &verified_key_store, profile, ctx)
+    }) {
         Ok(result) => result,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(error);
+        Err(PublishedInitError::BeforePublish(error)) => return Err(error),
+        Err(PublishedInitError::AfterPublish {
+            output: (op, _),
+            source,
+        }) => {
+            return Err(CliError::RecordedThenFailed {
+                op: id_prefix(&op),
+                source: Box::new(source),
+            });
         }
     };
-    let staged_repo = staging.join(".ord");
-    if let Err(source) = rename_with_retry(&staged_repo, &target) {
-        let error = match exists(&target) {
-            Ok(true) => CliError::RepositoryExists(target.clone()),
-            _ => CliError::io(target.as_path(), source),
-        };
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
 
-    let result = (|| {
-        flush_dir(&root)?;
-        fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(
-            &root,
-            &op,
-            &signer,
-            !args.no_git,
-            preflight,
-            ctx.is_json(),
-            ctx,
-        )
-    })();
-    if let Err(source) = result {
+    if let Err(source) = finish_snapshot(
+        repo,
+        &op,
+        &signer,
+        !args.no_git,
+        preflight,
+        ctx.is_json(),
+        ctx,
+    ) {
         return Err(CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
@@ -149,18 +141,15 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Builds the complete `.ord` inside a temporary root. `Repo::init` owns the
-/// empty-layout dance; closing it here lets the finished `.ord` be renamed to
-/// the real root as one atomic directory entry.
+/// Populates the staged `.ord` directory with the empty tree, initial change,
+/// initial view, and `INIT` operation before `.ord` is atomically published.
 fn build_repository(
-    staging_root: &Path,
+    repo: &Repo,
     key_store: &VerifiedKeyStore<'_>,
-    hash: HashAlgorithm,
     profile: Profile,
     ctx: &RunContext,
 ) -> Result<(ObjectId, Signer), CliError> {
-    let repo = Repo::init(staging_root, hash, profile)?;
-    let mut idx = super::open_index_write(&repo)?;
+    let mut idx = super::open_index_write(repo)?;
     let mut stderr = ctx.stderr_writer();
     let signer = device_signer_for_profile(profile, key_store, &mut stderr)?;
 
@@ -181,7 +170,7 @@ fn build_repository(
         Ok::<_, CliError>((revision, view))
     })?;
     let op = record(
-        &repo,
+        repo,
         &mut idx,
         &signer,
         op_type::INIT,
@@ -192,12 +181,12 @@ fn build_repository(
     Ok((op, signer))
 }
 
-/// Opens the renamed repository, colocates with Git unless the user opted
-/// out, runs the first Snapshot and lets `finish` record the first sync.
+/// Colocates the published repository with Git unless the user opted out, runs
+/// the first Snapshot, and lets `finish` record the first sync.
 /// When the Git binary cannot run, initialization still succeeds and the one
 /// warning names the explicit retry command (Requirement 4).
 fn finish_snapshot(
-    cwd: &Path,
+    repo: Repo,
     init_op: &ObjectId,
     signer: &Signer,
     colocate: bool,
@@ -206,12 +195,10 @@ fn finish_snapshot(
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     let presentation = ctx.presentation();
-    let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut bridge = super::BridgeContext::default();
     if colocate {
         if let Some((git, config)) = colocate_after_init(&repo, preflight, presentation)? {
-            import_git_identity(&repo, &config, presentation)?;
             bridge.set_git(git);
             bridge.set_config(config);
         }
@@ -244,7 +231,7 @@ fn finish_snapshot(
     };
     let full_key_id = hex::encode(signer.key().key_id().as_bytes());
     let key_prefix: String = full_key_id.chars().take(KEY_PREFIX_CHARS).collect();
-    let tracked_files = count_tracked_files(&repo, &idx)?;
+    let tracked_files = report.tracked_files;
     if as_json {
         super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))?;
         let git_status_code = if !colocate {
@@ -294,13 +281,14 @@ fn finish_snapshot(
 
 /// Imports Git `user.name` and `user.email` into repository-local preferences
 /// when neither user-global nor repository-local preferences already define
-/// them. Non-UTF-8 or invalid single-line values are skipped with a warning so
-/// initialization still succeeds.
-fn import_git_identity(
+/// them. Writes `.ord/preferences` unsynced so the caller's shared colocation
+/// durability barrier flushes it alongside `.ord/git/config`. Returns
+/// `Ok(true)` when `.ord/preferences` was written.
+fn import_git_identity_unsynced(
     repo: &Repo,
     config: &crate::git::config::GitConfig,
     presentation: Presentation,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
     let local_path = local_preferences_path(repo.dir());
     let mut local_prefs = read_preferences_if_exists(&local_path)?;
@@ -338,13 +326,17 @@ fn import_git_identity(
     }
 
     if !imported.is_empty() {
+        #[cfg(target_os = "linux")]
+        write_preferences_unsynced(&local_path, &local_prefs)?;
+        #[cfg(not(target_os = "linux"))]
         write_preferences(&local_path, &local_prefs)?;
         presentation.verbose(&format!(
             "imported Git identity into repository preferences: {}",
             imported.join(", ")
         ));
+        return Ok(cfg!(target_os = "linux"));
     }
-    Ok(())
+    Ok(false)
 }
 
 fn format_init_summary(
@@ -383,19 +375,6 @@ fn format_init_summary(
     )
 }
 
-fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
-    let Some(view_id) = idx.current_view() else {
-        return Ok(0);
-    };
-    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
-    let change =
-        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
-    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
-    let mut entries = BTreeMap::new();
-    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
-    Ok(entries.len())
-}
-
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves
 /// the bridge off with a warning instead of making initialization fail.
 fn colocate_after_init(
@@ -412,13 +391,11 @@ fn colocate_after_init(
         ));
         return Ok(None);
     }
-    let (_, git, config) = crate::git::colocate::colocate_with_preflight(repo, preflight)?;
+    let (_, git, config) =
+        crate::git::colocate::colocate_with_preflight_and_hook(repo, preflight, |_, cfg| {
+            import_git_identity_unsynced(repo, cfg, presentation)
+        })?;
     Ok(git.zip(config))
-}
-
-fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
-        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {

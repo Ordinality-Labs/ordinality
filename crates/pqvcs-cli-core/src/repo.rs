@@ -17,7 +17,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
@@ -108,6 +107,26 @@ impl Repo {
         Self::init_with(root, hash, profile, || ())
     }
 
+    /// Creates a repository in `root`, runs `populate` on the opened staged
+    /// repository before publishing, flushes staged files once, atomically
+    /// claims and renames the staging directory to `<root>/.ord`, flushes
+    /// `root`, and returns the opened repository alongside `populate`'s output.
+    pub fn init_and_populate<T>(
+        root: &Path,
+        hash: HashAlgorithm,
+        profile: Profile,
+        populate: impl FnOnce(&Self) -> Result<T, CliError>,
+    ) -> Result<(Self, T), PublishedInitError<T>> {
+        init_layout::init_staged_with(
+            root,
+            hash,
+            profile,
+            Some(populate),
+            || unreachable!("populate is Some"),
+            || (),
+        )
+    }
+
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
     /// Tests use it to make `.ord` appear in that window.
     fn init_with(
@@ -116,34 +135,7 @@ impl Repo {
         profile: Profile,
         before_rename: impl FnOnce(),
     ) -> Result<Self, CliError> {
-        let target = root.join(REPO_DIR);
-        if exists(&target)? {
-            return Err(CliError::RepositoryExists(target));
-        }
-        let temp = make_init_dir(root)?;
-        let built = build_layout(&temp, hash, profile).and_then(|()| {
-            set_init_metadata_owner(&temp)?;
-            before_rename();
-            validate_repo_owner(&temp)?;
-            claim(&target)?;
-            match rename_with_retry(&temp, &target) {
-                Ok(()) => flush_dir(root),
-                Err(source) => {
-                    unclaim(&target);
-                    if exists(&target)? {
-                        Err(CliError::RepositoryExists(target.clone()))
-                    } else {
-                        Err(CliError::io(target.as_path(), source))
-                    }
-                }
-            }
-        });
-        if let Err(e) = built {
-            // Best effort: the temporary directory is ours and useless now.
-            let _ = fs::remove_dir_all(&temp);
-            return Err(e);
-        }
-        Self::open_dir(root, &target, LockMode::Write, None, Some("init"))
+        init_layout::init_empty_with(root, hash, profile, before_rename)
     }
 
     /// Discovers the nearest `.ord` repository directory above `cwd` without
@@ -1094,8 +1086,7 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 pub mod dir_flush_log;
 
 mod init_layout;
-use init_layout::build_layout;
-pub use init_layout::{case_probe, normalization_probe};
+pub use init_layout::{case_probe, normalization_probe, PublishedInitError};
 pub(crate) use init_layout::{claim, create_flushed, make_init_dir, unclaim};
 
 /// Reads and parses an already-opened config file, refusing one over

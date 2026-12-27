@@ -189,7 +189,10 @@ fn create_temp_dir(
 
 /// Creates a new temporary directory in `dir` named `<prefix><suffix>` via
 /// `fs::create_dir`, retrying on `ErrorKind::AlreadyExists`.
-pub fn create_prefixed_temp_dir(dir: &Path, prefix: &str) -> Result<PathBuf, (PathBuf, io::Error)> {
+pub(crate) fn create_prefixed_temp_dir(
+    dir: &Path,
+    prefix: &str,
+) -> Result<PathBuf, (PathBuf, io::Error)> {
     create_temp_dir(dir, |suffix| format!("{prefix}{suffix}"))
 }
 

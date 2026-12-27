@@ -472,6 +472,21 @@ pub fn colocate_with_preflight(
     repo: &Repo,
     preflight: Option<PreflightGit>,
 ) -> Result<(BridgeConfig, Option<Git>, Option<GitConfig>), CliError> {
+    colocate_with_preflight_and_hook(repo, preflight, |_, _| Ok(false))
+}
+
+/// Same as [`colocate_with_preflight`], invoking `before_config_write` after
+/// Git configuration has been discovered and before `.ord/git/config` and the
+/// shared colocation durability barrier are finalized.
+///
+/// The hook returns `Ok(true)` when it wrote `.ord/preferences` unsynced so
+/// the shared durability barrier can cover it alongside `.ord/git/config` and
+/// `.ord/.git`.
+pub fn colocate_with_preflight_and_hook(
+    repo: &Repo,
+    preflight: Option<PreflightGit>,
+    before_config_write: impl FnOnce(&Git, &GitConfig) -> Result<bool, CliError>,
+) -> Result<(BridgeConfig, Option<Git>, Option<GitConfig>), CliError> {
     if let Some(existing) = read_config(repo)? {
         return Ok((existing, None, None));
     }
@@ -529,17 +544,148 @@ pub fn colocate_with_preflight(
     let bridge_dir = repo.dir().join("git");
     let no_hooks = bridge_dir.join("no-hooks");
     fs::create_dir_all(&no_hooks).map_err(|source| CliError::io(no_hooks.as_path(), source))?;
-    git.init(
-        &[OsStr::new("--bare"), OsStr::new("--template=")],
-        &repo.dir().join(".git"),
-    )?;
+    let marker_dir = repo.dir().join(".git");
+    let file_durability = if cfg!(target_os = "linux") {
+        WriteDurability::NONE
+    } else {
+        WriteDurability::SYNC_FILE
+    };
+    write_bare_marker_repo(&marker_dir, file_durability)?;
     let resolved_git = resolve_git_dirs(repo.root())?;
-    add_exclude(&resolved_git.common_dir)?;
+    let exclude_on_same_fs =
+        cfg!(target_os = "linux") && same_filesystem(repo.dir(), &resolved_git.common_dir);
+    let wrote_exclude = add_exclude_with_sync(&resolved_git.common_dir, !exclude_on_same_fs)?;
+    let wrote_preferences = before_config_write(&git, &git_config)?;
     let bridge = BridgeConfig {
         object_format: git_config.object_format,
     };
-    write_config(&bridge_dir, &bridge)?;
+    crate::register_bridge_provider();
+    atomic_write_with_retry(
+        &bridge_dir.join("config"),
+        render_config(&bridge).as_bytes(),
+        file_durability,
+    )?;
+    flush_colocation_metadata(
+        repo.dir(),
+        &bridge_dir,
+        &marker_dir,
+        wrote_preferences,
+        (exclude_on_same_fs && wrote_exclude)
+            .then(|| resolved_git.common_dir.join("info").join("exclude")),
+    )?;
     Ok((bridge, Some(git), Some(git_config)))
+}
+
+/// Creates the minimal bare marker Git repository at `.ord/.git` directly
+/// without spawning a `git init --bare` subprocess.
+fn write_bare_marker_repo(marker: &Path, durability: WriteDurability) -> Result<(), CliError> {
+    match fs::symlink_metadata(marker) {
+        Ok(meta) if is_real_dir_metadata(&meta) => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(CliError::io(
+                marker,
+                io::Error::new(io::ErrorKind::InvalidData, ".ord/.git is a symlink"),
+            ));
+        }
+        Ok(_) => {
+            return Err(CliError::io(
+                marker,
+                io::Error::new(io::ErrorKind::InvalidData, ".ord/.git is not a directory"),
+            ));
+        }
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(marker).map_err(|err| CliError::io(marker, err))?;
+        }
+        Err(source) => return Err(CliError::io(marker, source)),
+    }
+    for rel in ["objects/info", "objects/pack", "refs/heads", "refs/tags"] {
+        let dir = marker.join(rel);
+        fs::create_dir_all(&dir).map_err(|source| CliError::io(dir.as_path(), source))?;
+    }
+    atomic_write_with_retry(&marker.join("HEAD"), b"ref: refs/heads/main\n", durability)?;
+    atomic_write_with_retry(
+        &marker.join("config"),
+        b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+        durability,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.dev() == mb.dev(),
+        _ => false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn same_filesystem(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
+/// Issues a shared durability barrier for colocation metadata files written
+/// under `.ord/` (`.ord/.git/{HEAD,config}`, `.ord/git/config-cache`,
+/// `.ord/git/config`, and optionally `.ord/preferences`).
+fn flush_colocation_metadata(
+    repo_dir: &Path,
+    bridge_dir: &Path,
+    marker_dir: &Path,
+    sync_preferences: bool,
+    exclude_fallback: Option<PathBuf>,
+) -> Result<(), CliError> {
+    #[cfg(target_os = "linux")]
+    {
+        let dir = File::open(repo_dir).map_err(|source| CliError::io(repo_dir, source))?;
+        match rustix::fs::syncfs(&dir) {
+            Ok(()) => {
+                #[cfg(any(test, debug_assertions))]
+                {
+                    pqvcs_cli_core::repo::dir_flush_log::record(bridge_dir);
+                    if sync_preferences {
+                        pqvcs_cli_core::repo::dir_flush_log::record(repo_dir);
+                    }
+                }
+                return Ok(());
+            }
+            Err(errno) if errno == rustix::io::Errno::NOSYS || errno == rustix::io::Errno::PERM => {
+                sync_file_path(&marker_dir.join("HEAD"))?;
+                sync_file_path(&marker_dir.join("config"))?;
+                sync_file_path(&bridge_dir.join("config"))?;
+                if sync_preferences {
+                    sync_file_path(&repo_dir.join("preferences"))?;
+                }
+                if let Some(exclude_path) = exclude_fallback {
+                    sync_file_path(&exclude_path)?;
+                }
+            }
+            Err(errno) => return Err(CliError::io(repo_dir, io::Error::from(errno))),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = exclude_fallback;
+        if sync_preferences {
+            sync_file_path(&repo_dir.join("preferences"))?;
+        }
+    }
+    pqvcs_cli_core::repo::flush_dir(marker_dir)?;
+    pqvcs_cli_core::repo::flush_dir(bridge_dir)?;
+    if sync_preferences {
+        pqvcs_cli_core::repo::flush_dir(repo_dir)?;
+    }
+    Ok(())
+}
+
+fn sync_file_path(path: &Path) -> Result<(), CliError> {
+    #[cfg(windows)]
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|source| CliError::io(path, source))?;
+    #[cfg(not(windows))]
+    let file = File::open(path).map_err(|source| CliError::io(path, source))?;
+    file.sync_all().map_err(|source| CliError::io(path, source))
 }
 
 /// Adds `/.ord/` to the common Git directory's `info/exclude` for `root`
@@ -547,7 +693,8 @@ pub fn colocate_with_preflight(
 /// worktrees).
 pub fn add_exclude_for_root(root: &Path) -> Result<(), CliError> {
     let resolved = resolve_git_dirs(root)?;
-    add_exclude(&resolved.common_dir)
+    let _ = add_exclude_with_sync(&resolved.common_dir, true)?;
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -556,7 +703,8 @@ pub fn config_path(repo: &Repo) -> PathBuf {
 }
 
 /// Appends `/.ord/` to `.git/info/exclude` unless a line already equals it.
-fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
+/// Returns `Ok(true)` if the line was appended.
+fn add_exclude_with_sync(dot_git: &Path, sync_file: bool) -> Result<bool, CliError> {
     let path = dot_git.join("info").join("exclude");
     let mut file = open_exclude_file(dot_git, &path)?;
     let mut existing = Vec::new();
@@ -576,7 +724,7 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
         .split(|&byte| byte == b'\n')
         .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == EXCLUDE_LINE);
     if present {
-        return Ok(());
+        return Ok(false);
     }
     let mut addition = Vec::new();
     if !existing.is_empty() && !existing.ends_with(b"\n") {
@@ -585,8 +733,9 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     addition.extend_from_slice(EXCLUDE_LINE);
     addition.push(b'\n');
     file.write_all(&addition)
-        .and_then(|()| file.sync_all())
-        .map_err(|source| CliError::io(path.as_path(), source))
+        .and_then(|()| if sync_file { file.sync_all() } else { Ok(()) })
+        .map_err(|source| CliError::io(path.as_path(), source))?;
+    Ok(true)
 }
 
 /// Validates `.git/info` without following symlinks and opens `.git/info/exclude`

@@ -28,7 +28,6 @@ pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::ops;
 pub(crate) use pqvcs_cli_core::prefs;
 pub(crate) use pqvcs_cli_core::repo;
-pub(crate) use pqvcs_cli_core::temp_name;
 pub(crate) use pqvcs_cli_core::CliError;
 pub(crate) use pqvcs_cli_engine::revset;
 pub(crate) use pqvcs_cli_engine::wc;
