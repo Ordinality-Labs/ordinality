@@ -15,7 +15,7 @@ use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
 use crate::wc::tree_snapshot::BoundedLruMap;
-pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState};
+pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState, TreeAttrSummary};
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
@@ -32,11 +32,11 @@ pub use budget::TreeBudget;
 
 /// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
 /// DAG budget validation before performing per-path I/O.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreeStats {
-    entries: usize,
-    path_bytes: usize,
-    max_depth: usize,
+    pub(crate) entries: usize,
+    pub(crate) path_bytes: usize,
+    pub(crate) max_depth: usize,
 }
 
 impl TreeStats {
