@@ -58,6 +58,7 @@ use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
+use pqvcs_cli_mutate::commands::stash::StashShowArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum NestedChild {
@@ -154,6 +155,7 @@ pub(in crate::cli) enum NestedChild {
     StashPush,
     StashPop,
     StashList,
+    StashShow,
     StashDrop,
 }
 
@@ -253,6 +255,7 @@ impl NestedChild {
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
             _ => None,
         }
@@ -361,6 +364,7 @@ impl NestedChild {
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
         };
         cmd.about(self.about()).long_about(None)
@@ -461,7 +465,12 @@ impl NestedChild {
             Self::StashPush => "Stash uncommitted working-copy edits and reset the working copy to `@-`",
             Self::StashPop => "Apply a stashed change onto the working copy and remove it from the stash stack",
             Self::StashList => "List active stashes, newest first",
-            Self::StashDrop => "Remove a stashed entry from the active stash stack without applying it",
+            Self::StashShow => {
+                "Show metadata and diff stored in an active stash without mutating the repository"
+            }
+            Self::StashDrop => {
+                "Remove a stashed entry from the active stash stack without applying it"
+            }
         }
     }
 
@@ -721,6 +730,11 @@ impl NestedChild {
             }),
             Self::StashList => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::List(StashListArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
                     matches,
                 )?)),
             }),
