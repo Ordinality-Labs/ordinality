@@ -178,6 +178,10 @@ def copy_hook_support_into(
         if use_real:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, target)
+            impl_name = Path(relative).stem.replace("-", "_") + ".py"
+            impl_source = (ROOT / relative).with_name(impl_name)
+            if impl_source != (ROOT / relative) and impl_source.is_file():
+                shutil.copy2(impl_source, target.with_name(impl_name))
         else:
             write_text(target, "# no-op test stub\n")
 
@@ -186,12 +190,50 @@ def copy_hook_support_into(
         "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
     )
 
-    write_text(repo / "scripts" / "m8-lab" / ".gitkeep", "")
+    write_text(repo / "scripts" / "m8_lab" / ".gitkeep", "")
     if real_m8_lab:
         write_text(
-            repo / "scripts" / "m8-lab" / "test_sample.py",
+            repo / "scripts" / "m8_lab" / "test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
         )
+
+
+def resolve_preinstalled_rustup_toolchain() -> str | None:
+    """Return an already-installed rustup toolchain name without triggering downloads.
+
+    Running ``cargo metadata`` or ``rustfmt`` inside ``ROOT`` from parallel test
+    workers when ``rust-toolchain.toml`` pins a toolchain that is not yet
+    installed (such as ``linux_automation`` on a fresh GitHub Actions runner)
+    causes concurrent ``rustup`` downloads to race in
+    ``$RUSTUP_HOME/downloads/*.partial``.
+    """
+    if os.environ.get("RUSTUP_TOOLCHAIN"):
+        return None
+    rustup = shutil.which("rustup")
+    if not rustup:
+        return None
+    proc = subprocess.run(
+        [rustup, "toolchain", "list"],
+        cwd=tempfile.gettempdir(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    installed: list[str] = []
+    default_tc: str | None = None
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("no installed toolchains"):
+            continue
+        name = line.split()[0]
+        installed.append(name)
+        if "(default)" in line or ", default)" in line:
+            default_tc = name
+    if not installed:
+        return None
+    return default_tc or installed[0]
 
 
 def cargo_stub_script(
@@ -212,10 +254,16 @@ def cargo_stub_script(
             ]
         )
     if real_cargo_metadata:
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
+        metadata_exec = (
+            f'  RUSTUP_TOOLCHAIN="{preinstalled_tc}" exec "{shell_path(real_cargo_metadata)}" "$@"'
+            if preinstalled_tc
+            else f'  exec "{shell_path(real_cargo_metadata)}" "$@"'
+        )
         lines.extend(
             [
                 'if [ "${1:-}" = "metadata" ]; then',
-                f'  exec "{shell_path(real_cargo_metadata)}" "$@"',
+                metadata_exec,
                 "fi",
             ]
         )
@@ -443,17 +491,17 @@ class GitHooksTestBase(unittest.TestCase):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
         if real_privacy_guard or real_naming_guard:
             shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
-        for relative, use_real in (
-            ("scripts/privacy-guard.py", real_privacy_guard),
-            ("scripts/naming-guard.py", real_naming_guard),
-            ("scripts/check-action-pins.py", real_action_pins),
-            ("scripts/automation/run_tests.py", real_automation_runner),
+        for rels, use_real in (
+            (("scripts/privacy-guard.py", "scripts/privacy_guard.py"), real_privacy_guard),
+            (("scripts/naming-guard.py", "scripts/naming_guard.py"), real_naming_guard),
+            (("scripts/check-action-pins.py", "scripts/check_action_pins.py"), real_action_pins),
+            (("scripts/automation/run_tests.py",), real_automation_runner),
         ):
-            if use_real:
+            for relative in rels if use_real else ():
                 shutil.copy2(ROOT / relative, self.repo / relative)
         if real_m8_lab:
             write_text(
-                self.repo / "scripts" / "m8-lab" / "test_sample.py",
+                self.repo / "scripts" / "m8_lab" / "test_sample.py",
                 "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
             )
         if cargo_env_fails:
@@ -480,3 +528,110 @@ class GitHooksTestBase(unittest.TestCase):
     def install_real_privacy_guard(self):
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
+        shutil.copy2(ROOT / "scripts" / "privacy_guard.py", self.repo / "scripts" / "privacy_guard.py")
+
+
+STANDALONE_PACKAGE_ADD_PATHS = (
+    "sidecars/sentry-telemetry",
+    "infra/pulumi/package.json",
+    "infra/pulumi/index.ts",
+    "infra/pulumi/policy/package.json",
+    "infra/pulumi/policy/index.ts",
+)
+
+
+def setup_standalone_packages(repo: Path, *, include_workspace: bool = False, include_check_sh: bool = False) -> None:
+    write_text(
+        repo / "sidecars" / "sentry-telemetry" / "Cargo.toml",
+        '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+    )
+    write_text(repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() {}\n")
+    for rel_dir in ("infra/pulumi", "infra/pulumi/policy"):
+        write_text(
+            repo / rel_dir / "package.json",
+            '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n',
+        )
+        write_text(repo / rel_dir / "index.ts", "export const ok = true;\n")
+        write_text(repo / rel_dir / "node_modules" / ".keep", "")
+    add_paths = list(STANDALONE_PACKAGE_ADD_PATHS)
+    if include_workspace:
+        write_text(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+    if include_check_sh:
+        write_executable(
+            repo / "scripts" / "check.sh",
+            '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
+        )
+        add_paths.append("scripts/check.sh")
+    git(repo, "add", *add_paths)
+    git(repo, "commit", "-m", "add standalone packages")
+
+
+def write_npm_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "npm",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into npm\\n' >&2\n"
+        "  exit 97\n"
+        "fi\n"
+        'printf \'%s|%s\\n\' "$PWD" "$*" >> "$HOOK_TEST_NPM_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_NPM_SCRIPT:-}" ] && [ "${1:-}" = "run" ] && [ "${2:-}" = "$HOOK_TEST_FAIL_NPM_SCRIPT" ]; then\n'
+        '  printf \'simulated npm failure: %s\\n\' "$2" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def write_sidecar_cargo_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "cargo",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into cargo\\n' >&2\n"
+        "  exit 98\n"
+        "fi\n"
+        'printf \'%s\\n\' "$*" >> "$HOOK_TEST_CARGO_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_CARGO_SUBCMD:-}" ] && [ "${1:-}" = "$HOOK_TEST_FAIL_CARGO_SUBCMD" ]; then\n'
+        '  printf \'simulated cargo failure: %s\\n\' "$1" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "${1:-}" = "build" ]; then\n'
+        '  case " $* " in\n'
+        "    *' pqvcs-build-firewall '*)\n"
+        '      _tdir="${CARGO_TARGET_DIR:-target}/debug"\n'
+        '      mkdir -p "$_tdir"\n'
+        '      printf \'#!/bin/sh\\nprintf "firewall %%s\\\\n" "$*" >> "$HOOK_TEST_CARGO_LOG"\\nexit 0\\n\' > "$_tdir/pqvcs-build-firewall"\n'
+        '      chmod 755 "$_tdir/pqvcs-build-firewall"\n'
+        '      cp "$_tdir/pqvcs-build-firewall" "$_tdir/pqvcs-build-firewall.exe" 2>/dev/null || true\n'
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool = False, include_cargo: bool = False) -> Path:
+    bin_dir = tmp_root / name
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("git", "bash", "sh", "tr", "cat", "uname", "sort", "rm", "mktemp"):
+        found = shutil.which(tool)
+        if found:
+            link_tool(found, bin_dir / tool)
+    write_executable(bin_dir / "python3", f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
+    if include_npm:
+        write_npm_stub(bin_dir)
+    if include_cargo:
+        write_sidecar_cargo_stub(bin_dir)
+        write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
+    return bin_dir
+
+
+def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
+    env["GIT_DIR"] = str(repo / ".git")
+    env["GIT_WORK_TREE"] = str(repo)
+    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
+    return env

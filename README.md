@@ -7,11 +7,12 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`, Windows
-> `x86_64`, and ad-hoc signed Apple Silicon macOS `aarch64-apple-darwin`, not
-> Apple Developer notarized) and the GHCR evaluation container are provided for
-> inspecting and evaluating the implementation; this is not a numbered stable
-> release, a production-readiness claim, or a compatibility promise.
+> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux `x86_64`/`aarch64`,
+> Windows `x86_64`/`aarch64`, and ad-hoc signed / unsigned macOS Apple Silicon
+> `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`, not Apple Developer
+> notarized) and the GHCR evaluation container are provided for inspecting and
+> evaluating the implementation; this is not a numbered stable release, a
+> production-readiness claim, or a compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -118,14 +119,19 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
-Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
-Apple Silicon macOS (`aarch64-apple-darwin`) along with `SHA256SUMS` and GitHub
-build provenance attestations (`actions/attest-build-provenance`). Installing a
-prebuilt release does not require Rust `1.100.1`, CMake, Xcode Command Line
-Tools, or Visual Studio C++ Build Tools.
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish separate
+`ord-<tag>-<target>` and `pqvcs-sign-<tag>-<target>` archives for all 6 targets
+along with a `SHA256SUMS` manifest and GitHub build provenance attestations
+(`actions/attest-build-provenance`):
 
-### Homebrew (Apple Silicon macOS and Linux `x86_64`)
+- **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
+- **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so macOS Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
+- **Windows:** `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` (`.zip`)
+
+Installing a prebuilt release does not require Rust `1.100.1`, CMake, Xcode
+Command Line Tools, or Visual Studio C++ Build Tools.
+
+### Homebrew (macOS Apple Silicon/Intel and Linux `x86_64`/ARM64)
 
 ```console
 brew tap Ordinality-Labs/tap
@@ -134,20 +140,22 @@ ordinality version --json
 ```
 
 The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release) installs `ord`, the collision-free
-`ordinality` symlink, and `pqvcs-sign`.
+automatically on each tagged release for all 4 macOS/Linux targets:
+`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and
+`aarch64-unknown-linux-gnu`) installs `ord`, the collision-free `ordinality`
+symlink, and `pqvcs-sign`.
 
-### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
+### Collision-aware installer scripts (Linux, macOS, and Windows — `x86_64` and ARM64)
 
 `ord` is a short name that may already be used by unrelated software. The
-installers download the matching GitHub Release archive, verify its SHA-256
-digest against `SHA256SUMS`, validate `ord version --json`, and refuse to
-overwrite or shadow an unrelated `ord` on `PATH`. Pass `--alias-only` /
-`-AliasOnly` to install only the explicit `ordinality` command, `--version TAG`
-/ `-Version TAG` to pin a release, or `--upgrade` / `-Upgrade` to upgrade an
-existing Ordinality install.
+installers download the matching GitHub Release archive across all 6 targets,
+verify its SHA-256 digest against `SHA256SUMS`, validate `ord version --json`,
+and refuse to overwrite or shadow an unrelated `ord` on `PATH`. Pass
+`--alias-only` / `-AliasOnly` to install only the explicit `ordinality`
+command, `--version TAG` / `-Version TAG` to pin a release, or `--upgrade` /
+`-Upgrade` to upgrade an existing Ordinality install.
 
-On Linux and Apple Silicon macOS:
+On Linux and macOS (Apple Silicon and Intel):
 
 ```console
 scripts/install-ord.sh --alias-only
@@ -180,10 +188,9 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 
 ## Evaluate in a container
 
-If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS, which is not supported natively), pull and run
-the published Linux evaluation container from GHCR (no repository clone
-required):
+If you prefer an isolated Linux environment without installing anything locally,
+pull and run the published Linux evaluation container from GHCR (no repository
+clone required):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -195,14 +202,16 @@ You can also pin a specific preview tag (such as
 `ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
 locally from the repository root with `docker build -t ordinality-eval .`.
 
-For native Linux (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-(`aarch64-apple-darwin`) evaluation without a local Rust toolchain, download
-the platform archive and `SHA256SUMS.txt` from the latest `v0.1.0-preview.N`
-GitHub Prerelease on
+For native Linux (`x86_64`, `aarch64`), Windows (`x86_64`, `aarch64`), and
+macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`)
+evaluation without a local Rust toolchain, download the `ord-<tag>-<target>` /
+`pqvcs-sign-<tag>-<target>` archive and `SHA256SUMS` from the latest
+`v0.1.0-preview.N` GitHub Prerelease (or tagged release) on
 [`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
-and verify the checksum before running `ord` or `pqvcs-sign`. Apple Silicon
-macOS preview binaries are ad-hoc signed and not Apple Developer notarized;
-Intel macOS (`x86_64-apple-darwin`) is not supported natively.
+and verify the checksum before running `ord` or `pqvcs-sign`. macOS binaries
+are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper
+may require clearing quarantine attributes or allowing execution in Privacy &
+Security.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
 toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
@@ -227,10 +236,10 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux and Apple Silicon macOS, `cmake`, a C compiler (for example, `gcc`
-  or `clang`, required to build `aws-lc-sys`), and Bash (plus Xcode Command
-  Line Tools on macOS) for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`.
+- On Linux and macOS (Apple Silicon and Intel), `cmake`, a C compiler (for
+  example, `gcc` or `clang`, required to build `aws-lc-sys`), and Bash (plus
+  Xcode Command Line Tools on macOS) for source builds,
+  `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -321,7 +330,7 @@ targeted worker checks (`scripts/check.sh --worker` or
 paths change (set `ORD_FULL_PREPUSH=1` to run the full validation suite):
 
 ```console
-scripts/install-hooks.sh        # Linux
+scripts/install-hooks.sh        # Linux / macOS
 ```
 
 ```powershell
@@ -330,7 +339,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 46 local commands covering everyday version control,
+The `ord` CLI ships 47 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -353,6 +362,11 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord apply` | Apply unified diff patches to the working copy. |
 | `ord undo` | Take back the last operation—or an entire agent run via `ord undo --run <prefix>`—files included. |
 | `ord redo` | Redo the last undone operation, files included. |
+
+### Setup, maintenance, and diagnostics
+
+| Command | Description |
+| --- | --- |
 | `ord gc` | Pack loose objects into compressed packfiles and clean up stale files. |
 | `ord doctor` | Inspect stranded local work, interrupted operations, and stale locks (read-only). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
@@ -366,6 +380,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | --- | --- |
 | `ord describe` | Update the description of a revision. |
 | `ord squash` | Fold changes from one revision into another. |
+| `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
 | `ord split` | Partition a revision into two sequential revisions by path. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination, preserving conflicts. |
@@ -382,7 +397,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
+| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
 
 ### Inspection and Git colocation
 
@@ -400,7 +415,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord pr` | List, view, create (single or stacked with optional verified `.ocp` proof receipts), review, or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`list`, `view`, `create`, `review`, `merge`). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
-> `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
+> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.
 
 ## Important limitations
 
@@ -416,24 +431,30 @@ history editing, agent attribution, portable proofs, and Git colocation.
 - Agent attribution is cooperative within the local user account. Device keys
   are software keys protected by filesystem permissions and disk encryption,
   not hardware-backed keys.
-- `pqvcs-sign` supports pluggable signer backends (software keys, OS keychain,
-  PKCS#11 HSM, cloud KMS), online/offline OIDC JWKS verification, signed
-  revocation manifests (`--revocation-file`), RFC 3161 TSA verification
-  (`--tsa-cert`), and opt-in transparency log proofs (`--tlog-url` /
-  `--tlog-key`); no hosted public transparency log service is operated by
-  default in this preview.
+- `pqvcs-sign` supports local software keys and pluggable signer bridges,
+  online/offline OIDC JWKS verification, signed revocation manifests
+  (`--revocation-file`), RFC 3161 TSA verification (`--tsa-cert`), and opt-in
+  transparency log proofs (`--tlog-url` / `--tlog-key`); no hosted public
+  transparency log service is operated by default in this preview. It ships no
+  native PKCS#11 HSM driver, no native cloud KMS SDK, and no native Windows OS
+  keychain integration: PKCS#11 delegates to an external `PQVCS_PKCS11_HELPER`
+  executable, cloud KMS delegates to an external `PQVCS_KMS_HELPER` executable
+  or a custom `PQVCS_KMS_ENDPOINT` HTTPS JSON proxy, and native OS keychain
+  lookup works on macOS and Linux only (Windows requires an external helper).
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`), Windows
-  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
-  Tagged releases publish prebuilt `ord` and `pqvcs-sign` archives for Linux
-  (`x86_64`), Windows (`x86_64`), and Apple Silicon macOS
-  (`aarch64-apple-darwin`), plus a `SHA256SUMS` manifest and GitHub build
-  provenance attestations. Intel macOS (`x86_64-apple-darwin`) and Apple
-  Developer notarization are not supported in the initial release milestone;
-  crates.io publication (`publish = false`) and GitHub Marketplace listings
-  remain out of scope.
+- Native source builds are validated continuously in CI on Linux (`x86_64`),
+  Windows (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`,
+  `macos-15`). Tagged releases and `v0.1.0-preview.N` prereleases publish
+  prebuilt `ord` and `pqvcs-sign` archives for all 6 targets—Linux (`x86_64`,
+  `aarch64`), macOS (Apple Silicon `aarch64-apple-darwin` and Intel
+  `x86_64-apple-darwin`), and Windows (`x86_64`, `aarch64`)—along with a
+  `SHA256SUMS` manifest and GitHub build provenance attestations. macOS
+  binaries are ad-hoc signed / unsigned; Apple Developer code signing and
+  notarization are not supported in the initial release milestone. crates.io
+  publication (`publish = false`) and GitHub Marketplace listings remain out of
+  scope.
 - Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
   are early developer previews only; no numbered stable release, crates.io
   package, GitHub Marketplace listing, or production migration path is offered.
@@ -646,19 +667,33 @@ published test keys only; never use them for real signatures.
 
 ## Repository layout
 
-The Cargo workspace contains 34 crates under `crates/`:
+The Cargo workspace contains 49 crates under `crates/`:
 
-- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-kernel` (trust
-  kernel and golden format vectors), `crates/pqvcs-keystore` (software key-file
-  storage rules), `crates/pqvcs-sign` (the signing CLI), and
-  `crates/pqvcs-bench` (benchmark harness)
+- **Core, keystore, signing, and benchmarks:** `crates/pqvcs-path-guard`
+  (portable path-segment guards), `crates/pqvcs-kernel` (trust kernel and
+  golden format vectors), `crates/pqvcs-keystore` (software key-file storage
+  rules), `crates/pqvcs-sign` (the signing CLI), and `crates/pqvcs-bench`
+  (benchmark harness)
 - **Local `ord` CLI and Git bridge:** `crates/pqvcs-cli` (`ord` binary and
   command orchestration), `crates/pqvcs-cli-core` (shared repo, revset, ops,
-  and working-copy models), `crates/pqvcs-cli-wc` (working-copy checkout,
-  scanner, and 3-way merge), and `crates/pqvcs-cli-git` (colocated Git bridge
-  and hooks)
+  and working-copy models), `crates/pqvcs-cli-bridge-api` (Git bridge contract
+  decoupling the CLI engine from Git), `crates/pqvcs-cli-runtime` (runtime
+  utilities, JSON envelope writer, and terminal/prompt helpers),
+  `crates/pqvcs-cli-hosted` (hosted preview, enrollment, status, and config
+  commands), `crates/pqvcs-cli-wc` (working-copy checkout, scanner, and 3-way
+  merge), `crates/pqvcs-cli-git` (colocated Git bridge and hooks),
+  `crates/pqvcs-cli-engine` (shared CLI command engine primitives),
+  `crates/pqvcs-cli-proof` (proof helpers, `ord proof`, and `ord save`
+  commands), `crates/pqvcs-cli-rehearse` (rehearsal engine, forge integration,
+  `ord pr`, and `ord rehearse` commands), `crates/pqvcs-cli-agent` (`ord agent`,
+  `ord undo`, `ord redo`, and signal handling), `crates/pqvcs-cli-inspect`
+  (read-only inspection, diff, log, status, verify, and diagnostic commands),
+  and `crates/pqvcs-cli-mutate` (history-mutating and working-copy commands)
 - **Wire codecs and synthetic hosted-transport crates:** `crates/pqvcs-wire`
-  (sans-I/O wire, policy, and proof-bundle codecs),
+  (sans-I/O wire, policy, and enrollment codecs), `crates/pqvcs-wire-proofs`
+  (sans-I/O proof-carrying change, protected proof, offline bundle, and witness
+  intake reconciliation codecs and verifiers), `crates/pqvcs-proof-verifier`
+  (shared cached post-quantum proof signature verifier),
   `crates/pqvcs-hosted-client` (standalone mTLS client transport),
   `crates/pqvcs-hosted-net` (mTLS 1.3 transport layer),
   `crates/pqvcs-hosted-store` (fenced PostgreSQL store and custody adapters),
@@ -669,12 +704,13 @@ The Cargo workspace contains 34 crates under `crates/`:
   `crates/pqvcs-server-foundation`, `crates/pqvcs-server-error`,
   `crates/pqvcs-server-admission`, `crates/pqvcs-server-concealment`,
   `crates/pqvcs-server-governance`, `crates/pqvcs-server-hosted`,
-  `crates/pqvcs-server-identity`, `crates/pqvcs-server-ops`,
-  `crates/pqvcs-server-proofs`, `crates/pqvcs-server-qualification`, and
-  `crates/pqvcs-server-sim`
+  `crates/pqvcs-server-hosted-types`, `crates/pqvcs-server-identity`,
+  `crates/pqvcs-server-ops`, `crates/pqvcs-server-proofs`,
+  `crates/pqvcs-server-qualification`, and `crates/pqvcs-server-sim`
 - **Build firewall, qualification, and test-adapter crates:**
-  `crates/pqvcs-build-firewall`, `crates/pqvcs-dev-feature-unify`,
-  `crates/pqvcs-wire-test-support`, `crates/pqvcs-test-git-shim`,
+  `crates/pqvcs-build-firewall`, `crates/pqvcs-sign-test-support`,
+  `crates/pqvcs-cli-test-support`, `crates/pqvcs-wire-test-support`,
+  `crates/pqvcs-server-sim-test-support`, `crates/pqvcs-test-git-shim`,
   `crates/pqvcs-nextest-adapter-common`, `crates/pqvcs-e5-test-adapter`,
   `crates/pqvcs-feature-qualification-adapter`, and
   `crates/pqvcs-evidence-gate-adapter`

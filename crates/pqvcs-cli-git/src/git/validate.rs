@@ -327,11 +327,6 @@ pub fn validate_commit_record(
             unmapped_parents.push(parent);
         }
     }
-    if mapped_parents != change.parents {
-        return Err(BridgeViolation::ParentMismatch {
-            commit_id: commit_id.clone(),
-        });
-    }
     if !unmapped_parents.is_empty() {
         if let Some(sync_git_ids) = sync_git_ids
             && unmapped_parents
@@ -340,6 +335,11 @@ pub fn validate_commit_record(
         {
             return Err(BridgeViolation::ChildBeforeParent);
         }
+        return Err(BridgeViolation::ParentMismatch {
+            commit_id: commit_id.clone(),
+        });
+    }
+    if mapped_parents != change.parents {
         return Err(BridgeViolation::ParentMismatch {
             commit_id: commit_id.clone(),
         });

@@ -28,22 +28,33 @@ cargo run -q --locked -p pqvcs-build-firewall -- .
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings
 cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
-cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings
+cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
 cargo test --locked -p pqvcs-hosted-client --lib
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
 python3 scripts/check-action-pins.py
 python3 scripts/naming-guard.py --strict-baseline
+python3 scripts/check-python-imports.py
+python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
+python3 scripts/check-archive-bin-allowlist.py
 python3 scripts/check-file-size-ratchet.py --check-slack
+python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
+python3 docs/m4/gen_wire_table.py --check
+python3 docs/m7/gen_wire_table.py --check
+python3 scripts/automation/stitch_snapshot.py check
+python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
+python3 docs/prototypes/prototype_audit.py --json
+python3 -m unittest docs/prototypes/test_prototype_audit.py
 python3 -m unittest discover -s scripts/automation
 python3 -m unittest scripts/automation/test_ci_runner.py
-python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+python3 -m unittest discover -s scripts/m8_lab -p 'test_*.py'
 python3 -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
 python3 -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
-bash scripts/onramp-action-test.sh [default|strict]   # Linux, offline
+bash scripts/onramp-action-test.sh [default|strict]   # Linux/macOS, offline
 bash scripts/experiment-2/selftest.sh
 gitleaks detect --source . --redact --verbose --exit-code 1 --log-opts "origin/main..HEAD"
 ```

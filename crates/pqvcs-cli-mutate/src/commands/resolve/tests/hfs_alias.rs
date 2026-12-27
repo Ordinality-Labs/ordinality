@@ -259,7 +259,7 @@ fn extract_tree_windows_platform_rejects_reserved_and_ads_without_writing_dest()
         ("CON", "reserved name"),
         ("NUL", "reserved name"),
         ("COM1", "reserved name"),
-        (".git:$DATA", "bad character"),
+        ("readme.txt:$DATA", "bad character"),
         ("file:stream", "bad character"),
     ];
 
@@ -330,6 +330,7 @@ fn disk_path_for_platform_enforces_hfs_windows_and_macos_rules() {
             b".\x01git".as_slice(),
             b".git".as_slice(),
             b".ord".as_slice(),
+            b".git:$DATA".as_slice(),
             b"..".as_slice(),
         ] {
             let mut rel = b"sub/".to_vec();
@@ -351,7 +352,7 @@ fn disk_path_for_platform_enforces_hfs_windows_and_macos_rules() {
         b"CON".as_slice(),
         b"NUL",
         b"COM1",
-        b".git:$DATA",
+        b"readme.txt:$DATA",
         b"file:stream",
         b"notes:v1.txt",
     ] {
