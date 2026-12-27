@@ -144,7 +144,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
             cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
             telemetry_out = tmp_path / "telemetry.json"
             summary_out = tmp_path / "summary.md"
-            secret = "unexpected-crash-secret-777"
+            canary = "test-crash-value-0000"
 
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
@@ -152,7 +152,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 mock.patch.object(
                     SYNC,
                     "fetch_spannercg_status",
-                    side_effect=RuntimeError(f"unexpected failure leaking {secret}"),
+                    side_effect=RuntimeError(f"unexpected failure leaking {canary}"),
                 ),
                 redirect_stdout(stdout_buf),
                 redirect_stderr(stderr_buf),
@@ -161,7 +161,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                     repo_root=repo,
                     dry_run=True,
                     compact=True,
-                    env={"PATH": os.environ.get("PATH", ""), "STITCH_API_KEY": secret},
+                    env={"PATH": os.environ.get("PATH", ""), "STITCH_API_KEY": canary},
                     spannercg_json=cg_file,
                     telemetry_out=telemetry_out,
                     step_summary=summary_out,
@@ -178,7 +178,7 @@ class StitchLoopSyncHardeningTest(unittest.TestCase):
                 + telemetry_out.read_text(encoding="utf-8")
                 + summary_out.read_text(encoding="utf-8")
             )
-            self.assertNotIn(secret, combined)
+            self.assertNotIn(canary, combined)
             self.assertIn("[REDACTED]", combined)
             self.assertIn("Stitch Loop Sync (FAIL)", summary_out.read_text(encoding="utf-8"))
 
