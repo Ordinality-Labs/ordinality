@@ -1,22 +1,6 @@
-use super::*;
+use pqvcs_cli_runtime::term::strip_ansi;
 
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
+use super::*;
 
 fn text_file_diff(path: &[u8], patch: &str) -> FileDiff {
     FileDiff {
