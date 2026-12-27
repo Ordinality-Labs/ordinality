@@ -42,6 +42,9 @@ fn unnormalized_absolute_paths_work_across_daily_commands() {
     write_work(&ord, "other.txt", b"unrelated\n");
 
     let work = ord.work();
+    // Resolution is lexical, and macOS temp dirs sit behind the `/var` symlink.
+    #[cfg(unix)]
+    let work = work.canonicalize().unwrap();
     let unnorm_main = work
         .parent()
         .unwrap()
