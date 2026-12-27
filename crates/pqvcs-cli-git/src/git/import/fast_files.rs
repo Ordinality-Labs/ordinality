@@ -144,3 +144,142 @@ pub(super) fn load_cached_sync_point_with_bridge(
         None => super::super::mapping::load_cached_sync_point(repo, idx),
     }
 }
+
+pub(super) type FastStateEntry = (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    ObjectFormat,
+    GitState,
+);
+pub(super) type FastFallbackEntry = (std::path::PathBuf, std::path::PathBuf, ObjectFormat);
+
+pub(super) enum FastImportAttempt {
+    Synced(GitState),
+    Continue {
+        state: Option<FastStateEntry>,
+        fallback: Option<FastFallbackEntry>,
+    },
+}
+
+pub(super) fn try_fast_import(
+    repo: &Repo,
+    idx: &OpIndex,
+    git_dirs: super::super::colocate::ResolvedGitDirs,
+    format: ObjectFormat,
+    has_publish: bool,
+    mapping: Option<&Mapping>,
+    effective_sync: Option<&GitSyncRecord>,
+) -> FastImportAttempt {
+    if !has_publish
+        && let Some(sync) = effective_sync
+        && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+        && super::ref_state_cache::validate(
+            repo,
+            latest_sync_id,
+            format,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
+        )
+        && let Some(state) =
+            super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+    {
+        return FastImportAttempt::Synced(state);
+    }
+    match fast_files_state_with_mapping(
+        repo,
+        &git_dirs.git_dir,
+        &git_dirs.common_dir,
+        format,
+        mapping,
+        effective_sync,
+    ) {
+        FastFilesRead::State(state) => {
+            if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
+                if !has_publish {
+                    super::ref_state_cache::refresh_after_write(
+                        repo,
+                        idx,
+                        &git_dirs.git_dir,
+                        &git_dirs.common_dir,
+                        format,
+                    );
+                }
+                return FastImportAttempt::Synced(state);
+            }
+            FastImportAttempt::Continue {
+                state: Some((git_dirs.git_dir, git_dirs.common_dir, format, state)),
+                fallback: None,
+            }
+        }
+        FastFilesRead::Fallback {
+            git_dir,
+            common_dir,
+            format,
+        } => FastImportAttempt::Continue {
+            state: None,
+            fallback: Some((git_dir, common_dir, format)),
+        },
+        FastFilesRead::Skipped => FastImportAttempt::Continue {
+            state: None,
+            fallback: None,
+        },
+    }
+}
+
+/// Resolves colocated [`GitState`] for read-only status observation without
+/// writing or refreshing `.ord/git/ref-state-cache`.
+///
+/// Validates `.ord/git/ref-state-cache` in O(D) directory `stat` calls when
+/// using the files ref backend and reconstructs `GitState` from the cached
+/// `GitSyncRecord` on a hit; falls back to `refs::read_state_with_mapping` on
+/// any miss, corrupt cache, `reftable` config, or missing sync point / head.
+#[doc(hidden)]
+pub fn observe_git_state(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &Git,
+    config: &GitConfig,
+    bridge: &mut crate::bridge_context::BridgeContext,
+    git_dirs: &super::super::colocate::ResolvedGitDirs,
+) -> Result<GitState, CliError> {
+    use crate::bridge_context::BridgeContextGitExt;
+
+    if matches!(config.ref_storage, RefStorage::Files)
+        && let Ok(Some(bridge_cfg)) = bridge.bridge_config(repo)
+        && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+        && super::ref_state_cache::validate(
+            repo,
+            latest_sync_id,
+            bridge_cfg.object_format,
+            &git_dirs.git_dir,
+            &git_dirs.common_dir,
+        )
+    {
+        let loaded_sync = if bridge.sync_point(idx).is_some() {
+            None
+        } else {
+            super::super::mapping::load_cached_sync_point_with_format(
+                repo,
+                idx,
+                Some(bridge_cfg.object_format),
+            )?
+        };
+        if let Some(sync) = bridge.sync_point(idx).or(loaded_sync.as_ref())
+            && let Some(state) =
+                super::super::sync::state::state_from_sync(repo.workspace_name().as_bytes(), sync)
+        {
+            if let Some(sync) = loaded_sync {
+                bridge.set_sync_point(idx, sync);
+            }
+            bridge.set_git_state(state.clone());
+            return Ok(state);
+        }
+    }
+    if bridge.mapping(idx).is_none() {
+        let loaded = super::super::mapping::load(repo, idx)?;
+        bridge.set_mapping(idx, loaded);
+    }
+    let state = refs::read_state_with_mapping(git.git_dir(), config, git, bridge.mapping(idx))?;
+    bridge.set_git_state(state.clone());
+    Ok(state)
+}

@@ -361,3 +361,145 @@ fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos()
         render_status_json(&cold_dirty),
     );
 }
+
+#[test]
+fn colocated_status_no_snapshot_hits_ref_state_cache_and_falls_back_on_mutations() {
+    use std::process::Command;
+    use std::thread;
+    use std::time::Duration;
+
+    use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, EnvGuard};
+    use pqvcs_cli_git::git::colocate;
+    use pqvcs_cli_git::git::import::import;
+    use pqvcs_cli_git::git::import::ref_state_cache::{
+        ref_state_cache_hit_count, ref_state_cache_miss_count, reset_ref_state_cache_counts,
+    };
+    use pqvcs_cli_git::git::refs;
+
+    fn run_git(root: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let mut f = fixture();
+    let root = f.repo.root().to_path_buf();
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &root);
+
+    run_git(&root, &["init", "-q", "-b", "main"]);
+    run_git(&root, &["config", "user.name", "Test User"]);
+    run_git(&root, &["config", "user.email", "test@example.com"]);
+    std::fs::write(root.join("file.txt"), b"initial\n").unwrap();
+    run_git(&root, &["add", "file.txt"]);
+    run_git(&root, &["commit", "-qm", "initial"]);
+    for i in 0..20 {
+        run_git(&root, &["branch", &format!("b-{i:02}")]);
+    }
+
+    init(&mut f);
+    colocate::colocate(&f.repo).unwrap();
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let cache_path = f.repo.dir().join("git").join("ref-state-cache");
+    let cache_before = std::fs::read(&cache_path).unwrap();
+
+    let run_ro_status = |repo: &Repo, idx: &OpIndex| -> StatusReport {
+        let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+        let mut scan = scan::scan_revision_with_store_for_status(repo, idx, &overlay).unwrap();
+        let snapshot_tree = scan.take_snapshot_tree();
+        let mut bridge = snapshot::read_only_bridge(scan.state, snapshot_tree);
+        collect_status_with_store_and_view(
+            repo,
+            &overlay,
+            idx,
+            scan.changed.map(|(view, _)| view),
+            None,
+            &scan.report,
+            &mut bridge,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+
+    // 1. Clean read-only status hits ref-state-cache with 0 loose-ref reads and does not mutate cache.
+    reset_ref_state_cache_counts();
+    refs::reset_files_state_scan_count();
+    refs::reset_read_state_count();
+    let report = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 1);
+    assert_eq!(ref_state_cache_miss_count(), 0);
+    assert_eq!(refs::files_state_scan_count(), 0);
+    assert_eq!(refs::read_state_count(), 0);
+    assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
+    let rendered = status_render::render_status_text(&report, Style::plain());
+    assert!(rendered.contains("main"), "expected HEAD main: {rendered}");
+
+    // 2. Modifying a loose ref invalidates cache and falls back without mutating ref-state-cache.
+    std::fs::write(root.join("file.txt"), b"second\n").unwrap();
+    run_git(&root, &["add", "file.txt"]);
+    run_git(&root, &["commit", "-qm", "second"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+    assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
+
+    // Resync and settle.
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 3. Deleting a loose ref invalidates cache and falls back.
+    run_git(&root, &["branch", "-D", "b-00"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 4. Packing refs invalidates cache and falls back.
+    run_git(&root, &["pack-refs", "--all"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let _ = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    thread::sleep(Duration::from_millis(settle_ms));
+    import(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    // 5. Moving HEAD invalidates cache, falls back, and observes new branch.
+    run_git(&root, &["checkout", "-q", "b-01"]);
+    reset_ref_state_cache_counts();
+    refs::reset_read_state_count();
+    let moved_report = run_ro_status(&f.repo, &f.idx);
+    assert_eq!(ref_state_cache_hit_count(), 0);
+    assert_eq!(ref_state_cache_miss_count(), 1);
+    assert_eq!(refs::read_state_count(), 1);
+    let moved_rendered = status_render::render_status_text(&moved_report, Style::plain());
+    assert!(
+        moved_rendered.contains("b-01"),
+        "expected moved HEAD b-01: {moved_rendered}"
+    );
+}

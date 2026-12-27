@@ -26,7 +26,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
-use crate::git::refs::{self, GitState};
+use crate::git::refs::GitState;
 use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
@@ -591,16 +591,9 @@ fn observe_git(
     };
     let state = match bridge.git_state() {
         Some(state) => state.clone(),
-        None => {
-            if bridge.mapping(idx).is_none() {
-                let loaded = crate::git::mapping::load(repo, idx)?;
-                bridge.set_mapping(idx, loaded);
-            }
-            let mapping = bridge.mapping(idx);
-            let state = refs::read_state_with_mapping(git.git_dir(), &config, &git, mapping)?;
-            bridge.set_git_state(state.clone());
-            state
-        }
+        None => crate::git::import::fast_files::observe_git_state(
+            repo, idx, &git, &config, bridge, &git_dirs,
+        )?,
     };
     let upstream = observe_upstream(&git, &state).map(Box::new);
     let operation = index::in_progress(git.git_dir())?;
