@@ -24,7 +24,9 @@ use super::integrate::{
     parents_tree, reachable_children, resolve_revisions, resolve_single, rev_prefix, topo_sort,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan};
+use super::reshape::{
+    run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
+};
 use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
@@ -427,7 +429,7 @@ fn compute_absorb(
         new_wc_tree: new_wc_change.tree,
         next_view,
         created,
-        summary: String::new(),
+        summary: ReshapeSummary::None,
         conflicted_revs,
     };
 
