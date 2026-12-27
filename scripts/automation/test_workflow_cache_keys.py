@@ -41,6 +41,7 @@ CARGO_REGISTRY_CACHE_ACTION_FILE = "actions/cargo-registry-cache/action.yml"
 SECONDARY_READONLY_RUST_CACHE_FILES = (
     ".github/workflows/bencher.yml",
     ".github/workflows/nightly.yml",
+    ".github/workflows/release.yml",
     ".github/workflows/repro.yml",
     ".github/workflows/codeql.yml",
     "actions/compare-repro-records/action.yml",

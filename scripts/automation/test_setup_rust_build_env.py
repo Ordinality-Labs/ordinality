@@ -95,6 +95,66 @@ class SetupRustBuildEnvAndSourceHashTest(unittest.TestCase):
         self.assertEqual(preview_text.count("uses: ./actions/setup-rust-build-env"), 4)
         self.assertEqual(preview_text.count('enable-mold: "false"'), 4)
 
+    def test_release_and_nightly_restore_shared_rust_caches_readonly(self) -> None:
+        try:
+            from scripts.automation.test_workflow_cache_keys import (
+                CARGO_REGISTRY_CACHE_ACTION,
+                extract_steps,
+                strip_yaml_scalar,
+            )
+        except ImportError:
+            from test_workflow_cache_keys import (
+                CARGO_REGISTRY_CACHE_ACTION,
+                extract_steps,
+                strip_yaml_scalar,
+            )
+
+        release_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        release_steps = extract_steps(release_text)
+        env_steps = [
+            s
+            for s in release_steps
+            if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/setup-rust-build-env"
+        ]
+        self.assertEqual(len(env_steps), 1, "release.yml must call ./actions/setup-rust-build-env once")
+        self.assertEqual(env_steps[0].with_inputs.get("enable-mold"), "false")
+        self.assertNotIn("save-registry", env_steps[0].with_inputs)
+        self.assertNotIn("save-toolchain", env_steps[0].with_inputs)
+        self.assertNotIn(f"uses: {CARGO_REGISTRY_CACHE_ACTION}", release_text)
+        self.assertLess(
+            release_text.index("uses: ./actions/setup-rust-build-env"),
+            release_text.index("cargo build --locked --profile release-dist"),
+        )
+
+        nightly_text = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+        tier4_match = re.search(
+            r"^  tier4_rust:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            nightly_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(tier4_match, "missing tier4_rust job in nightly.yml")
+        assert tier4_match is not None
+        tier4_body = tier4_match.group(1)
+        tier4_steps = extract_steps(tier4_body)
+        tier4_env_steps = [
+            s
+            for s in tier4_steps
+            if s.uses_raw and strip_yaml_scalar(s.uses_raw) == "./actions/setup-rust-build-env"
+        ]
+        self.assertEqual(len(tier4_env_steps), 1, "nightly.yml tier4_rust must call ./actions/setup-rust-build-env once")
+        self.assertNotIn("save-registry", tier4_env_steps[0].with_inputs)
+        self.assertNotIn("save-toolchain", tier4_env_steps[0].with_inputs)
+        for token in (
+            "key: rust-target-nightly-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+            "if: steps.target_cache.outputs.cache-matched-key != ''",
+            "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
+            "if: github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'",
+            "run: sccache --show-stats",
+        ):
+            self.assertIn(token, tier4_body)
+        self.assertNotIn("READ_WRITE", tier4_body)
+        self.assertNotIn("taiki-e/install-action", tier4_body)
+
 
 if __name__ == "__main__":
     unittest.main()
