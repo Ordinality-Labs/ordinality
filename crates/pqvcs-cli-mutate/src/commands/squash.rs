@@ -22,7 +22,8 @@ use super::file_diff::hunk_select::{
 };
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix, topo_sort,
+    load_change_cached, load_current_view, parents_tree, reachable_children_cached, resolve_single,
+    rev_prefix, topo_sort_cached,
 };
 use super::rebase::replay_revision;
 use super::reshape::{change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan};
@@ -338,10 +339,11 @@ fn compute_squash(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
+    let old_wc_change = load_change_cached(store, &view.working_copy, &mut changes)?.clone();
     let (source_id, dest_id) = resolve_source_and_dest(repo, store, idx, view, args)?;
-    let source_change = load_change(store, &source_id)?;
-    let dest_change = load_change(store, &dest_id)?;
+    let source_change = load_change_cached(store, &source_id, &mut changes)?.clone();
+    let dest_change = load_change_cached(store, &dest_id, &mut changes)?.clone();
 
     let mut cache = TreeCache::new(store);
     let mut clean_trees: HashSet<ObjectId> = HashSet::new();
@@ -362,7 +364,7 @@ fn compute_squash(
         "squash into",
     )?;
 
-    let children = reachable_children(store, view)?;
+    let children = reachable_children_cached(store, view, &mut changes)?;
     let source_descendants = descendants_of([source_id.clone()], &children);
     let dest_descendants = descendants_of([dest_id.clone()], &children);
     let dest_is_descendant_of_source = source_descendants.contains(&dest_id);
@@ -375,12 +377,12 @@ fn compute_squash(
     all_affected.remove(&dest_id);
 
     for rev_id in &all_affected {
-        let change = load_change(store, rev_id)?;
+        let change = load_change_cached(store, rev_id, &mut changes)?;
         ensure_no_existing_conflicts(
             &mut cache,
             &mut clean_trees,
             rev_id,
-            &change,
+            change,
             &view.working_copy,
             "squash",
         )?;
@@ -486,7 +488,7 @@ fn compute_squash(
 
         let mut replay_set = all_affected;
         replay_set.insert(source_id.clone());
-        let order = topo_sort(store, &replay_set)?;
+        let order = topo_sort_cached(store, &replay_set, &mut changes)?;
 
         for rev_id in order {
             if rev_id == source_id {
@@ -561,7 +563,7 @@ fn compute_squash(
                     }
                 }
             } else {
-                let change = load_change(store, &rev_id)?;
+                let change = load_change_cached(store, &rev_id, &mut changes)?;
                 let mut new_parents = Vec::new();
                 for p in &change.parents {
                     if drop_source && *p == source_id {
@@ -575,7 +577,7 @@ fn compute_squash(
                 }
                 let new_parents = dedup_preserving_order(new_parents);
                 let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {
@@ -603,11 +605,11 @@ fn compute_squash(
 
         let mut replay_set = all_affected;
         replay_set.insert(dest_id.clone());
-        let order = topo_sort(store, &replay_set)?;
+        let order = topo_sort_cached(store, &replay_set, &mut changes)?;
         let mut produced_dest_id: Option<ObjectId> = None;
 
         for rev_id in order {
-            let change = load_change(store, &rev_id)?;
+            let change = load_change_cached(store, &rev_id, &mut changes)?;
             let mut new_parents = Vec::new();
             for p in &change.parents {
                 if drop_source && *p == source_id {
@@ -677,7 +679,7 @@ fn compute_squash(
                 produced_dest_id = Some(new_id);
             } else {
                 let (new_id, conflicts) =
-                    replay_revision(&mut cache, hash_alg, &rev_id, &change, new_parents, now)?;
+                    replay_revision(&mut cache, hash_alg, &rev_id, change, new_parents, now)?;
                 rewritten.insert(rev_id, new_id.clone());
                 created.push(new_id.clone());
                 if !conflicts.is_empty() {

@@ -607,7 +607,17 @@ pub fn all_reachable_with(
     view: Option<&View>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let mut cache = HashMap::new();
-    all_reachable_with_remotes_cached(store, view, &BTreeMap::new(), &mut cache)
+    all_reachable_with_cached(store, view, &mut cache)
+}
+
+/// All Revisions reachable from `view` using `store`, populating `cache` so
+/// callers can reuse decoded `Change` structs without re-reading from `store`.
+pub fn all_reachable_with_cached(
+    store: &dyn ObjectStore,
+    view: Option<&View>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    all_reachable_with_remotes_cached(store, view, &BTreeMap::new(), cache)
 }
 
 /// All Revisions reachable from `view.working_copy`, every branch in
