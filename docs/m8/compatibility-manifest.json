@@ -399,8 +399,8 @@
       "path": "docs/format-spec/02-objects.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 13843,
-      "sha384": "sha384:c1e6992079054101b3906593a5a28675f67aab88e2f9db90926a0bbbac7bd72806a846ed474df3fc56cf66ccbd83e01b",
+      "bytes": 14418,
+      "sha384": "sha384:73d64b1ef907e5514c8dbdcf6872d5df4b0ec045e111b1563417a3d86a90f7e37634e86c1d92bfc862ce39fe4674b29c",
       "notes": "object formats and chunker contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 67013,
-      "sha384": "sha384:ca218a521357f692fb7dce7c2b8a78b4da42fec04f0d4e094550d9ba25f5ef6eeb1316bf2018c98d618d2454e030466a",
+      "bytes": 80347,
+      "sha384": "sha384:c41e3099e0ec942a096cba6d297a3bd344685f870b47a14eeec63356dea33eff0fcf07c65fecc4b4e277d43ad335acd3",
       "notes": "M2 local daily-driver formats"
     },
     {

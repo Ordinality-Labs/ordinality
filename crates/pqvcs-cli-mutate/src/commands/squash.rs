@@ -169,7 +169,7 @@ fn squash_with_terminal_and_input(
                 &source_parent_tree,
                 &source_change.tree,
                 &repo_paths,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
             if candidates.is_empty() {
                 return Err(CliError::Integrate(
