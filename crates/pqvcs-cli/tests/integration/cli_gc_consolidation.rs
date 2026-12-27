@@ -42,7 +42,7 @@ fn count_pack_pairs(repo_root: &Path) -> (usize, usize) {
 
 #[test]
 fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
-    let ord = OrdHarness::new("gc-consolidate-auto-packs");
+    let ord = OrdHarness::shared("gc-consolidate-auto-packs");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     // Lower auto-pack threshold so repeated saves produce multiple packs quickly.
     assert_ok(
@@ -117,7 +117,7 @@ fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
 
 #[test]
 fn gc_prunes_unreachable_packed_objects_and_upgrades_v1_packs() {
-    let ord = OrdHarness::new("gc-prune-packed-and-upgrade-v1");
+    let ord = OrdHarness::shared("gc-prune-packed-and-upgrade-v1");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("tracked.txt"), b"tracked content\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
@@ -185,7 +185,7 @@ fn gc_prunes_unreachable_packed_objects_and_upgrades_v1_packs() {
 
 #[test]
 fn gc_upgrades_single_v1_pack_even_with_no_new_loose_objects() {
-    let ord = OrdHarness::new("gc-upgrade-single-v1");
+    let ord = OrdHarness::shared("gc-upgrade-single-v1");
     assert_ok(&ord.run_in_process(["init", "--no-git"]), "init");
     fs::write(ord.work().join("hello.txt"), b"hello v1 pack\n").unwrap();
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save");
