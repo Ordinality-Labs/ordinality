@@ -189,7 +189,7 @@ pub fn regular_file_info_for_path(path: &Path) -> io::Result<Option<WindowsFileI
 /// Regular disk files return `Some(WcFingerprint::Windows { .. })`, while
 /// directories, symlinks, reparse points, and non-disk handles return `None`
 /// for the fingerprint.
-pub fn query_record_metadata(file: &File) -> io::Result<(u64, u64, Option<WcFingerprint>)> {
+pub(crate) fn query_record_metadata(file: &File) -> io::Result<(u64, u64, Option<WcFingerprint>)> {
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
     // duration of this call.
