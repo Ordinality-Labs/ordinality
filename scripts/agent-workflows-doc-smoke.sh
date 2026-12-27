@@ -89,7 +89,10 @@ if [[ "$ord_log_before" != "$ord_log_after" ]]; then
     exit 1
 fi
 
-"$ORD" restore src/secrets/key.txt
+if [[ -e src/secrets/key.txt ]]; then
+    echo "error: expected src/secrets/key.txt to be automatically reverted by ord agent" >&2
+    exit 1
+fi
 
 echo "==> 4. Proof bundle creation and offline verification"
 printf 'release notes\n' > NOTES.md
