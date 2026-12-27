@@ -1,9 +1,9 @@
 //! Pure-Rust Graphviz DOT, Mermaid, and self-contained HTML DAG serializers for `ord log`.
 //!
-//! All untrusted text fields (`description`, `branches`, `tags`, `remotes`) must
-//! already be passed through [`crate::display::escape`] before reaching this
-//! module; this module applies format-specific quoting to prevent DOT, Mermaid,
-//! HTML, SVG, or inline-JSON injection.
+//! All untrusted text fields (`description`, `signer`, `branches`, `tags`,
+//! `remotes`) must already be passed through [`crate::display::escape`] before
+//! reaching this module; this module applies format-specific quoting to prevent
+//! DOT, Mermaid, HTML, SVG, or inline-JSON injection.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -26,6 +26,10 @@ pub(crate) struct ExportNode {
     pub rev_prefix: String,
     /// Already-escaped description (empty if none).
     pub description: String,
+    /// Already-escaped signer label (e.g. `you <key>` or `agent <run> <workload>`).
+    pub signer: String,
+    /// Formatted UTC timestamp string (e.g. `YYYY-MM-DDTHH:MM:SSZ`).
+    pub timestamp: String,
     /// Already-escaped branch names attached to this revision.
     pub branches: Vec<String>,
     /// Already-escaped tag names attached to this revision.
@@ -330,6 +334,8 @@ mod tests {
                 change_prefix: "kkkkkkkk".to_owned(),
                 rev_prefix: "aaaaaaaaaaaa".to_owned(),
                 description: escape(b"merge \"quoted\" & <script>\\n"),
+                signer: "you 1234567890ab".to_owned(),
+                timestamp: "2025-06-15T12:00:00Z".to_owned(),
                 branches: vec![escape(b"main")],
                 tags: vec![escape(b"v1.0")],
                 remotes: vec![escape(b"origin/main")],
@@ -343,6 +349,8 @@ mod tests {
                 change_prefix: "jjjjjjjj".to_owned(),
                 rev_prefix: "eeeeeeeeeeee".to_owned(),
                 description: escape(b"agent followup"),
+                signer: "agent deadbeef local:agent".to_owned(),
+                timestamp: "2025-06-15T11:55:00Z".to_owned(),
                 branches: vec![],
                 tags: vec![],
                 remotes: vec![],
@@ -356,6 +364,8 @@ mod tests {
                 change_prefix: "llllllll".to_owned(),
                 rev_prefix: "bbbbbbbbbbbb".to_owned(),
                 description: escape(b"agent fix"),
+                signer: "agent deadbeef local:agent".to_owned(),
+                timestamp: "2025-06-15T11:50:00Z".to_owned(),
                 branches: vec![],
                 tags: vec![],
                 remotes: vec![],
@@ -369,6 +379,8 @@ mod tests {
                 change_prefix: "mmmmmmmm".to_owned(),
                 rev_prefix: "cccccccccccc".to_owned(),
                 description: escape(b"conflicted edit"),
+                signer: "other device fedcba987654".to_owned(),
+                timestamp: "2025-06-15T11:45:00Z".to_owned(),
                 branches: vec![escape(b"side\"branch")],
                 tags: vec![escape(b"tag<1>&")],
                 remotes: vec![escape(b"origin/side\"1")],
@@ -382,6 +394,8 @@ mod tests {
                 change_prefix: "nnnnnnnn".to_owned(),
                 rev_prefix: "dddddddddddd".to_owned(),
                 description: String::new(),
+                signer: "you 1234567890ab".to_owned(),
+                timestamp: "2025-06-15T11:00:00Z".to_owned(),
                 branches: vec![],
                 tags: vec![],
                 remotes: vec![],
@@ -481,6 +495,8 @@ mod tests {
             change_prefix: "aaaaaaaa".to_owned(),
             rev_prefix: "111111111111".to_owned(),
             description: escape(b"solo agent change"),
+            signer: "agent cafe1234 local:agent".to_owned(),
+            timestamp: "2025-06-15T12:05:00Z".to_owned(),
             branches: vec![],
             tags: vec![],
             remotes: vec![],
