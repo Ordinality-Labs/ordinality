@@ -6,10 +6,79 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from scripts.automation.githooks_test_support import (
+    resolve_preinstalled_rustup_toolchain,
+)
 from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+
+
+def _build_worker_cargo_stub(real_cargo: str | None, preinstalled_tc: str | None) -> str:
+    return textwrap.dedent(
+        f"""\
+        import json
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        args = sys.argv[1:]
+        if args and args[0] == "metadata":
+            metadata_file = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
+            if metadata_file:
+                metadata_path = Path(metadata_file)
+                try:
+                    if metadata_path.is_file():
+                        content = metadata_path.read_text(encoding="utf-8")
+                        if content:
+                            sys.stdout.write(content)
+                            raise SystemExit(0)
+                except OSError:
+                    pass
+            cargo_env = os.environ.copy()
+            preinstalled_tc = {preinstalled_tc!r}
+            if preinstalled_tc and not cargo_env.get("RUSTUP_TOOLCHAIN"):
+                cargo_env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
+            real_cargo = {real_cargo!r}
+            if not real_cargo:
+                raise SystemExit(1)
+            res = subprocess.run([real_cargo, *args], env=cargo_env)
+            raise SystemExit(res.returncode)
+
+        log_file = Path(os.environ["STUB_CARGO_LOG"])
+        with log_file.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(args) + "\\n")
+
+        if args[:1] == ["build"] and "pqvcs-build-firewall" in args:
+            debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                import shutil
+                fw_path = debug_dir / "pqvcs-build-firewall.exe"
+                true_exe = shutil.which("true")
+                if not true_exe:
+                    git_exe = shutil.which("git")
+                    if git_exe:
+                        cand = Path(git_exe).resolve().parents[1] / "usr" / "bin" / "true.exe"
+                        if cand.is_file():
+                            true_exe = str(cand)
+                if true_exe:
+                    shutil.copy2(true_exe, fw_path)
+                else:
+                    fw_path.write_bytes(b"")
+            else:
+                fw_path = debug_dir / "pqvcs-build-firewall"
+                fw_path.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                fw_path.chmod(0o755)
+            raise SystemExit(0)
+
+        if args and args[0] == "nextest":
+            print("1 passed")
+        raise SystemExit(0)
+        """
+    )
 
 
 class CheckPs1WorkerModeMixin:
@@ -96,62 +165,84 @@ class CheckPs1WorkerModeMixin:
         self.assertGreater(weights["wildcard_reexports"], weights["firewall"])
         self.assertLessEqual(weights["firewall"], weights["no_path_attrs"])
 
+    def test_worker_cargo_stub_reuses_shared_metadata_and_pins_toolchain_on_fallback(self) -> None:
+        bin_dir = self.tmp_root / "stub_unit_bin"
+        bin_dir.mkdir()
+        fake_real_cargo_dir = self.tmp_root / "fake_real_cargo"
+        fake_real_cargo_dir.mkdir()
+        _write_stub_binary(
+            fake_real_cargo_dir,
+            "real-cargo",
+            textwrap.dedent(
+                """\
+                import json
+                import os
+                import sys
+
+                print(json.dumps({
+                    "argv": sys.argv[1:],
+                    "toolchain": os.environ.get("RUSTUP_TOOLCHAIN"),
+                }))
+                """
+            ),
+        )
+        suffix = ".cmd" if os.name == "nt" else ""
+        fake_real_cargo = fake_real_cargo_dir / f"real-cargo{suffix}"
+        _write_stub_binary(
+            bin_dir,
+            "cargo",
+            _build_worker_cargo_stub(str(fake_real_cargo), "stable-test-toolchain"),
+        )
+        cargo_bin = bin_dir / f"cargo{suffix}"
+
+        # 1. When ORD_AUTOMATION_CARGO_METADATA_FILE exists, stub prints it without invoking real cargo.
+        shared_meta = self.tmp_root / "shared-meta.json"
+        shared_meta.write_text('{"packages": [], "source": "shared"}\n', encoding="utf-8")
+        env_cached = os.environ.copy()
+        env_cached["ORD_AUTOMATION_CARGO_METADATA_FILE"] = str(shared_meta)
+        env_cached.pop("RUSTUP_TOOLCHAIN", None)
+        res_cached = subprocess.run(
+            [str(cargo_bin), "metadata", "--format-version", "1"],
+            env=env_cached,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_cached.returncode, 0, res_cached.stderr)
+        self.assertEqual(json.loads(res_cached.stdout)["source"], "shared")
+
+        # 2. When ORD_AUTOMATION_CARGO_METADATA_FILE is unset, stub pins RUSTUP_TOOLCHAIN for real cargo.
+        env_fallback = os.environ.copy()
+        env_fallback.pop("ORD_AUTOMATION_CARGO_METADATA_FILE", None)
+        env_fallback.pop("RUSTUP_TOOLCHAIN", None)
+        res_fallback = subprocess.run(
+            [str(cargo_bin), "metadata", "--format-version", "1"],
+            env=env_fallback,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_fallback.returncode, 0, res_fallback.stderr)
+        payload = json.loads(res_fallback.stdout)
+        self.assertEqual(payload["argv"], ["metadata", "--format-version", "1"])
+        self.assertEqual(payload["toolchain"], "stable-test-toolchain")
+
     @unittest.skipUnless(
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",
     )
     def test_worker_mode_scopes_static_firewall_clippy_and_fails_closed(self) -> None:
         real_cargo = shutil.which("cargo")
-        self.assertIsNotNone(real_cargo, "cargo is required for check_fmt.py metadata probe")
+        shared_meta_env = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
+        has_shared_meta = bool(shared_meta_env and Path(shared_meta_env).is_file())
+        if not has_shared_meta:
+            self.assertIsNotNone(real_cargo, "cargo is required for check_fmt.py metadata probe")
 
+        preinstalled_tc = resolve_preinstalled_rustup_toolchain()
         bin_dir = self.tmp_root / "worker_bin"
         bin_dir.mkdir()
         log_path = self.tmp_root / "worker-cargo-invocations.jsonl"
-        cargo_stub = textwrap.dedent(
-            f"""\
-            import json
-            import os
-            import subprocess
-            import sys
-            from pathlib import Path
-
-            args = sys.argv[1:]
-            if args and args[0] == "metadata":
-                res = subprocess.run([{real_cargo!r}, *args])
-                raise SystemExit(res.returncode)
-
-            log_file = Path(os.environ["STUB_CARGO_LOG"])
-            with log_file.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(args) + "\\n")
-
-            if args[:1] == ["build"] and "pqvcs-build-firewall" in args:
-                debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
-                debug_dir.mkdir(parents=True, exist_ok=True)
-                if os.name == "nt":
-                    import shutil
-                    fw_path = debug_dir / "pqvcs-build-firewall.exe"
-                    true_exe = shutil.which("true")
-                    if not true_exe:
-                        git_exe = shutil.which("git")
-                        if git_exe:
-                            cand = Path(git_exe).resolve().parents[1] / "usr" / "bin" / "true.exe"
-                            if cand.is_file():
-                                true_exe = str(cand)
-                    if true_exe:
-                        shutil.copy2(true_exe, fw_path)
-                    else:
-                        fw_path.write_bytes(b"")
-                else:
-                    fw_path = debug_dir / "pqvcs-build-firewall"
-                    fw_path.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
-                    fw_path.chmod(0o755)
-                raise SystemExit(0)
-
-            if args and args[0] == "nextest":
-                print("1 passed")
-            raise SystemExit(0)
-            """
-        )
+        cargo_stub = _build_worker_cargo_stub(real_cargo, preinstalled_tc)
         _write_stub_binary(bin_dir, "cargo", cargo_stub)
         _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
 
@@ -164,6 +255,8 @@ class CheckPs1WorkerModeMixin:
                 log_path.unlink()
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
+                env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
             env["STUB_CARGO_LOG"] = str(log_path)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env["RUSTC_WRAPPER"] = ""

@@ -14,6 +14,7 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
   - `sccache-gha-<os>-<arch>-*` (age-only expiration)
+  - `buildkit-*` (age-only expiration for Docker Buildx GHA layer/cache-mount blobs)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -73,9 +74,9 @@ AWS_LC_PREFIX_KEY_RE = re.compile(
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
-# Cache families that store many distinct compilation-unit entries under one prefix
-# and must be expired by inactivity age rather than `--keep N`.
-AGE_ONLY_FAMILIES = frozenset({"sccache-gha"})
+# Cache families that store many distinct compilation-unit or layer-blob entries
+# under one prefix and must be expired by inactivity age rather than `--keep N`.
+AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
@@ -99,6 +100,7 @@ FAMILY_ORDER = (
     "sentry-sidecar",
     "aws-lc-prefix",
     "sccache-gha",
+    "buildkit-gha",
     "stale-pr",
 )
 
@@ -167,6 +169,8 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("sccache-gha-"):
         match = SCCACHE_GHA_KEY_RE.match(cache_key)
         return ("sccache-gha", match.group(1)) if match else None
+    if cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-"):
+        return ("buildkit-gha", "buildkit-")
     return None
 
 
@@ -614,8 +618,8 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, and sccache-gha-* GitHub Actions "
-            "caches on main, plus all caches on stale PR refs."
+            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, sccache-gha-*, and buildkit-* "
+            "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument(

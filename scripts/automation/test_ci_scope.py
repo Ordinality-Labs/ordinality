@@ -123,8 +123,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
         for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in (
-            ("scripts/check.ps1", "true", "false", "true", "true", "true"),
-            ("scripts/check.sh", "true", "true", "false", "true", "true"),
+            ("scripts/check.ps1", "true", "false", "true", "true", "false"),
+            ("scripts/check.sh", "true", "true", "false", "true", "false"),
             ("scripts/ci-scope.sh", "false", "false", "false", "true", "false"),
         ):
             with self.subTest(path=path):
@@ -192,7 +192,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -207,7 +207,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -681,7 +681,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
-            ("scripts/check.sh", "true", "true"),
+            ("scripts/check.sh", "true", "false"),
             ("scripts/cargo-env.sh", "true", "false"),
         )
         for path, expected_automation, expected_cache_pruning in linux_only_paths:
@@ -729,7 +729,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -748,7 +748,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
-                "cache_pruning": "true",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )

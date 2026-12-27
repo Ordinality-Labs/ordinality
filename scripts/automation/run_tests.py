@@ -21,7 +21,10 @@ import concurrent.futures
 import math
 import multiprocessing
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import unittest
@@ -30,6 +33,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
+CARGO_METADATA_ENV_VAR = "ORD_AUTOMATION_CARGO_METADATA_FILE"
 
 CI_SCOPE_MODULES: tuple[str, ...] = (
     "test_ci_scope",
@@ -333,6 +337,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/naming_guard_regex_test.py": ("test_naming_guard",),
     "scripts/automation/githooks_test_support.py": (
         *GITHOOKS_MODULES,
+        "test_check_ps1",
         "test_githooks_zero_diff",
         "test_docs_static_scope",
         "test_run_tests",
@@ -365,6 +370,7 @@ PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", (*GITHOOKS_MODULES, "test_githooks_zero_diff")),
     ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("deploy/appliance/", ("test_ci_runner",)),
+    ("deploy/helm/", ("test_appliance_helm_chart",)),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
@@ -489,6 +495,7 @@ _MODULE_TEST_WEIGHTS: dict[str, float] = {
     "test_check_cli_mldsa_cfg": 16.0,
     "test_check_static_workers": 12.0,
     "test_cli_docs_coverage": 12.0,
+    "test_check_ps1": 10.0,
     "test_githooks_guards": 10.0,
     "test_githooks_launcher_env": 10.0,
     "test_githooks_pre_commit": 10.0,
@@ -503,6 +510,7 @@ _MODULE_TEST_WEIGHTS: dict[str, float] = {
 
 _SLOW_METHOD_WEIGHTS: dict[str, float] = {
     "test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates": 260.0,
+    "test_worker_mode_scopes_static_firewall_clippy_and_fails_closed": 120.0,
     "test_check_sh_worker_fail_closed_on_root_manifest": 100.0,
     "test_check_sh_worker_handles_deleted_and_mixed_changed_files": 95.0,
     "test_check_sh_worker_fail_closed_on_unreadable_manifest": 90.0,
@@ -588,6 +596,86 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
 
     batches.sort(key=_batch_priority)
     return batches
+
+
+def _is_readable_nonempty_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return bool(handle.read(1))
+    except OSError:
+        return False
+
+
+def _resolve_preinstalled_rustup_toolchain() -> str | None:
+    try:
+        from scripts.automation.githooks_test_support import (
+            resolve_preinstalled_rustup_toolchain,
+        )
+    except ModuleNotFoundError:
+        return None
+    return resolve_preinstalled_rustup_toolchain()
+
+
+def _precompute_cargo_metadata(repo_root: Path) -> Path | None:
+    if not (repo_root / "Cargo.toml").is_file():
+        return None
+    real_cargo = shutil.which("cargo")
+    if not real_cargo:
+        return None
+    env = os.environ.copy()
+    if not env.get("RUSTUP_TOOLCHAIN"):
+        preinstalled_tc = _resolve_preinstalled_rustup_toolchain()
+        if preinstalled_tc:
+            env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
+    base_cmd = [
+        real_cargo,
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+        "--all-features",
+    ]
+    try:
+        proc = subprocess.run(
+            [*base_cmd, "--offline"],
+            cwd=repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            proc = subprocess.run(
+                base_cmd,
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+    except OSError:
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="ord-automation-cargo-metadata-",
+            suffix=".json",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(proc.stdout)
+    except OSError:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
+    return temp_path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -720,31 +808,20 @@ def main(argv: list[str] | None = None) -> int:
     batches = _build_batches(test_ids, workers)
     effective_workers = min(workers, len(batches)) if batches else 1
 
-    if effective_workers <= 1:
-        for batch in batches:
-            payload = _run_batch(start_dir_str, batch)
-            total_run += payload["tests_run"]
-            passed.extend(payload["passed"])
-            failures.extend(payload["failures"])
-            errors.extend(payload["errors"])
-            skipped.extend(payload["skipped"])
-            expected_failures.extend(payload["expected_failures"])
-            unexpected_successes.extend(payload["unexpected_successes"])
-    else:
-        mp_ctx = (
-            multiprocessing.get_context(args.start_method)
-            if args.start_method is not None
-            else multiprocessing.get_context()
-        )
-        with concurrent.futures.ProcessPoolExecutor(
-            max_workers=effective_workers,
-            mp_context=mp_ctx,
-        ) as executor:
-            futures = [
-                executor.submit(_run_batch, start_dir_str, batch) for batch in batches
-            ]
-            for future in concurrent.futures.as_completed(futures):
-                payload = future.result()
+    shared_metadata_path: Path | None = None
+    previous_metadata_env = os.environ.get(CARGO_METADATA_ENV_VAR)
+    has_existing_metadata = bool(
+        previous_metadata_env and _is_readable_nonempty_file(Path(previous_metadata_env))
+    )
+    if batches and not has_existing_metadata:
+        shared_metadata_path = _precompute_cargo_metadata(repo_root)
+        if shared_metadata_path is not None:
+            os.environ[CARGO_METADATA_ENV_VAR] = str(shared_metadata_path)
+
+    try:
+        if effective_workers <= 1:
+            for batch in batches:
+                payload = _run_batch(start_dir_str, batch)
                 total_run += payload["tests_run"]
                 passed.extend(payload["passed"])
                 failures.extend(payload["failures"])
@@ -752,6 +829,38 @@ def main(argv: list[str] | None = None) -> int:
                 skipped.extend(payload["skipped"])
                 expected_failures.extend(payload["expected_failures"])
                 unexpected_successes.extend(payload["unexpected_successes"])
+        else:
+            mp_ctx = (
+                multiprocessing.get_context(args.start_method)
+                if args.start_method is not None
+                else multiprocessing.get_context()
+            )
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=effective_workers,
+                mp_context=mp_ctx,
+            ) as executor:
+                futures = [
+                    executor.submit(_run_batch, start_dir_str, batch) for batch in batches
+                ]
+                for future in concurrent.futures.as_completed(futures):
+                    payload = future.result()
+                    total_run += payload["tests_run"]
+                    passed.extend(payload["passed"])
+                    failures.extend(payload["failures"])
+                    errors.extend(payload["errors"])
+                    skipped.extend(payload["skipped"])
+                    expected_failures.extend(payload["expected_failures"])
+                    unexpected_successes.extend(payload["unexpected_successes"])
+    finally:
+        if shared_metadata_path is not None:
+            if previous_metadata_env is None:
+                os.environ.pop(CARGO_METADATA_ENV_VAR, None)
+            else:
+                os.environ[CARGO_METADATA_ENV_VAR] = previous_metadata_env
+            try:
+                shared_metadata_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     elapsed = time.monotonic() - t0
 
