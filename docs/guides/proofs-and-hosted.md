@@ -36,29 +36,30 @@ Flags:
 - `--output <path>`: destination path for the signed `.acw` warrant.
 - `--json`: emit an `ordinality.cli.v1` JSON envelope.
 
-#### `ord proof verify <path> [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
+#### `ord proof verify <path> [--trust-anchors <path>...] [--repo <path>] [--object-root <path>...] [--witness-trust-anchors <path>] [--evaluation-time <ms>] [--json]`
 
 Verifies a portable `.ocp` proof bundle completely offline without network access and without taking a repository write lock.
 
 Arguments and flags:
 
 - `<path>`: path to the canonical `.ocp` proof bundle to verify.
-- `--repo <path>`: optional read-only repository path used to resolve referenced objects.
+- `--trust-anchors <path>`: explicit trusted signer public key file or directory (such as `.ord/signers`; repeatable). At least one of `--trust-anchors` or `--repo` is required for signer verification; omitting both fails closed with a refusal.
+- `--repo <path>`: optional read-only repository path used to resolve referenced objects and `.ord/signers` trust anchors.
 - `--object-root <path>`: explicit read-only content-addressed object root (may be repeated).
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
-- `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates.
+- `--evaluation-time <ms>`: logical evaluation time in milliseconds for warrant predicates. Required for warranted agent proofs; omitting it fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`).
 - `--json`: emit a minified `ordinality.cli.v1` JSON envelope:
   - when accepted (exit status `0`), written to standard output with `ok: true` and the verify result under `data`;
   - when refused or malformed (exit status `1`), written to standard error with `ok: false` and `error.kind = "proof_refused"`;
   - when required dependency objects or capsule sections are missing (exit status `3`), written to standard error with `ok: false` and `error.kind = "proof_incomplete"`;
   - on I/O errors (exit status `1`), written to standard error with `ok: false` and `error.kind = "io"`.
-  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas.
+  - set `ORD_LEGACY_PROOF_JSON=1` to opt into the legacy `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1` stdout schemas (exit status `3` still signals incomplete proofs).
 
 Exit codes for `ord proof verify`:
 
 - `0`: proof accepted.
 - `1`: proof refused or malformed, or I/O error in `--json` mode.
-- `2`: usage error from argument parsing.
+- `2` / `64`: usage error from argument parsing (`64` (`EX_USAGE`) for `ord proof verify` flag/argument errors; `2` for global CLI flag conflicts such as `--json` with `--quiet`).
 - `3`: `IncompleteProof` (missing dependency objects or capsule sections).
 - `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
@@ -97,13 +98,14 @@ ord proof create -m "add feature" --output /tmp/change.ocp --json
 # Inspect bundle metadata without verifying acceptance
 ord proof show /tmp/change.ocp --json
 
-# Verify the bundle offline
-ord proof verify /tmp/change.ocp --json
+# Verify the bundle offline against the repository's public signer trust anchors
+# (for warranted agent proofs, also pass --evaluation-time <ms>)
+ord proof verify /tmp/change.ocp --trust-anchors .ord/signers --json
 ```
 
 ### Verifying proofs in GitHub Actions
 
-To verify `.ocp` proof bundles automatically on pull requests using a cached source build of `ord`, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). Pin the action to a full 40-character commit SHA from this repository (this preview is source-only with no published release binaries, release tags, or GitHub Marketplace listings, and the action is tested on Linux runners only).
+To verify `.ocp` proof bundles automatically on pull requests, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). By default, the action downloads and verifies a prebuilt `ord` release or preview binary against `SHA256SUMS` (falling back to `SHA256SUMS.txt` for earlier `v0.1.0-preview.N` tags) and GitHub build provenance attestations, or builds from source when `build-from-source: "true"` is set. Pin the action to a full 40-character commit SHA from this repository (this remains an early developer preview with no numbered stable release or GitHub Marketplace listings; CI exercises the action on Linux and Apple Silicon macOS `macos-15` runners).
 
 ---
 
