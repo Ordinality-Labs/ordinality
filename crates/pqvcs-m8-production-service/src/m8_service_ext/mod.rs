@@ -15,6 +15,8 @@ mod concurrency_harness;
 #[cfg(test)]
 mod concurrency_tests;
 #[cfg(test)]
+mod license_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) fn parse_deployment_mode(config: &Value) -> Result<bool, String> {
@@ -50,24 +52,48 @@ pub(crate) fn admit(
         let license_gate = match config.get("license") {
             None => LicenseGate::missing(),
             Some(license_cfg) if license_cfg.is_object() => {
-                match (
-                    license_cfg.get("file").and_then(Value::as_str),
-                    license_cfg
-                        .get("issuerPublicKeyFile")
-                        .and_then(Value::as_str),
-                ) {
-                    (Some(license_rel), Some(issuer_rel)) => {
-                        match (
-                            crate::resolve_path(base, license_rel),
-                            crate::resolve_path(base, issuer_rel),
-                        ) {
-                            (Ok(license_path), Ok(issuer_path)) => {
-                                LicenseGate::load_from_files(&license_path, &issuer_path)
+                let license_rel = license_cfg.get("file").and_then(Value::as_str);
+                let issuer_rel = license_cfg
+                    .get("issuerPublicKeyFile")
+                    .and_then(Value::as_str);
+                if self_hosted_appliance {
+                    match license_rel {
+                        Some(lic_rel) => match crate::resolve_path(base, lic_rel) {
+                            Ok(license_path) => match issuer_rel {
+                                Some(iss_rel) => match crate::resolve_path(base, iss_rel) {
+                                    Ok(issuer_path) => LicenseGate::load_from_files_pinned(
+                                        &license_path,
+                                        Some(&issuer_path),
+                                    ),
+                                    Err(_) => LicenseGate::invalid(LicenseError::Malformed(
+                                        "license issuer key path",
+                                    )),
+                                },
+                                None => LicenseGate::load_from_files_pinned(&license_path, None),
+                            },
+                            Err(_) => {
+                                LicenseGate::invalid(LicenseError::Malformed("license file path"))
                             }
-                            _ => LicenseGate::invalid(LicenseError::Malformed("license file path")),
-                        }
+                        },
+                        None => LicenseGate::missing(),
                     }
-                    _ => LicenseGate::missing(),
+                } else {
+                    match (license_rel, issuer_rel) {
+                        (Some(lic_rel), Some(iss_rel)) => {
+                            match (
+                                crate::resolve_path(base, lic_rel),
+                                crate::resolve_path(base, iss_rel),
+                            ) {
+                                (Ok(license_path), Ok(issuer_path)) => {
+                                    LicenseGate::load_from_files(&license_path, &issuer_path)
+                                }
+                                _ => LicenseGate::invalid(LicenseError::Malformed(
+                                    "license file path",
+                                )),
+                            }
+                        }
+                        _ => LicenseGate::missing(),
+                    }
                 }
             }
             Some(_) => {
