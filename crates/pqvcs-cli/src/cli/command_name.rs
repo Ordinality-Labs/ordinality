@@ -13,6 +13,7 @@ use crate::commands::pr::PrCommand;
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::rehearse::RehearseCommand;
 use crate::commands::shelve::ShelveCommand;
+use crate::commands::sparse::SparseCommand;
 use crate::commands::stash::StashCommand;
 use crate::commands::tag::TagCommand;
 use crate::commands::workspace::WorkspaceCommand;
@@ -115,11 +116,27 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             GitCommand::Mapping(_) => "git mapping",
             GitCommand::SetupSigning(_) => "git setup-signing",
         },
+        Command::Sparse(cmd) => match cmd {
+            SparseCommand::Init(_) => "sparse init",
+            SparseCommand::Set(_) => "sparse set",
+            SparseCommand::Add(_) => "sparse add",
+            SparseCommand::List(_) => "sparse list",
+            SparseCommand::Disable(_) => "sparse disable",
+        },
         Command::Pr(cmd) => match cmd {
             PrCommand::Check(_) => "pr check",
             PrCommand::List(_) => "pr list",
             PrCommand::View(_) => "pr view",
             PrCommand::Create(_) => "pr create",
+            PrCommand::Sync(_) => "pr sync",
+            PrCommand::Checkout(_) => "pr checkout",
+            PrCommand::Checks(_) => "pr checks",
+            PrCommand::Edit(_) => "pr edit",
+            PrCommand::Close(_) => "pr close",
+            PrCommand::Reopen(_) => "pr reopen",
+            PrCommand::Ready(_) => "pr ready",
+            PrCommand::Diff(_) => "pr diff",
+            PrCommand::Status(_) => "pr status",
             PrCommand::Review(_) => "pr review",
             PrCommand::Merge(_) => "pr merge",
         },
@@ -140,9 +157,11 @@ pub(super) fn command_name(command: &Command) -> &'static str {
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
-            Some(StashCommand::Pop(_)) => "stash pop",
             Some(StashCommand::Show(_)) => "stash show",
+            Some(StashCommand::Apply(_)) => "stash apply",
+            Some(StashCommand::Pop(_)) => "stash pop",
             Some(StashCommand::Drop(_)) => "stash drop",
+            Some(StashCommand::Clear(_)) => "stash clear",
         },
         Command::Tag(cmd) => match cmd {
             TagCommand::List(_) => "tag list",
