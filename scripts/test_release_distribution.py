@@ -916,14 +916,15 @@ exit 1
         wf_support.assert_release_workflow_publish_isolation(self, release_text)
         wf_support.assert_release_contract_guards_catch_regressions(self, release_text, preview_text)
         self.assertIn("--locked --profile release-dist", release_text)
-        for target in (
+        targets = (
             "x86_64-unknown-linux-gnu",
             "aarch64-unknown-linux-gnu",
             "x86_64-apple-darwin",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
-        ):
+        )
+        for target in targets:
             self.assertIn(target, release_text)
         for runner in (
             "ubuntu-latest",
@@ -934,19 +935,23 @@ exit 1
             "windows-11-arm",
         ):
             self.assertIn(runner, release_text)
-        self.assertIn("SHA256SUMS", release_text)
-        self.assertIn("actions/attest-build-provenance@", release_text)
-        self.assertIn("subject-checksums: dist/SHA256SUMS", release_text)
-        self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", release_text)
-        self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", release_text)
-        self.assertIn("readelf -d", release_text)
-        self.assertIn("(RELR)", release_text)
-        self.assertIn("(RELRSZ)", release_text)
-        self.assertIn("readelf -SW", release_text)
-        self.assertIn(r"\.symtab", release_text)
-        self.assertIn(r"\.strtab", release_text)
-        self.assertIn("4456448", release_text)
+        for token in (
+            "SHA256SUMS",
+            "actions/attest-build-provenance@",
+            "subject-checksums: dist/SHA256SUMS",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "-C link-arg=-Wl,-z,pack-relative-relocs",
+            "readelf -d", "(RELR)", "(RELRSZ)", "readelf -SW", r"\.symtab", r"\.strtab", "4456448",
+        ):
+            self.assertIn(token, release_text)
+
+        build_block = wf_support.extract_job_block(release_text, "build")
+        self.assertNotIn("steps.meta.outputs", build_block)
+        offline_step = wf_support.extract_step_block(build_block, "Build air-gapped offline-only ord binary (Linux x86_64)")
+        self.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", offline_step)
+        self.assertIn('if [[ -z "${TAG:-}" ]]; then', offline_step)
+        self.assertIn('dist/ord-offline-${TAG}-${TARGET}.tar.gz', offline_step)
 
         sign_text = SIGN_ACTION_YML.read_text(encoding="utf-8")
         self.assertIn("build-from-source:", sign_text)
@@ -985,14 +990,7 @@ exit 1
         self.assertIn("--repo", ps1_text)
         for secret in ("PQVCS_SIGNING_KEY", "INPUT_KEY", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
             self.assertIn(secret, ps1_text)
-        for target in (
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-            "aarch64-pc-windows-msvc",
-        ):
+        for target in targets:
             self.assertIn(target, ps1_text)
 
 
