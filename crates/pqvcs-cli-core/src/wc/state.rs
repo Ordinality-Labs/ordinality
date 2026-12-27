@@ -38,6 +38,7 @@ use crate::temp_name;
 
 mod journal;
 mod records;
+mod scoped;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
