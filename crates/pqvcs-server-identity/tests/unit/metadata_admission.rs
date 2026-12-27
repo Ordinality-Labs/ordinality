@@ -166,11 +166,26 @@ fn path_rules_reject_each_bad_name() {
         "COM\u{b3}".as_bytes(),
         b"Com9",
         b"lpt1.log",
+        b".git:$DATA",
+        b".ord:$DATA",
+        b".git :$DATA",
+        b".ord.:stream",
+        b"GIT~1:$DATA",
+        ".g\u{131}t:$DATA".as_bytes(),
+        b"CON:$DATA",
+        b"NUL:stream",
+        b"CON .txt",
+        b"COM1 .txt",
+        b"COM0 .log",
+        "LPT\u{b9} .txt".as_bytes(),
     ] {
         let mut c = good();
         c.changes = vec![PathChange::Add(bad.to_vec())];
         assert_eq!(refuse(&c).reason, Reason::Path, "{bad:?}");
     }
+    let mut benign_colon = good();
+    benign_colon.changes = vec![PathChange::Add(b"2026-12-25T12:00.log".to_vec())];
+    assert_eq!(admit(&benign_colon, &pre()), Ok(()));
     let mut long = good();
     long.changes = vec![PathChange::Add(vec![b'a'; MAX_PATH_BYTES + 1])];
     assert_eq!(refuse(&long).reason, Reason::Path);

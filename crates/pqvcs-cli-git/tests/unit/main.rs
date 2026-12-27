@@ -22,3 +22,4 @@ mod git_sync;
 mod git_upstream;
 mod git_validate;
 mod hooks;
+mod hooks_gating;
