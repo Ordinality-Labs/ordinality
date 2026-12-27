@@ -117,6 +117,11 @@ pub fn resolve_executable_or_error(
 
 /// Builds a [`Command`] for `program` resolved against `current_dir`, applying
 /// thread-local environment overrides and setting `current_dir` when provided.
+///
+/// This helper is intended only for internal non-script binary lookups (such as
+/// shebang interpreters). User-configured tools (editors, pagers, diff/merge
+/// tools, bisect scripts, agent commands) must use [`command_for_script`] so
+/// Windows `.ps1` scripts are dispatched through PowerShell.
 pub fn command_for(program: &OsStr, current_dir: Option<&Path>) -> Command {
     let resolved =
         resolve_executable(program, current_dir).unwrap_or_else(|| PathBuf::from(program));
@@ -126,6 +131,81 @@ pub fn command_for(program: &OsStr, current_dir: Option<&Path>) -> Command {
         command.current_dir(dir);
     }
     command
+}
+
+/// Validates a Windows `cmd.exe` shell command string, rejecting NUL bytes and
+/// unsafe ASCII control characters (everything below `0x20` except `\t`, plus
+/// `0x7f`).
+#[cfg(any(windows, test, debug_assertions))]
+fn validate_windows_shell_command(command: &str) -> io::Result<()> {
+    for byte in command.bytes() {
+        if byte == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shell command contains NUL byte",
+            ));
+        }
+        if (byte < 0x20 && byte != b'\t') || byte == 0x7f {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shell command contains unsafe control character",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Builds a `cmd /D /C` [`Command`] for a Windows shell command string using
+/// outer double quotes and [`std::os::windows::process::CommandExt::raw_arg`]
+/// (on Windows) so `cmd.exe` preserves inner double quotes and ignores registry
+/// AutoRun scripts.
+///
+/// Applies thread-local environment overrides and sets `current_dir` when
+/// provided. Rejects NUL bytes and unsafe ASCII control characters before
+/// constructing the command.
+#[cfg(any(windows, test, debug_assertions))]
+pub fn windows_shell_command(command: &str, current_dir: Option<&Path>) -> io::Result<Command> {
+    validate_windows_shell_command(command)?;
+    let quoted = format!("\"{command}\"");
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/D").arg("/C");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(quoted);
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.arg(quoted);
+    }
+    crate::env::apply_to_command(&mut cmd);
+    if let Some(dir) = current_dir {
+        cmd.current_dir(dir);
+    }
+    Ok(cmd)
+}
+
+/// Builds a platform shell [`Command`] (`cmd /D /C` with outer-quoted raw
+/// arguments on Windows, `sh -c` on Unix), applying thread-local environment
+/// overrides and setting `current_dir` when provided.
+///
+/// On Windows, NUL bytes and unsafe ASCII control characters are rejected
+/// before constructing the command.
+pub fn shell_command(command: &str, current_dir: Option<&Path>) -> io::Result<Command> {
+    #[cfg(windows)]
+    {
+        windows_shell_command(command, current_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(command);
+        crate::env::apply_to_command(&mut cmd);
+        if let Some(dir) = current_dir {
+            cmd.current_dir(dir);
+        }
+        Ok(cmd)
+    }
 }
 
 /// Finds a PowerShell interpreter on `PATH`, preferring `pwsh` over
