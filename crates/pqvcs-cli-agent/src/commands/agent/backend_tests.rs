@@ -124,8 +124,8 @@ fn agent_mode_dead_run_recovery_errors_without_creating_a_device_key() {
     let agent = start_dead_run(&mut f, [9; 16]);
 
     let before = f.idx.ops().len();
-    let key_home = TestDir::new();
-    let key_store = KeyStore::file(key_home.0.join("keys"));
+    let key_home = TestDir::new("pqvcs-cli-agent");
+    let key_store = KeyStore::file(key_home.path().join("keys"));
     let error = close_dead_runs(&f.repo, &mut f.idx, &key_store, &agent).unwrap_err();
 
     assert!(matches!(error, CliError::DeadRunRecovery));
@@ -148,8 +148,8 @@ fn agent_mode_dead_run_recovery_errors_without_creating_a_device_key() {
 fn agent_mode_dead_run_recovery_uses_an_existing_device_key() {
     let mut f = fixture();
     init(&mut f);
-    let key_home = TestDir::new();
-    let key_store = KeyStore::file(key_home.0.join("keys"));
+    let key_home = TestDir::new("pqvcs-cli-agent");
+    let key_store = KeyStore::file(key_home.path().join("keys"));
     let mut notice = Vec::new();
     let device = device_signer(&f.repo, &key_store, &mut notice).unwrap();
     let agent = agent_delegated_by(&f, &device, [10; 16], 0, u64::MAX);
@@ -169,8 +169,8 @@ fn agent_mode_dead_run_recovery_errors_for_a_non_delegating_device_key() {
     let mut f = fixture();
     init(&mut f);
     let agent = start_dead_run(&mut f, [11; 16]);
-    let key_home = TestDir::new();
-    let key_store = KeyStore::file(key_home.0.join("keys"));
+    let key_home = TestDir::new("pqvcs-cli-agent");
+    let key_store = KeyStore::file(key_home.path().join("keys"));
     let mut notice = Vec::new();
     device_signer(&f.repo, &key_store, &mut notice).unwrap();
 
