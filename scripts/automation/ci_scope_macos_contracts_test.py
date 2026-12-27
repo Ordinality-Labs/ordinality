@@ -123,10 +123,12 @@ class CiScopeMacosContractsMixin:
             macos_build_body,
         )
         macos_tested_crates = (
-            "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
-            "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-wire",
-            "pqvcs-wire-proofs", "pqvcs-proof-verifier", "pqvcs-hosted-client",
-            "pqvcs-test-git-shim",
+            "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign",
+            "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-runtime",
+            "pqvcs-cli-hosted", "pqvcs-cli-engine", "pqvcs-cli-proof",
+            "pqvcs-cli-rehearse", "pqvcs-cli-agent", "pqvcs-cli-inspect",
+            "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-wire", "pqvcs-wire-proofs",
+            "pqvcs-proof-verifier", "pqvcs-hosted-client", "pqvcs-test-git-shim",
         )
         for job_body, subcmd, suffix in (
             (macos_build_body, "cargo build", ""),
