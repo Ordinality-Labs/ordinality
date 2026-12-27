@@ -37,9 +37,11 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
 - Python 3 for privacy, action-pin, and automation checks.
 - **Linux:** `cmake`, a C compiler (`gcc` or `clang` for `aws-lc-sys`), and Bash
   for `scripts/check.sh`.
-- **Apple Silicon macOS (`aarch64-apple-darwin`):** `cmake`, Xcode Command Line
-  Tools, and Bash for `scripts/check.sh`. Intel macOS (`x86_64-apple-darwin`) is
-  not supported natively (use the Linux evaluation container).
+- **macOS (Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin`):**
+  `cmake`, Xcode Command Line Tools, and Bash for `scripts/check.sh`.
+  Continuous CI runs on Apple Silicon (`macos-15`), while release workflows
+  build prebuilt archives for both Apple Silicon and Intel macOS (ad-hoc signed
+  / unsigned, not Apple Developer notarized).
 - **Windows:** Visual Studio 2022 Build Tools with the **Desktop development
   with C++** workload (MSVC x64 compiler and linker) and PowerShell 7 (`pwsh`)
   for `scripts/check.ps1`.
@@ -93,6 +95,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo clippy --locked -p pqvcs-build-firewall --all-targets --features provenance -- -D warnings
 cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
 cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core -- -D warnings
+cargo clippy --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration -- -D warnings
 cargo test --locked -p pqvcs-hosted-client --lib
 cargo deny --locked --all-features check
 python3 scripts/privacy-guard.py
@@ -102,9 +105,16 @@ python3 scripts/check-python-imports.py
 python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
+python3 scripts/check-archive-bin-allowlist.py
 python3 scripts/check-file-size-ratchet.py --check-slack
 python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
+python3 docs/m4/gen_wire_table.py --check
+python3 docs/m7/gen_wire_table.py --check
+python3 scripts/automation/stitch_snapshot.py check
+python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
+python3 docs/prototypes/prototype_audit.py --json
+python3 -m unittest docs/prototypes/test_prototype_audit.py
 git diff --check
 ```
 

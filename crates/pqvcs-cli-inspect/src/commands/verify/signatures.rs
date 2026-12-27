@@ -191,3 +191,42 @@ impl Verify<'_> {
         Some(key)
     }
 }
+
+pub(super) fn enforce_trusted_only(summary: &super::Summary) -> Result<(), super::CliError> {
+    let mut seen_revoked = std::collections::HashSet::new();
+    let mut revoked = Vec::new();
+    let mut seen_untrusted = std::collections::HashSet::new();
+    let mut untrusted = Vec::new();
+    for signer in &summary.signers {
+        let id = match signer.kind {
+            super::SignerKind::Device => signer.key_id,
+            super::SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        if signer.revoked {
+            if seen_revoked.insert(id) {
+                let id_hex = hex::encode(id.as_bytes());
+                let entry = match &signer.revocation_reason {
+                    Some(reason) => {
+                        format!("{id_hex} ({})", crate::display::escape(reason.as_bytes()))
+                    }
+                    None => id_hex,
+                };
+                revoked.push(entry);
+            }
+            continue;
+        }
+        if signer.trusted {
+            continue;
+        }
+        if seen_untrusted.insert(id) {
+            untrusted.push(hex::encode(id.as_bytes()));
+        }
+    }
+    if !revoked.is_empty() {
+        return Err(super::CliError::RevokedSigner { entries: revoked });
+    }
+    if !untrusted.is_empty() {
+        return Err(super::CliError::UntrustedSigner { key_ids: untrusted });
+    }
+    Ok(())
+}
