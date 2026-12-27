@@ -76,6 +76,7 @@ fn print_warning(message: &str) {
 
 #[doc(hidden)]
 pub mod fast_files;
+mod head;
 mod stale;
 use fast_files::{
     copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
@@ -951,6 +952,7 @@ pub struct Prepared {
     parked: Vec<Parked>,
     #[doc(hidden)]
     pub wc_state: Option<WcState>,
+    adopted_git_head: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1257,9 +1259,10 @@ pub fn prepare_import(
         }
     };
     let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
+    let adopted_git_head = git_head_changed && !repo_head_changed;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
     let mut wc_state = None;
-    if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
+    if adopted_git_head && !wc_parent_head_matches {
         if let Some(head_git) = &new_head {
             let parent = mapping
                 .revision_for_git(head_git)
@@ -1363,6 +1366,7 @@ pub fn prepare_import(
         revisions,
         parked,
         wc_state,
+        adopted_git_head,
     })
 }
 
@@ -1582,7 +1586,13 @@ fn import_impl(
         None,
     )?;
     if publish.is_none() && baseline.is_none() {
-        reconcile_local_head_after_import(repo, &op_id, &state.head, &prepared.view)?;
+        head::reconcile_local_head_after_import(
+            repo,
+            &op_id,
+            &state.head,
+            &prepared.view,
+            prepared.adopted_git_head,
+        )?;
     }
     if let Some(wc_state) = prepared.wc_state {
         wc_state.save(repo)?;
@@ -1611,34 +1621,6 @@ fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
         },
         ImportOutcome::Synced(_, summary) => summary,
     }
-}
-
-fn reconcile_local_head_after_import(
-    repo: &Repo,
-    op_id: &ObjectId,
-    git_head: &HeadState,
-    view: &View,
-) -> Result<(), CliError> {
-    use pqvcs_cli_core::head::{self, LocalHead};
-
-    let Some(current) = head::read(repo)? else {
-        return Ok(());
-    };
-    let desired = match git_head {
-        HeadState::Attached(ref_name) => match branch_for_ref(ref_name) {
-            Some(branch) if view.branch(&branch).is_some() => LocalHead::Attached(branch),
-            _ => LocalHead::Detached,
-        },
-        HeadState::Detached(_) => LocalHead::Detached,
-        HeadState::Unborn(ref_name) => match branch_for_ref(ref_name) {
-            Some(branch) => LocalHead::Attached(branch),
-            None => LocalHead::Detached,
-        },
-    };
-    if current != desired {
-        head::write_transition(repo, op_id, Some(current), &desired)?;
-    }
-    Ok(())
 }
 
 /// Imports Git-side changes using the command's signer.

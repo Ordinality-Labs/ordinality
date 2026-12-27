@@ -1,7 +1,7 @@
 //! Git attributes used at the import and export boundary.
 
 use std::borrow::Cow;
-use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -277,35 +277,47 @@ impl Attributes {
     }
 
     /// Reports whether any file entry in `entries` is a `.gitattributes` file.
-    pub fn entries_have_gitattributes(entries: &BTreeMap<Vec<u8>, WcEntry>) -> bool {
-        entries.iter().any(|(path, entry)| {
+    pub fn entries_have_gitattributes<'a, I, P>(entries: I) -> bool
+    where
+        I: IntoIterator<Item = (P, &'a WcEntry)>,
+        P: AsRef<[u8]>,
+    {
+        entries.into_iter().any(|(path, entry)| {
             matches!(entry.kind, EntryKind::File | EntryKind::Executable)
-                && gitattributes_dir(path).is_some()
+                && gitattributes_dir(path.as_ref()).is_some()
         })
     }
 
     /// Loads rules from already-flattened working-copy entries and Git's
     /// attribute files, reading `.gitattributes` blobs from `blob_store`
     /// without walking or decoding [`Tree`] objects.
-    pub fn from_entries_in(
+    pub fn from_entries_in<'a, I, P>(
         repo: &Repo,
         blob_store: &dyn ObjectStore,
-        entries: &BTreeMap<Vec<u8>, WcEntry>,
+        entries: I,
         cfg: &GitConfig,
-    ) -> Result<Self, CliError> {
+    ) -> Result<Self, CliError>
+    where
+        I: IntoIterator<Item = (P, &'a WcEntry)>,
+        P: AsRef<[u8]>,
+    {
         let info_path = info_attributes_path(repo.root());
         Self::from_entries_in_info_path(repo, blob_store, entries, cfg, &info_path)
     }
 
     /// Like [`Self::from_entries_in`], using an already-resolved Git common
     /// directory to avoid repeating `.git` directory resolution.
-    pub fn from_entries_in_git_dir(
+    pub fn from_entries_in_git_dir<'a, I, P>(
         repo: &Repo,
         blob_store: &dyn ObjectStore,
-        entries: &BTreeMap<Vec<u8>, WcEntry>,
+        entries: I,
         cfg: &GitConfig,
         common_dir: &Path,
-    ) -> Result<Self, CliError> {
+    ) -> Result<Self, CliError>
+    where
+        I: IntoIterator<Item = (P, &'a WcEntry)>,
+        P: AsRef<[u8]>,
+    {
         Self::from_entries_in_info_path(
             repo,
             blob_store,
@@ -315,13 +327,17 @@ impl Attributes {
         )
     }
 
-    fn from_entries_in_info_path(
+    fn from_entries_in_info_path<'a, I, P>(
         repo: &Repo,
         blob_store: &dyn ObjectStore,
-        entries: &BTreeMap<Vec<u8>, WcEntry>,
+        entries: I,
         cfg: &GitConfig,
         info_path: &Path,
-    ) -> Result<Self, CliError> {
+    ) -> Result<Self, CliError>
+    where
+        I: IntoIterator<Item = (P, &'a WcEntry)>,
+        P: AsRef<[u8]>,
+    {
         let mut attrs = Self::new(cfg.ignorecase);
         if let Some(file) = &cfg.attributes_file {
             let global = read_optional(&repo.root().join(file), true)?;
@@ -335,7 +351,7 @@ impl Attributes {
             if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
                 continue;
             }
-            let Some(dir) = gitattributes_dir(path) else {
+            let Some(dir) = gitattributes_dir(path.as_ref()) else {
                 continue;
             };
             let contents = match blob_cache.entry(entry.target.clone()) {

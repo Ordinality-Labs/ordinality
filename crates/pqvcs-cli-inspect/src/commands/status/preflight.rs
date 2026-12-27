@@ -81,6 +81,7 @@ pub(super) fn try_status_read_first(
         &overlay,
         Some(&mut bridge),
         false,
+        true,
     )?;
     if scan.changed.is_some() || scan.save_state() {
         return Ok(PreflightOutcome::UpgradeRequired);
