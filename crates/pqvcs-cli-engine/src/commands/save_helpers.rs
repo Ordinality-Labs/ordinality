@@ -1,7 +1,5 @@
 //! Lean Git-free and bridge-API save helpers shared across CLI command crates.
 
-use std::path::{Path, PathBuf};
-
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
@@ -27,8 +25,9 @@ pub fn id_prefix(id: &ObjectId) -> String {
 /// Prints a Snapshot's warnings on standard error. Printing is best-effort,
 /// as it is for warnings everywhere else in the CLI.
 pub fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
+    let presentation = ctx.presentation();
     for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
+        presentation.warn(&warning.to_string());
     }
 }
 
@@ -37,17 +36,7 @@ pub fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
     ctx.print_stdout(text)
 }
 
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    crate::helpers::paths_for_repo(repo, cwd, paths)
-}
+pub use crate::tree_path::paths_for_repo;
 
 /// Branch resolution state from a colocated Git sync point.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,8 +1,6 @@
 //! Path-scoped tree splicing and repo-relative path normalization helpers for
 //! `ord save`.
 
-use std::path::{Path, PathBuf};
-
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -35,14 +33,4 @@ pub(super) fn build_scoped_tree(
     super::super::restore_paths::apply_restore_paths(&mut cache, base_tree, current_tree, &resolved)
 }
 
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    crate::helpers::paths_for_repo(repo, cwd, paths)
-}
+pub use pqvcs_cli_core::tree_path::paths_for_repo;

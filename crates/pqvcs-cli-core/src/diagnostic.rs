@@ -16,7 +16,7 @@ use pqvcs_kernel::identity::KeyState;
 use pqvcs_keystore::KeyStoreError;
 
 use crate::display::{escape, escape_controls, shell_quote};
-use crate::error::CliError;
+use crate::error::{CliError, InvalidPathReason};
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;
@@ -166,6 +166,23 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("path not found: {}", escape(path)),
             "run 'ord status' or 'ord file list' to check tracked and working-copy paths",
         ),
+        CliError::InvalidPath { path, reason } => {
+            let hint = match reason {
+                InvalidPathReason::OutsideRepository => {
+                    "pass a path inside the repository root, or run the command from the target repository (or pass '-C <dir>')"
+                }
+                InvalidPathReason::InvalidUnicode => {
+                    "rename the file to valid UTF-8 or pass a valid Unicode path inside the repository"
+                }
+                InvalidPathReason::InvalidTreeEntryName => {
+                    "avoid reserved repository names (such as '.ord' or '.git'), NUL bytes, and overly long path components"
+                }
+                InvalidPathReason::RepositoryAlias => {
+                    "remove or rename components that alias '.ord' or '.git' under case or ignorable-character folding"
+                }
+            };
+            CliDiagnostic::with_hint(format!("{}: {reason}", escape_path(path)), hint)
+        }
         CliError::RestoreFromWorkingCopy => CliDiagnostic::with_hint(
             "cannot restore from the working copy (@)",
             "pass '--from @-' or omit '--from' to restore from the parent revision",
@@ -188,17 +205,6 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "check the command flags and arguments, or run 'ord --help' for valid usage",
         ),
-        CliError::InvalidPath { path, reason } => {
-            let hint = if reason.contains("outside") {
-                "pass a path inside the repository root, or use '-C <dir>' to target another repository"
-            } else {
-                "pass a valid path inside the repository root using a portable file name"
-            };
-            CliDiagnostic::with_hint(
-                format!("invalid path '{}': {reason}", escape_path(path)),
-                hint,
-            )
-        }
         CliError::AmbiguousPath(path) => CliDiagnostic::with_hint(
             format!("ambiguous path differing only in case: {}", escape(path)),
             "pass the exact spelling of the path (run 'ord status' or 'ord file list' to see exact names)",
@@ -920,3 +926,5 @@ mod artifact;
 mod extra_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_specific;

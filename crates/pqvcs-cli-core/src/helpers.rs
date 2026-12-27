@@ -9,14 +9,13 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, Change, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
-use crate::repo::Repo;
-use crate::wc::portable::{fold_key, is_hfs_repository_alias};
+use crate::wc::portable::fold_key;
 
 /// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
 /// reparse point (such as a symlink or directory junction).
@@ -244,101 +243,6 @@ pub fn strip_repo_prefix<'a>(
         return None;
     }
     Some(path_comps.as_path())
-}
-
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    paths
-        .iter()
-        .map(|path| path_for_repo(repo, cwd, path))
-        .collect()
-}
-
-/// Converts a single user path to a repository-relative, `/`-separated byte
-/// path, validating that it stays inside the repository and contains only
-/// valid, non-alias tree entry names.
-pub fn path_for_repo(repo: &Repo, cwd: &Path, path: &Path) -> Result<Vec<u8>, CliError> {
-    let case_insensitive = repo.config().case_insensitive;
-    let mut parts = Vec::new();
-    if path.is_absolute() {
-        let rel = strip_repo_prefix(path, repo.root(), case_insensitive).ok_or_else(|| {
-            CliError::InvalidPath {
-                path: path.to_path_buf(),
-                reason: "path is outside the repository",
-            }
-        })?;
-        add_repo_components(rel, path, &mut parts)?;
-    } else {
-        let cwd_rel = strip_repo_prefix(cwd, repo.root(), case_insensitive).ok_or_else(|| {
-            CliError::InvalidPath {
-                path: path.to_path_buf(),
-                reason: "path is outside the repository",
-            }
-        })?;
-        add_repo_components(cwd_rel, path, &mut parts)?;
-        add_repo_components(path, path, &mut parts)?;
-    }
-    let mut out = Vec::new();
-    for part in parts {
-        if !out.is_empty() {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&part);
-    }
-    Ok(out)
-}
-
-fn add_repo_components(
-    path: &Path,
-    original: &Path,
-    parts: &mut Vec<Vec<u8>>,
-) -> Result<(), CliError> {
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                let bytes = os_bytes(name).ok_or_else(|| CliError::InvalidPath {
-                    path: original.to_path_buf(),
-                    reason: "path is not valid Unicode on this platform",
-                })?;
-                if check_entry_name(&bytes).is_err() {
-                    return Err(CliError::InvalidPath {
-                        path: original.to_path_buf(),
-                        reason: "path contains a name a tree cannot hold",
-                    });
-                }
-                if is_hfs_repository_alias(&bytes) {
-                    return Err(CliError::InvalidPath {
-                        path: original.to_path_buf(),
-                        reason: "path contains a repository directory alias",
-                    });
-                }
-                parts.push(bytes);
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if parts.pop().is_none() {
-                    return Err(CliError::InvalidPath {
-                        path: original.to_path_buf(),
-                        reason: "path is outside the repository",
-                    });
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(CliError::InvalidPath {
-                    path: original.to_path_buf(),
-                    reason: "path is outside the repository",
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 fn has_prefix_component(path: &Path) -> bool {
@@ -674,72 +578,5 @@ mod tests {
             "canonicalized path should have verbatim prefix stripped: {text}"
         );
         assert_eq!(std::fs::canonicalize(simplified.as_ref()).unwrap(), canon);
-    }
-
-    #[test]
-    fn path_for_repo_validates_inside_outside_reserved_and_hfs_alias() {
-        let f = crate::ops::test_support::fixture();
-        let root = f.repo.root();
-        let sub = root.join("src");
-
-        assert_eq!(
-            path_for_repo(&f.repo, root, Path::new("src/./lib.rs")).unwrap(),
-            b"src/lib.rs"
-        );
-        assert_eq!(
-            path_for_repo(&f.repo, &sub, Path::new("../README.md")).unwrap(),
-            b"README.md"
-        );
-        assert_eq!(path_for_repo(&f.repo, root, Path::new(".")).unwrap(), b"");
-
-        let outside = path_for_repo(&f.repo, root, Path::new("../outside.txt")).unwrap_err();
-        assert!(
-            matches!(
-                outside,
-                CliError::InvalidPath {
-                    reason: "path is outside the repository",
-                    ..
-                }
-            ),
-            "expected InvalidPath outside repo, got {outside:?}"
-        );
-        assert_eq!(outside.stable_kind(), "invalid_path");
-
-        let abs_outside =
-            path_for_repo(&f.repo, root, Path::new("/nonexistent/outside.txt")).unwrap_err();
-        assert!(
-            matches!(
-                abs_outside,
-                CliError::InvalidPath {
-                    reason: "path is outside the repository",
-                    ..
-                }
-            ),
-            "expected InvalidPath for absolute outside path, got {abs_outside:?}"
-        );
-
-        let reserved = path_for_repo(&f.repo, root, Path::new(".ord/config")).unwrap_err();
-        assert!(
-            matches!(
-                reserved,
-                CliError::InvalidPath {
-                    reason: "path contains a name a tree cannot hold",
-                    ..
-                }
-            ),
-            "expected InvalidPath for .ord, got {reserved:?}"
-        );
-
-        let alias = path_for_repo(&f.repo, root, Path::new(".\u{200c}ord")).unwrap_err();
-        assert!(
-            matches!(
-                alias,
-                CliError::InvalidPath {
-                    reason: "path contains a repository directory alias",
-                    ..
-                }
-            ),
-            "expected InvalidPath for HFS alias, got {alias:?}"
-        );
     }
 }

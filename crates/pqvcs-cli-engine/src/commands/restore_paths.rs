@@ -534,5 +534,7 @@ pub fn apply_restore_paths(
     cache.splice(current_root, &patches)
 }
 
+pub use crate::tree_path::paths_for_repo;
+
 #[cfg(test)]
 mod tests;

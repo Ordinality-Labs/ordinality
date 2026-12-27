@@ -609,6 +609,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         (
+            "InvalidPath",
+            CliError::invalid_path(
+                "../other\x1b[31m\n.rs",
+                InvalidPathReason::OutsideRepository,
+            ),
+            true,
+        ),
+        (
             "RestoreFromWorkingCopy",
             CliError::RestoreFromWorkingCopy,
             true,
@@ -626,14 +634,6 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         (
             "InvalidUsage",
             CliError::InvalidUsage("bad flag".to_owned()),
-            true,
-        ),
-        (
-            "InvalidPath",
-            CliError::InvalidPath {
-                path: PathBuf::from("../outside.txt"),
-                reason: "path is outside the repository",
-            },
             true,
         ),
         (
