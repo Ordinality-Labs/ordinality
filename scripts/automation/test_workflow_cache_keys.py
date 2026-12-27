@@ -838,7 +838,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             body = match.group(1)
             for token in (
                 "CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
-                "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+                "uses: ./actions/setup-ci-tools",
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
                 "scripts/aws-lc-prefix.py cache-key", "scripts/aws-lc-prefix.py verify", 'build-from-source: "true"',
