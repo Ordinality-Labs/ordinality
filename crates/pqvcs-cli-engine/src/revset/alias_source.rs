@@ -240,5 +240,4 @@ pub(super) fn resolve_with_aliases_cached(
 }
 
 #[cfg(test)]
-#[path = "alias_source_tests.rs"]
 mod tests;
