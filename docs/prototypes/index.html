@@ -561,13 +561,13 @@
                   <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
                 </div>
               </section>
-              <!-- Live Warrant Scope Path Tester -->
               <section class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
                 <div class="warrant-tester-row">
                   <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
-                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
+                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-describedby="scope-path-help">
                   <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
                 </div>
+                <span class="sr-only" id="scope-path-help">Test file path against warrant scope</span>
                 <div class="warrant-result" id="scope-test-result"></div>
               </section>
               <!-- Verification Checklist -->
