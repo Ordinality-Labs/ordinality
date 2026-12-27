@@ -523,6 +523,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
@@ -580,6 +581,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes",
                     "test_ci_scope_treeless_fallback",
+                    "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_ci_scope_workflows",
                     "test_docs_static_scope",
@@ -691,6 +693,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 ["Cargo.toml"],
                 [
                     "test_ci_scope_workflow_contracts",
+                    "test_enterprise_license_manifests",
                     "test_repro_paths",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",
