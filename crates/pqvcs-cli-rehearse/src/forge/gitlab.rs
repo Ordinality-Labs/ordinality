@@ -2,15 +2,16 @@
 
 use std::process::{Command, Stdio};
 
+use pqvcs_kernel::json::JsonValue as Value;
+
 use crate::error::CliError;
 use crate::forge::github::extract_trailing_number;
-use crate::forge::json_parse::{self, Value};
 use crate::forge::{
-    validate_branch_name, validate_label_name, validate_line_number, validate_list_state,
-    validate_pr_number, validate_review_path, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeKind,
-    ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ReviewAction, ReviewRequest,
+    parse_forge_json, validate_branch_name, validate_label_name, validate_line_number,
+    validate_list_state, validate_pr_number, validate_review_path, ChangeRequestSummary,
+    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
+    ForgeAdapter, ForgeKind, ForgeStatus, ForgeTarget, MergeMethod, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ReviewAction, ReviewRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
@@ -648,7 +649,7 @@ fn parse_mr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliErro
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let value = json_parse::parse(trimmed)?;
+    let value = parse_forge_json(trimmed)?;
     let items = value
         .as_array()
         .ok_or_else(|| CliError::Forge("glab mr list JSON was not an array".to_owned()))?;
@@ -730,7 +731,7 @@ fn parse_mr_checks_json(stdout: &str) -> Result<Vec<CheckStatus>, CliError> {
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let value = json_parse::parse(trimmed)?;
+    let value = parse_forge_json(trimmed)?;
     let obj = value
         .as_object()
         .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
@@ -799,7 +800,7 @@ fn parse_mr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
             "glab returned empty output for mr view".to_owned(),
         ));
     }
-    let value = json_parse::parse(trimmed)?;
+    let value = parse_forge_json(trimmed)?;
     let obj = value
         .as_object()
         .ok_or_else(|| CliError::Forge("glab mr view JSON was not an object".to_owned()))?;
