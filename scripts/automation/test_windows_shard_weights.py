@@ -84,6 +84,16 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
                 self.assertIsInstance(secs, (int, float))
                 self.assertTrue(math.isfinite(secs) and secs > 0.0)
 
+        self.assertIn("pqvcs-cli::cli_verify_prop_integration::prop_undo_revision", module_weights)
+        for fast_test in (
+            "pqvcs-cli::cli_git_integration::prop_git_drift::race_git_injects_once_across_update_ref_retries",
+            "pqvcs-cli::cli_verify_prop_integration::prop_roundtrip::generated_paths_reject_windows_device_names",
+            "pqvcs-cli::cli_verify_prop_integration::prop_unmaterialized::disk_config_carries_the_forked_test_name",
+            "pqvcs-cli::cli_verify_prop_integration::prop_verify::verify_config_carries_the_forked_test_name",
+        ):
+            self.assertIn(fast_test, test_weights)
+            self.assertLess(test_weights[fast_test], 0.5, f"{fast_test} must stay sub-0.5s")
+
 
 class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -103,13 +113,14 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "junits/run1/shard-1.xml",
             """
             <?xml version="1.0" encoding="UTF-8"?>
-            <testsuites name="nextest-run" tests="3" failures="0" errors="0" time="70.0">
-              <testsuite name="pqvcs-cli::cli_git_integration" tests="3">
+            <testsuites name="nextest-run" tests="4" failures="0" errors="0" time="70.1">
+              <testsuite name="pqvcs-cli::cli_git_integration" tests="4">
                 <testcase name="prop_git_export::exported_history_is_what_git_expects_shard_0" classname="pqvcs-cli::cli_git_integration" time="60.0" />
                 <testcase name="prop_git_export::fast_case" classname="pqvcs-cli::cli_git_integration" time="0.10" />
                 <testcase name="prop_git_export::ignored_case" classname="pqvcs-cli::cli_git_integration" time="99.0">
                   <skipped message="ignored" />
                 </testcase>
+                <testcase name="fast_mod::tiny_case" classname="pqvcs-cli::cli_git_integration" time="0.10" />
               </testsuite>
             </testsuites>
             """,
@@ -176,16 +187,92 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             test_weights["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
             24.5,
         )
-        # Below min-test-weight (0.5s) and skipped testcases must be omitted.
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::fast_case", test_weights)
+        # Sub-0.5s tests inside heavy modules MUST be retained so they do not inherit module weights.
+        self.assertEqual(
+            test_weights["pqvcs-cli::cli_git_integration::prop_git_export::fast_case"],
+            0.15,
+        )
+        # Sub-0.5s tests outside heavy modules and skipped testcases must remain omitted.
+        self.assertNotIn("pqvcs-cli::cli_git_integration::fast_mod::tiny_case", test_weights)
         self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::ignored_case", test_weights)
 
         module_weights = manifest["module_weights_secs"]
         self.assertIn("pqvcs-cli::cli_git_integration::prop_git_export", module_weights)
+        self.assertNotIn("pqvcs-cli::cli_git_integration::fast_mod", module_weights)
         self.assertEqual(
             module_weights["pqvcs-server-sim::sim_kernel::m6_journey"],
             24.5,
         )
+
+    def test_sub_threshold_tests_inside_heavy_modules_are_retained(self) -> None:
+        mod = _load_update_module()
+        records = [
+            # Four heavy property modules, each with heavy shards and a fast sub-0.5s test.
+            ("pqvcs-cli::cli_git_integration", "prop_git_drift::drift_shard_0", 23.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_drift::drift_shard_1", 25.0),
+            (
+                "pqvcs-cli::cli_git_integration",
+                "prop_git_drift::race_git_injects_once_across_update_ref_retries",
+                0.24,
+            ),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_roundtrip::roundtrip_shard_0", 24.0),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_roundtrip::roundtrip_shard_1", 26.0),
+            (
+                "pqvcs-cli::cli_verify_prop_integration",
+                "prop_roundtrip::generated_paths_reject_windows_device_names",
+                0.002,
+            ),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_unmaterialized::shard_0", 27.0),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_unmaterialized::shard_1", 29.0),
+            (
+                "pqvcs-cli::cli_verify_prop_integration",
+                "prop_unmaterialized::disk_config_carries_the_forked_test_name",
+                0.0001,
+            ),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_verify::shard_0", 17.0),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_verify::shard_1", 18.0),
+            (
+                "pqvcs-cli::cli_verify_prop_integration",
+                "prop_verify::verify_config_carries_the_forked_test_name",
+                0.003,
+            ),
+            # Fast tests outside any heavy module must remain omitted.
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_display::fast_display_a", 0.08),
+            ("pqvcs-cli::cli_verify_prop_integration", "prop_display::fast_display_b", 0.12),
+            ("pqvcs-cli::cli_core_integration", "top_level_fast_test", 0.05),
+        ]
+
+        manifest = mod.build_weights_manifest(records, aggregate_mode="median")
+        mw = manifest["module_weights_secs"]
+        tw = manifest["test_weights_secs"]
+
+        self.assertIn("pqvcs-cli::cli_git_integration::prop_git_drift", mw)
+        self.assertIn("pqvcs-cli::cli_verify_prop_integration::prop_roundtrip", mw)
+        self.assertIn("pqvcs-cli::cli_verify_prop_integration::prop_unmaterialized", mw)
+        self.assertIn("pqvcs-cli::cli_verify_prop_integration::prop_verify", mw)
+        self.assertNotIn("pqvcs-cli::cli_verify_prop_integration::prop_display", mw)
+
+        self.assertEqual(
+            tw["pqvcs-cli::cli_git_integration::prop_git_drift::race_git_injects_once_across_update_ref_retries"],
+            0.24,
+        )
+        self.assertEqual(
+            tw["pqvcs-cli::cli_verify_prop_integration::prop_roundtrip::generated_paths_reject_windows_device_names"],
+            0.002,
+        )
+        # Sub-millisecond duration rounds to 0.0 and must clamp to 0.001s (> 0.0).
+        self.assertEqual(
+            tw["pqvcs-cli::cli_verify_prop_integration::prop_unmaterialized::disk_config_carries_the_forked_test_name"],
+            0.001,
+        )
+        self.assertEqual(
+            tw["pqvcs-cli::cli_verify_prop_integration::prop_verify::verify_config_carries_the_forked_test_name"],
+            0.003,
+        )
+
+        self.assertNotIn("pqvcs-cli::cli_verify_prop_integration::prop_display::fast_display_a", tw)
+        self.assertNotIn("pqvcs-cli::cli_verify_prop_integration::prop_display::fast_display_b", tw)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::top_level_fast_test", tw)
 
     def test_dry_run_and_shard_overhead_override(self) -> None:
         xml_path = self._write_junit(

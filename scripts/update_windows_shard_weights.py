@@ -192,6 +192,7 @@ def build_weights_manifest(
     """Aggregate parsed JUnit records into a deterministic weights manifest dict."""
     per_test: dict[str, list[float]] = defaultdict(list)
     per_module: dict[str, list[float]] = defaultdict(list)
+    test_parent_module: dict[str, str] = {}
 
     for binary_id, test_name, duration in records:
         full_key = f"{binary_id}::{test_name}"
@@ -199,19 +200,24 @@ def build_weights_manifest(
         if "::" in test_name:
             top_module = test_name.split("::", 1)[0]
             if top_module:
-                per_module[f"{binary_id}::{top_module}"].append(duration)
-
-    test_weights: dict[str, float] = {}
-    for key in sorted(per_test):
-        agg = round(_aggregate(per_test[key], aggregate_mode), 3)
-        if agg >= min_test_weight_secs:
-            test_weights[key] = agg
+                module_key = f"{binary_id}::{top_module}"
+                per_module[module_key].append(duration)
+                test_parent_module[full_key] = module_key
 
     module_weights: dict[str, float] = {}
     for key in sorted(per_module):
         agg = round(_aggregate(per_module[key], aggregate_mode), 3)
         if agg >= min_module_weight_secs:
             module_weights[key] = agg
+
+    test_weights: dict[str, float] = {}
+    for key in sorted(per_test):
+        agg = round(_aggregate(per_test[key], aggregate_mode), 3)
+        parent_module = test_parent_module.get(key)
+        if agg >= min_test_weight_secs:
+            test_weights[key] = agg
+        elif parent_module is not None and parent_module in module_weights:
+            test_weights[key] = max(agg, 0.001)
 
     overhead = {
         str(k): round(float(v), 3)

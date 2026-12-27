@@ -34,6 +34,10 @@ class CheckPs1PartitionerModelingMixin:
         for call in call_sites:
             self.assertIn("-runnerThreads", call, call)
 
+        # Fallback windows-ord-property regex includes prop_undo_revision and excludes 0-subprocess backend_prop_no_panic.
+        self.assertIn("TestRegex = '^(prop_undo|prop_undo_revision|prop_undo_run)::'", text)
+        self.assertNotIn("backend_prop_no_panic|prop_undo", text)
+
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_coupled_group_global_slot_scheduling_prevents_hidden_queueing(self) -> None:
         # 32 grouped 60s tests (windows-subprocess-heavy, max-threads=3) + 32 ungrouped 40s tests

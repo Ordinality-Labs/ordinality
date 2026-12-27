@@ -21,19 +21,19 @@ store-failure-output = true
 # never occupy the last runner slots alone.
 # Overrides are evaluated in order (first match wins).
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index|smudge)|prop_undo_run|prop_unmaterialized)::/)'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift)|prop_no_escape|prop_roundtrip)::/)'
 priority = 95
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_checkout_safety|prop_git_(undo|wc)|prop_undo|prop_undo_revision|prop_verify)::/)'
 priority = 90
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_git_(clean|ignore|no_panic|objects|verify))::/)'
 priority = 85
 
 [[profile.default.overrides]]
@@ -57,16 +57,16 @@ priority = 90
 filter = 'package(=pqvcs-cli) & test(/prop_/)'
 slow-timeout = { period = "60s", terminate-after = 20, grace-period = "10s" }
 
-# Explicit thread accounting across all 26 pqvcs-cli `prop_*` and `backend_prop_*`
+# Explicit thread accounting across all 27 pqvcs-cli `prop_*` and `backend_prop_*`
 # modules: the 15 worker-pool modules that call `common::workers()` default to 1
-# internal worker under nextest and reserve 1 slot, matching the 11
+# internal worker under nextest and reserve 1 slot, matching the 12
 # single-threaded `TestRunner` / `proptest!` modules.
 [[profile.default.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|backend_prop_no_panic|prop_checkout_safety|prop_git_agent|prop_git_drift|prop_git_export|prop_git_ignore|prop_git_import|prop_git_index|prop_git_no_panic|prop_git_smudge|prop_git_undo|prop_no_escape|prop_undo|prop_undo_run)::/)'
 threads-required = 1
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_undo_revision|prop_unmaterialized|prop_verify)::/)'
 threads-required = 1
 
 # Bounded worker-pool real-OS matrix tests in pqvcs-server-sim call `common::workers()`
@@ -83,11 +83,11 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index|smudge)|prop_undo_run|prop_unmaterialized)::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift)|prop_no_escape|prop_roundtrip)::/)'
 priority = 95
 
 # Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
@@ -102,7 +102,7 @@ filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody
 priority = 90
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_checkout_safety|prop_git_(undo|wc)|prop_undo|prop_undo_revision|prop_verify)::/)'
 priority = 90
 
 [[profile.ci.overrides]]
@@ -110,7 +110,7 @@ filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|b
 priority = 85
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_git_(clean|ignore|no_panic|objects|verify))::/)'
 priority = 85
 
 [[profile.ci.overrides]]
@@ -126,7 +126,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|backend_prop_no_p
 threads-required = 1
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_undo_revision|prop_unmaterialized|prop_verify)::/)'
 threads-required = 1
 
 [[profile.ci.overrides]]
@@ -163,12 +163,6 @@ windows-ord-property = { max-threads = 3 }
 [profile.ci-windows-shard]
 inherits = "ci"
 
-# Promote late-finishing heavy property modules to top priority on Windows
-# shards so they start immediately instead of queueing behind shorter tests.
-[[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^prop_no_escape::/)'
-priority = 100
-
 # Start heavy non-sharded Git import tests early in their assigned shard so
 # they backfill the non-property slots instead of landing in the shard tail.
 [[profile.ci-windows-shard.overrides]]
@@ -180,7 +174,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|c
 test-group = "windows-subprocess-heavy"
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_undo|prop_undo_revision|prop_undo_run)::/)'
 test-group = "windows-ord-property"
 
 [[profile.ci-windows-shard.overrides]]
