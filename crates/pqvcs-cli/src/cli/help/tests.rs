@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use clap::Command as ClapCommand;
 
-use super::COMMAND_CATEGORIES;
+use super::{COMMAND_CATEGORIES, CORE_COMMANDS};
 use crate::cli::build_cli_command;
 
 #[test]
@@ -20,12 +20,27 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .collect();
 
     assert!(
-        hidden.contains(&"hosted") && hidden.contains(&"rehearse"),
-        "expected hosted and rehearse to remain hidden, got {hidden:?}"
+        hidden.contains(&"hosted") && !hidden.contains(&"rehearse"),
+        "expected hosted to remain hidden and rehearse to be visible, got hidden={hidden:?}"
+    );
+    assert!(
+        visible.contains(&"rehearse"),
+        "expected rehearse in visible top-level commands, got {visible:?}"
     );
 
+    assert_eq!(
+        COMMAND_CATEGORIES.len(),
+        5,
+        "expected 5 top-level help categories"
+    );
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for category in COMMAND_CATEGORIES {
+        assert!(
+            category.commands.len() <= 16,
+            "help category {:?} has {} commands (expected <= 16)",
+            category.heading,
+            category.commands.len()
+        );
         for &name in category.commands {
             assert!(
                 !hidden.contains(&name),
@@ -57,6 +72,7 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     let rendered = cmd.render_long_help().to_string();
     for heading in [
         "Repository and everyday workflow:",
+        "Setup, maintenance, and diagnostics:",
         "History editing and conflict resolution:",
         "Agent control, proofs, and verification:",
         "Inspection and Git colocation:",
@@ -66,6 +82,56 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
             "expected category heading {heading:?} in rendered top-level help:\n{rendered}"
         );
     }
+    assert!(
+        !rendered.contains("ord rehearse --github"),
+        "rendered top-level help must not advertise invalid `ord rehearse --github` syntax:\n{rendered}"
+    );
+    for network_cmd in [
+        "ord clone",
+        "ord pull",
+        "ord pr",
+        "ord git",
+        "fetch",
+        "push",
+        "lfs",
+        "submodule",
+        "ord rehearse",
+        "--github",
+        "--forge",
+        "--remote",
+        "--repo",
+        "--features hosted-client",
+    ] {
+        assert!(
+            rendered.contains(network_cmd),
+            "expected network command {network_cmd:?} in rendered top-level help:\n{rendered}"
+        );
+    }
     assert!(rendered.contains("ord help revsets"), "{rendered}");
     assert!(rendered.contains("ord help templates"), "{rendered}");
+}
+
+#[test]
+fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
+    let mut cmd = build_cli_command();
+    let short = cmd.render_help().to_string();
+    let line_count = short.lines().count();
+    assert!(
+        line_count <= 40,
+        "expected compact short help to fit within 40 lines, got {line_count}:\n{short}"
+    );
+    assert!(short.contains("Core commands:\n"), "{short}");
+    for &name in CORE_COMMANDS {
+        assert!(
+            short.contains(&format!("  {name}")),
+            "expected core command `{name}` in compact short help:\n{short}"
+        );
+    }
+    assert!(short.contains("[aliases: bookmark]"), "{short}");
+    assert!(short.contains("[aliases: checkout]"), "{short}");
+    assert!(short.contains("ord --help"), "{short}");
+    assert!(short.contains("ord help --all"), "{short}");
+    assert!(!short.contains("  hosted"), "{short}");
+    assert!(!short.contains("  rehearse"), "{short}");
+    assert!(!short.contains("  bugreport"), "{short}");
 }

@@ -228,7 +228,11 @@ class CiScopeWorkflowContractsTest(
             expected = expected_check_outputs(
                 True,
                 False,
-                sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
+                sign_action=any(
+                    p.startswith(("crates/pqvcs-sign/", "crates/pqvcs-kernel/"))
+                    or p == "scripts/ci-scope.sh"
+                    for p in rel_paths
+                ),
                 fault=exp_fault,
                 no_default=exp_no_default,
                 e5=exp_e5,
@@ -323,11 +327,7 @@ class CiScopeWorkflowContractsTest(
                 linux_rust=exp_linux_rust,
                 windows_rust=exp_windows_rust,
                 cache_pruning=exp_cache_pruning,
-                sign_action=rel_path in {
-                    "Cargo.toml",
-                    "Cargo.lock",
-                    "rust-toolchain.toml",
-                },
+                sign_action=True,
                 fault=True,
                 no_default=True,
                 e5=True,
@@ -358,7 +358,14 @@ class CiScopeWorkflowContractsTest(
             )
             self.assertEqual(
                 parse_kv(graph_ok.stdout),
-                {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"},
+                {
+                    "fault": "false",
+                    "no_default": "false",
+                    "e5": "false",
+                    "doctest": "false",
+                    "sign_action": "false",
+                    "verify_proof_action": "false",
+                },
             )
 
         with self.subTest(case="graph_cli_windows_pr_scope_leaf_crate"):
@@ -376,6 +383,8 @@ class CiScopeWorkflowContractsTest(
                     "no_default": "false",
                     "e5": "false",
                     "doctest": "false",
+                    "sign_action": "false",
+                    "verify_proof_action": "false",
                     "windows_pr_full": "false",
                     "windows_pr_crates": "pqvcs-bench",
                 },
@@ -506,7 +515,7 @@ class CiScopeWorkflowContractsTest(
             },
             mode="check",
         )
-        self.assertEqual(push_out, expected_check_outputs(True, False, fault=False, no_default=False, e5=False, doctest=False))
+        self.assertEqual(push_out, expected_check_outputs(True, False, sign_action=False, fault=False, no_default=False, e5=False, doctest=False))
 
         # workflow_dispatch and schedule always fail closed with all secondary lanes and doctests enabled.
         for event in ("workflow_dispatch", "schedule"):
@@ -870,11 +879,12 @@ class CiScopeWorkflowContractsTest(
     def test_check_workflow_jobs_map_in_ci_scope(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         expanded, unmapped = self._find_unmapped_check_workflow_jobs(workflow_text)
-        self.assertGreaterEqual(len(expanded), 51)
+        self.assertGreaterEqual(len(expanded), 52)
         for required_job in (
             "check (macos build)",
             "check (macos clippy)",
             "check (macos shard 1)",
+            "check (macos extra checks)",
             "check (macos FaultInjection)",
             "check (macos NoDefaultBackend)",
             "check (macos apple silicon)",

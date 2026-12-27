@@ -488,6 +488,7 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
             amend: false,
             verbose: false,
             patch: false,
+            dry_run: false,
             paths: Vec::new(),
         },
         &ctx,

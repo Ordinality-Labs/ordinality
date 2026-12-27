@@ -45,6 +45,7 @@ fn save_patch_selects_individual_hunks_and_undo_restores() {
         amend: false,
         verbose: false,
         patch: true,
+        dry_run: false,
         paths: Vec::new(),
     };
 
@@ -113,6 +114,7 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
         amend: false,
         verbose: false,
         patch: true,
+        dry_run: false,
         paths: vec![PathBuf::from("compound.txt")],
     };
     let mut input = Cursor::new(b"?\ns\ny\nn\n".to_vec());
@@ -132,6 +134,7 @@ fn save_patch_splits_compound_hunk_and_supports_whole_file_and_path_filter() {
         amend: false,
         verbose: false,
         patch: true,
+        dry_run: false,
         paths: Vec::new(),
     };
     // Sorted order of changed paths: added.txt, compound.txt, remove_me.txt.
