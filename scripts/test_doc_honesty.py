@@ -91,7 +91,7 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         }
         self.assertEqual(release_targets, expected_targets)
         self.assertEqual(preview_targets, expected_targets)
-        self.assertIn("!v*-preview.*", release_text)
+        self.assertIn("!v*-*", release_text)
         self.assertIn("SHA256SUMS", release_text)
         self.assertIn("SHA256SUMS", preview_text)
         self.assertNotIn("SHA256SUMS.txt", preview_text)
@@ -712,6 +712,56 @@ class DocHonestySyntheticTests(unittest.TestCase):
             )
             self.assertNotEqual(bad_proc.returncode, 0)
             self.assertIn("CNSA 2.0", bad_proc.stderr)
+
+    def test_demo_stdout_honesty_rejects_misleading_phrases_and_passes_on_repo(self) -> None:
+        from scripts.doc_honesty_scanner import scan_paths
+
+        self.assertEqual(_appliance.scan_demo_contract_stdout(REPO), [])
+        bad_text = "\n".join(
+            [
+                "Ordinality Proof five-minute demand-test transcript",
+                "Evidence mode: implementation mode; production evidence",
+                "run the frozen M5-0.1 five-minute demo contract",
+                "Production evidence: true",
+            ]
+        )
+        violations = _appliance.scan_demo_output_text("demo", bad_text)
+        self.assertEqual(len(violations), 4, violations)
+        self.assertTrue(any("demand-test" in v for v in violations), violations)
+        self.assertTrue(any("production evidence" in v for v in violations), violations)
+        self.assertTrue(any("`M5`" in v for v in violations), violations)
+
+        clean_text = "\n".join(
+            [
+                "Ordinality five-minute demo transcript",
+                "Execution mode: compiled ord binary (local preview)",
+                "Compiled ord binary verified: true",
+                "write m5-demo-summary.json to archive",
+            ]
+        )
+        self.assertEqual(_appliance.scan_demo_output_text("demo", clean_text), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo_file = root / "docs/m5/demo_contract.py"
+            demo_file.parent.mkdir(parents=True)
+            demo_file.write_text(
+                "import argparse\n"
+                "def render_demand_transcript(summary, positive, negative):\n"
+                "    return 'Ordinality Proof five-minute demand-test transcript\\nProduction evidence: true\\n'\n"
+                "def render_human(summary, transcript=None):\n"
+                "    return 'Ordinality five-minute demo passed (compiled ord binary (local preview))\\n'\n"
+                "def build_parser():\n"
+                "    return argparse.ArgumentParser(description='run the frozen M5-0.1 five-minute demo contract')\n",
+                encoding="utf-8",
+            )
+            repo_violations = scan_repository(root)
+            self.assertTrue(any("demand-test" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any("production evidence" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any("`M5`" in v for v in repo_violations), repo_violations)
+
+            path_violations = scan_paths(root, ["docs/m5/demo_contract.py"])
+            self.assertEqual(path_violations, repo_violations)
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
