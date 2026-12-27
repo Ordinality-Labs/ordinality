@@ -1,11 +1,12 @@
-//! `ord workspace {add, list, forget, update-stale}`: native multi-workspace
-//! management and linked Git worktree colocation.
+//! `ord workspace {add, list, root, rename, remove, forget, prune, update-stale}`:
+//! native multi-workspace management and linked Git worktree colocation.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use pqvcs_cli_core::workspace_registry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -29,6 +30,10 @@ use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::checkout;
 
+pub use super::workspace_lifecycle::{
+    WorkspacePruneArgs, WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs,
+};
+
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
 pub enum WorkspaceCommand {
@@ -36,8 +41,16 @@ pub enum WorkspaceCommand {
     Add(WorkspaceAddArgs),
     /// List workspaces tracked in the repository View.
     List(WorkspaceListArgs),
+    /// Print the root directory path of the current or named workspace.
+    Root(WorkspaceRootArgs),
+    /// Rename a secondary workspace in the View, local registry, and workspace pointer.
+    Rename(WorkspaceRenameArgs),
+    /// Remove a secondary workspace directory, registry entry, and View entry.
+    Remove(WorkspaceRemoveArgs),
     /// Stop tracking a secondary workspace in the repository View.
     Forget(WorkspaceForgetArgs),
+    /// Prune stale secondary workspaces whose directories no longer exist on disk.
+    Prune(WorkspacePruneArgs),
     /// Update a stale workspace working copy to match its current revision in the View.
     UpdateStale(WorkspaceUpdateStaleArgs),
 }
@@ -78,7 +91,11 @@ pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), Cli
     match command {
         WorkspaceCommand::Add(args) => add(args, ctx),
         WorkspaceCommand::List(args) => list(args, ctx),
+        WorkspaceCommand::Root(args) => super::workspace_lifecycle::root(args, ctx),
+        WorkspaceCommand::Rename(args) => super::workspace_lifecycle::rename(args, ctx),
+        WorkspaceCommand::Remove(args) => super::workspace_lifecycle::remove(args, ctx),
         WorkspaceCommand::Forget(args) => forget(args, ctx),
+        WorkspaceCommand::Prune(args) => super::workspace_lifecycle::prune(args, ctx),
         WorkspaceCommand::UpdateStale(args) => update_stale(args, ctx),
     }
 }
@@ -206,6 +223,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         Repo::init_secondary_workspace(&ws_root, &name, repo.dir(), &new_rev)?;
         initialized_ord = true;
+        workspace_registry::write_workspace_root(repo.dir(), &name, &ws_root)?;
 
         if !attached_or_created_git_wt && new_tree != empty_tree {
             let ws_repo = Repo::open(&ws_root, LockMode::Write)?;
@@ -220,6 +238,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
         Ok(wt) => wt,
         Err(err) => {
             if initialized_ord {
+                let _ = workspace_registry::remove_workspace_root(repo.dir(), &name);
                 let _ = fs::remove_dir_all(ws_root.join(".ord"));
             }
             if created_git_worktree {
@@ -429,6 +448,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
         &[],
         None,
     )?;
+    let _ = workspace_registry::remove_workspace_root(repo.dir(), &args.name);
 
     let output = if ctx.is_json() {
         json::success(
