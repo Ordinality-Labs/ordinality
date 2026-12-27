@@ -14,8 +14,9 @@ the target git ref (default: `refs/heads/main`) across managed cache families:
   - `sentry-sidecar`: `sentry-sidecar-target-<os>-<arch>-*` and
     `sentry-sidecar-cargo-registry-<os>-<arch>-*`
   - `aws-lc-prefix-[v<N>-]<os>-<arch>-*`
-  - `sccache-gha-<os>-<arch>-*` (age-only expiration)
-  - `buildkit-*` (age-only expiration for Docker Buildx GHA layer/cache-mount blobs)
+  - `sccache-gha-<os>-<arch>-*` (age-only expiration + LRU cap)
+  - `index-<scope>-<version>*` (`buildkit-index`: Docker Buildx GHA manifest index keys, deduplicated per scope)
+  - `buildkit-*` (`buildkit-gha`: age-only expiration + LRU cap for Docker Buildx GHA layer/cache-mount blobs)
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -36,7 +37,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--buildkit-max-mib 1024] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ AWS_LC_PREFIX_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
+BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -103,6 +105,7 @@ FAMILY_ORDER = (
     "sentry-sidecar",
     "aws-lc-prefix",
     "sccache-gha",
+    "buildkit-index",
     "buildkit-gha",
     "stale-pr",
 )
@@ -179,6 +182,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("sccache-gha-"):
         match = SCCACHE_GHA_KEY_RE.match(cache_key)
         return ("sccache-gha", match.group(1)) if match else None
+    if cache_key.startswith("index-"):
+        match = BUILDKIT_INDEX_KEY_RE.match(cache_key)
+        return ("buildkit-index", f"index-{match.group(1)}") if match else None
     if cache_key.startswith("buildkit-") and len(cache_key) > len("buildkit-"):
         return ("buildkit-gha", "buildkit-")
     return None
@@ -253,6 +259,7 @@ def plan_cache_pruning(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 2560,
+    buildkit_max_mib: int = 1024,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -290,6 +297,7 @@ def plan_cache_pruning(
     kept: list[dict[str, Any]] = []
     to_delete: list[PruneAction] = []
     retained_sccache: list[tuple[str, dict[str, Any]]] = []
+    retained_buildkit: list[tuple[str, dict[str, Any]]] = []
     stats_accum: dict[str, list[int]] = {
         family: [0, 0, 0, 0] for family in FAMILY_ORDER
     }
@@ -320,6 +328,8 @@ def plan_cache_pruning(
                 stats_accum[family][3] += size_bytes
             elif family == "sccache-gha":
                 retained_sccache.append((group_key, entry))
+            elif family == "buildkit-gha":
+                retained_buildkit.append((group_key, entry))
             else:
                 kept.append(entry)
                 stats_accum[family][0] += 1
@@ -329,33 +339,38 @@ def plan_cache_pruning(
             stats_accum[family][2] += 1
             stats_accum[family][3] += int(entry.get("size_in_bytes") or 0)
 
-    if retained_sccache:
-        sccache_budget_bytes = sccache_max_mib * 1024 * 1024 if sccache_max_mib > 0 else None
-        total_sccache_bytes = sum(int(entry.get("size_in_bytes") or 0) for _, entry in retained_sccache)
+    for family, retained_entries, max_mib, label in (
+        ("sccache-gha", retained_sccache, sccache_max_mib, "sccache"),
+        ("buildkit-gha", retained_buildkit, buildkit_max_mib, "buildkit"),
+    ):
+        if not retained_entries:
+            continue
+        budget_bytes = max_mib * 1024 * 1024 if max_mib > 0 else None
+        total_bytes = sum(int(entry.get("size_in_bytes") or 0) for _, entry in retained_entries)
         evicted_objs: set[int] = set()
-        if sccache_budget_bytes is not None and total_sccache_bytes > sccache_budget_bytes:
-            for group_key, entry in sorted(retained_sccache, key=lambda item: _lru_sort_key(item[1])):
-                if total_sccache_bytes <= sccache_budget_bytes:
+        if budget_bytes is not None and total_bytes > budget_bytes:
+            for group_key, entry in sorted(retained_entries, key=lambda item: _lru_sort_key(item[1])):
+                if total_bytes <= budget_bytes:
                     break
                 size_bytes = int(entry.get("size_in_bytes") or 0)
-                total_sccache_bytes -= size_bytes
+                total_bytes -= size_bytes
                 evicted_objs.add(id(entry))
                 to_delete.append(
                     PruneAction(
                         entry=entry,
-                        family="sccache-gha",
-                        reason=f"sccache budget exceeded in {group_key} (> {sccache_max_mib} MiB)",
+                        family=family,
+                        reason=f"{label} budget exceeded in {group_key} (> {max_mib} MiB)",
                     )
                 )
-                stats_accum["sccache-gha"][2] += 1
-                stats_accum["sccache-gha"][3] += size_bytes
-        for _, entry in retained_sccache:
+                stats_accum[family][2] += 1
+                stats_accum[family][3] += size_bytes
+        for _, entry in retained_entries:
             if id(entry) in evicted_objs:
                 continue
             size_bytes = int(entry.get("size_in_bytes") or 0)
             kept.append(entry)
-            stats_accum["sccache-gha"][0] += 1
-            stats_accum["sccache-gha"][1] += size_bytes
+            stats_accum[family][0] += 1
+            stats_accum[family][1] += size_bytes
 
     if prune_stale_prs:
         pr_entries.sort(key=lambda item: (item[0], _entry_sort_key(item[1])))
@@ -462,6 +477,7 @@ def select_superseded_caches(
     keep: int = 1,
     main_max_age_days: int = 5,
     sccache_max_mib: int = 2560,
+    buildkit_max_mib: int = 1024,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -475,6 +491,7 @@ def select_superseded_caches(
         keep=keep,
         main_max_age_days=main_max_age_days,
         sccache_max_mib=sccache_max_mib,
+        buildkit_max_mib=buildkit_max_mib,
         pr_states=pr_states,
         pr_max_age_days=pr_max_age_days,
         pr_max_mib=pr_max_mib,
@@ -662,7 +679,7 @@ def main(argv: list[str]) -> int:
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
             "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
             "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, sccache-gha-*, and buildkit-* "
+            "sentry-sidecar-cargo-registry-*, aws-lc-prefix-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
@@ -701,6 +718,12 @@ def main(argv: list[str]) -> int:
         type=int,
         default=2560,
         help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 2560).",
+    )
+    parser.add_argument(
+        "--buildkit-max-mib",
+        type=int,
+        default=1024,
+        help="Maximum retained MiB for target-ref buildkit-* caches after age expiry (0 to disable; default: 1024).",
     )
     parser.add_argument(
         "--pr-max-age-days",
@@ -751,6 +774,9 @@ def main(argv: list[str]) -> int:
         return 2
     if args.sccache_max_mib < 0:
         print("prune-gha-target-caches: error: --sccache-max-mib must be >= 0.", file=sys.stderr)
+        return 2
+    if args.buildkit_max_mib < 0:
+        print("prune-gha-target-caches: error: --buildkit-max-mib must be >= 0.", file=sys.stderr)
         return 2
     if args.pr_max_age_days < 0:
         print("prune-gha-target-caches: error: --pr-max-age-days must be >= 0.", file=sys.stderr)
@@ -822,6 +848,7 @@ def main(argv: list[str]) -> int:
         keep=args.keep,
         main_max_age_days=args.main_max_age_days,
         sccache_max_mib=args.sccache_max_mib,
+        buildkit_max_mib=args.buildkit_max_mib,
         pr_states=pr_states,
         pr_max_age_days=args.pr_max_age_days,
         pr_max_mib=args.pr_max_mib,
