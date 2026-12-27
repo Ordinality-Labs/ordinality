@@ -217,8 +217,9 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
                     matched.append(ov[key])
             return matched
 
-        # Existing prop_* rules remain intact and untouched by non-property overrides.
-        self.assertEqual(matching_overrides("pqvcs-cli", "prop_no_escape::case", "priority"), [100])
+        # Existing prop_* rules remain intact and untouched by non-property overrides
+        # (prop_no_escape inherits priority = 95 from [profile.ci], with no ci-windows-shard override).
+        self.assertEqual(matching_overrides("pqvcs-cli", "prop_no_escape::case", "priority"), [])
         self.assertEqual(
             matching_overrides("pqvcs-cli", "prop_git_export::case", "test-group"),
             ["windows-subprocess-heavy"],

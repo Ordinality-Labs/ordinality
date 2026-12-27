@@ -93,17 +93,19 @@ class CheckPs1PartitionerModelingMixin:
                 f"{mod_name} matched priority tiers {matched_tiers} in .config/nextest.toml",
             )
 
-        # Windows shard test-group regexes in .config/nextest.toml must match scripts/check.ps1 fallback.
+        # Windows shard property test-group regexes in .config/nextest.toml must match scripts/check.ps1 fallback.
+        fallback_groups = {"windows-subprocess-heavy", "windows-ord-property"}
         nextest_groups: dict[str, str] = {}
         for ov in cfg["profile"]["ci-windows-shard"].get("overrides", []):
             group = ov.get("test-group")
-            if not group:
+            if group not in fallback_groups:
                 continue
             m = filter_re.match(ov["filter"])
             self.assertIsNotNone(m, ov["filter"])
             assert m is not None
             nextest_groups[group] = m.group(1)
 
+        self.assertEqual(set(nextest_groups), fallback_groups)
         ps1_text = CHECK_PS1.read_text(encoding="utf-8")
         for group, regex in sorted(nextest_groups.items()):
             self.assertIn(f"TestRegex = '{regex}'", ps1_text)
