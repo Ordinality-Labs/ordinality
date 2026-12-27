@@ -15,8 +15,8 @@ use pqvcs_cli_wc::wc::scan::paths::{
 };
 #[cfg(all(debug_assertions, unix))]
 use pqvcs_cli_wc::wc::state::mtime_ns;
-use pqvcs_cli_wc::wc::state::{reason, Entry, PathState, WcRecord, WcState};
-use pqvcs_cli_wc::wc::tree::EmptyDirs;
+use pqvcs_cli_wc::wc::state::{reason, Entry, FlatEntries, PathState, WcRecord, WcState};
+use pqvcs_cli_wc::wc::tree::{EmptyDirs, TreeCache};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::chunk::ChunkerParams;
 #[cfg(debug_assertions)]
@@ -38,7 +38,7 @@ use pqvcs_cli_core::ops::test_support::Fixture;
 use pqvcs_cli_wc::wc::scan::{
     file_open_count, reset_file_open_count, scan_revision_with_store,
     scan_revision_with_store_and_rules, scan_revision_with_store_scoped, snapshot_with,
-    snapshot_with_rules, verify_wc_matches_state, SnapshotReport, Warning,
+    snapshot_with_rules, verify_wc_matches_state, RevisionScan, SnapshotReport, Warning,
 };
 #[cfg(unix)]
 use pqvcs_cli_wc::wc::tree::build_tree;
@@ -842,6 +842,7 @@ fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     assert!(t.contains_key("d.keep"));
 }
 
+mod delta_only;
 mod dirent_and_allocs;
 
 #[test]

@@ -65,11 +65,14 @@ pub(crate) struct GlobalArgs {
 /// Signs release files and CI artifacts with post-quantum signatures, and
 /// verifies them against Key_IDs a project publishes.
 ///
-/// Early developer preview: supports software keys, OS keychain, PKCS#11 HSM,
-/// and cloud KMS signers, online HTTPS or offline OIDC JWKS verification,
-/// optional transparency log inclusion proofs (`--tlog-url` / `--tlog-key`),
-/// and RFC 3161 TSA verification; makes no FIPS or CNSA 2.0 certification
-/// claims.
+/// Early developer preview: supports local software keys, Unix-only OS keychain
+/// lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper
+/// bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud
+/// KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` /
+/// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline
+/// OIDC JWKS verification, optional transparency log inclusion proofs
+/// (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS
+/// or CNSA 2.0 certification claims.
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",

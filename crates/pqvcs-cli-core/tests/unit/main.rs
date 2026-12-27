@@ -25,6 +25,7 @@ mod wc_myers;
 mod wc_portable;
 mod wc_state;
 mod wc_state_fingerprints;
+mod wc_state_records;
 mod wc_tree;
 mod wc_tree_budget_memo;
 mod wc_tree_stats_cache;

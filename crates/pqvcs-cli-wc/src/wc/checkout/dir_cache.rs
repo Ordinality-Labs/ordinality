@@ -247,7 +247,7 @@ pub(super) fn is_non_dir_errno(e: Errno) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
+pub(crate) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
     if rel.is_empty() {
         root.to_path_buf()
     } else {

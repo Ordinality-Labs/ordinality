@@ -3,6 +3,7 @@
 
 #[allow(missing_docs, missing_debug_implementations)]
 pub mod checkout;
+pub mod materialize;
 pub mod overlay;
 pub mod scan;
 pub mod tree_merge;
