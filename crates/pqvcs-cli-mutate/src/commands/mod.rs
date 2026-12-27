@@ -3,6 +3,7 @@
 //! `split`, `squash`).
 
 pub mod abandon;
+pub mod absorb;
 pub mod apply;
 pub mod branch;
 pub mod cherry_pick;

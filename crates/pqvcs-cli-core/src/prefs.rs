@@ -85,6 +85,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "save",
     "describe",
     "squash",
+    "absorb",
     "split",
     "abandon",
     "rebase",

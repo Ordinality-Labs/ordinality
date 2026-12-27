@@ -1,5 +1,6 @@
 //! Workflow, conflict resolution, rehearsal, and undo integration tests for `pqvcs-cli`.
 
+mod cli_absorb;
 mod cli_agent_inspect;
 mod cli_agent_metadata;
 mod cli_apply;
