@@ -261,9 +261,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           set -euo pipefail
-          python3 docs/prototypes/test_home_workbench.py
-          python3 docs/prototypes/test_conflict_resolver_keyboard.py
-          python3 docs/prototypes/test_action_log_cli_drawer.py
+          python3 docs/prototypes/run_browser_tests.py
 
   linux_docs_static:
     name: check (linux docs static)
