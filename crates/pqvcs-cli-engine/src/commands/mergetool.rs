@@ -9,7 +9,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -312,10 +311,12 @@ pub fn run_merge_tool(
     write_private_file(&paths.other, other_bytes)?;
     write_private_file(&paths.output, initial_output)?;
 
-    let resolved_program = crate::executable::resolve_executable(&spec.program, None)
-        .unwrap_or_else(|| PathBuf::from(&spec.program));
-    let mut cmd = Command::new(&resolved_program);
-    crate::env::apply_to_command(&mut cmd);
+    let mut cmd = crate::executable::command_for_script(&spec.program, None).map_err(|source| {
+        CliError::Resolve(format!(
+            "failed to launch merge tool '{}': {source}",
+            escape(spec.program.as_encoded_bytes())
+        ))
+    })?;
     cmd.args(&spec.args)
         .env("BASE", &paths.base)
         .env("LOCAL", &paths.current)
@@ -515,6 +516,9 @@ mod tests {
     fn resolve_tool_name_respects_priority_and_path_detection() {
         let mut env = crate::test_env::EnvGuard::new();
         let tmp = TempMergeDir::create().unwrap();
+        #[cfg(windows)]
+        let fake_meld = tmp.path().join("meld.cmd");
+        #[cfg(not(windows))]
         let fake_meld = tmp.path().join("meld");
         write_private_file(&fake_meld, b"#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -522,6 +526,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&fake_meld, fs::Permissions::from_mode(0o755)).unwrap();
         }
+        #[cfg(windows)]
+        env.set("PATHEXT", ".CMD;.EXE;.BAT");
         env.set("PATH", tmp.path());
 
         // 1. Explicit wins over config, env, and PATH.
@@ -568,5 +574,56 @@ mod tests {
         drop(second);
         assert!(!first_path.exists());
         assert!(!second_path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_merge_tool_dispatches_ps1_via_powershell_and_reports_missing_interpreter() {
+        let tmp = TempMergeDir::create().unwrap();
+        let script = tmp.path().join("merge-wrapper.ps1");
+        write_private_file(
+            &script,
+            b"param($b, $l, $r, $m)\r\nSet-Content -NoNewline -Path $m -Value 'resolved-via-ps1'\r\nexit 0\r\n",
+        )
+        .unwrap();
+        let template = format!("\"{}\" $BASE $LOCAL $REMOTE $MERGED", script.display());
+
+        // 1. Missing PowerShell interpreter propagates a clear CliError::Resolve error.
+        {
+            let empty = TempMergeDir::create().unwrap();
+            let mut env = crate::test_env::EnvGuard::new();
+            env.set("PATH", empty.path());
+            let err = run_merge_tool(
+                "custom",
+                Some(&template),
+                b"a.txt",
+                b"base",
+                b"local",
+                b"remote",
+                b"<<<<<<< current\nlocal\n=======\nremote\n>>>>>>> other\n",
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    CliError::Resolve(ref msg)
+                        if msg.contains("pwsh") && msg.contains("powershell")
+                ),
+                "expected missing PowerShell Resolve error, got {err:?}"
+            );
+        }
+
+        // 2. With PowerShell on PATH, `.ps1` wrapper runs cleanly and returns resolved output.
+        let resolved = run_merge_tool(
+            "custom",
+            Some(&template),
+            b"a.txt",
+            b"base",
+            b"local",
+            b"remote",
+            b"<<<<<<< current\nlocal\n=======\nremote\n>>>>>>> other\n",
+        )
+        .unwrap();
+        assert_eq!(resolved, b"resolved-via-ps1");
     }
 }

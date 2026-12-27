@@ -456,18 +456,67 @@ fn check_ref_names(refs: &[(Vec<u8>, GitId)]) -> Result<(), DecodeError> {
     }
 }
 
-/// An object (`pqvcs/gitsync/v1`) holding the Git-side state after a sync.
+fn check_workspace_head_names(workspace_heads: &[(Vec<u8>, HeadState)]) -> Result<(), DecodeError> {
+    for (name, _) in workspace_heads {
+        if name.is_empty() || name.as_slice() == crate::history::View::DEFAULT_WORKSPACE {
+            return Err(invalid("workspace head name"));
+        }
+    }
+    if workspace_heads
+        .iter()
+        .zip(workspace_heads.iter().skip(1))
+        .all(|(a, b)| a.0 < b.0)
+    {
+        Ok(())
+    } else {
+        Err(invalid("workspace head order"))
+    }
+}
+
+fn encode_head(e: &mut Encoder, format: ObjectFormat, head: &HeadState) {
+    let (kind, value) = match head {
+        HeadState::Attached(name) => (1u64, name.as_slice()),
+        HeadState::Detached(id) => {
+            if id.format() != format {
+                e.refuse("HEAD object format does not match the record");
+            }
+            (2u64, id.bytes())
+        }
+        HeadState::Unborn(name) => (3u64, name.as_slice()),
+    };
+    e.u64(kind);
+    e.bytes(value);
+}
+
+fn decode_head(d: &mut Decoder<'_>, format: ObjectFormat) -> Result<HeadState, DecodeError> {
+    let head_kind = d.u64()?;
+    let head_value = d.bytes()?;
+    match head_kind {
+        1 => Ok(HeadState::Attached(head_value.to_vec())),
+        2 => Ok(HeadState::Detached(git_id_from_bytes(
+            format,
+            head_value,
+            "head git id",
+        )?)),
+        3 => Ok(HeadState::Unborn(head_value.to_vec())),
+        _ => Err(invalid("head kind")),
+    }
+}
+
+/// An object (`pqvcs/gitsync/v1` or `pqvcs/gitsync/v2`) holding the Git-side
+/// state after a sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitSyncRecord {
     /// The colocated repository's object format.
     pub format: ObjectFormat,
-    /// The `HEAD` state read back after the sync.
+    /// The primary (`default`) workspace's `HEAD` state read back after the sync.
     pub head: HeadState,
     refs: Vec<(Vec<u8>, GitId)>,
     /// Git_Commit_Records this Operation added, parents first.
     pub commits: Vec<ObjectId>,
     /// Revisions this Operation created, in creation order.
     pub revisions: Vec<ObjectId>,
+    workspace_heads: Vec<(Vec<u8>, HeadState)>,
 }
 
 impl GitSyncRecord {
@@ -476,9 +525,24 @@ impl GitSyncRecord {
     pub fn new(
         format: ObjectFormat,
         head: HeadState,
+        refs: Vec<(Vec<u8>, GitId)>,
+        commits: Vec<ObjectId>,
+        revisions: Vec<ObjectId>,
+    ) -> Result<Self, KernelError> {
+        Self::new_with_workspaces(format, head, refs, commits, revisions, Vec::new())
+    }
+
+    /// A record with secondary workspace `HEAD` states in any order. Refs and
+    /// secondary workspace heads are sorted by name; repeated names, invalid
+    /// ref or workspace names, and Git_IDs of another object format are
+    /// rejected.
+    pub fn new_with_workspaces(
+        format: ObjectFormat,
+        head: HeadState,
         mut refs: Vec<(Vec<u8>, GitId)>,
         commits: Vec<ObjectId>,
         revisions: Vec<ObjectId>,
+        mut workspace_heads: Vec<(Vec<u8>, HeadState)>,
     ) -> Result<Self, KernelError> {
         refs.sort_by(|a, b| a.0.cmp(&b.0));
         check_ref_order(&refs)?;
@@ -487,12 +551,18 @@ impl GitSyncRecord {
         for (_, id) in &refs {
             check_id_format(format, id, "ref object format")?;
         }
+        workspace_heads.sort_by(|a, b| a.0.cmp(&b.0));
+        check_workspace_head_names(&workspace_heads)?;
+        for (_, ws_head) in &workspace_heads {
+            check_head_format(format, ws_head)?;
+        }
         Ok(Self {
             format,
             head,
             refs,
             commits,
             revisions,
+            workspace_heads,
         })
     }
 
@@ -500,28 +570,87 @@ impl GitSyncRecord {
     pub fn refs(&self) -> &[(Vec<u8>, GitId)] {
         &self.refs
     }
+
+    /// Secondary workspace `HEAD` states, sorted by workspace name bytes.
+    /// Does not include `default` (which is always [`Self::head`]).
+    pub fn workspace_heads(&self) -> &[(Vec<u8>, HeadState)] {
+        &self.workspace_heads
+    }
+
+    /// The recorded `HEAD` state for workspace `name`, if present.
+    /// `default` always resolves to [`Self::head`].
+    pub fn head_for_workspace(&self, name: &[u8]) -> Option<&HeadState> {
+        if name == crate::history::View::DEFAULT_WORKSPACE {
+            return Some(&self.head);
+        }
+        self.workspace_heads
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()
+            .and_then(|i| self.workspace_heads.get(i))
+            .map(|(_, head)| head)
+    }
+
+    /// Iterates over all recorded workspace `HEAD` states (`default` first,
+    /// then secondary workspaces in name-byte order).
+    pub fn all_heads(&self) -> impl Iterator<Item = (&[u8], &HeadState)> {
+        std::iter::once((crate::history::View::DEFAULT_WORKSPACE, &self.head))
+            .chain(self.workspace_heads.iter().map(|(n, h)| (n.as_slice(), h)))
+    }
+
+    /// Returns a copy of this record with workspace `name`'s `HEAD` set to
+    /// `head`, preserving all other workspaces, refs, commits, and revisions.
+    pub fn with_workspace_head(&self, name: &[u8], head: HeadState) -> Result<Self, KernelError> {
+        check_head_format(self.format, &head)?;
+        if name == crate::history::View::DEFAULT_WORKSPACE {
+            return Ok(Self {
+                format: self.format,
+                head,
+                refs: self.refs.clone(),
+                commits: self.commits.clone(),
+                revisions: self.revisions.clone(),
+                workspace_heads: self.workspace_heads.clone(),
+            });
+        }
+        if name.is_empty() {
+            return Err(invalid("workspace head name").into());
+        }
+        let mut workspace_heads = self.workspace_heads.clone();
+        match workspace_heads.binary_search_by(|(n, _)| n.as_slice().cmp(name)) {
+            Ok(i) => {
+                if let Some(slot) = workspace_heads.get_mut(i) {
+                    slot.1 = head;
+                }
+            }
+            Err(i) => workspace_heads.insert(i, (name.to_vec(), head)),
+        }
+        Ok(Self {
+            format: self.format,
+            head: self.head.clone(),
+            refs: self.refs.clone(),
+            commits: self.commits.clone(),
+            revisions: self.revisions.clone(),
+            workspace_heads,
+        })
+    }
 }
 
 const MIN_REF_LEN: usize = Decoder::MIN_BYTES_LEN.saturating_add(Decoder::MIN_BYTES_LEN);
+const MIN_WORKSPACE_HEAD_LEN: usize = Decoder::MIN_BYTES_LEN
+    .saturating_add(8)
+    .saturating_add(Decoder::MIN_BYTES_LEN);
 
 impl Canonical for GitSyncRecord {
     const TAG: DomainTag = DomainTag::GIT_SYNC;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let mut e = Encoder::new(Self::TAG);
-        e.u64(self.format.code());
-        let (kind, value) = match &self.head {
-            HeadState::Attached(name) => (1u64, name.as_slice()),
-            HeadState::Detached(id) => {
-                if id.format() != self.format {
-                    e.refuse("HEAD object format does not match the record");
-                }
-                (2u64, id.bytes())
-            }
-            HeadState::Unborn(name) => (3u64, name.as_slice()),
+        let tag = if self.workspace_heads.is_empty() {
+            DomainTag::GIT_SYNC
+        } else {
+            DomainTag::GIT_SYNC_V2
         };
-        e.u64(kind);
-        e.bytes(value);
+        let mut e = Encoder::new(tag);
+        e.u64(self.format.code());
+        encode_head(&mut e, self.format, &self.head);
         e.list(&self.refs, |e, (name, id)| {
             if id.format() != self.format {
                 e.refuse("ref object format does not match the record");
@@ -531,37 +660,64 @@ impl Canonical for GitSyncRecord {
         });
         e.list(&self.commits, |e, id| id.encode_into(e));
         e.list(&self.revisions, |e, id| id.encode_into(e));
+        if tag == DomainTag::GIT_SYNC_V2 {
+            e.list(&self.workspace_heads, |e, (name, head)| {
+                e.bytes(name);
+                encode_head(e, self.format, head);
+            });
+        }
         e.finish()
     }
 
+    /// Decodes `pqvcs/gitsync/v1` (no secondary workspace heads) and
+    /// `pqvcs/gitsync/v2` (non-empty secondary workspace heads).
     /// [`DecodeError::InvalidValue`] for an undefined object format or `HEAD`
-    /// kind, a Git_ID of the wrong length, refs not strictly ascending by name, or
-    /// a ref name that is not a Managed_Ref.
+    /// kind, a Git_ID of the wrong length, refs or workspace heads not strictly
+    /// ascending by name, a ref name that is not a Managed_Ref, or a v2 record
+    /// with empty/invalid workspace heads.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut d = Decoder::new(bytes, Self::TAG)?;
-        let format = ObjectFormat::from_code(d.u64()?).ok_or(invalid("object format"))?;
-        let head_kind = d.u64()?;
-        let head_value = d.bytes()?;
-        let head = match head_kind {
-            1 => HeadState::Attached(head_value.to_vec()),
-            2 => HeadState::Detached(git_id_from_bytes(format, head_value, "head git id")?),
-            3 => HeadState::Unborn(head_value.to_vec()),
-            _ => return Err(invalid("head kind")),
+        let has_tag = |tag: DomainTag| {
+            bytes
+                .strip_prefix(tag.name().as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0))
         };
+        let tag = if has_tag(DomainTag::GIT_SYNC_V2) {
+            DomainTag::GIT_SYNC_V2
+        } else {
+            DomainTag::GIT_SYNC
+        };
+        let mut d = Decoder::new(bytes, tag)?;
+        let format = ObjectFormat::from_code(d.u64()?).ok_or(invalid("object format"))?;
+        let head = decode_head(&mut d, format)?;
         let refs = d.list(MIN_REF_LEN, |d| {
             Ok((d.bytes()?.to_vec(), decode_git_id(d, format, "ref git id")?))
         })?;
         let commits = d.list(ObjectId::MIN_ENCODED_LEN, ObjectId::decode_from)?;
         let revisions = d.list(ObjectId::MIN_ENCODED_LEN, ObjectId::decode_from)?;
+        let workspace_heads = if tag == DomainTag::GIT_SYNC_V2 {
+            let ws = d.list(MIN_WORKSPACE_HEAD_LEN, |d| {
+                let name = d.bytes()?.to_vec();
+                let ws_head = decode_head(d, format)?;
+                Ok((name, ws_head))
+            })?;
+            if ws.is_empty() {
+                return Err(invalid("gitsync v2 empty workspace heads"));
+            }
+            ws
+        } else {
+            Vec::new()
+        };
         d.finish()?;
         check_ref_order(&refs)?;
         check_ref_names(&refs)?;
+        check_workspace_head_names(&workspace_heads)?;
         Ok(Self {
             format,
             head,
             refs,
             commits,
             revisions,
+            workspace_heads,
         })
     }
 }
