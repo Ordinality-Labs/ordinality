@@ -64,8 +64,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
+          # Mergify tests each merge-queue batch in a draft PR, so those drafts must run the suite.
+          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" && "$HEAD_REF" != mergify/merge-queue/* ]]; then
             echo "Draft PR: skipping full check suite until marked ready for review."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
