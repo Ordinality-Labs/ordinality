@@ -76,14 +76,15 @@ mod test_dir_tests {
             workers_from(Some(OsStr::new(" 6 ")), Some(OsStr::new("1")), four),
             6
         );
+        assert_eq!(workers_from(Some(OsStr::new("4")), None, four), 4);
         assert_eq!(workers_from(Some(OsStr::new("12")), None, four), 12);
 
-        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 8.
-        assert_eq!(workers_from(None, None, four), 4);
-        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 4);
-        assert_eq!(workers_from(None, None, sixteen), 8);
+        // Outside nextest (unset or empty NEXTEST), cap available parallelism at 2.
+        assert_eq!(workers_from(None, None, four), 2);
+        assert_eq!(workers_from(None, Some(OsStr::new("")), four), 2);
+        assert_eq!(workers_from(None, None, sixteen), 2);
         assert_eq!(workers_from(None, None, NonZeroUsize::new(1)), 1);
-        assert_eq!(workers_from(None, None, None), 4);
+        assert_eq!(workers_from(None, None, None), 2);
     }
 
     #[test]
