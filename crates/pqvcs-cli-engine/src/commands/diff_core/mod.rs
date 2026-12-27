@@ -30,7 +30,7 @@ pub use self::render::{
 /// Maximum blob size considered for fuzzy rename/copy similarity scoring.
 pub(crate) const MAX_SIMILARITY_BLOB_BYTES: usize = 1024 * 1024;
 /// Maximum number of candidate files scored pairwise for fuzzy rename/copy detection.
-pub const MAX_FUZZY_CANDIDATES: usize = 256;
+pub(crate) const MAX_FUZZY_CANDIDATES: usize = 256;
 
 /// High-level change classification for one path between two trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +185,7 @@ fn select_changed_paths(
 }
 
 /// Machine-readable string label for an [`EntryKind`].
-pub fn entry_kind_str(kind: EntryKind) -> &'static str {
+pub(crate) fn entry_kind_str(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::File => "file",
         EntryKind::Executable => "executable",
