@@ -73,3 +73,46 @@ pub(super) fn apply_clap_color(cmd: ClapCommand, color: clap::ColorChoice) -> Cl
         cmd
     }
 }
+
+fn should_emit_clap_ansi(color: clap::ColorChoice, use_stderr: bool) -> bool {
+    match color {
+        clap::ColorChoice::Always => true,
+        clap::ColorChoice::Never => false,
+        clap::ColorChoice::Auto => {
+            if pqvcs_cli_core::env::var_os("CLICOLOR_FORCE")
+                .is_some_and(|v| !v.is_empty() && v != "0")
+            {
+                return true;
+            }
+            if pqvcs_cli_core::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
+                return false;
+            }
+            if use_stderr {
+                std::io::IsTerminal::is_terminal(&std::io::stderr())
+            } else {
+                std::io::IsTerminal::is_terminal(&std::io::stdout())
+            }
+        }
+    }
+}
+
+pub(super) fn exit_clap_error(
+    err: &clap::Error,
+    color: clap::ColorChoice,
+    exit_code_override: Option<u8>,
+) -> std::process::ExitCode {
+    let use_stderr = err.use_stderr();
+    let styled = err.render();
+    let rendered = if should_emit_clap_ansi(color, use_stderr) {
+        styled.ansi().to_string()
+    } else {
+        styled.to_string()
+    };
+    let _ = if use_stderr {
+        std::io::Write::write_all(&mut std::io::stderr().lock(), rendered.as_bytes())
+    } else {
+        std::io::Write::write_all(&mut std::io::stdout().lock(), rendered.as_bytes())
+    };
+    let code = exit_code_override.unwrap_or_else(|| u8::try_from(err.exit_code()).unwrap_or(2));
+    std::process::ExitCode::from(code)
+}

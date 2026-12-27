@@ -31,7 +31,7 @@ pub const SHELF_SCHEMA: &str = "pqvcs/shelf/v1";
 pub const SHELVES_DIR: &str = "shelves";
 
 /// Maximum shelf manifest size read (64 KiB, per M9 local-file rules).
-pub const MAX_SHELF_MANIFEST_LEN: u64 = 64 * 1024;
+pub(crate) const MAX_SHELF_MANIFEST_LEN: u64 = 64 * 1024;
 
 const SHELF_JSON_OPTIONS: ParseOptions = ParseOptions {
     max_depth: 16,
