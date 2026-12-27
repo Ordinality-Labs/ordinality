@@ -303,7 +303,7 @@ class CiScopeConformanceMixin:
             ),
             (
                 "docs/onramp/README.md",
-                {"docs_static": "true", "rust": "false", "linux_rust": "false", "tier": "docs"},
+                {"docs_static": "true", "automation": "true", "rust": "false", "linux_rust": "false", "tier": "automation"},
             ),
             (
                 "docs/architecture.md",

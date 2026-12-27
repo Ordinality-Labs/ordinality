@@ -21,7 +21,7 @@ import zipfile
 from pathlib import Path
 
 try:
-    from scripts.release_workflow_test_support import (
+    from scripts.automation.release_workflow_test_support import (
         assert_preview_workflow_publish_isolation,
         assert_release_preview_tag_disjointness,
     )
@@ -31,7 +31,7 @@ except ModuleNotFoundError:
         assert_release_preview_tag_disjointness,
     )
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"
 PREVIEW_WORKFLOW = ROOT / ".github" / "workflows" / "preview-release.yml"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"

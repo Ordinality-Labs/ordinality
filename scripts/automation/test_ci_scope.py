@@ -220,7 +220,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
                 "deps": "false",
                 "actions": "true",
                 "action_pins": "true",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
                 "cache_pruning": "false",
                 "sign_action": "true",
@@ -460,8 +460,8 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (".github/workflows/privacy-guard.yml", "true"),
             (".github/actions/demo/action.yml", "false"),
             ("actions/compare-repro-records/action.yml", "false"),
-            ("actions/sign/action.yml", "false"),
-            ("actions/verify-proof/action.yml", "false"),
+            ("actions/sign/action.yml", "true"),
+            ("actions/verify-proof/action.yml", "true"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
         ):
@@ -772,13 +772,14 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
 
     def test_classify_stdin_check_mode_tightened_exclusions_and_policy_scope(self) -> None:
         excluded_automation_paths = (
-            ".githooks/pre-commit",
-            ".githooks/pre-push",
-            "scripts/ci-scope.sh",
-            "scripts/guard_git.py",
-            "scripts/privacy-guard.py",
-            "scripts/check-action-pins.py",
+            ".githooks/pre-commit", ".githooks/pre-push", "scripts/ci-scope.sh",
+            "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/check-action-pins.py",
             ".github/codeql/codeql-config.yml",
+            "scripts/automation/test_preview_release.py", "scripts/automation/test_release_distribution.py",
+            "scripts/automation/release_workflow_test_support.py",
+            "scripts/render-homebrew-formula.py", "scripts/render_homebrew_formula.py",
+            "packaging/homebrew/ordinality.rb.tmpl",
+            "scripts/fetch-release-binary.sh", "actions/fetch-preview-binary.sh",
         )
         for path in excluded_automation_paths:
             with self.subTest(excluded_automation_path=path):
@@ -809,10 +810,10 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             "deploy/appliance/README.md", "deploy/appliance/docker-compose.yml",
             "packaging/homebrew/ordinality.rb.tmpl",
             "pyproject.toml",
-            "scripts/__init__.py", "scripts/release_workflow_test_support.py",
+            "scripts/__init__.py", "scripts/automation/release_workflow_test_support.py",
             "scripts/render-homebrew-formula.py",
-            "scripts/fetch-release-binary.sh", "scripts/test_preview_release.py",
-            "scripts/test_release_distribution.py",
+            "scripts/fetch-release-binary.sh", "scripts/automation/test_preview_release.py",
+            "scripts/automation/test_release_distribution.py",
         )
         for path in excluded_non_rust_paths:
             with self.subTest(excluded_non_rust_path=path):

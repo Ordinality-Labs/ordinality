@@ -528,6 +528,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
                     "test_gha_sccache_and_scoped_caches",
+                    "test_preview_release",
                     "test_required_checks",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
@@ -560,8 +561,33 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ([".github/workflows/nightly.yml"], ["test_ci_scope_action_cold", "test_workflow_cache_keys"]),
             (
                 [".github/workflows/preview-release.yml"],
-                ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_preview_release",
+                    "test_release_distribution",
+                    "test_workflow_cache_keys",
+                ],
             ),
+            (
+                [".github/workflows/release.yml"],
+                [
+                    "test_ci_scope_workflow_contracts",
+                    "test_preview_release",
+                    "test_release_distribution",
+                    "test_workflow_cache_keys",
+                ],
+            ),
+            (
+                ["scripts/automation/release_workflow_test_support.py"],
+                ["test_preview_release", "test_release_distribution"],
+            ),
+            (["packaging/homebrew/ordinality.rb.tmpl"], ["test_release_distribution"]),
+            (["scripts/render-homebrew-formula.py"], ["test_release_distribution"]),
+            (["scripts/render_homebrew_formula.py"], ["test_release_distribution"]),
+            (["scripts/fetch-release-binary.sh"], ["test_release_distribution"]),
+            (["actions/fetch-preview-binary.sh"], ["test_preview_release"]),
+            (["scripts/install-ord.sh"], ["test_install_ord", "test_release_distribution"]),
+            (["scripts/install-ord.ps1"], ["test_install_ord", "test_release_distribution"]),
             (
                 [".github/workflows/sample.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
@@ -679,11 +705,13 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
-            ([".cargo/config.toml"], ["test_githooks_launcher_env"]),
+            ([".cargo/config.toml"], ["test_githooks_launcher_env", "test_preview_release"]),
             (
                 ["Cargo.toml"],
                 [
                     "test_ci_scope_workflow_contracts",
+                    "test_preview_release",
+                    "test_release_distribution",
                     "test_repro_paths",
                     "test_stitch_snapshot",
                     "test_windows_secondary_sharding",

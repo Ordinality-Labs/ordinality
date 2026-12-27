@@ -724,6 +724,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 for key in ("rust", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(codeql_out[key], "false")
 
+        dockerignore_out = self.run_classify_stdin(".dockerignore\n", mode="check", include_metadata=True)
+        self.assertEqual(dockerignore_out["appliance_container"], "true")
+        for key in ("rust", "linux_rust", "windows_rust", "macos_rust", "deps"):
+            self.assertEqual(dockerignore_out[key], "false")
+
         for trigger_path in (
             "rust-toolchain.toml",
             "Cargo.lock",
