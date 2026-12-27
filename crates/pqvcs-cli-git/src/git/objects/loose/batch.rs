@@ -267,11 +267,16 @@ pub(super) fn merge_stage_outcomes(state: &mut WriterState, outcomes: Vec<StageO
             StageOutcome::AlreadyExists { dir } => {
                 state.touched_dirs.insert(dir);
             }
-            StageOutcome::Staged { id, ty, mut staged } => {
+            StageOutcome::Staged { id, ty, staged } => {
                 #[cfg(target_os = "linux")]
-                if state.staged.len().saturating_add(1) >= LINUX_SYNCFS_THRESHOLD {
-                    staged.file = None;
-                }
+                let staged = if state.staged.len().saturating_add(1) >= LINUX_SYNCFS_THRESHOLD {
+                    StagedObject {
+                        file: None,
+                        ..staged
+                    }
+                } else {
+                    staged
+                };
                 state.staged_objects.insert(
                     id,
                     StagedMeta {
