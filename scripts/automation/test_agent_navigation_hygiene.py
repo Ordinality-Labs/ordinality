@@ -26,7 +26,9 @@ try:
         FORBIDDEN_AGENT_GUIDE_PHRASES,
         FORBIDDEN_STREAM_GUIDE_PHRASES,
         HOOK_COMMAND_KEYS,
+        HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
+        LOCKFILE_NAMES,
         MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
         MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
         MAX_CLAUDE_SESSION_START_TIMEOUT,
@@ -45,6 +47,7 @@ try:
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         find_missing_spannercg_patterns,
+        find_unignored_lockfiles,
         find_unscoped_tool_hooks,
         find_windows_only_hook_commands,
         find_zero_download_orientation_violations,
@@ -66,7 +69,9 @@ except ModuleNotFoundError:
         FORBIDDEN_AGENT_GUIDE_PHRASES,
         FORBIDDEN_STREAM_GUIDE_PHRASES,
         HOOK_COMMAND_KEYS,
+        HYGIENE_PRUNED_DIRS,
         HYGIENE_SCAN_DIRS,
+        LOCKFILE_NAMES,
         MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
         MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
         MAX_CLAUDE_SESSION_START_TIMEOUT,
@@ -85,6 +90,7 @@ except ModuleNotFoundError:
         find_large_unignored_docs,
         find_large_unignored_docs_dirs,
         find_missing_spannercg_patterns,
+        find_unignored_lockfiles,
         find_unscoped_tool_hooks,
         find_windows_only_hook_commands,
         find_zero_download_orientation_violations,
@@ -135,12 +141,13 @@ REQUIRED_IGNORE_ENTRIES = (
     "docs/m9/corpus/**",
     "crates/pqvcs-kernel/vectors/**",
     "Cargo.lock",
-    "sidecars/sentry-telemetry/Cargo.lock",
-    "infra/pulumi/package-lock.json",
-    "infra/pulumi/policy/package-lock.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
     "docs/**/*.json",
     "artifacts/**/*.schema.json",
     "supply-chain/approved-graph.toml",
+    ".config/windows-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
@@ -367,9 +374,12 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "supply-chain/approved-graph.toml",
             "crates/pqvcs-kernel/vectors/sample.bin",
             "Cargo.lock",
+            "sidecars/ord-tui/Cargo.lock",
             "sidecars/sentry-telemetry/Cargo.lock",
+            "editors/vscode/package-lock.json",
             "infra/pulumi/package-lock.json",
             "infra/pulumi/policy/package-lock.json",
+            ".config/windows-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
@@ -393,6 +403,9 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             "infra/pulumi/index.ts",
             "infra/pulumi/policy/index.ts",
             "actions/export-gha-cache-env/index.js",
+            ".config/nextest.toml",
+            ".config/linux-shard-weights.json",
+            "editors/vscode/package.json",
         )
         for rel_path in expected_searchable_paths:
             with self.subTest(searchable_path=rel_path):
@@ -518,13 +531,81 @@ class AgentNavigationHygieneTest(AgentHookHygieneMixin, unittest.TestCase):
             )
         patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
         offenders = find_large_unignored_data_files(ROOT, patterns)
+        scanned = ", ".join(f"{scan_dir}/" for scan_dir in HYGIENE_SCAN_DIRS)
         self.assertEqual(
             offenders,
             [],
-            "found unignored payloads exceeding hygiene thresholds under "
-            "docs/, artifacts/, or supply-chain/:\n"
+            f"found unignored payloads exceeding hygiene thresholds under {scanned}:\n"
             + "\n".join(f"  {path} ({size} bytes)" for path, size in offenders),
         )
+
+    def test_no_unignored_lockfiles_in_repo(self) -> None:
+        for label, ignore_file in (
+            (".ignore", IGNORE_PATH),
+            (".spannercgignore", SPANNERCG_IGNORE_PATH),
+        ):
+            with self.subTest(ignore_file=label):
+                patterns = parse_ignore_patterns(ignore_file.read_text(encoding="utf-8"))
+                offenders = find_unignored_lockfiles(ROOT, patterns)
+                self.assertEqual(
+                    offenders,
+                    [],
+                    f"found lockfiles not excluded by {label}:\n"
+                    + "\n".join(f"  {path}" for path in offenders),
+                )
+
+    def test_find_unignored_lockfiles_flags_and_prunes_build_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            for rel in (
+                "Cargo.lock",
+                "editors/vscode/package-lock.json",
+                "web/yarn.lock",
+                "tools/pnpm-lock.yaml",
+                "editors/vscode/node_modules/pkg/package-lock.json",
+                "sidecars/ord-tui/target/debug/Cargo.lock",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("lock", encoding="utf-8")
+
+            self.assertEqual(
+                find_unignored_lockfiles(tmp_root, []),
+                [
+                    "Cargo.lock",
+                    "editors/vscode/package-lock.json",
+                    "tools/pnpm-lock.yaml",
+                    "web/yarn.lock",
+                ],
+            )
+            self.assertEqual(
+                find_unignored_lockfiles(tmp_root, sorted(LOCKFILE_NAMES)),
+                [],
+            )
+
+    def test_large_unignored_data_files_prunes_node_modules_and_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            oversized = b"x" * (MAX_UNIGNORED_DATA_PAYLOAD_BYTES + 1)
+            for rel in (
+                ".config/windows-shard-weights.json",
+                "editors/vscode/node_modules/dep/package-lock.json",
+                "sidecars/ord-tui/target/debug/metadata.json",
+                "infra/pulumi/__pycache__/cache.json",
+            ):
+                target = tmp_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(oversized)
+
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, []),
+                [(".config/windows-shard-weights.json", len(oversized))],
+            )
+            self.assertEqual(
+                find_large_unignored_data_files(tmp_root, [".config/windows-shard-weights.json"]),
+                [],
+            )
+            self.assertTrue({"node_modules", "target", ".git", ".worktrees", "__pycache__"} <= HYGIENE_PRUNED_DIRS)
 
     def test_large_unignored_data_files_flags_json_and_toml_across_scanned_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
