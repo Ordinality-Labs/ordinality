@@ -11,7 +11,8 @@ use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
 #[cfg(debug_assertions)]
 use super::super::StoreBatchPool;
 use super::super::{
-    try_map_parallel, try_map_parallel_with_bytes, verified, ObjectStore, PreparedObject,
+    try_map_parallel, try_map_parallel_with_bytes, verified, ObjectStore, ObjectWriteBatch,
+    PreparedObject,
 };
 #[cfg(debug_assertions)]
 use super::{batch_get_hook, stage_write_hook};
@@ -597,6 +598,12 @@ impl Drop for FsStoreBatch<'_> {
             drop(item.file);
             let _ = fs::remove_file(&item.temp);
         }
+    }
+}
+
+impl ObjectWriteBatch for FsStoreBatch<'_> {
+    fn finish(self: Box<Self>) -> Result<(), KernelError> {
+        (*self).finish()
     }
 }
 

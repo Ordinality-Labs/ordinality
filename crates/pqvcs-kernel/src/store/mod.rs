@@ -77,6 +77,16 @@ impl PreparedObject {
     }
 }
 
+/// A scoped write batch returned by [`ObjectStore::begin_write_batch`].
+///
+/// Objects written through the batch are staged until [`finish`](Self::finish)
+/// commits them durably. Dropping a batch without calling `finish` discards
+/// any uncommitted staged writes.
+pub trait ObjectWriteBatch: ObjectStore {
+    /// Commits all staged writes in this batch durably.
+    fn finish(self: Box<Self>) -> Result<(), KernelError>;
+}
+
 /// An immutable object store.
 pub trait ObjectStore {
     /// Stores canonical object bytes and returns their Object_ID (Requirement 3.1).
@@ -94,6 +104,17 @@ pub trait ObjectStore {
 
     /// Whether an object with this Object_ID is stored. Does not verify it.
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError>;
+
+    /// Opens an optional file-scoped write batch for multi-object writes.
+    ///
+    /// Returns `None` by default so `!Sync` wrappers, in-memory stores, and
+    /// callers already holding an [`FsStoreBatch`] write directly without
+    /// nested commits. Backends that amortize durability barriers across
+    /// multiple objects (such as [`FsStore`]) return `Some(batch)` so callers
+    /// can stage all objects and commit once via [`ObjectWriteBatch::finish`].
+    fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
+        None
+    }
 
     /// Stores a slice of encoded objects and returns their Object_IDs in input order.
     ///

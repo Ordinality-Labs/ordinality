@@ -199,18 +199,23 @@ pub fn store_file(
     let mut cdc = SliceCdc::new(data, config).map(|(off, len)| slice_chunk(data, off, len));
     let available = available_parallel_workers();
     let (peeked, worker_count) = peek_slice_chunks(&mut cdc, available)?;
+    let write_batch = store.begin_write_batch();
+    let target: &dyn ObjectStore = match write_batch.as_deref() {
+        Some(batch) => batch,
+        None => store,
+    };
     let chunks = match peeked.as_slice() {
         [] => Vec::new(),
         [(content, len)] if *len == total_length => {
-            let id = put_with(store, alg, &encode_chunk(content)?)?;
+            let id = put_with(target, alg, &encode_chunk(content)?)?;
             vec![(id, *len)]
         }
         _ => {
             let iter = peeked.into_iter().map(Ok).chain(cdc);
             if worker_count <= 1 {
-                store_chunks_serial(store, alg, iter)?
+                store_chunks_serial(target, alg, iter)?
             } else {
-                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
+                run_pipelined_chunks(target, alg, iter, worker_count, |_, content| {
                     hash_chunk(alg, content)
                 })?
             }
@@ -222,7 +227,11 @@ pub fn store_file(
         total_length,
         chunks,
     };
-    put_with(store, alg, &manifest.encode()?)
+    let id = put_with(target, alg, &manifest.encode()?)?;
+    if let Some(batch) = write_batch {
+        batch.finish()?;
+    }
+    Ok(id)
 }
 
 /// Streams a file from `reader` into `store` and returns its Object_ID and
@@ -274,6 +283,11 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
     let available = available_parallel_workers();
     let (peeked, worker_count, hit_eof) =
         peek_owned_chunks(&mut cdc, available, u64::from(params.max))?;
+    let write_batch = store.begin_write_batch();
+    let target: &dyn ObjectStore = match write_batch.as_deref() {
+        Some(batch) => batch,
+        None => store,
+    };
     let chunks = if peeked.is_empty() {
         Vec::new()
     } else if peeked.len() == 1 && hit_eof {
@@ -281,14 +295,14 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
         let Some((first_encoded, first_len)) = iter.next() else {
             return Err(KernelError::InvalidParams("missing peeked chunk"));
         };
-        let id = put_with(store, alg, &first_encoded)?;
+        let id = put_with(target, alg, &first_encoded)?;
         vec![(id, first_len)]
     } else {
         let iter = peeked.into_iter().map(Ok).chain(cdc);
         if worker_count <= 1 {
-            store_owned_chunks_serial(store, alg, iter)?
+            store_owned_chunks_serial(target, alg, iter)?
         } else {
-            run_pipelined_owned_chunks(store, alg, iter, worker_count, |_, encoded| {
+            run_pipelined_owned_chunks(target, alg, iter, worker_count, |_, encoded| {
                 Ok(prepare_encoded_chunk(alg, encoded))
             })?
         }
@@ -304,7 +318,10 @@ pub fn store_file_reader_with_prefix<R: io::Read>(
         total_length,
         chunks,
     };
-    let id = put_with(store, alg, &manifest.encode()?)?;
+    let id = put_with(target, alg, &manifest.encode()?)?;
+    if let Some(batch) = write_batch {
+        batch.finish()?;
+    }
     Ok((id, total_length))
 }
 
