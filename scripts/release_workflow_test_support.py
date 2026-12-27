@@ -233,6 +233,48 @@ def assert_release_workflow_publish_isolation(
         "release.yml must not reference step-local env vars inside step if: expressions",
     )
 
+    appliance_body = extract_job_block(release_text, "publish_appliance_image")
+    test_case.assertIn("needs: [resolve, package, publish]", appliance_body)
+    expected_appliance_if = (
+        "always() && !cancelled() && needs.resolve.result == 'success' "
+        "&& needs.package.result == 'success' "
+        "&& (needs.publish.result == 'success' "
+        "|| (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))"
+    )
+    test_case.assertRegex(
+        appliance_body,
+        rf"(?m)^    if: {re.escape(expected_appliance_if)}$",
+        "publish_appliance_image must run on dry runs when publish is skipped and fail closed otherwise",
+    )
+    test_case.assertEqual(
+        extract_job_permissions(appliance_body),
+        {"contents: read", "packages: write", "id-token: write", "attestations: write"},
+    )
+    test_case.assertNotIn("Resolve appliance image metadata", appliance_body)
+    test_case.assertNotIn("steps.meta.outputs", appliance_body)
+
+    appliance_build_step = extract_step_block(
+        appliance_body,
+        "Build and smoke-test self-hosted appliance image",
+    )
+    test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_build_step)
+    test_case.assertIn("deploy/appliance/Dockerfile", appliance_build_step)
+    test_case.assertNotIn("needs.resolve.outputs.publish == 'true'", appliance_build_step)
+
+    appliance_push_step = extract_step_block(appliance_body, "Push appliance image to GHCR")
+    test_case.assertIn("if: needs.resolve.outputs.publish == 'true'", appliance_push_step)
+    test_case.assertIn("TAG: ${{ needs.resolve.outputs.tag }}", appliance_push_step)
+
+    appliance_attest_step = extract_step_block(
+        appliance_body,
+        "Attest appliance container provenance",
+    )
+    test_case.assertIn(
+        "if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''",
+        appliance_attest_step,
+    )
+    test_case.assertIn("actions/attest-build-provenance@", appliance_attest_step)
+
 
 _BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?[0-9]*$")
 _MAPPING_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(.*)$")
@@ -637,4 +679,54 @@ def assert_release_contract_guards_catch_regressions(
         "        run: echo ok\n"
     )
     test_case.assertEqual(find_step_local_env_in_if_violations(synthetic_ok), [])
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                "    needs: [resolve, package, publish]\n",
+                "    needs: publish\n",
+                1,
+            ),
+        )
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                "    if: always() && !cancelled() && needs.resolve.result == 'success' && needs.package.result == 'success' && (needs.publish.result == 'success' || (needs.package.outputs.publish != 'true' && needs.publish.result == 'skipped'))\n",
+                "",
+                1,
+            ),
+        )
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                "          TAG: ${{ needs.resolve.outputs.tag }}\n          COMMIT_SHA:",
+                "          TAG: ${{ steps.meta.outputs.tag }}\n          COMMIT_SHA:",
+                1,
+            ),
+        )
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                "      - name: Push appliance image to GHCR\n        id: push\n        if: needs.resolve.outputs.publish == 'true'\n",
+                "      - name: Push appliance image to GHCR\n        id: push\n",
+                1,
+            ),
+        )
+
+    with test_case.assertRaises(AssertionError):
+        assert_release_workflow_publish_isolation(
+            test_case,
+            release_text.replace(
+                "      - name: Attest appliance container provenance\n        if: needs.resolve.outputs.publish == 'true' && steps.push.outputs.digest != ''\n",
+                "      - name: Attest appliance container provenance\n",
+                1,
+            ),
+        )
 
