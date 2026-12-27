@@ -664,6 +664,7 @@ fn save_with_terminal_and_input(
     }
 
     let mut prepared_export = None;
+    let mut deferred_export_error = None;
     if let Some(staged) = staged_export.as_mut()
         && staged.can_coalesce_with_save()
     {
@@ -675,6 +676,10 @@ fn save_with_terminal_and_input(
                 staged_export = None;
             }
             crate::git::sync::StagedApplyOutcome::DeferAfterSave => {}
+            crate::git::sync::StagedApplyOutcome::ExportFailed(err) => {
+                deferred_export_error = Some(err);
+                staged_export = None;
+            }
         }
     }
 
@@ -749,6 +754,9 @@ fn save_with_terminal_and_input(
                          idx: &mut OpIndex,
                          bridge: &mut pqvcs_cli_git::bridge_context::BridgeContext|
      -> Result<(), CliError> {
+        if let Some(err) = deferred_export_error {
+            return Err(err);
+        }
         if git_unavailable {
             return Ok(());
         }

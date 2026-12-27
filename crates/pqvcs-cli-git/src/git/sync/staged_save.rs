@@ -14,7 +14,7 @@ use pqvcs_kernel::history::View;
 use super::super::atomic_write::WriteDurability;
 use super::super::binary::Git;
 use super::super::colocate;
-use super::super::config::GitConfig;
+use super::super::config::{GitConfig, RefStorage};
 use super::super::export::ExportReport;
 use super::super::index;
 use super::super::mapping::{self, Mapping};
@@ -83,6 +83,11 @@ pub enum StagedApplyOutcome {
     /// `SNAPSHOT` + `SAVE` (with deferred checkpoint) and then call
     /// [`StagedSaveExport::finish`].
     DeferAfterSave,
+    /// Applying Git refs or `HEAD` failed with a Git ref error (for example,
+    /// a pre-existing `.lock` file). The recovery marker remains durable so
+    /// the caller can still record `SNAPSHOT` + `SAVE` and report this error
+    /// via `CliError::RecordedThenFailed`.
+    ExportFailed(CliError),
 }
 
 /// A colocated Git export whose loose objects, `GitCommitRecord`s, and planned
@@ -145,7 +150,8 @@ impl StagedSaveExport {
         operation_cursor: usize,
     ) -> Result<(), CliError> {
         self.marker.operation_cursor = Some(operation_cursor);
-        let write_marker_in_barrier = self.defer_barrier;
+        let write_marker_in_barrier =
+            self.defer_barrier && matches!(self.cfg.ref_storage, RefStorage::Files);
         let marker = &self.marker;
         let used_syncfs = super::super::export::batch::flush_export_batch_and_writer_with_hook(
             repo,
@@ -207,11 +213,16 @@ impl StagedSaveExport {
             Err(error) => {
                 bridge.set_git(self.git.clone());
                 bridge.set_config(self.cfg.clone());
-                if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
-                    let _ = remove_marker_coalesced(repo, false);
-                    return Ok(StagedApplyOutcome::FallbackToExport);
-                }
-                return Err(error.into_cli());
+                return match error {
+                    ApplyRefsError::Refs(RefError::Moved) => {
+                        let _ = remove_marker_coalesced(repo, false);
+                        Ok(StagedApplyOutcome::FallbackToExport)
+                    }
+                    ApplyRefsError::Refs(_) | ApplyRefsError::Head(_) => {
+                        Ok(StagedApplyOutcome::ExportFailed(error.into_cli()))
+                    }
+                    ApplyRefsError::Cli(cli) => Err(cli),
+                };
             }
         };
         self.refs_applied = Some(apply_outcome);
