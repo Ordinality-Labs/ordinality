@@ -12,6 +12,7 @@ use crate::wc::conflict;
 use super::{ResolutionMode, RESOLVE_JSON_SCHEMA};
 
 pub(super) fn format_list_json(
+    ctx: &super::RunContext,
     rev_id: &ObjectId,
     is_wc: bool,
     items: &[(Vec<u8>, conflict::ConflictSummary, bool)],
@@ -32,12 +33,14 @@ pub(super) fn format_list_json(
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         },
     )
 }
 
 pub(super) fn format_extract_json(
+    ctx: &super::RunContext,
     rev_id: &ObjectId,
     is_wc: bool,
     path: &[u8],
@@ -55,12 +58,14 @@ pub(super) fn format_extract_json(
             obj.field_str("side", side_label);
             obj.field_str("destination", &dest.to_string_lossy());
             obj.field_str("kind", entry_kind_label(kind));
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn format_apply_json(
+    ctx: &super::RunContext,
     mode: ResolutionMode,
     pre_rev_id: &ObjectId,
     is_wc: bool,
@@ -108,6 +113,7 @@ pub(super) fn format_apply_json(
                     }),
                     None => obj.field_null("checkout"),
                 }
+                ctx.write_json_warnings(obj);
             });
         },
     )

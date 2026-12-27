@@ -641,7 +641,7 @@ pub struct PlanJson<'a> {
 }
 
 /// Renders a selective-undo plan or applied result under the `pqvcs/undo/v1` JSON schema.
-pub fn render_plan_json(payload: &PlanJson<'_>) -> String {
+pub fn render_plan_json(ctx: &super::RunContext, payload: &PlanJson<'_>) -> String {
     json::success_stream(
         "undo",
         384usize.saturating_add(payload.plans.len().saturating_mul(64)),
@@ -684,6 +684,7 @@ pub fn render_plan_json(payload: &PlanJson<'_>) -> String {
                         co.field_u64("pending", co_report.pending.len() as u64);
                     });
                 }
+                ctx.write_json_warnings(obj);
             });
         },
     )

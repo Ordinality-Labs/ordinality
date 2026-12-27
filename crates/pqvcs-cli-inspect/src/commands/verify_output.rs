@@ -93,11 +93,14 @@ impl ObjectKindCounts {
     }
 }
 
-/// Streams the stable JSON representation of a successful verification.
+/// Streams the stable JSON representation of a successful verification,
+/// merging any buffered warnings from `ctx` into `warnings`.
 pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
     w: &mut crate::json::JsonWriter<S>,
     summary: &Summary,
+    ctx: &crate::commands::RunContext,
 ) {
+    let extra_warnings = ctx.take_warnings();
     w.object(|obj| {
         obj.field_u64("operations", summary.operations);
         obj.field_array("signers", |arr| {
@@ -131,6 +134,9 @@ pub(crate) fn write_summary_json<S: crate::json::JsonSink>(
         obj.field_array("warnings", |arr| {
             if let Some(warning) = tail_warning(&summary.report) {
                 arr.str(&warning);
+            }
+            for warning in &extra_warnings {
+                arr.str(warning);
             }
         });
         obj.field_object("operation_log", |op_log| {

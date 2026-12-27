@@ -352,6 +352,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
                     Some(op_str.as_str()),
                     saved_change_id.as_deref(),
                 );
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -392,7 +393,7 @@ fn apply_dry_run(
         )?;
         let mode = if args.check { "check" } else { "dry_run" };
         let output = if ctx.is_json() {
-            render_apply_json(mode, args, &plan, None, None)
+            render_apply_json(ctx, mode, args, &plan, None, None)
         } else {
             let verb = if args.check {
                 "check ok"
@@ -559,6 +560,7 @@ fn write_apply_json<S: JsonSink>(
 }
 
 fn render_apply_json(
+    ctx: &RunContext,
     mode: &str,
     args: &ApplyArgs,
     plan: &ApplyPlan,
@@ -568,6 +570,7 @@ fn render_apply_json(
     json::success_stream("apply", 512, |w| {
         w.object(|obj| {
             write_apply_json(obj, mode, args, plan, op_id.as_deref(), saved_change_id);
+            ctx.write_json_warnings(obj);
         });
     })
 }

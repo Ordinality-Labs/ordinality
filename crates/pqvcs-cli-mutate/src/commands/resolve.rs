@@ -443,11 +443,7 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
     let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
-    let wc_state = if target.is_wc {
-        Some(WcState::load(&repo)?)
-    } else {
-        None
-    };
+    let wc_state = target.is_wc.then(|| WcState::load(&repo)).transpose()?;
     let mut items = Vec::with_capacity(conflicts.len());
     for (path, entry) in &conflicts {
         let conflict = load_conflict(&repo, &entry.target)?;
@@ -458,7 +454,7 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
         };
         items.push((path.clone(), summary, modified));
     }
-    let out = json_output::format_list_json(&target.rev_id, target.is_wc, &items);
+    let out = json_output::format_list_json(ctx, &target.rev_id, target.is_wc, &items);
     write_stdout(ctx, &out)
 }
 
@@ -604,6 +600,7 @@ fn extract_side(
 
     if as_json {
         let out = json_output::format_extract_json(
+            ctx,
             &target.rev_id,
             target.is_wc,
             &resolved,
@@ -834,6 +831,7 @@ fn apply_resolution(
 
     if as_json {
         let out = json_output::format_apply_json(
+            ctx,
             mode,
             &pre_target.rev_id,
             pre_target.is_wc,

@@ -227,7 +227,7 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     if crate::git::colocate::read_config(&repo)?.is_some() {
         if ctx.is_json() {
-            return super::save::write_stdout(ctx, &json_output::format_colocate_json(true));
+            return super::save::write_stdout(ctx, &json_output::format_colocate_json(ctx, true));
         }
         return super::save::write_stdout(ctx, "already colocated with Git; nothing to do\n");
     }
@@ -238,7 +238,7 @@ fn colocate(_args: &ColocateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let git_config = bridge.config().cloned();
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
     if ctx.is_json() {
-        return super::save::write_stdout(ctx, &json_output::format_colocate_json(false));
+        return super::save::write_stdout(ctx, &json_output::format_colocate_json(ctx, false));
     }
     let notices =
         format_colocation_interop_notices(&repo, &idx, git_dir.as_deref(), git_config.as_ref())?;
@@ -272,7 +272,7 @@ fn sync(args: &SyncArgs, ctx: &RunContext) -> Result<(), CliError> {
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge), policy)?
     };
     if ctx.is_json() {
-        let out = json_output::format_sync_json(&import_summary, &export_summary);
+        let out = json_output::format_sync_json(ctx, &import_summary, &export_summary);
         return super::save::write_stdout(ctx, &out);
     }
     let output = format_sync_summary(&import_summary, &export_summary);
@@ -354,7 +354,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &mut post_bridge,
     )?;
     if ctx.is_json() {
-        let out = json_output::format_fetch_json(args, &imported);
+        let out = json_output::format_fetch_json(ctx, args, &imported);
         return super::save::write_stdout(ctx, &out);
     }
     let output = format_fetch_summary(&imported);
@@ -413,6 +413,7 @@ fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         let up_to_date = args.stack && plan.push_specs.is_empty();
         let out = json_output::format_push_json(
+            ctx,
             true,
             up_to_date,
             &plan.remote,
@@ -478,6 +479,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.stack && push_specs.is_empty() {
         if ctx.is_json() {
             let out = json_output::format_push_json(
+                ctx,
                 false,
                 true,
                 &remote,
@@ -554,6 +556,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     if ctx.is_json() {
         let out = json_output::format_push_json(
+            ctx,
             false,
             false,
             &remote,

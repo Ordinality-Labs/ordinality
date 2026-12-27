@@ -166,7 +166,9 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
                         arr.object(|obj| write_op_metadata_fields(obj, &mut listing, op))?;
                     }
                     Ok(())
-                })
+                })?;
+                ctx.write_json_warnings(root);
+                Ok(())
             })
         })?;
         return print(&body, ctx);
@@ -256,6 +258,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 if let Some(files) = &diffs {
                     obj.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
+                ctx.write_json_warnings(obj);
                 Ok(())
             })
         })?;
@@ -423,6 +426,7 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 if let Some(files) = &diffs {
                     obj.field_array("stat", |arr| write_file_diffs_json(arr, files, args.patch));
                 }
+                ctx.write_json_warnings(obj);
                 Ok(())
             })
         })?;

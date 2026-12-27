@@ -65,17 +65,20 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if ctx.is_json() {
-            let out = render_plan_json(&PlanJson {
-                mode: "selective",
-                dry_run: false,
-                op: None,
-                run_id: None,
-                target_op_id: Some(&prepared.target.op_id),
-                target_revision_id: None,
-                plans: &prepared.plans,
-                target: None,
-                checkout_report: None,
-            });
+            let out = render_plan_json(
+                ctx,
+                &PlanJson {
+                    mode: "selective",
+                    dry_run: false,
+                    op: None,
+                    run_id: None,
+                    target_op_id: Some(&prepared.target.op_id),
+                    target_revision_id: None,
+                    plans: &prepared.plans,
+                    target: None,
+                    checkout_report: None,
+                },
+            );
             return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
         let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
@@ -143,17 +146,20 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     })?;
 
     if ctx.is_json() {
-        let out = render_plan_json(&PlanJson {
-            mode: "selective",
-            dry_run: false,
-            op: Some(&op),
-            run_id: None,
-            target_op_id: Some(&prepared.target.op_id),
-            target_revision_id: None,
-            plans: &prepared.plans,
-            target: Some(&target),
-            checkout_report: Some(&checkout_report),
-        });
+        let out = render_plan_json(
+            ctx,
+            &PlanJson {
+                mode: "selective",
+                dry_run: false,
+                op: Some(&op),
+                run_id: None,
+                target_op_id: Some(&prepared.target.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: Some(&target),
+                checkout_report: Some(&checkout_report),
+            },
+        );
         return super::finish(&repo, &mut idx, &signer)
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -197,17 +203,20 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
             });
         }
         if ctx.is_json() {
-            let out = render_plan_json(&PlanJson {
-                mode: "selective",
-                dry_run: true,
-                op: None,
-                run_id: None,
-                target_op_id: Some(&prepared.target.op_id),
-                target_revision_id: None,
-                plans: &prepared.plans,
-                target: None,
-                checkout_report: None,
-            });
+            let out = render_plan_json(
+                ctx,
+                &PlanJson {
+                    mode: "selective",
+                    dry_run: true,
+                    op: None,
+                    run_id: None,
+                    target_op_id: Some(&prepared.target.op_id),
+                    target_revision_id: None,
+                    plans: &prepared.plans,
+                    target: None,
+                    checkout_report: None,
+                },
+            );
             return write_stdout(ctx, &out);
         }
         if prepared.plans.is_empty() {

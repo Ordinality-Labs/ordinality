@@ -25,6 +25,7 @@ pub(super) fn print_mapping_json(
     entries: &[(String, String)],
     warnings: &[&str],
 ) -> Result<(), CliError> {
+    let buffered = ctx.take_warnings();
     json::print_success_stream(ctx, "git mapping", |w| {
         w.object(|obj| {
             obj.field_array("entries", |arr| {
@@ -35,9 +36,12 @@ pub(super) fn print_mapping_json(
                     });
                 }
             });
-            if !warnings.is_empty() {
+            if !warnings.is_empty() || !buffered.is_empty() {
                 obj.field_array("warnings", |arr| {
                     for warning in warnings {
+                        arr.str(warning);
+                    }
+                    for warning in &buffered {
                         arr.str(warning);
                     }
                 });
@@ -46,17 +50,19 @@ pub(super) fn print_mapping_json(
     })
 }
 
-pub(super) fn format_colocate_json(already_colocated: bool) -> String {
+pub(super) fn format_colocate_json(ctx: &super::RunContext, already_colocated: bool) -> String {
     json::success_stream("git colocate", 256, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_COLOCATE_JSON_SCHEMA);
             obj.field_bool("already_colocated", already_colocated);
             obj.field_bool("colocated", true);
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
 pub(super) fn format_sync_json(
+    ctx: &super::RunContext,
     import_summary: &ImportSummary,
     export_summary: &ExportSummary,
 ) -> String {
@@ -91,11 +97,16 @@ pub(super) fn format_sync_json(
                     });
                 }
             });
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
-pub(super) fn format_fetch_json(args: &FetchArgs, imported: &ImportSummary) -> String {
+pub(super) fn format_fetch_json(
+    ctx: &super::RunContext,
+    args: &FetchArgs,
+    imported: &ImportSummary,
+) -> String {
     json::success_stream("git fetch", 256, |w| {
         w.object(|obj| {
             obj.field_str("schema", GIT_FETCH_JSON_SCHEMA);
@@ -116,11 +127,13 @@ pub(super) fn format_fetch_json(args: &FetchArgs, imported: &ImportSummary) -> S
                     arr.str(&String::from_utf8_lossy(r));
                 }
             });
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
 pub(super) fn format_push_json(
+    ctx: &super::RunContext,
     dry_run: bool,
     up_to_date: bool,
     remote: &str,
@@ -141,11 +154,13 @@ pub(super) fn format_push_json(
                 }
             });
             obj.field_u64("exported_commits", exported_commits as u64);
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
 pub(super) fn format_clone_json(
+    ctx: &super::RunContext,
     command: &str,
     url: &str,
     root: &std::path::Path,
@@ -168,11 +183,14 @@ pub(super) fn format_clone_json(
             }
             obj.field_bool("recursive", recursive);
             obj.field_bool("colocated", true);
+            ctx.write_json_warnings(obj);
         });
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn format_pull_json(
+    ctx: &super::RunContext,
     command: &str,
     action: &str,
     dry_run: bool,
@@ -193,6 +211,7 @@ pub(super) fn format_pull_json(
                 Some(rev) => obj.field_str("revision", rev),
                 None => obj.field_null("revision"),
             }
+            ctx.write_json_warnings(obj);
         });
     })
 }

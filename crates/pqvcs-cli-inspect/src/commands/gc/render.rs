@@ -82,6 +82,7 @@ pub fn render(summary: &GcSummary) -> String {
 pub(crate) fn write_summary_json<S: json::JsonSink>(
     w: &mut json::JsonWriter<S>,
     summary: &GcSummary,
+    ctx: &crate::commands::RunContext,
 ) {
     w.object(|obj| {
         obj.field_bool("dry_run", summary.dry_run);
@@ -136,6 +137,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
             }
         });
         obj.field_opt_str("rescued_revision", summary.rescued_revision.as_deref());
+        ctx.write_json_warnings(obj);
     });
 }
 

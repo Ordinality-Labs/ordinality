@@ -37,7 +37,7 @@ use super::hosted_bundle::{
 #[cfg(feature = "hosted-client")]
 pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use crate::error::CliError;
-use crate::json::{self, JsonObject, JsonSink};
+use crate::json::{JsonObject, JsonSink};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::temp_name;
 use crate::RunContext;
@@ -303,8 +303,8 @@ fn preview(repo: &Repo, args: &PreviewArgs, ctx: &RunContext) -> Result<(), CliE
         write_atomic(&out_path, &bytes)?;
     }
     if ctx.is_json() {
-        json::print_success_stream(ctx, "hosted preview", |w| {
-            w.object(|obj| write_preview_json(obj, &preview, digest));
+        ctx.print_json_object("hosted preview", |obj| {
+            write_preview_json(obj, &preview, digest)
         })?;
     } else {
         ctx.print_human(&preview_text(&preview, digest))?;
@@ -423,18 +423,14 @@ fn status(repo: &Repo, _args: &StatusArgs, ctx: &RunContext) -> Result<(), CliEr
     match read_pin_optional(repo)? {
         Some(pin) => {
             if ctx.is_json() {
-                json::print_success_stream(ctx, "hosted status", |w| {
-                    w.object(|obj| write_status_json(obj, &pin));
-                })?;
+                ctx.print_json_object("hosted status", |obj| write_status_json(obj, &pin))?;
             } else {
                 ctx.print_human(&status_text(&pin))?;
             }
         }
         None => {
             if ctx.is_json() {
-                json::print_success_stream(ctx, "hosted status", |w| {
-                    w.object(write_status_unenrolled_json);
-                })?;
+                ctx.print_json_object("hosted status", write_status_unenrolled_json)?;
             } else {
                 ctx.print_human(&status_unenrolled_text())?;
             }
@@ -613,10 +609,8 @@ pub(crate) fn verify_and_activate_policy_bytes(
     );
     if dry_run {
         if ctx.is_json() {
-            json::print_success_stream(ctx, command_label, |w| {
-                w.object(|obj| {
-                    write_policy_import_json(obj, candidate_policy, false, true, &rule_delta);
-                });
+            ctx.print_json_object(command_label, |obj| {
+                write_policy_import_json(obj, candidate_policy, false, true, &rule_delta);
             })?;
         } else {
             let status_line = if matches!(decision, PolicyActivationDecision::AlreadyActive(_)) {
@@ -650,8 +644,8 @@ pub(crate) fn verify_and_activate_policy_bytes(
         }
     };
     if ctx.is_json() {
-        json::print_success_stream(ctx, command_label, |w| {
-            w.object(|obj| write_policy_import_json(obj, policy, activated, false, &rule_delta));
+        ctx.print_json_object(command_label, |obj| {
+            write_policy_import_json(obj, policy, activated, false, &rule_delta)
         })?;
     } else {
         let status_line = if activated {

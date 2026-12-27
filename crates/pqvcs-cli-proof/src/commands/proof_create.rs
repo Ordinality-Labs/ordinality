@@ -252,10 +252,9 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     write_atomic(&output_path, &stored_warrant, false)?;
     if ctx.is_json() {
         let path_str = args.output.to_string_lossy();
-        ctx.print_stdout(&proof_output::format_warrant_created(
-            &warrant_id,
-            &path_str,
-        ))?;
+        let out =
+            proof_output::format_warrant_created(&warrant_id, &path_str, &ctx.take_warnings());
+        ctx.print_stdout(&out)?;
     } else {
         ctx.print_human(&format!("warrant {}\n", args.output.display()))?;
     }
@@ -1063,6 +1062,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                     repository: &snapshot.repository,
                     policy: &policy,
                 },
+                &ctx.take_warnings(),
             ))
         } else {
             let style = ctx.presentation().style();

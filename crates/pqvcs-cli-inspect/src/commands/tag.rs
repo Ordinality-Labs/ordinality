@@ -13,6 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -22,7 +23,6 @@ use crate::keys::LazySigner;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::scan::SnapshotReport;
 
 /// Subcommands of `ord tag`.
 #[derive(Debug, Subcommand)]
@@ -125,7 +125,9 @@ fn list(_args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                     }
                     Ok(())
-                })
+                })?;
+                ctx.write_json_warnings(obj);
+                Ok(())
             })
         })?;
         return ctx.write_stdout(&body);
@@ -294,10 +296,4 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
-
-fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
-    for warning in &report.warnings {
-        ctx.write_warning(&warning.to_string());
-    }
 }

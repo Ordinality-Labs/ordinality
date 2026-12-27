@@ -139,9 +139,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             &[]
         };
         let scan = scan_revision_with_store_scoped(&repo, &idx, &[], path_scope, &overlay)?;
-        if !ctx.is_json() {
-            print_snapshot_warnings(ctx, &scan.report);
-        }
+        print_snapshot_warnings(ctx, &scan.report);
         if let Some((_, new_wc_id)) = scan.changed {
             if endpoints.from_is_wc {
                 endpoints.from_id = Some(new_wc_id.clone());
@@ -204,6 +202,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("to", &to_id.render());
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+                ctx.write_json_warnings(obj);
             });
         });
     }

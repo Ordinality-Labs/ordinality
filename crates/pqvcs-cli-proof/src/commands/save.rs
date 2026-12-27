@@ -732,6 +732,7 @@ fn save_with_terminal_and_input(
                     Some(path) => obj.field_str("proof_path", &path.to_string_lossy()),
                     None => obj.field_null("proof_path"),
                 }
+                ctx.write_json_warnings(obj);
             });
         });
         persist_wc_state()

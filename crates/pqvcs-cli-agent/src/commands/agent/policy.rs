@@ -346,6 +346,7 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
                         arr.str(p);
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
     }

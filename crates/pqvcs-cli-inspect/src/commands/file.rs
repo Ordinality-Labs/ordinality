@@ -149,7 +149,12 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let out = annotate_with_listing(
+    let warnings = if ctx.is_json() {
+        ctx.take_warnings()
+    } else {
+        Vec::new()
+    };
+    let out = annotate_with_listing_and_warnings(
         &repo,
         &idx,
         &mut listing,
@@ -157,6 +162,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         args.revision.as_deref(),
         range,
         ctx.is_json(),
+        &warnings,
     )?;
     if ctx.is_json() {
         print(&out, ctx)
@@ -165,6 +171,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn annotate_with_listing<S: ObjectStore>(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
@@ -173,6 +180,20 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     revision: Option<&str>,
     range: Option<(usize, usize)>,
     as_json: bool,
+) -> Result<String, CliError> {
+    annotate_with_listing_and_warnings(repo, idx, listing, names, revision, range, as_json, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn annotate_with_listing_and_warnings<S: ObjectStore>(
+    repo: &Repo,
+    idx: &crate::ops::OpIndex,
+    listing: &mut Listing<'_, S>,
+    names: &[Vec<u8>],
+    revision: Option<&str>,
+    range: Option<(usize, usize)>,
+    as_json: bool,
+    warnings: &[String],
 ) -> Result<String, CliError> {
     let rev_id = resolve_revision(repo, idx, revision)?;
     let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
@@ -304,6 +325,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
                         });
                     }
                 });
+                crate::commands::RunContext::write_json_warnings_slice(data, warnings);
             });
         });
         return Ok(out);
@@ -460,6 +482,7 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                     }
                 });
+                ctx.write_json_warnings(data);
             });
         });
         return print(&out, ctx);
@@ -538,16 +561,17 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         arr.str(&path_str);
                     }
                 });
+                for path in &skipped_conflicted {
+                    let escaped = escape(path);
+                    let quoted = shell_quote(&escaped);
+                    ctx.write_warning(&format!(
+                        "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
+                    ));
+                }
+                ctx.write_json_warnings(data);
                 Ok(())
             })
         })?;
-        for path in &skipped_conflicted {
-            let escaped = escape(path);
-            let quoted = shell_quote(&escaped);
-            ctx.write_warning(&format!(
-                "skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
-            ));
-        }
         return ctx.print_stdout(&out);
     }
 

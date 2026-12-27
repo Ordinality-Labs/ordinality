@@ -77,7 +77,10 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     })?;
     if ctx.is_json() {
         json::print_success_stream(ctx, "proof show", |w| {
-            w.object(|obj| write_projection_json(obj, &envelope));
+            w.object(|obj| {
+                write_projection_json(obj, &envelope);
+                ctx.write_json_warnings(obj);
+            });
         })
     } else {
         let rendered = render_styled(&envelope, ctx.presentation().style());

@@ -331,6 +331,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 obj.field_bool("dry_run", false);
                 obj.field_object("shelf", |shelf_obj| manifest.write_json(shelf_obj));
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -386,6 +387,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
                         shelf_obj.field_str("schema", SHELF_SCHEMA);
                         shelf_obj.field_str("shelf_tree", &plan.shelf_tree.render());
                     });
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -416,6 +418,7 @@ fn list(_args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         arr.object(|shelf_obj| shelf.write_json(shelf_obj));
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
     }
@@ -469,6 +472,7 @@ fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_object("shelf", |shelf_obj| shelf.write_json(shelf_obj));
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+                ctx.write_json_warnings(obj);
             });
         });
     }
@@ -624,6 +628,7 @@ fn apply_or_pop(
                         arr.str(path);
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -711,6 +716,7 @@ fn apply_or_pop_dry_run(
                             arr.str(path);
                         }
                     });
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -757,6 +763,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_bool("dry_run", true);
                     obj.field_str("name", &shelf.name);
                     obj.field_bool("dropped", false);
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -778,6 +785,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_bool("dry_run", false);
                 obj.field_str("name", &args.name);
                 obj.field_bool("dropped", true);
+                ctx.write_json_warnings(obj);
             });
         });
     }

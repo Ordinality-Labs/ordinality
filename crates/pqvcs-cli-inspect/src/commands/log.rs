@@ -234,7 +234,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             reverse: args.reverse,
         };
         if ctx.is_json() {
-            listing.operations_json(&query)?
+            listing.operations_json(&query, ctx)?
         } else {
             listing.operations(&query)?
         }
@@ -290,7 +290,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             patch: args.patch,
             patch_mode,
             reverse: args.reverse,
-            json: ctx.is_json(),
+            json_ctx: ctx.is_json().then_some(ctx),
             paths: &paths,
         };
         listing.revisions(&query)?
@@ -317,7 +317,7 @@ struct RevisionQuery<'a> {
     patch: bool,
     patch_mode: PatchRenderMode,
     reverse: bool,
-    json: bool,
+    json_ctx: Option<&'a RunContext>,
     paths: &'a [Vec<Vec<u8>>],
 }
 
@@ -989,7 +989,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         view: Option<&View>,
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
-        if query.json {
+        if query.json_ctx.is_some() {
             return self.render_revisions_json(ordered, effective_parents, changes, view, query);
         }
 
@@ -1642,8 +1642,8 @@ impl ChangeStatus {
 }
 
 fn empty_revisions_output(query: &RevisionQuery<'_>) -> String {
-    if query.json {
-        json_output::empty_revisions_json()
+    if query.json_ctx.is_some() {
+        json_output::empty_revisions_json(query.json_ctx)
     } else {
         empty_format_output(query.format)
     }

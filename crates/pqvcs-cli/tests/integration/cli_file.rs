@@ -804,9 +804,15 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&search_json)
     );
     assert!(
-        stderr(&search_json).contains("ord resolve --extract <dest> --side <side> conflict.txt"),
-        "{}",
+        search_json.stderr.is_empty(),
+        "expected empty stderr in --json mode, got: {}",
         stderr(&search_json)
+    );
+    let search_json_out = stdout(&search_json);
+    assert!(
+        search_json_out.contains("\"warnings\":[")
+            && search_json_out.contains("ord resolve --extract <dest> --side <side> conflict.txt"),
+        "{search_json_out}"
     );
 
     // `list` and `search` return PathNotFound on unmatched explicit path filters.

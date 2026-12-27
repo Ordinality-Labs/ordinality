@@ -15,18 +15,18 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::colocate;
 use crate::git::mapping;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
-use crate::wc::scan::SnapshotReport;
 
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
@@ -243,7 +243,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let short_change = prefix(&new_change.id.render(), CHANGE_PREFIX).to_owned();
     let short_rev = hex_prefix(new_rev.digest(), HEX_PREFIX);
     let output = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             "workspace add",
             Json::Object(vec![
                 ("name", Json::text(name)),
@@ -273,7 +273,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
         if ctx.is_json() {
-            return ctx.write_stdout(&json::success(
+            return ctx.write_stdout(&ctx.json_success(
                 "workspace list",
                 Json::Object(vec![("workspaces", Json::Array(Vec::new()))]),
             ));
@@ -308,7 +308,7 @@ fn list(_args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("description", Json::text(escape(&change.description))),
             ]));
         }
-        return ctx.write_stdout(&json::success(
+        return ctx.write_stdout(&ctx.json_success(
             "workspace list",
             Json::Object(vec![("workspaces", Json::Array(items))]),
         ));
@@ -369,7 +369,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     )?;
 
     let output = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             "workspace forget",
             Json::Object(vec![
                 ("name", Json::text(args.name.clone())),
@@ -426,7 +426,7 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
 
     let target_change = load_change(&repo, &target_rev)?;
     let output = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             "workspace update-stale",
             Json::Object(vec![
                 ("workspace", Json::text(repo.workspace_name().to_owned())),
@@ -516,10 +516,4 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
-
-fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
-    for warning in &report.warnings {
-        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
-    }
 }

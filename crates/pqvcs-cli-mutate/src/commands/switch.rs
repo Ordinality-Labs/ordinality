@@ -22,7 +22,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -133,7 +133,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         )?;
         head::write_transition(&repo, &op, before_head, &plan.next_head)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
-        let output = render_switch_output(&plan, &op, &checkout_report, ctx.is_json());
+        let output = render_switch_output(&plan, &op, &checkout_report, ctx);
         write_stdout(ctx, &output)
     })();
 
@@ -163,7 +163,7 @@ fn switch_dry_run(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
                     ("action", Json::text(action)),
                 ]));
             }
-            let body = json::success(
+            let body = ctx.json_success(
                 "switch",
                 Json::Object(vec![
                     ("dry_run", Json::Bool(true)),
@@ -315,10 +315,10 @@ fn render_switch_output(
     plan: &SwitchPlan,
     op: &ObjectId,
     checkout_report: &checkout::CheckoutReport,
-    as_json: bool,
+    ctx: &RunContext,
 ) -> String {
-    if as_json {
-        return json::success(
+    if ctx.is_json() {
+        return ctx.json_success(
             "switch",
             Json::Object(vec![
                 ("dry_run", Json::Bool(false)),

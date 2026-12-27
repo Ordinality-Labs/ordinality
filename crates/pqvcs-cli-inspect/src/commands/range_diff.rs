@@ -170,9 +170,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if should_scan_wc(args) {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !ctx.is_json() {
-            print_snapshot_warnings(ctx, &scan.report);
-        }
+        print_snapshot_warnings(ctx, &scan.report);
         scan.changed.map(|(view, _)| view)
     } else {
         None
@@ -260,6 +258,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
         return json::print_success_stream(ctx, "range-diff", |w| {
             w.object(|obj| {
                 render::write_range_diff_json(obj, &left_revs, &right_revs, &entries, args.stat);
+                ctx.write_json_warnings(obj);
             });
         });
     }

@@ -110,6 +110,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_u64("rebased_count", 0);
                     obj.field_array("created_revisions", |_| {});
                     obj.field_array("conflicts", |_| {});
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -181,6 +182,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -230,6 +232,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                         obj.field_bool("noop", true);
                         obj.field_u64("rebased_count", 0);
                         obj.field_array("conflicts", |_| {});
+                        ctx.write_json_warnings(obj);
                     });
                 });
                 return write_stdout(ctx, &out);
@@ -258,6 +261,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                     });
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

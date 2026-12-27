@@ -265,6 +265,7 @@ fn finish_snapshot(
                 obj.field_str("hash", hash_name);
                 obj.field_str("device_key_id", &full_key_id);
                 obj.field_u64("tracked_files", tracked_files as u64);
+                ctx.write_json_warnings(obj);
             });
         });
         return ctx.print_stdout(&out);

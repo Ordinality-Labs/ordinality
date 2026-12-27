@@ -688,13 +688,19 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             } else {
                 proof_output::WitnessQuorumState::NotRequired
             };
-            let output = proof_output::format_verify_accepted_styled(
+            let warnings = if ctx.is_json() {
+                ctx.take_warnings()
+            } else {
+                Vec::new()
+            };
+            let output = proof_output::format_verify_accepted_with_warnings(
                 &proof.digests,
                 witness_quorum,
                 args.evaluation_time,
                 version,
                 ctx.is_json(),
                 style,
+                &warnings,
             );
             if ctx.is_json() {
                 ctx.print_stdout(&output)?;

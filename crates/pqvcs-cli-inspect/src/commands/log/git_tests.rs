@@ -63,7 +63,7 @@ fn base_query<'a>(limit: usize) -> RevisionQuery<'a> {
         patch: false,
         patch_mode: super::super::diff::PatchRenderMode::Raw,
         reverse: false,
-        json: false,
+        json_ctx: None,
         paths: &[],
     }
 }

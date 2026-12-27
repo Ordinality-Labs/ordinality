@@ -36,7 +36,7 @@ use super::{open_index_read_only, open_index_write, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::keys::LazySigner;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc::checkout;
@@ -200,7 +200,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             }
             if ctx.is_json() {
                 return print_stdout(
-                    &json::success(
+                    &ctx.json_success(
                         "verify",
                         Json::Object(vec![
                             ("status", Json::text("healthy")),
@@ -246,7 +246,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
             if ctx.is_json() {
                 return print_stdout(
-                    &json::success(
+                    &ctx.json_success(
                         "verify",
                         Json::Object(vec![
                             ("status", Json::text("repaired")),
@@ -295,7 +295,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             if ctx.is_json() {
                 return print_stdout(
-                    &json::success(
+                    &ctx.json_success(
                         "verify",
                         Json::Object(vec![
                             ("status", Json::text("healthy")),
@@ -324,7 +324,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         } => {
             if ctx.is_json() {
                 return print_stdout(
-                    &json::success(
+                    &ctx.json_success(
                         "verify",
                         Json::Object(vec![
                             ("status", Json::text("salvageable")),
@@ -546,7 +546,7 @@ fn report_local_metadata_dry_run(
     let items = issues.describe_items();
     if ctx.is_json() {
         return print_stdout(
-            &json::success(
+            &ctx.json_success(
                 "verify",
                 Json::Object(vec![
                     ("status", Json::text("repairable_local_metadata")),
@@ -686,11 +686,9 @@ fn apply_local_metadata_repair(
             }
         }
         Some(WcStateIssue::Corrupt(_)) => {
-            if !ctx.is_json() {
-                ctx.write_warning(&format!(
-                    "rebuilding .ord/wc-state from scratch (backup saved at {backup_display}); any unmaterialized, pending, or conflict-written cache records cannot be recovered from the damaged cache"
-                ));
-            }
+            ctx.write_warning(&format!(
+                "rebuilding .ord/wc-state from scratch (backup saved at {backup_display}); any unmaterialized, pending, or conflict-written cache records cannot be recovered from the damaged cache"
+            ));
             rebuild_wc_state_from_view_and_disk(repo, &idx, current_view.as_ref())?;
             repaired_items.push(
                 "rebuilt .ord/wc-state atomically from current view and working copy".to_owned(),
@@ -702,7 +700,7 @@ fn apply_local_metadata_repair(
     let verified = verify_repo_with_progress(repo, args.local_trust_only, &mut |_| {})?;
     if ctx.is_json() {
         return print_stdout(
-            &json::success(
+            &ctx.json_success(
                 "verify",
                 Json::Object(vec![
                     ("status", Json::text("repaired")),

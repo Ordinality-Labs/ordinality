@@ -66,6 +66,7 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
                         &pqvcs_cli_engine::commands::log_helpers::type_name(target.op_type),
                     );
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

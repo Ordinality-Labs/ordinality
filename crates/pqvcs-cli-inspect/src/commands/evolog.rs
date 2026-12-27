@@ -201,6 +201,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                ctx.write_json_warnings(root);
             });
         });
     }

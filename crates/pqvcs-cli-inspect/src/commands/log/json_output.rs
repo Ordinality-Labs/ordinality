@@ -26,7 +26,11 @@ use super::{
 impl<'a> Listing<'a, FsStore> {
     /// Emits filtered operations as an `ordinality.cli.v1` JSON envelope
     /// with payload schema `pqvcs/log/v1` (`mode: "operations"`).
-    pub(super) fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+    pub(super) fn operations_json(
+        &mut self,
+        query: &OpsQuery<'_>,
+        ctx: &crate::commands::RunContext,
+    ) -> Result<String, CliError> {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
         let mut matched: Vec<usize> = Vec::new();
@@ -82,7 +86,9 @@ impl<'a> Listing<'a, FsStore> {
                         })?;
                     }
                     Ok(())
-                })
+                })?;
+                ctx.write_json_warnings(data);
+                Ok(())
             })
         })
     }
@@ -262,18 +268,25 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         });
                     }
                     Ok(())
-                })
+                })?;
+                if let Some(ctx) = query.json_ctx {
+                    ctx.write_json_warnings(data);
+                }
+                Ok(())
             })
         })
     }
 }
 
-pub(super) fn empty_revisions_json() -> String {
+pub(super) fn empty_revisions_json(ctx: Option<&crate::commands::RunContext>) -> String {
     json::success_stream("log", 128, |w| {
         w.object(|data| {
             data.field_str("schema", LOG_JSON_SCHEMA);
             data.field_str("mode", "revisions");
             data.field_array("revisions", |_| {});
+            if let Some(ctx) = ctx {
+                ctx.write_json_warnings(data);
+            }
         });
     })
 }

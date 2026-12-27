@@ -22,7 +22,7 @@ use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -219,7 +219,7 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("branch", Json::Null),
             ]),
         };
-        let body = json::success(
+        let body = ctx.json_success(
             "branch list",
             Json::Object(vec![("head", head_json), ("branches", Json::Array(items))]),
         );
@@ -331,7 +331,7 @@ fn set_branch(
     let name_bytes = name.as_bytes();
     let created = previous.is_none();
     let output = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             json_cmd,
             Json::Object(vec![
                 ("name", Json::text(escape(name_bytes))),
@@ -430,7 +430,7 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
 
     let output = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             "branch delete",
             Json::Object(vec![
                 ("name", Json::text(escape(name_bytes))),

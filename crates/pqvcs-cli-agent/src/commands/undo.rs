@@ -279,6 +279,7 @@ pub fn apply_undo_operation(
                             );
                             co.field_u64("pending", checkout_report.pending.len() as u64);
                         });
+                        ctx.write_json_warnings(obj);
                     });
                 });
                 write_stdout(ctx, &out)
@@ -485,6 +486,7 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     }
                     obj.field_str("target_op_type", &target_op_type);
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

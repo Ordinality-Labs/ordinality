@@ -64,7 +64,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
                 {
                     crate::git::import::warn_if_git_stale(&repo, &idx);
                 }
-                key_report_json(&repo)?
+                key_report_json(&repo, ctx)?
             }
             Some(path) => path_report_json(&repo, ctx, path, args.revision.as_deref(), limit)?,
         };
@@ -85,7 +85,7 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_paged(&text, ctx)
 }
 
-fn key_report_json(repo: &Repo) -> Result<String, CliError> {
+fn key_report_json(repo: &Repo, ctx: &RunContext) -> Result<String, CliError> {
     let store = crate::keys::device_key_store()?;
     let config = repo.config();
     let (key_id, alg, label) = match device_key(repo, &store)? {
@@ -120,6 +120,7 @@ fn key_report_json(repo: &Repo) -> Result<String, CliError> {
                 Some(r) => obj.field_str("agent_run_id", r),
                 None => obj.field_null("agent_run_id"),
             }
+            ctx.write_json_warnings(obj);
         });
     }))
 }
@@ -245,6 +246,7 @@ fn path_report_json(
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         },
     ))

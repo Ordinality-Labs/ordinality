@@ -574,6 +574,7 @@ pub(super) fn show_conflicts(
                         obj.field_str("revision", &target.rev_id.render());
                         obj.field_bool("is_working_copy", target.is_wc);
                         obj.field_array("conflicts", |_| {});
+                        ctx.write_json_warnings(obj);
                     });
                 });
                 return write_stdout(ctx, &out);
@@ -637,6 +638,7 @@ pub(super) fn show_conflicts(
                             });
                         }
                     });
+                    ctx.write_json_warnings(obj);
                 });
             },
         );

@@ -6,14 +6,14 @@ use super::super::log::{prefix, print, HEX_PREFIX};
 use super::super::RunContext;
 use super::{state, BisectOutput};
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::Json;
 
 /// JSON payload schema string for all `ord bisect --json` responses.
 const BISECT_JSON_SCHEMA: &str = "pqvcs/bisect/v1";
 
 pub(super) fn emit_output(output: &BisectOutput, ctx: &RunContext) -> Result<(), CliError> {
     let rendered = if ctx.is_json() {
-        render_json(output)
+        render_json(ctx, output)
     } else {
         render_text(output)
     };
@@ -140,7 +140,7 @@ fn short_rev_id(rendered: &str) -> String {
     prefix(hex_part, HEX_PREFIX).to_owned()
 }
 
-fn render_json(out: &BisectOutput) -> String {
+fn render_json(ctx: &RunContext, out: &BisectOutput) -> String {
     let current_json = match &out.current {
         Some(c) => Json::Object(vec![
             ("revision", Json::text(&c.revision)),
@@ -223,5 +223,5 @@ fn render_json(out: &BisectOutput) -> String {
         ),
     ]);
 
-    json::success(out.command_name, payload)
+    ctx.json_success(out.command_name, payload)
 }

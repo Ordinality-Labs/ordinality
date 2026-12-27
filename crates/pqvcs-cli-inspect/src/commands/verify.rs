@@ -154,7 +154,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         enforce_trusted_only(&summary)?;
     }
     if is_json {
-        json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
+        json::print_success_stream(ctx, "verify", |s| write_summary_json(s, &summary, ctx))?;
     } else {
         ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
     }

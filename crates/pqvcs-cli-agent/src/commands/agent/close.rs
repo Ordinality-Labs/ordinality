@@ -348,6 +348,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
     }

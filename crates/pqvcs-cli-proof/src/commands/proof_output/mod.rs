@@ -376,17 +376,25 @@ fn format_digest_slice(bytes: &[u8]) -> String {
 }
 
 /// Formats an `ord proof warrant --json` result.
-pub(crate) fn format_warrant_created(warrant_id: &[u8], warrant_path: &str) -> String {
+pub(crate) fn format_warrant_created(
+    warrant_id: &[u8],
+    warrant_path: &str,
+    warnings: &[String],
+) -> String {
     json::success_stream("proof warrant", 256, |w| {
         w.object(|obj| {
             obj.field_str("warrant_id", &hex::encode(warrant_id));
             obj.field_str("warrant_path", warrant_path);
+            crate::commands::RunContext::write_json_warnings_slice(obj, warnings);
         });
     })
 }
 
 /// Formats an accepted `ord proof create --json` result.
-pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> String {
+pub(crate) fn format_create_accepted(
+    summary: &CreateAcceptedSummary<'_>,
+    warnings: &[String],
+) -> String {
     let write_fields = |obj: &mut JsonObject<'_, String>| {
         obj.field_bool("accepted", true);
         obj.field_str("code", "OK");
@@ -468,7 +476,10 @@ pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> Str
         return w.into_string();
     }
     json::success_stream("proof create", 1024, |w| {
-        w.object(write_fields);
+        w.object(|obj| {
+            write_fields(obj);
+            crate::commands::RunContext::write_json_warnings_slice(obj, warnings);
+        });
     })
 }
 
@@ -492,6 +503,7 @@ pub(crate) fn format_verify_accepted(
 }
 
 /// Formats an accepted `ord proof verify` result in either JSON or human text styled with [`Style`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn format_verify_accepted_styled(
     digests: &ProofDigests,
     witness_quorum: WitnessQuorumState,
@@ -499,6 +511,27 @@ pub(crate) fn format_verify_accepted_styled(
     version: ProofVersion,
     json: bool,
     style: Style,
+) -> String {
+    format_verify_accepted_with_warnings(
+        digests,
+        witness_quorum,
+        evaluation_time,
+        version,
+        json,
+        style,
+        &[],
+    )
+}
+
+/// Formats an accepted `ord proof verify` result with optional buffered warnings.
+pub(crate) fn format_verify_accepted_with_warnings(
+    digests: &ProofDigests,
+    witness_quorum: WitnessQuorumState,
+    evaluation_time: Option<u64>,
+    version: ProofVersion,
+    json: bool,
+    style: Style,
+    warnings: &[String],
 ) -> String {
     if !json {
         return format!("{}\n", style.ok("proof accepted"));
@@ -534,7 +567,10 @@ pub(crate) fn format_verify_accepted_styled(
         return w.into_string();
     }
     json::success_stream("proof verify", 1024, |w| {
-        w.object(write_fields);
+        w.object(|obj| {
+            write_fields(obj);
+            crate::commands::RunContext::write_json_warnings_slice(obj, warnings);
+        });
     })
 }
 

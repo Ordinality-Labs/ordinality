@@ -81,17 +81,20 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if ctx.is_json() {
-            let out = render_plan_json(&PlanJson {
-                mode: "revision",
-                dry_run: false,
-                op: None,
-                run_id: None,
-                target_op_id: None,
-                target_revision_id: Some(&prepared.target_rev_id),
-                plans: &prepared.plans,
-                target: None,
-                checkout_report: None,
-            });
+            let out = render_plan_json(
+                ctx,
+                &PlanJson {
+                    mode: "revision",
+                    dry_run: false,
+                    op: None,
+                    run_id: None,
+                    target_op_id: None,
+                    target_revision_id: Some(&prepared.target_rev_id),
+                    plans: &prepared.plans,
+                    target: None,
+                    checkout_report: None,
+                },
+            );
             return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
         let text = format!("nothing to undo for revision {}\n", prepared.rev_hex);
@@ -161,17 +164,20 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
     bridge.set_wc_state(wc_state);
 
     if ctx.is_json() {
-        let out = render_plan_json(&PlanJson {
-            mode: "revision",
-            dry_run: false,
-            op: Some(&op),
-            run_id: None,
-            target_op_id: None,
-            target_revision_id: Some(&prepared.target_rev_id),
-            plans: &prepared.plans,
-            target: Some(&target),
-            checkout_report: Some(&checkout_report),
-        });
+        let out = render_plan_json(
+            ctx,
+            &PlanJson {
+                mode: "revision",
+                dry_run: false,
+                op: Some(&op),
+                run_id: None,
+                target_op_id: None,
+                target_revision_id: Some(&prepared.target_rev_id),
+                plans: &prepared.plans,
+                target: Some(&target),
+                checkout_report: Some(&checkout_report),
+            },
+        );
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -228,17 +234,20 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
             });
         }
         if ctx.is_json() {
-            let out = render_plan_json(&PlanJson {
-                mode: "revision",
-                dry_run: true,
-                op: None,
-                run_id: None,
-                target_op_id: None,
-                target_revision_id: Some(&prepared.target_rev_id),
-                plans: &prepared.plans,
-                target: None,
-                checkout_report: None,
-            });
+            let out = render_plan_json(
+                ctx,
+                &PlanJson {
+                    mode: "revision",
+                    dry_run: true,
+                    op: None,
+                    run_id: None,
+                    target_op_id: None,
+                    target_revision_id: Some(&prepared.target_rev_id),
+                    plans: &prepared.plans,
+                    target: None,
+                    checkout_report: None,
+                },
+            );
             return write_stdout(ctx, &out);
         }
         if prepared.plans.is_empty() {

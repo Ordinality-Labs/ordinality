@@ -21,7 +21,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::colocate;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::Repo;
@@ -346,7 +346,7 @@ fn emit_report(
                 ("checks", Json::Array(items)),
             ]),
         };
-        ctx.print_stdout(&json::success("doctor", data))?;
+        ctx.print_stdout(&ctx.json_success("doctor", data))?;
         return if should_fail {
             Err(CliError::DoctorExit { exit_code: 1 })
         } else {

@@ -54,6 +54,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
                 obj.field_str("run_id", &run_id);
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+                ctx.write_json_warnings(obj);
             });
         });
     }

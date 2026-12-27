@@ -60,6 +60,35 @@ impl PartialEq for OutputBuffer {
 
 impl Eq for OutputBuffer {}
 
+#[derive(Debug, Clone, Default)]
+struct WarningBuffer {
+    messages: Arc<Mutex<Vec<String>>>,
+}
+
+impl WarningBuffer {
+    fn push(&self, message: String) {
+        match self.messages.lock() {
+            Ok(mut guard) => guard.push(message),
+            Err(poisoned) => poisoned.into_inner().push(message),
+        }
+    }
+
+    fn take(&self) -> Vec<String> {
+        match self.messages.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+}
+
+impl PartialEq for WarningBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.messages, &other.messages)
+    }
+}
+
+impl Eq for WarningBuffer {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum OutputSink {
     Stdout,
@@ -141,6 +170,7 @@ pub struct RunContext {
     presentation: Presentation,
     stdout: OutputSink,
     stderr: OutputSink,
+    warnings: WarningBuffer,
     lock_timeout: Option<Duration>,
     command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
@@ -169,6 +199,7 @@ impl RunContext {
             presentation,
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            warnings: WarningBuffer::default(),
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -228,6 +259,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                warnings: WarningBuffer::default(),
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -253,6 +285,7 @@ impl RunContext {
                 presentation: Presentation::plain(),
                 stdout: OutputSink::Stdout,
                 stderr: OutputSink::Stderr,
+                warnings: WarningBuffer::default(),
                 lock_timeout: None,
                 command_label: None,
                 key_store_dir: None,
@@ -267,6 +300,7 @@ impl RunContext {
             presentation: Presentation::plain(),
             stdout: OutputSink::Stdout,
             stderr: OutputSink::Stderr,
+            warnings: WarningBuffer::default(),
             lock_timeout: None,
             command_label: None,
             key_store_dir: None,
@@ -432,8 +466,84 @@ impl RunContext {
 
     /// Writes a warning line to stderr (best-effort), styling the
     /// `ord: warning:` prefix when interactive stderr color is active.
+    ///
+    /// When `--json` mode is active, the plain warning text is buffered inside
+    /// the [`RunContext`] instead of being written to stderr so JSON commands
+    /// can emit it inside `data.warnings`.
     pub fn write_warning(&self, text: &str) {
+        if self.is_json() {
+            self.warnings.push(text.to_owned());
+            return;
+        }
         self.write_stderr_line(&self.presentation.stderr_style().format_warning(text));
+    }
+
+    /// Drains and returns all warnings buffered during JSON mode execution.
+    pub fn take_warnings(&self) -> Vec<String> {
+        self.warnings.take()
+    }
+
+    /// Renders one `ordinality.cli.v1` success envelope, merging any warnings
+    /// buffered in this context into `data.warnings` when non-empty.
+    pub fn json_success(&self, command: &str, mut data: crate::json::Json) -> String {
+        let buffered = self.take_warnings();
+        if !buffered.is_empty()
+            && let crate::json::Json::Object(fields) = &mut data
+        {
+            if let Some((_, crate::json::Json::Array(existing))) =
+                fields.iter_mut().find(|(key, _)| *key == "warnings")
+            {
+                existing.extend(buffered.into_iter().map(crate::json::Json::text));
+            } else {
+                fields.push((
+                    "warnings",
+                    crate::json::Json::Array(
+                        buffered.into_iter().map(crate::json::Json::text).collect(),
+                    ),
+                ));
+            }
+        }
+        crate::json::success(command, data)
+    }
+
+    /// Appends a `"warnings"` array field to `obj` when `warnings` is non-empty.
+    pub fn write_json_warnings_slice<S: crate::json::JsonSink>(
+        obj: &mut crate::json::JsonObject<'_, S>,
+        warnings: &[String],
+    ) {
+        if !warnings.is_empty() {
+            obj.field_array("warnings", |arr| {
+                for warning in warnings {
+                    arr.str(warning);
+                }
+            });
+        }
+    }
+
+    /// Drains buffered warnings from this context and appends a `"warnings"`
+    /// array field to `obj` when non-empty.
+    pub fn write_json_warnings<S: crate::json::JsonSink>(
+        &self,
+        obj: &mut crate::json::JsonObject<'_, S>,
+    ) {
+        let warnings = self.take_warnings();
+        Self::write_json_warnings_slice(obj, &warnings);
+    }
+
+    /// Streams one `ordinality.cli.v1` success envelope whose `data` payload is
+    /// a JSON object, automatically appending any buffered warnings as
+    /// `data.warnings`.
+    pub fn print_json_object(
+        &self,
+        command: &str,
+        write_fields: impl FnOnce(&mut crate::json::JsonObject<'_, crate::json::IoSink<SinkWriter>>),
+    ) -> Result<(), CliError> {
+        crate::json::print_success_stream(self, command, |w| {
+            w.object(|obj| {
+                write_fields(obj);
+                self.write_json_warnings(obj);
+            });
+        })
     }
 
     /// Writes an error line to stderr (best-effort), styling the `ord:`

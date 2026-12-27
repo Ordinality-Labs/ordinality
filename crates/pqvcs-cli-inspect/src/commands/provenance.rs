@@ -161,6 +161,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
     let mut report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
+    warnings.extend(ctx.take_warnings());
     report.warnings = warnings;
 
     if is_json {

@@ -12,7 +12,7 @@ use super::plan_types::{
     GroupRow, OrderOutcome, WavePlacement, WavePlan, WaveRow, WaveSplit,
 };
 use super::waves::candidate_label;
-use crate::json::{self, Json};
+use crate::json::Json;
 
 /// The stage field emitted by `ord rehearse plan --json`.
 pub(crate) const STAGE_PLAN: &str = "plan";
@@ -402,7 +402,7 @@ fn waves_json(plan: &WavePlan) -> Json {
 }
 
 /// The `ordinality.cli.v1` envelope around `pqvcs/rehearsal/v1` (`stage: "plan"`).
-pub(crate) fn json(result: &Rehearsal) -> String {
+pub(crate) fn json(ctx: &crate::commands::RunContext, result: &Rehearsal) -> String {
     let (complete, reason) = match &result.completion {
         Completion::Complete => (true, None),
         Completion::Incomplete(reason) => (false, Some(reason.clone())),
@@ -469,5 +469,5 @@ pub(crate) fn json(result: &Rehearsal) -> String {
         fields.push(("waves", waves_json(waves)));
     }
 
-    json::success("rehearse plan", Json::Object(fields))
+    ctx.json_success("rehearse plan", Json::Object(fields))
 }

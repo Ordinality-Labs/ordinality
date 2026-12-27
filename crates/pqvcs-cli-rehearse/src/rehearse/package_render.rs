@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::pairs_types::ConflictInfo;
 use super::plan_types::{ConflictingCandidate, HeadDigest, RepairPackage};
-use crate::json::{self, Json};
+use crate::json::Json;
 
 /// The payload `schema` field of the JSON output.
 pub(crate) const SCHEMA: &str = "pqvcs/repair-package/v1";
@@ -131,8 +131,8 @@ fn head_digest_json(hd: &HeadDigest) -> Json {
 }
 
 /// The `ordinality.cli.v1` envelope around `pqvcs/repair-package/v1`.
-pub(crate) fn json(pkg: &RepairPackage) -> String {
-    json::success(
+pub(crate) fn json(ctx: &crate::commands::RunContext, pkg: &RepairPackage) -> String {
+    ctx.json_success(
         "rehearse package",
         Json::Object(vec![
             ("schema", Json::text(SCHEMA)),

@@ -22,7 +22,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -525,7 +525,7 @@ fn list(_args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ("time", Json::Number(change.time)),
             ]));
         }
-        let body = json::success(
+        let body = ctx.json_success(
             "stash list",
             Json::Object(vec![("stashes", Json::Array(items))]),
         );

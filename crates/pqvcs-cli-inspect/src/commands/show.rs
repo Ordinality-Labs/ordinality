@@ -91,9 +91,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if rev_expr.contains('@') && idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !ctx.is_json() {
-            print_snapshot_warnings(ctx, &scan.report);
-        }
+        print_snapshot_warnings(ctx, &scan.report);
         scan.changed.map(|(view, _)| view)
     } else {
         None
@@ -201,6 +199,7 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("to", &rev_full);
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, include_patch));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
+                ctx.write_json_warnings(obj);
             });
         });
     }

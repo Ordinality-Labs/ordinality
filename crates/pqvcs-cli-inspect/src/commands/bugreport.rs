@@ -21,7 +21,7 @@ use super::verify::verify_repo;
 use super::RunContext;
 use crate::error::CliError;
 use crate::git::colocate;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::repo::{Config, LockMode, Repo};
 
 /// Maximum number of recent operations included in a bug report.
@@ -127,7 +127,7 @@ pub fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError>
 
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
     let output_text = if ctx.is_json() {
-        render_json(repo_diag.as_ref(), key_dir_env_set)
+        render_json(ctx, repo_diag.as_ref(), key_dir_env_set)
     } else {
         render_markdown(repo_diag.as_ref(), key_dir_env_set)
     };
@@ -142,7 +142,7 @@ fn emit_open_error_report(
 ) -> Result<(), CliError> {
     let key_dir_env_set = std::env::var_os("PQVCS_KEY_DIR").is_some();
     let text = if ctx.is_json() {
-        json::success(
+        ctx.json_success(
             "bugreport",
             Json::Object(vec![
                 ("product", Json::text("Ordinality")),
@@ -360,7 +360,7 @@ fn render_markdown(repo: Option<&RepoDiagnostic>, key_dir_env_set: bool) -> Stri
     out
 }
 
-fn render_json(repo: Option<&RepoDiagnostic>, key_dir_env_set: bool) -> String {
+fn render_json(ctx: &RunContext, repo: Option<&RepoDiagnostic>, key_dir_env_set: bool) -> String {
     let repo_json = match repo {
         None => Json::Null,
         Some(diag) => {
@@ -446,7 +446,7 @@ fn render_json(repo: Option<&RepoDiagnostic>, key_dir_env_set: bool) -> String {
         }
     };
 
-    json::success(
+    ctx.json_success(
         "bugreport",
         Json::Object(vec![
             ("product", Json::text("Ordinality")),

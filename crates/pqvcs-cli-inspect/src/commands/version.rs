@@ -26,6 +26,7 @@ pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliEr
                 obj.field_str("binary", "ord");
                 obj.field_str("version", env!("CARGO_PKG_VERSION"));
                 obj.field_str("package", "pqvcs-cli");
+                ctx.write_json_warnings(obj);
             });
         });
     }

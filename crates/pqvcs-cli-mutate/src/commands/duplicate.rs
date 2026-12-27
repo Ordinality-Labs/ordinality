@@ -153,6 +153,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -215,6 +216,7 @@ fn duplicate_dry_run(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliEr
                         }
                     });
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

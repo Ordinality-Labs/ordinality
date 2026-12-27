@@ -197,6 +197,7 @@ pub(super) fn clone_repo(
     }
     if ctx.is_json() {
         let out = json_output::format_clone_json(
+            ctx,
             json_cmd,
             &args.url,
             &target_dir,
@@ -334,6 +335,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         if ctx.is_json() {
             let rev_str = upstream_rev.render();
             let out = json_output::format_pull_json(
+                ctx,
                 json_cmd,
                 "up_to_date",
                 false,
@@ -358,6 +360,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             if ctx.is_json() {
                 let rev_str = local.render();
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "up_to_date",
                     false,
@@ -438,6 +441,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
+                ctx,
                 json_cmd,
                 "fast_forward",
                 false,
@@ -513,6 +517,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     if ctx.is_json() {
         let rev_str = upstream_rev.render();
         let out = json_output::format_pull_json(
+            ctx,
             json_cmd,
             action,
             false,
@@ -551,6 +556,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         else {
             if ctx.is_json() {
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "fetch",
                     true,
@@ -576,6 +582,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "up_to_date",
                     true,
@@ -605,6 +612,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "fast_forward",
                     true,
@@ -641,6 +649,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "merge",
                     true,
@@ -664,6 +673,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             if ctx.is_json() {
                 let rev_str = upstream_rev.render();
                 let out = json_output::format_pull_json(
+                    ctx,
                     json_cmd,
                     "rebase",
                     true,

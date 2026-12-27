@@ -162,6 +162,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
                     co.field_u64("unmaterialized", report.unmaterialized.len() as u64);
                     co.field_u64("pending", report.pending.len() as u64);
                 });
+                ctx.write_json_warnings(obj);
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -209,6 +210,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                         }
                     });
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

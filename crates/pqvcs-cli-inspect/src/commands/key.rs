@@ -221,6 +221,7 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
     }

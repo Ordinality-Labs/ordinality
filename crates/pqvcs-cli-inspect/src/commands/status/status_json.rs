@@ -15,7 +15,10 @@ pub(super) fn print_status_json(
     ctx: &super::RunContext,
     status: &StatusReport,
 ) -> Result<(), CliError> {
-    json::print_success_stream(ctx, "status", |w| write_status_data(w, status))
+    let extra_warnings = ctx.take_warnings();
+    json::print_success_stream(ctx, "status", |w| {
+        write_status_data_with_warnings(w, status, &extra_warnings);
+    })
 }
 
 pub(super) fn write_status_json(
@@ -46,6 +49,14 @@ pub(super) fn render_status_json(status: &StatusReport) -> String {
 }
 
 pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &StatusReport) {
+    write_status_data_with_warnings(w, status, &[]);
+}
+
+fn write_status_data_with_warnings<S: JsonSink>(
+    w: &mut JsonWriter<S>,
+    status: &StatusReport,
+    extra_warnings: &[String],
+) {
     w.object(|obj| {
         obj.field_str("working_copy", &status.working_copy);
         obj.field_str("working_copy_prefix", &status.working_copy_prefix);
@@ -125,6 +136,9 @@ pub(super) fn write_status_data<S: JsonSink>(w: &mut JsonWriter<S>, status: &Sta
         }
         obj.field_array("warnings", |arr| {
             for warning in &status.warnings {
+                arr.str(warning);
+            }
+            for warning in extra_warnings {
                 arr.str(warning);
             }
         });

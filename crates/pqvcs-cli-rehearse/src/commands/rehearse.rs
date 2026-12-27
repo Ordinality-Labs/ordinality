@@ -18,7 +18,7 @@ use crate::forge::{
     diff_change_request, list_change_requests, validate_pr_number, view_change_request, ForgeKind,
     ForgeTarget,
 };
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::rehearse::capped::DEFAULT_CAP_BYTES;
 use crate::rehearse::github::{self, PullRequest};
 use crate::rehearse::groups::{DEFAULT_GROUP_SIZE, DEFAULT_MAX_GROUPS};
@@ -408,7 +408,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("body", Json::text(&view.body)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        ctx.print_stdout(&json::success("rehearse pr", data))
+        ctx.print_stdout(&ctx.json_success("rehearse pr", data))
     } else {
         let mut out = String::new();
         let _ = writeln!(
@@ -466,7 +466,10 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
     let listing = inventory::collect(&repo, &request)?;
     if ctx.is_json() {
         crate::json::print_success_stream(ctx, "rehearse inventory", |w| {
-            w.object(|obj| render::write_json(obj, &listing));
+            w.object(|obj| {
+                render::write_json(obj, &listing);
+                ctx.write_json_warnings(obj);
+            });
         })
     } else {
         let body = render::text(&listing, ctx.presentation().style());
@@ -497,7 +500,10 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = pairs::rehearse(&repo, &request)?;
     if ctx.is_json() {
         crate::json::print_success_stream(ctx, "rehearse pairs", |w| {
-            w.object(|obj| pairs_render::write_json(obj, &result));
+            w.object(|obj| {
+                pairs_render::write_json(obj, &result);
+                ctx.write_json_warnings(obj);
+            });
         })?;
     } else {
         let style = ctx.presentation().style();
@@ -552,7 +558,7 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let result = plan::rehearse(&repo, &request)?;
     if ctx.is_json() {
-        ctx.print_stdout(&plan_render::json(&result))?;
+        ctx.print_stdout(&plan_render::json(ctx, &result))?;
     } else {
         ctx.print_human(&plan_render::text(&result))?;
     }
@@ -614,7 +620,7 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.output {
         Some(path) => {
             let body = if ctx.is_json() {
-                package_render::json(&pkg)
+                package_render::json(ctx, &pkg)
             } else {
                 package_render::text(&pkg)
             };
@@ -625,7 +631,7 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => {
             if ctx.is_json() {
-                ctx.print_stdout(&package_render::json(&pkg))
+                ctx.print_stdout(&package_render::json(ctx, &pkg))
             } else {
                 ctx.print_human(&package_render::text(&pkg))
             }

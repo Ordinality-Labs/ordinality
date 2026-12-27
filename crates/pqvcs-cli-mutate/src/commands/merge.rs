@@ -198,6 +198,7 @@ fn apply_merge_locked(
                     obj.field_null("op_id");
                     obj.field_array("created_revisions", |_| {});
                     obj.field_array("conflicts", |_| {});
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op, e));
@@ -269,6 +270,7 @@ fn apply_merge_locked(
                         });
                     }
                 });
+                ctx.write_json_warnings(obj);
             });
         });
         return super::finish_with_context(repo, idx, signer, Some(bridge))
@@ -325,6 +327,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
                         obj.field_bool("dry_run", true);
                         obj.field_bool("up_to_date", true);
                         obj.field_array("conflicts", |_| {});
+                        ctx.write_json_warnings(obj);
                     });
                 });
                 return write_stdout(ctx, &out);
@@ -353,6 +356,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
                         }
                     });
                     write_wc_diff_fields(obj, &wc_diff);
+                    ctx.write_json_warnings(obj);
                 });
             });
             return write_stdout(ctx, &out);

@@ -100,6 +100,7 @@ pub fn error_with_fields(
 /// buffered standard error sink; write errors are ignored because there is
 /// nowhere left to report them.
 pub fn eprint_error_stream(ctx: &crate::run_context::RunContext, command: &str, error: &CliError) {
+    let _ = ctx.take_warnings();
     let diagnostic = error.diagnostic();
     let _ = pqvcs_kernel::json::write_error_envelope_stream(
         ctx.stderr_writer(),
@@ -160,5 +161,112 @@ mod tests {
             rendered,
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof create\",\"ok\":false,\"error\":{\"kind\":\"proof_creation_failed\",\"message\":\"proof creation failed\"}}\n"
         );
+    }
+
+    #[test]
+    fn write_warning_buffers_in_json_mode_and_prints_in_human_mode() {
+        let human_stdout = crate::run_context::OutputBuffer::new();
+        let human_stderr = crate::run_context::OutputBuffer::new();
+        let human_ctx =
+            crate::run_context::RunContext::without_directory(crate::term::Presentation::plain())
+                .with_output_buffers(human_stdout, human_stderr.clone());
+        human_ctx.write_warning("disk almost full");
+        assert_eq!(
+            String::from_utf8(human_stderr.take_bytes()).unwrap(),
+            "ord: warning: disk almost full\n"
+        );
+        assert!(human_ctx.take_warnings().is_empty());
+
+        let json_stdout = crate::run_context::OutputBuffer::new();
+        let json_stderr = crate::run_context::OutputBuffer::new();
+        let json_ctx =
+            crate::run_context::RunContext::without_directory(crate::term::Presentation::json())
+                .with_output_buffers(json_stdout, json_stderr.clone());
+        json_ctx.write_warning("first warning");
+        json_ctx.write_warning("second warning");
+        assert_eq!(String::from_utf8(json_stderr.take_bytes()).unwrap(), "");
+        assert_eq!(
+            json_ctx.take_warnings(),
+            vec!["first warning".to_owned(), "second warning".to_owned()]
+        );
+        assert!(json_ctx.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn success_with_warnings_omits_field_when_empty_and_merges_when_present() {
+        let ctx =
+            crate::run_context::RunContext::without_directory(crate::term::Presentation::json());
+        let empty = ctx.json_success("status", Json::Object(vec![("ok_flag", Json::Bool(true))]));
+        assert_eq!(
+            empty,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{\"ok_flag\":true}}\n"
+        );
+
+        ctx.write_warning("buffered warning");
+        let added = ctx.json_success("status", Json::Object(vec![("ok_flag", Json::Bool(true))]));
+        assert_eq!(
+            added,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{\"ok_flag\":true,\"warnings\":[\"buffered warning\"]}}\n"
+        );
+
+        ctx.write_warning("extra warning");
+        let merged = ctx.json_success(
+            "status",
+            Json::Object(vec![
+                ("ok_flag", Json::Bool(true)),
+                (
+                    "warnings",
+                    Json::Array(vec![Json::text("existing warning")]),
+                ),
+            ]),
+        );
+        assert_eq!(
+            merged,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{\"ok_flag\":true,\"warnings\":[\"existing warning\",\"extra warning\"]}}\n"
+        );
+        assert_eq!(merged.matches("\"warnings\"").count(), 1);
+    }
+
+    #[test]
+    fn write_warnings_field_omits_when_empty_and_drains_when_non_empty() {
+        let ctx =
+            crate::run_context::RunContext::without_directory(crate::term::Presentation::json());
+        let without = success_stream("version", 128, |w| {
+            w.object(|obj| {
+                obj.field_str("product", "Ordinality");
+                ctx.write_json_warnings(obj);
+            });
+        });
+        assert!(!without.contains("\"warnings\""));
+
+        ctx.write_warning("streamed warning");
+        let with = success_stream("version", 128, |w| {
+            w.object(|obj| {
+                obj.field_str("product", "Ordinality");
+                ctx.write_json_warnings(obj);
+            });
+        });
+        assert_eq!(
+            with,
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\",\"warnings\":[\"streamed warning\"]}}\n"
+        );
+        assert!(ctx.take_warnings().is_empty());
+    }
+
+    #[test]
+    fn eprint_error_stream_discards_buffered_warnings_and_emits_only_error_envelope() {
+        let stdout_buf = crate::run_context::OutputBuffer::new();
+        let stderr_buf = crate::run_context::OutputBuffer::new();
+        let ctx =
+            crate::run_context::RunContext::without_directory(crate::term::Presentation::json())
+                .with_output_buffers(stdout_buf.clone(), stderr_buf.clone());
+        ctx.write_warning("should be discarded");
+        eprint_error_stream(&ctx, "status", &CliError::NoRepository);
+        assert!(stdout_buf.take_bytes().is_empty());
+        assert_eq!(
+            String::from_utf8(stderr_buf.take_bytes()).unwrap(),
+            error("status", &CliError::NoRepository)
+        );
+        assert!(ctx.take_warnings().is_empty());
     }
 }

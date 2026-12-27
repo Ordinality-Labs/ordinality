@@ -424,6 +424,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                             }
                         });
                         obj.field_str("scope", PrefScope::Global.as_str());
+                        ctx.write_json_warnings(obj);
                     });
                 })
             } else {
@@ -455,6 +456,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                             }
                         });
                         obj.field_str("scope", PrefScope::Local.as_str());
+                        ctx.write_json_warnings(obj);
                     });
                 })
             } else {
@@ -483,6 +485,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                             }
                         });
                         obj.field_str("scope", "merged");
+                        ctx.write_json_warnings(obj);
                     });
                 })
             } else {
@@ -519,6 +522,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     if scope == ConfigScope::Local {
                         obj.field_str("scope", PrefScope::Repo.as_str());
                     }
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -559,6 +563,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
         json::print_success_stream(ctx, "config get", |w| {
             w.object(|obj| {
                 write_text_entry(obj, &pref_key.as_key_string(), &value, true, active_scope);
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -739,6 +744,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     key.write_json_field(obj, "value", repo.config());
                     obj.field_bool("mutable", true);
                     obj.field_str("scope", PrefScope::Repo.as_str());
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -792,6 +798,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     true,
                     target_scope,
                 );
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -854,6 +861,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     key.write_json_field(obj, "value", repo.config());
                     obj.field_bool("mutable", true);
                     obj.field_str("scope", PrefScope::Repo.as_str());
+                    ctx.write_json_warnings(obj);
                 });
             });
         }
@@ -889,6 +897,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_null("value");
                 obj.field_bool("mutable", true);
                 obj.field_str("scope", target_scope.as_str());
+                ctx.write_json_warnings(obj);
             });
         })
     } else {
@@ -916,6 +925,7 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 obj.field_str("path", &display);
                 obj.field_str("scope", active_scope.as_str());
+                ctx.write_json_warnings(obj);
             });
         })
     } else {

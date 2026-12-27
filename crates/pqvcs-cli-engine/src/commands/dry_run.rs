@@ -72,9 +72,7 @@ pub fn run_dry_run<T>(
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let simulated_view = if idx.current_view().is_some() {
         let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !ctx.is_json() {
-            print_snapshot_warnings(ctx, &scan.report);
-        }
+        print_snapshot_warnings(ctx, &scan.report);
         scan.changed.map(|(view, _)| view)
     } else {
         None

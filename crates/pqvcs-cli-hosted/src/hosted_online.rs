@@ -21,7 +21,7 @@ use super::hosted::{
 };
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::repo::Repo;
 
 const DEFAULT_TIMEOUT_MS: u64 = 15_000;
@@ -306,7 +306,7 @@ pub(crate) fn proof_push(
     }
     let receipt_digest = change_proof::sha384(&response.result);
     if ctx.is_json() {
-        ctx.print_stdout(&json::success(
+        ctx.print_stdout(&ctx.json_success(
             "hosted proof-push",
             Json::Object(vec![
                 ("schema", Json::text("ordinality.hosted-proof-push.v1")),
@@ -388,7 +388,7 @@ pub(crate) fn sync_status(
     };
 
     if ctx.is_json() {
-        ctx.print_stdout(&json::success(
+        ctx.print_stdout(&ctx.json_success(
             "hosted sync-status",
             Json::Object(vec![
                 ("schema", Json::text("ordinality.hosted-sync-status.v1")),

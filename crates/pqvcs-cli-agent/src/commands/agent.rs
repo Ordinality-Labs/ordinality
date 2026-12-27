@@ -795,13 +795,11 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     if ctx.is_json() {
-        return json::print_success_stream(ctx, "agent list", |w| {
-            w.object(|obj| {
-                obj.field_array("runs", |arr| {
-                    for summary in &runs {
-                        arr.object(|item| write_run_summary_fields(item, summary));
-                    }
-                });
+        return ctx.print_json_object("agent list", |obj| {
+            obj.field_array("runs", |arr| {
+                for summary in &runs {
+                    arr.object(|item| write_run_summary_fields(item, summary));
+                }
             });
         });
     }
@@ -911,6 +909,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_array("files", |arr| write_diff_files(arr, diffs, args.patch));
                     obj.field_object("summary", |s| write_diff_summary(s, diffs));
                 }
+                ctx.write_json_warnings(obj);
             });
         });
     }

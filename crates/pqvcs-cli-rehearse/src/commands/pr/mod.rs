@@ -30,7 +30,7 @@ use crate::forge::{
     MergeRequestOptions, PlannedForgeOp, ReviewAction, ReviewRequest,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json::Json;
 use crate::repo::LockMode;
 use pqvcs_cli_git::git::remotes::{
     collect_stack_branches, current_attached_branch, resolve_remote_trunk,
@@ -259,7 +259,7 @@ fn list(args: &PrListArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("state", Json::text(&args.state)),
             ("requests", Json::Array(requests)),
         ]);
-        ctx.print_stdout(&json::success("pr list", data))
+        ctx.print_stdout(&ctx.json_success("pr list", data))
     } else {
         let mut out = String::new();
         if items.is_empty() {
@@ -321,7 +321,7 @@ fn view(args: &PrViewArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("draft", Json::Bool(item.is_draft)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        ctx.print_stdout(&json::success("pr view", data))
+        ctx.print_stdout(&ctx.json_success("pr view", data))
     } else {
         let mut out = String::new();
         let _ = writeln!(
@@ -680,7 +680,7 @@ fn render_create_output(
             ),
             ("requests", Json::Array(requests)),
         ]);
-        ctx.print_stdout(&json::success("pr create", data))
+        ctx.print_stdout(&ctx.json_success("pr create", data))
     } else {
         let mut out = String::new();
         if dry_run && !pushed.is_empty() {
@@ -777,7 +777,7 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
                 Json::Array(planned_cmd.iter().map(Json::text).collect()),
             ));
         }
-        ctx.print_stdout(&json::success("pr review", Json::Object(fields)))
+        ctx.print_stdout(&ctx.json_success("pr review", Json::Object(fields)))
     } else if args.dry_run {
         let mut out = String::new();
         let _ = writeln!(
@@ -842,7 +842,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
                 Json::Array(planned_cmd.iter().map(Json::text).collect()),
             ));
         }
-        ctx.print_stdout(&json::success("pr merge", Json::Object(fields)))
+        ctx.print_stdout(&ctx.json_success("pr merge", Json::Object(fields)))
     } else if args.dry_run {
         let mut out = String::new();
         let _ = writeln!(
