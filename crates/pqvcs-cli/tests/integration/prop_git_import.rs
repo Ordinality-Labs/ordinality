@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 
-use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -22,9 +21,11 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{cat_file_batch_all, init_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{git_ok, git_stdin, init_default_in_process, GitProbe};
+use pqvcs_cli_test_support::git::{cat_file_batch_all, git_ok, git_stdin, GitProbe};
 use pqvcs_cli_test_support::{self as common, checked, load, OrdHarness, Rng};
+
+mod templates;
+use templates::ShardTemplates;
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const BASE_CONTENT: &[u8] = b"base\n";
@@ -672,22 +673,32 @@ struct Oracle {
     objects: HashMap<String, (String, Vec<u8>)>,
 }
 
-fn commit_graph(ord: &OrdHarness, freeze: &Freeze) -> BTreeMap<String, Vec<String>> {
-    let mut tips: BTreeSet<String> = freeze.refs.values().cloned().collect();
-    tips.insert(resolve_head(freeze));
-    let mut args = vec!["rev-list", "--parents"];
-    let tip_refs: Vec<&str> = tips.iter().map(String::as_str).collect();
-    args.extend(tip_refs);
-    let out = git_ok(ord, &args);
+fn commit_graph(
+    freeze: &Freeze,
+    objects: &HashMap<String, (String, Vec<u8>)>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut worklist: Vec<String> = freeze.refs.values().cloned().collect();
+    worklist.push(resolve_head(freeze));
     let mut graph = BTreeMap::new();
-    for line in String::from_utf8(out).unwrap().lines() {
-        let mut parts = line.split_whitespace();
-        if let Some(commit) = parts.next() {
-            graph.insert(
-                commit.to_owned(),
-                parts.map(str::to_owned).collect::<Vec<_>>(),
-            );
+    while let Some(commit_id) = worklist.pop() {
+        if graph.contains_key(&commit_id) {
+            continue;
         }
+        let (kind, body) = objects
+            .get(&commit_id)
+            .unwrap_or_else(|| panic!("missing Git commit object {commit_id}"));
+        assert_eq!(
+            kind, "commit",
+            "expected commit object for {commit_id}, got {kind}"
+        );
+        let parsed = parse_commit_body(FORMAT, body).unwrap();
+        let parents: Vec<String> = parsed.parents.iter().map(hex_id).collect();
+        for parent in &parents {
+            if !graph.contains_key(parent) {
+                worklist.push(parent.clone());
+            }
+        }
+        graph.insert(commit_id, parents);
     }
     graph
 }
@@ -966,89 +977,92 @@ fn validate_import(
     freeze_before: &Freeze,
     oracle: &Oracle,
 ) -> Result<(), TestCaseError> {
-    let mut by_git: HashMap<GitId, ObjectId> = before.by_git.clone();
-    let mut duplicate_failures = Vec::new();
-    for record in &evidence.all_records {
-        if let Some(old) = by_git.get(&record.id) {
-            if old != &record.revision {
-                duplicate_failures.push((record.id.clone(), old.clone(), record.revision.clone()));
-            }
-        } else {
-            by_git.insert(record.id.clone(), record.revision.clone());
-        }
-    }
-    prop_assert!(
-        duplicate_failures.is_empty(),
-        "Git IDs with two revisions: {duplicate_failures:?}"
-    );
-
-    let expected_new: BTreeSet<String> = oracle
-        .graph
-        .keys()
-        .filter(|id| !before.by_git.contains_key(&git_id(id)))
-        .cloned()
-        .collect();
-    let actual_new: BTreeSet<String> = evidence
-        .sync
-        .commits
-        .iter()
-        .map(|id| with_index(ord, |repo, _| hex_id(&load::<GitCommitRecord>(repo, id).id)))
-        .collect();
-    let actual_new_count = actual_new.len();
-    prop_assert_eq!(actual_new, expected_new);
-    prop_assert_eq!(
-        evidence.sync.commits.len(),
-        actual_new_count,
-        "one imported commit appears twice"
-    );
-    prop_assert_eq!(evidence.sync.commits.len(), evidence.sync.revisions.len());
-
-    let sync_refs: BTreeMap<Vec<u8>, GitId> = evidence.sync.refs().iter().cloned().collect();
-    let actual_refs: BTreeMap<Vec<u8>, GitId> = freeze_before
-        .refs
-        .iter()
-        .filter_map(|(name, id)| {
-            branch_for_ref(name.as_bytes()).map(|_| (name.as_bytes().to_vec(), git_id(id)))
-        })
-        .collect();
-    prop_assert_eq!(&sync_refs, &actual_refs);
-    let expected_head = expected_head_state(freeze_before);
-    prop_assert_eq!(&evidence.sync.head, &expected_head);
-    if let Some(export_sync) = &evidence.export_sync {
-        prop_assert!(
-            export_sync.commits.is_empty(),
-            "the following export wrote commits"
-        );
-        let export_refs: BTreeMap<Vec<u8>, GitId> = export_sync.refs().iter().cloned().collect();
-        prop_assert_eq!(&export_refs, &actual_refs);
-        prop_assert_eq!(&export_sync.head, &expected_head);
-    }
-
-    let mut expected_branches = BTreeMap::new();
-    for (name, id) in &freeze_before.refs {
-        if let Some(branch) = branch_for_ref(name.as_bytes()) {
-            let revision = by_git
-                .get(&git_id(id))
-                .expect("final managed ref has no mapped Revision")
-                .clone();
-            expected_branches.insert(branch, revision);
-        }
-    }
-    let actual_branches: BTreeMap<Vec<u8>, ObjectId> =
-        evidence.view.branches().iter().cloned().collect();
-    prop_assert_eq!(actual_branches, expected_branches);
-
-    let head_commit = resolve_head(freeze_before);
-    let head_revision = by_git.get(&git_id(&head_commit)).unwrap();
     with_index(ord, |repo, _| {
+        let mut by_git: HashMap<GitId, ObjectId> = before.by_git.clone();
+        let mut duplicate_failures = Vec::new();
+        for record in &evidence.all_records {
+            if let Some(old) = by_git.get(&record.id) {
+                if old != &record.revision {
+                    duplicate_failures.push((
+                        record.id.clone(),
+                        old.clone(),
+                        record.revision.clone(),
+                    ));
+                }
+            } else {
+                by_git.insert(record.id.clone(), record.revision.clone());
+            }
+        }
+        prop_assert!(
+            duplicate_failures.is_empty(),
+            "Git IDs with two revisions: {duplicate_failures:?}"
+        );
+
+        let expected_new: BTreeSet<String> = oracle
+            .graph
+            .keys()
+            .filter(|id| !before.by_git.contains_key(&git_id(id)))
+            .cloned()
+            .collect();
+        let actual_new: BTreeSet<String> = evidence
+            .sync
+            .commits
+            .iter()
+            .map(|id| hex_id(&load::<GitCommitRecord>(repo, id).id))
+            .collect();
+        let actual_new_count = actual_new.len();
+        prop_assert_eq!(actual_new, expected_new);
+        prop_assert_eq!(
+            evidence.sync.commits.len(),
+            actual_new_count,
+            "one imported commit appears twice"
+        );
+        prop_assert_eq!(evidence.sync.commits.len(), evidence.sync.revisions.len());
+
+        let sync_refs: BTreeMap<Vec<u8>, GitId> = evidence.sync.refs().iter().cloned().collect();
+        let actual_refs: BTreeMap<Vec<u8>, GitId> = freeze_before
+            .refs
+            .iter()
+            .filter_map(|(name, id)| {
+                branch_for_ref(name.as_bytes()).map(|_| (name.as_bytes().to_vec(), git_id(id)))
+            })
+            .collect();
+        prop_assert_eq!(&sync_refs, &actual_refs);
+        let expected_head = expected_head_state(freeze_before);
+        prop_assert_eq!(&evidence.sync.head, &expected_head);
+        if let Some(export_sync) = &evidence.export_sync {
+            prop_assert!(
+                export_sync.commits.is_empty(),
+                "the following export wrote commits"
+            );
+            let export_refs: BTreeMap<Vec<u8>, GitId> =
+                export_sync.refs().iter().cloned().collect();
+            prop_assert_eq!(&export_refs, &actual_refs);
+            prop_assert_eq!(&export_sync.head, &expected_head);
+        }
+
+        let mut expected_branches = BTreeMap::new();
+        for (name, id) in &freeze_before.refs {
+            if let Some(branch) = branch_for_ref(name.as_bytes()) {
+                let revision = by_git
+                    .get(&git_id(id))
+                    .expect("final managed ref has no mapped Revision")
+                    .clone();
+                expected_branches.insert(branch, revision);
+            }
+        }
+        let actual_branches: BTreeMap<Vec<u8>, ObjectId> =
+            evidence.view.branches().iter().cloned().collect();
+        prop_assert_eq!(actual_branches, expected_branches);
+
+        let head_commit = resolve_head(freeze_before);
+        let head_revision = by_git.get(&git_id(&head_commit)).unwrap();
         let working: Change = load(repo, &evidence.view.working_copy);
         prop_assert_eq!(working.parents.first(), Some(head_revision));
         let parent: Change = load(repo, head_revision);
         prop_assert_eq!(working.tree, parent.tree);
-        Ok::<(), TestCaseError>(())
-    })?;
-    let imported: Vec<(GitCommitRecord, Change)> = with_index(ord, |repo, _| {
-        evidence
+
+        let imported: Vec<(GitCommitRecord, Change)> = evidence
             .sync
             .commits
             .iter()
@@ -1059,124 +1073,106 @@ fn validate_import(
                     load::<Change>(repo, revision_id),
                 )
             })
-            .collect()
-    });
-    let positions: HashMap<GitId, usize> = imported
-        .iter()
-        .enumerate()
-        .map(|(position, (record, _))| (record.id.clone(), position))
-        .collect();
-    let mut latest = before.latest.clone();
-    let mut known_ids: BTreeSet<ChangeId> = before.latest.keys().copied().collect();
-    let mut working_taken = false;
-    for (position, (record, change)) in imported.iter().enumerate() {
-        let revision_id = &evidence.sync.revisions[position];
-        prop_assert_eq!(&record.revision, revision_id);
-        prop_assert_eq!(record.origin, Origin::Observed);
-        prop_assert_eq!(
-            git_object_id(FORMAT, GitObjectType::Commit, &record.body),
-            record.id.clone()
-        );
-        let id_hex = hex_id(&record.id);
-        let object = oracle.objects.get(&id_hex).unwrap();
-        prop_assert_eq!(object.0.as_str(), "commit");
-        prop_assert_eq!(&record.body, &object.1);
-
-        let parsed = parse_commit_body(FORMAT, &record.body).unwrap();
-        prop_assert_eq!(change.description.as_slice(), parsed.message);
-        prop_assert_eq!(
-            change.time,
-            parsed.committer_time.unwrap() * 1_000,
-            "committer time"
-        );
-        for parent in &parsed.parents {
-            if let Some(old_position) = positions.get(parent) {
-                prop_assert!(*old_position < position, "parent after child in import");
-            }
-        }
-        let parents: Vec<ObjectId> = parsed
-            .parents
-            .iter()
-            .map(|parent| {
-                by_git
-                    .get(parent)
-                    .expect("small generated histories have no boundary parent")
-                    .clone()
-            })
             .collect();
-        prop_assert_eq!(&change.parents, &parents);
-
-        let takes_working = parsed.ord_change.is_none()
-            && before.wc_first_git.is_some()
-            && parsed.parents.first() == before.wc_first_git.as_ref()
-            && !working_taken;
-        if takes_working {
-            working_taken = true;
-        }
-        let expected_change = parsed
-            .ord_change
-            .or_else(|| takes_working.then_some(before.working.id));
-        if let Some(expected) = expected_change {
-            prop_assert_eq!(change.id, expected);
-        } else {
-            prop_assert!(
-                change.id != before.working.id,
-                "more than one imported commit took the working copy's Change_ID"
+        let positions: HashMap<GitId, usize> = imported
+            .iter()
+            .enumerate()
+            .map(|(position, (record, _))| (record.id.clone(), position))
+            .collect();
+        let mut latest = before.latest.clone();
+        let mut known_ids: BTreeSet<ChangeId> = before.latest.keys().copied().collect();
+        let mut working_taken = false;
+        for (position, (record, change)) in imported.iter().enumerate() {
+            let revision_id = &evidence.sync.revisions[position];
+            prop_assert_eq!(&record.revision, revision_id);
+            prop_assert_eq!(record.origin, Origin::Observed);
+            prop_assert_eq!(
+                git_object_id(FORMAT, GitObjectType::Commit, &record.body),
+                record.id.clone()
             );
-            prop_assert!(
-                !known_ids.contains(&change.id),
-                "a fresh Change_ID collided with an existing Change"
-            );
-        }
-        let expected_predecessors: Vec<_> = latest.get(&change.id).cloned().into_iter().collect();
-        prop_assert_eq!(
-            change.predecessors.as_slice(),
-            expected_predecessors.as_slice()
-        );
-        latest.insert(change.id, revision_id.clone());
-        known_ids.insert(change.id);
+            let id_hex = hex_id(&record.id);
+            let object = oracle.objects.get(&id_hex).unwrap();
+            prop_assert_eq!(object.0.as_str(), "commit");
+            prop_assert_eq!(&record.body, &object.1);
 
-        with_index(ord, |repo, _| check_tree(repo, change, record, oracle))?;
-    }
-    Ok(())
+            let parsed = parse_commit_body(FORMAT, &record.body).unwrap();
+            prop_assert_eq!(change.description.as_slice(), parsed.message);
+            prop_assert_eq!(
+                change.time,
+                parsed.committer_time.unwrap() * 1_000,
+                "committer time"
+            );
+            for parent in &parsed.parents {
+                if let Some(old_position) = positions.get(parent) {
+                    prop_assert!(*old_position < position, "parent after child in import");
+                }
+            }
+            let parents: Vec<ObjectId> = parsed
+                .parents
+                .iter()
+                .map(|parent| {
+                    by_git
+                        .get(parent)
+                        .expect("small generated histories have no boundary parent")
+                        .clone()
+                })
+                .collect();
+            prop_assert_eq!(&change.parents, &parents);
+
+            let takes_working = parsed.ord_change.is_none()
+                && before.wc_first_git.is_some()
+                && parsed.parents.first() == before.wc_first_git.as_ref()
+                && !working_taken;
+            if takes_working {
+                working_taken = true;
+            }
+            let expected_change = parsed
+                .ord_change
+                .or_else(|| takes_working.then_some(before.working.id));
+            if let Some(expected) = expected_change {
+                prop_assert_eq!(change.id, expected);
+            } else {
+                prop_assert!(
+                    change.id != before.working.id,
+                    "more than one imported commit took the working copy's Change_ID"
+                );
+                prop_assert!(
+                    !known_ids.contains(&change.id),
+                    "a fresh Change_ID collided with an existing Change"
+                );
+            }
+            let expected_predecessors: Vec<_> =
+                latest.get(&change.id).cloned().into_iter().collect();
+            prop_assert_eq!(
+                change.predecessors.as_slice(),
+                expected_predecessors.as_slice()
+            );
+            latest.insert(change.id, revision_id.clone());
+            known_ids.insert(change.id);
+
+            check_tree(repo, change, record, oracle)?;
+        }
+        Ok(())
+    })
 }
 
-fn run_case(seed: u64, template: &RepoTemplate, base: &str) -> Result<(), TestCaseError> {
-    let ord = template.instantiate("git-import-prop");
-    let probe = GitProbe::new(&ord);
-
-    let setup_tip = match seed % 10 {
-        0..=3 => {
-            probe.status_in_process(&ord);
-            base.to_owned()
-        }
-        4..=7 => {
-            probe.save_in_process(
-                &ord,
-                &SaveArgs {
-                    message: Some("setup export".to_owned()),
-                    include: Vec::new(),
-                    allow_empty: true,
-                    amend: false,
-                    no_verify: false,
-                    verbose: false,
-                    patch: false,
-                    paths: Vec::new(),
-                },
-            );
-            head_hex(&ord)
-        }
-        _ => base.to_owned(),
+fn run_case(seed: u64, templates: &ShardTemplates) -> Result<(), TestCaseError> {
+    let (template, setup_tip) = match seed % 10 {
+        0..=3 => (&templates.imported, templates.base_tip.as_str()),
+        4..=7 => (&templates.exported, templates.exported_tip.as_str()),
+        _ => (&templates.raw, templates.base_tip.as_str()),
     };
+    let ord = template.instantiate("git-import-prop");
 
-    generate_history(&ord, seed, base.to_owned(), setup_tip);
+    generate_history(&ord, seed, templates.base_tip.clone(), setup_tip.to_owned());
     let (freeze_before, objects) = freeze_with_objects(&ord);
     let oracle = Oracle {
-        graph: commit_graph(&ord, &freeze_before),
+        graph: commit_graph(&freeze_before, &objects),
         objects,
     };
     let before = before_state(&ord);
 
+    let probe = GitProbe::new(&ord);
     probe.status_in_process(&ord);
     let freeze_after = freeze(&ord);
     prop_assert_eq!(
@@ -1232,21 +1228,12 @@ fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let mut base = None;
-    let template = RepoTemplate::new("git-import-template", |ord| {
-        init_git(ord, "false");
-        init_default_in_process(ord);
-        write_worktree(ord, "base.txt", BASE_CONTENT);
-        git_ok(ord, &["add", "--", "base.txt"]);
-        git_ok(ord, &["commit", "-q", "-m", "base"]);
-        base = Some(head_hex(ord));
-    });
-    let base = base.expect("base template recorded HEAD");
+    let templates = ShardTemplates::new();
     common::run_property_shard(
         count,
         IMPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
-        |&seed| run_case(seed, &template, &base),
+        |&seed| run_case(seed, &templates),
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
