@@ -335,6 +335,9 @@ fn help_describes_network_commands_and_current_flag_contracts() {
         "ord --help must not claim it runs entirely locally:\n{top_text}"
     );
     for needle in [
+        "ord clone",
+        "ord pull",
+        "ord pr",
         "ord git fetch",
         "ord git push",
         "ord rehearse --github",
@@ -413,10 +416,44 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert_eq!(top_help.status.code(), Some(0));
     let top_text = String::from_utf8_lossy(&top_help.stdout);
 
-    // Verify all four README category headings appear in `ord --help` and list
+    let help_all = ord.run(["help", "--all"]);
+    assert_eq!(help_all.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&help_all.stdout),
+        top_text,
+        "expected `ord help --all` to match `ord --help`"
+    );
+
+    let short_help = ord.run(["-h"]);
+    assert_eq!(short_help.status.code(), Some(0));
+    let short_text = String::from_utf8_lossy(&short_help.stdout);
+    assert!(
+        short_text.lines().count() <= 40,
+        "expected `ord -h` to fit within 40 lines, got {}:\n{short_text}",
+        short_text.lines().count()
+    );
+    assert!(short_text.contains("Core commands:\n"), "{short_text}");
+    assert!(short_text.contains("[aliases: bookmark]"), "{short_text}");
+    assert!(short_text.contains("[aliases: checkout]"), "{short_text}");
+    assert!(short_text.contains("ord --help"), "{short_text}");
+    assert!(short_text.contains("ord help --all"), "{short_text}");
+    assert!(!short_text.contains("  hosted"), "{short_text}");
+    assert!(!short_text.contains("  rehearse"), "{short_text}");
+
+    let bare_ord = ord.run(std::iter::empty::<&str>());
+    assert_eq!(bare_ord.status.code(), Some(2));
+    assert!(bare_ord.stdout.is_empty());
+    let bare_text = String::from_utf8_lossy(&bare_ord.stderr);
+    assert_eq!(
+        bare_text, short_text,
+        "expected bare `ord` stderr to match compact `ord -h` output"
+    );
+
+    // Verify all five category headings appear in `ord --help` and list
     // all 46 visible local-ready commands, omitting `hosted` and `rehearse`.
     let category_headings = [
         "Repository and everyday workflow:\n",
+        "Setup, maintenance, and diagnostics:\n",
         "History editing and conflict resolution:\n",
         "Agent control, proofs, and verification:\n",
         "Inspection and Git colocation:\n",
