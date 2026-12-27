@@ -99,9 +99,9 @@ pub trait BridgeContextGitExt {
     /// Always fails closed on invalid `.git` directories.
     fn validated_dot_git(&mut self, repo: &Repo) -> Result<PathBuf, CliError>;
 
-    /// Whether `<dot_git>/info/sparse-checkout` exists, cached for this
+    /// Whether `<git_dir>/info/sparse-checkout` exists, cached for this
     /// invocation.
-    fn sparse_checkout_exists(&mut self, dot_git: &Path) -> bool;
+    fn sparse_checkout_exists(&mut self, git_dirs: &ResolvedGitDirs) -> bool;
 
     /// Whether `.ord/git/export-pending` is currently present on disk, cached
     /// until invalidated by export recovery, export execution, or index update.
@@ -213,14 +213,13 @@ impl BridgeContextGitExt for BridgeContext {
         self.resolved_git_dirs(repo).map(|dirs| dirs.git_dir)
     }
 
-    fn sparse_checkout_exists(&mut self, dot_git: &Path) -> bool {
+    fn sparse_checkout_exists(&mut self, git_dirs: &ResolvedGitDirs) -> bool {
         let state = state_mut(self);
         if let Some(exists) = state.probes.sparse_checkout {
             return exists;
         }
-        let exists = dot_git
-            .join("info")
-            .join("sparse-checkout")
+        let exists = git_dirs
+            .sparse_checkout_path()
             .try_exists()
             .unwrap_or(false);
         state.probes.sparse_checkout = Some(exists);
@@ -359,17 +358,17 @@ pub(crate) fn set_mapping_or_sync_point(
     }
 }
 
-/// Builds the Git exclude file list (lowest precedence first) from a validated
-/// `.git` directory and effective [`GitConfig`].
-fn excludes_from_config(dot_git: &Path, cfg: &GitConfig) -> Vec<(ExcludeSource, PathBuf)> {
+/// Builds the Git exclude file list (lowest precedence first) from validated
+/// [`ResolvedGitDirs`] and effective [`GitConfig`].
+fn excludes_from_config(
+    git_dirs: &ResolvedGitDirs,
+    cfg: &GitConfig,
+) -> Vec<(ExcludeSource, PathBuf)> {
     let mut files = Vec::with_capacity(2);
     if let Some(path) = &cfg.excludes_file {
         files.push((ExcludeSource::ExcludesFile, path.clone()));
     }
-    files.push((
-        ExcludeSource::InfoExclude,
-        dot_git.join("info").join("exclude"),
-    ));
+    files.push((ExcludeSource::InfoExclude, git_dirs.info_exclude_path()));
     files
 }
 
@@ -410,9 +409,9 @@ fn git_wc_rules_inner(
         rules.excludes = Some(Vec::new());
         return Ok(rules);
     }
-    let dot_git = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.validated_dot_git(repo)?,
-        None => colocate::validate_dot_git(repo.root())?,
+    let git_dirs = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.resolved_git_dirs(repo)?,
+        None => colocate::resolve_git_dirs(repo.root())?,
     };
     let cached = match (
         ctx.as_deref_mut().and_then(BridgeContextGitExt::take_git),
@@ -437,12 +436,11 @@ fn git_wc_rules_inner(
     let (git, cfg) = if let Some((cached_git, cfg)) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
         rules.ignore_case = cfg.ignorecase;
-        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+        rules.excludes = Some(excludes_from_config(&git_dirs, &cfg));
         let sparse_file = match ctx.as_deref_mut() {
-            Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
-            None => dot_git
-                .join("info")
-                .join("sparse-checkout")
+            Some(ctx) => ctx.sparse_checkout_exists(&git_dirs),
+            None => git_dirs
+                .sparse_checkout_path()
                 .try_exists()
                 .unwrap_or(false),
         };
@@ -497,7 +495,7 @@ fn git_wc_rules_inner(
                         if let Some(cfg) = config::read_cached_config_when_git_unavailable(repo)? {
                             rules.symlinks_as_files |= !cfg.symlinks;
                             rules.ignore_case = cfg.ignorecase;
-                            rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+                            rules.excludes = Some(excludes_from_config(&git_dirs, &cfg));
                         }
                         return Ok(rules);
                     }
@@ -508,14 +506,13 @@ fn git_wc_rules_inner(
         };
         rules.symlinks_as_files |= !cfg.symlinks;
         rules.ignore_case = cfg.ignorecase;
-        rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
+        rules.excludes = Some(excludes_from_config(&git_dirs, &cfg));
         (git, cfg)
     };
     let sparse_file = match ctx.as_deref_mut() {
-        Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
-        None => dot_git
-            .join("info")
-            .join("sparse-checkout")
+        Some(ctx) => ctx.sparse_checkout_exists(&git_dirs),
+        None => git_dirs
+            .sparse_checkout_path()
             .try_exists()
             .unwrap_or(false),
     };
