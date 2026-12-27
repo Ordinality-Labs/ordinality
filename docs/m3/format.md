@@ -620,7 +620,7 @@ M3 adds one kind to the [M2 Tree](../m2/format.md#3-tree-pqvcstreev1) (Requireme
 | --- | --- | --- | --- |
 | 6 | submodule | Object_ID of a Git_Link | `160000` (octal) |
 
-The Tree decoder accepts any well-formed target Object_ID for kind 6, without reading the target or requiring its tag to be `pqvcs/gitlink/v1`. A verifier must not reject such a Tree as malformed just because the target has a different kind; checkout treats a non-Git_Link target as a kind mismatch. An M2 reader rejects the new kind. The kernel's shared kind decoder also accepts kind 6 with a present Object_ID on a [Conflict side](../m2/format.md#7-conflict-pqvcsconflictv1).
+The Tree decoder accepts any well-formed target Object_ID for kind 6, without reading the target or requiring its tag to be `pqvcs/gitlink/v1`. A verifier must not reject such a Tree as malformed just because the target has a different kind; checkout treats a non-Git_Link target as a kind mismatch. An M2 reader rejects the new kind. The kernel's shared kind decoder also accepts kind 6 with a present Object_ID on a [Conflict side](../m2/format.md#7-conflict-pqvcsconflictv1-pqvcsconflictv2).
 
 ### Worked examples: submodule IDs and a Tree entry
 
