@@ -256,7 +256,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/sign/*",
     "actions/verify-proof/*",
     "deploy/appliance/*",
-    "deploy/helm/ordinality-appliance/*",
+    "deploy/helm/*",
     "editors/vscode/*",
     "packaging/homebrew/*",
     "pyproject.toml",
