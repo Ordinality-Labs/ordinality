@@ -37,7 +37,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "7");
+    line(&mut out, "format", "8");
     line(
         &mut out,
         "version",
@@ -88,6 +88,16 @@ pub fn render_cache(cache: &Cache) -> String {
         &mut out,
         "attributes_file",
         &render_option_path(&cache.config.attributes_file),
+    );
+    line(
+        &mut out,
+        "attributes_file_exists",
+        bool_text(cache.config.attributes_file_exists),
+    );
+    line(
+        &mut out,
+        "info_attributes_exists",
+        bool_text(cache.config.info_attributes_exists),
     );
     line(
         &mut out,
@@ -247,6 +257,8 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut editor = None;
     let mut excludes_file = None;
     let mut attributes_file = None;
+    let mut attributes_file_exists = None;
+    let mut info_attributes_exists = None;
     let mut object_format = None;
     let mut ref_storage = None;
     let mut sparse_checkout = None;
@@ -276,7 +288,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "7")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "8")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "git_dir" => {
@@ -292,6 +304,12 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
             "excludes_file" => set_once(&mut excludes_file, parse_option_path(value)?)?,
             "attributes_file" => set_once(&mut attributes_file, parse_option_path(value)?)?,
+            "attributes_file_exists" => {
+                set_once(&mut attributes_file_exists, parse_cache_bool(value)?)?
+            }
+            "info_attributes_exists" => {
+                set_once(&mut info_attributes_exists, parse_cache_bool(value)?)?
+            }
             "object_format" => set_once(&mut object_format, parse_cache_object_format(value)?)?,
             "ref_storage" => set_once(&mut ref_storage, parse_cache_ref_storage(value)?)?,
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
@@ -368,6 +386,8 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             editor: editor?,
             excludes_file: excludes_file?,
             attributes_file: attributes_file?,
+            attributes_file_exists: attributes_file_exists?,
+            info_attributes_exists: info_attributes_exists?,
             object_format: object_format?,
             ref_storage: ref_storage?,
             sparse_checkout: sparse_checkout?,
