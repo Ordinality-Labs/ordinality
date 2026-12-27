@@ -411,3 +411,92 @@ fn windows_probe_repo_dir_skips_open_handle_when_precheck_rejects() {
     assert!(opened.is_some());
     assert_eq!(open_calls.get(), 1);
 }
+
+#[test]
+fn deferred_oplog_verification_rejects_foreign_owner_before_reading_frames() {
+    use pqvcs_kernel::log::OpLogFile;
+    use pqvcs_kernel::KernelError;
+
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let oplog = repo.dir().join("oplog");
+    drop(repo);
+
+    // Populate with invalid frame bytes so any frame read would fail with
+    // KernelError::Corrupt instead of the ownership error.
+    fs::write(&oplog, b"\x00\x00\x00\x10corrupt-payload!!").unwrap();
+
+    let deny_owner = |_file: &File, _meta: &fs::Metadata| -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "repository metadata is not owned by the current user; use a repository you own",
+        ))
+    };
+
+    let err = OpLogFile::open_and_stream_verified(&oplog, deny_owner, |_, _, _| {
+        panic!("visit must not run when owner verification fails");
+        #[allow(unreachable_code)]
+        Ok::<(), ()>(())
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied before frame scan, got {err:?}"
+    );
+
+    let err = OpLogFile::open_read_only_and_stream_verified(&oplog, deny_owner, |_, _, _| {
+        panic!("visit must not run when owner verification fails");
+        #[allow(unreachable_code)]
+        Ok::<(), ()>(())
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied before read-only frame scan, got {err:?}"
+    );
+
+    let err = OpLogFile::open_from_offset_and_stream_verified(
+        &oplog,
+        0,
+        Vec::new(),
+        deny_owner,
+        |_| panic!("boundary check must not run when owner verification fails"),
+        |_, _, _| {
+            panic!("visit must not run when owner verification fails");
+            #[allow(unreachable_code)]
+            Ok::<(), ()>(())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied before offset resume scan, got {err:?}"
+    );
+
+    let err = OpLogFile::open_read_only_from_offset_and_stream_verified(
+        &oplog,
+        0,
+        Vec::new(),
+        deny_owner,
+        |_| panic!("boundary check must not run when owner verification fails"),
+        |_, _, _| {
+            panic!("visit must not run when owner verification fails");
+            #[allow(unreachable_code)]
+            Ok::<(), ()>(())
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, KernelError::Io(ref e) if e.kind() == io::ErrorKind::PermissionDenied),
+        "expected PermissionDenied before read-only offset resume scan, got {err:?}"
+    );
+
+    // Valid empty oplog opened through a deferred Repo marks oplog_owner_checked.
+    fs::write(&oplog, b"").unwrap();
+    let deferred =
+        Repo::open_without_oplog_check_with_options(dir.path(), LockMode::Read, None, None)
+            .unwrap();
+    assert!(!deferred.oplog_owner_checked.load(Ordering::Acquire));
+    let (_idx, _report) = crate::ops::OpIndex::open_read_only(&deferred).unwrap();
+    assert!(deferred.oplog_owner_checked.load(Ordering::Acquire));
+}

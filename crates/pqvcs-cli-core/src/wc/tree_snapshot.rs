@@ -11,7 +11,7 @@ use pqvcs_kernel::{DecodeError, KernelError};
 
 use crate::error::CliError;
 use crate::wc::state::FlatEntries;
-use crate::wc::tree::{TreeCache, TreeStats};
+use crate::wc::tree::{SubtreeConflictSummary, TreeCache, TreeStats};
 
 /// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
 #[derive(Clone)]
@@ -114,11 +114,14 @@ impl<V> BoundedLruMap<V> {
     }
 }
 
-/// Owned, LRU-bounded decoded [`Tree`] cache exported from [`super::tree::TreeCache`]
-/// for reuse across phases of a single command invocation.
+/// Owned, LRU-bounded decoded [`Tree`], [`TreeStats`], and conflict-summary
+/// cache exported from [`super::tree::TreeCache`] for reuse across phases of a
+/// single command invocation.
 #[derive(Clone)]
 pub struct CachedTrees {
     pub(super) trees: BoundedLruMap<Option<Rc<Tree>>>,
+    pub(super) stats: BoundedLruMap<Option<TreeStats>>,
+    pub(super) conflict_summaries: BoundedLruMap<SubtreeConflictSummary>,
 }
 
 impl CachedTrees {
@@ -143,21 +146,27 @@ impl std::fmt::Debug for CachedTrees {
         f.debug_struct("CachedTrees")
             .field("len", &self.trees.len())
             .field("max_entries", &self.trees.max_entries)
+            .field("stats_len", &self.stats.len())
+            .field("conflict_summaries_len", &self.conflict_summaries.len())
             .finish()
     }
 }
 
+fn lru_maps_eq<V: PartialEq>(a: &BoundedLruMap<V>, b: &BoundedLruMap<V>) -> bool {
+    a.max_entries == b.max_entries
+        && a.entries.len() == b.entries.len()
+        && a.entries.iter().all(|(id, (value, _))| {
+            b.entries
+                .get(id)
+                .is_some_and(|(other_value, _)| value == other_value)
+        })
+}
+
 impl PartialEq for CachedTrees {
     fn eq(&self, other: &Self) -> bool {
-        self.trees.max_entries == other.trees.max_entries
-            && self.trees.entries.len() == other.trees.entries.len()
-            && self.trees.entries.iter().all(|(id, (value, _))| {
-                other
-                    .trees
-                    .entries
-                    .get(id)
-                    .is_some_and(|(other_value, _)| value == other_value)
-            })
+        lru_maps_eq(&self.trees, &other.trees)
+            && lru_maps_eq(&self.stats, &other.stats)
+            && lru_maps_eq(&self.conflict_summaries, &other.conflict_summaries)
     }
 }
 
@@ -267,19 +276,17 @@ pub struct SnapshotTreeState {
 }
 
 impl<'a> TreeCache<'a> {
-    /// Creates a [`TreeCache`] backed by `store`, seeded with decoded trees
-    /// previously exported via [`Self::into_cached_trees`] while preserving
-    /// their `DEFAULT_TREE_CACHE_CAPACITY` LRU bound.
+    /// Creates a [`TreeCache`] backed by `store`, seeded with decoded trees,
+    /// subtree stats, and conflict summaries previously exported via
+    /// [`Self::into_cached_trees`] while preserving their LRU bounds.
     pub fn with_cached_trees(store: &'a dyn ObjectStore, cached: CachedTrees) -> Self {
-        Self::from_cached_trees(store, cached.trees)
+        Self::from_cached_trees(store, cached)
     }
 
-    /// Exports the bounded decoded [`Tree`] cache for reuse in a later phase
-    /// of the same command invocation.
+    /// Exports the bounded decoded [`Tree`], [`TreeStats`], and conflict
+    /// summary caches for reuse in a later phase of the same command invocation.
     pub fn into_cached_trees(self) -> CachedTrees {
-        CachedTrees {
-            trees: self.into_trees_map(),
-        }
+        self.into_cached_trees_inner()
     }
 
     /// Returns a cached [`Tree`] without reading from the underlying store,

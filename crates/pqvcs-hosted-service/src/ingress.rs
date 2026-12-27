@@ -24,8 +24,10 @@ use pqvcs_hosted_net::{
 };
 use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_scope::{
+    HostedCaller, HostedOperation, HostedScopeService,
+};
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_enrollment::HostedScope as CoreScope;
 
 use crate::admission::{

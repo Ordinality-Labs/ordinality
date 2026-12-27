@@ -20,18 +20,21 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Output};
+#[cfg(test)]
+use std::process::ExitStatus;
+use std::process::Output;
 
+mod no_default;
 mod test_list;
 mod weighted_partition;
 
 pub use test_list::parse_test_list;
 
 #[cfg(test)]
-use test_list::list_command;
+use test_list::{list_command, list_command_with_archive};
 use test_list::{
-    list_command_with_archive, load_precomputed_test_list,
-    validate_precomputed_list_against_archive, verify_outcomes_in_precomputed_listing,
+    load_precomputed_test_list, validate_precomputed_list_against_archive,
+    verify_outcomes_in_precomputed_listing,
 };
 use weighted_partition::{
     plan_weighted_shard, write_weighted_nextest_config, ShardWeights, WEIGHTED_SHARD_PROFILE_NAME,
@@ -484,12 +487,11 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
 
 mod commands;
 
-use commands::{
-    feature_args, lane_run_env, package_args, push_archive_source_args,
-    run_command_with_config_override, target_args,
-};
+use commands::{feature_args, package_args, push_archive_source_args};
 #[cfg(test)]
-use commands::{lane_run_env_with_override, run_command, run_command_with_options};
+use commands::{
+    lane_run_env, lane_run_env_with_override, run_command, run_command_with_options, target_args,
+};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
@@ -912,22 +914,9 @@ fn execute_lane_raw(
         // extraction itself when `archive` is `ArchiveSource::Extract`.
         (listing, Some(precomputed), archive)
     } else {
-        let list_output = runner(
-            list_command_with_archive(
-                kind,
-                plan.package_scope,
-                plan.feature_selection,
-                &selector,
-                cargo_args,
-                archive,
-            ),
-            false,
-            &[],
-        )?;
-        require_success(&list_output, "test list", &context)?;
-        write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
-        let list_json = utf8(&list_output.stdout, "test-list")?;
-        let listing = parse_test_list(&list_json)?;
+        let (listing, merged_list_bytes) =
+            no_default::list_lane_passes(plan, &selector, &context, cargo_args, archive, runner)?;
+        write_debug_evidence(debug_evidence_dir, kind, "list.json", &merged_list_bytes)?;
         (listing, None, archive.map(ArchiveSource::into_reused))
     };
 
@@ -989,20 +978,15 @@ fn execute_lane_raw(
         let config_override = weighted_config_path
             .as_deref()
             .map(|path| (path, WEIGHTED_SHARD_PROFILE_NAME));
-        let run_output = runner(
-            run_command_with_config_override(
-                kind,
-                plan.package_scope,
-                plan.feature_selection,
-                &selector,
-                cargo_args,
-                ci_profile,
-                run_archive,
-                effective_partition,
-                config_override,
-            ),
-            true,
-            lane_run_env(kind, ci_profile),
+        let merged = no_default::run_lane_passes(
+            plan,
+            &selector,
+            cargo_args,
+            ci_profile,
+            run_archive,
+            effective_partition,
+            config_override,
+            runner,
         )?;
         drop(weighted_config_guard);
         if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
@@ -1010,19 +994,18 @@ fn execute_lane_raw(
         {
             validate_precomputed_list_against_archive(precomputed, extract_to)?;
         }
-        let status: ExitStatus = run_output.status;
-        let exit_success = status.success();
-        let exit_status = status.to_string();
-        let diagnostic = output_diagnostic(&run_output);
         write_debug_evidence(
             debug_evidence_dir,
             kind,
             "execution.jsonl",
-            &run_output.stdout,
+            &merged.raw_jsonl,
         )?;
-        let run_json = utf8(&run_output.stdout, "execution")?;
-        let events = parse_execution_events(&run_json)?;
-        (exit_success, exit_status, diagnostic, events)
+        (
+            merged.exit_success,
+            merged.exit_status,
+            merged.diagnostic,
+            merged.events,
+        )
     };
 
     if precomputed_for_post_check.is_some() {

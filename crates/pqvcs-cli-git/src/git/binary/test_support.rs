@@ -82,3 +82,20 @@ pub fn real_git(dir: &Path, args: &[&str]) -> Output {
 pub fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TestDir;
+
+    #[test]
+    fn reexported_test_dir_new_executable_uses_executable_root() {
+        let dir = TestDir::new_executable("pqvcs-git-test-support");
+        let path = dir.path().to_path_buf();
+        assert_eq!(
+            path.parent(),
+            Some(pqvcs_cli_core::test_tmp::executable_root().as_path())
+        );
+        drop(dir);
+        assert!(!path.exists());
+    }
+}
