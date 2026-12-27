@@ -786,12 +786,12 @@ fn reachable_names_from<'a>(
         .collect()
 }
 
-fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
+fn allowed_trust_workspace_dependency(trust: &str, d: &str) -> bool {
     TRUST_CRATES.contains(&trust)
-        && (dependency == trust
-            || dependency == "pqvcs-path-guard"
-            || (trust != "pqvcs-kernel" && dependency == "pqvcs-kernel")
-            || (trust == "pqvcs-sign" && dependency == "pqvcs-keystore"))
+        && (d == trust
+            || d == "pqvcs-path-guard"
+            || (trust != "pqvcs-kernel" && matches!(d, "pqvcs-kernel" | "pqvcs-platform-signers"))
+            || (trust == "pqvcs-sign" && d == "pqvcs-keystore"))
 }
 
 fn check_trust_boundaries(
