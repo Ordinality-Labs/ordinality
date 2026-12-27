@@ -12,7 +12,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     windows_jobs = {
         "windows_build", "windows_static", "windows_e5", "windows_pr_core_build",
-        "windows_secondary_fault_build", "windows_secondary_no_default",
+        "windows_secondary_fault_build", "windows_secondary_no_default_build",
     }
     target_cache_jobs = (
         "linux_build",
@@ -23,7 +23,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
         "windows_e5",
         "windows_pr_core_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "macos_build",
         "macos_clippy",
         "macos_secondary",
@@ -94,7 +94,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
         "        uses: ./actions/setup-ci-tools\n"
     )
     for job_name in (
-        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
+        "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build",
     ):
         with test_case.subTest(nextest_restore_job=job_name):
             match = re.search(
@@ -177,7 +177,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "windows_static",
         "windows_e5",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
         "windows_pr_core_build",
         "macos_build",
         "macos_clippy",
@@ -188,7 +188,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         "linux_build",
         "windows_build",
         "windows_secondary_fault_build",
-        "windows_secondary_no_default",
+        "windows_secondary_no_default_build",
     }
 
     found_restore_jobs: set[str] = set()
