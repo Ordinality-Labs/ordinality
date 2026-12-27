@@ -8,10 +8,10 @@ from scripts import naming_guard as NG
 # never contains literal forbidden naming tokens.
 LEGACY_WORD = "s" + "or"
 LEGACY_CAMEL = "S" + "or"
+LEGACY_REFS = "refs/" + LEGACY_WORD + "/"
 LEGACY_CAMEL_CHANGE = LEGACY_WORD + "Change"
 LEGACY_PASCAL_CHANGE = LEGACY_CAMEL + "Change"
 LEGACY_BRAND_A = "successor-" + "ordinal"
-LEGACY_REFS = "refs/" + LEGACY_WORD + "/"
 LEGACY_BRAND_SNAKE = "successor_" + "ordinal"
 LEGACY_BRAND_DOTTED = "successor." + "ordinal"
 LEGACY_BRAND_PASCAL = "Successor" + "Ordinal"
