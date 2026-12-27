@@ -155,49 +155,12 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
         ctx.write_warning(&warning);
     }
     if args.trusted_only {
-        enforce_trusted_only(&summary)?;
+        signatures::enforce_trusted_only(&summary)?;
     }
     if is_json {
         json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
         ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
-    }
-    Ok(())
-}
-
-fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
-    let mut seen_revoked = HashSet::new();
-    let mut revoked = Vec::new();
-    let mut seen_untrusted = HashSet::new();
-    let mut untrusted = Vec::new();
-    for signer in &summary.signers {
-        let id = match signer.kind {
-            SignerKind::Device => signer.key_id,
-            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
-        };
-        if signer.revoked {
-            if seen_revoked.insert(id) {
-                let id_hex = hex::encode(id.as_bytes());
-                let entry = match &signer.revocation_reason {
-                    Some(reason) => format!("{id_hex} ({})", escape(reason.as_bytes())),
-                    None => id_hex,
-                };
-                revoked.push(entry);
-            }
-            continue;
-        }
-        if signer.trusted {
-            continue;
-        }
-        if seen_untrusted.insert(id) {
-            untrusted.push(hex::encode(id.as_bytes()));
-        }
-    }
-    if !revoked.is_empty() {
-        return Err(CliError::RevokedSigner { entries: revoked });
-    }
-    if !untrusted.is_empty() {
-        return Err(CliError::UntrustedSigner { key_ids: untrusted });
     }
     Ok(())
 }

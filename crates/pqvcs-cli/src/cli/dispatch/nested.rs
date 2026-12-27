@@ -27,10 +27,6 @@ use crate::commands::hosted::{
 };
 #[cfg(feature = "hosted-client")]
 use crate::commands::hosted::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
-use crate::commands::key::{
-    KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
-    KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
-};
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::pr::{
     PrCommand, PrCreateArgs, PrListArgs, PrMergeArgs, PrReviewArgs, PrViewArgs,
@@ -57,6 +53,10 @@ use crate::commands::workspace::{
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
+};
+use pqvcs_cli_inspect::commands::key::{
+    KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
+    KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
