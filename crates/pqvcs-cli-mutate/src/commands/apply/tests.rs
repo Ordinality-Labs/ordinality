@@ -1,7 +1,8 @@
 use super::hunk::{
-    apply_hunks_exact, expected_deleted_file, materialize_created_file, synthesize_three_way,
+    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
+    expected_deleted_file, materialize_created_file, synthesize_three_way, LineEndingMismatch,
 };
-use super::parser::{parse_patch, strip_and_validate_path, PatchOp};
+use super::parser::{parse_patch, strip_and_validate_path, HunkLineKind, PatchOp};
 use crate::wc::merge::{merge_text, MergeOutcome};
 
 #[test]
@@ -455,5 +456,140 @@ fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_sibli
             .iter()
             .all(|id| !sibling_tree_ids.contains(id)),
         "warm 3-way plan_apply must not read unchanged sibling directories"
+    );
+}
+
+#[test]
+fn parses_and_applies_crlf_patch_with_stripped_empty_context_line() {
+    // Empty context line between `alpha` and `beta` lost its leading space,
+    // leaving a raw `\r\n` line inside the hunk.
+    let patch = concat!(
+        "--- a/win.txt\r\n",
+        "+++ b/win.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " alpha\r\n",
+        "\r\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+    )
+    .as_bytes();
+
+    let files = parse_patch(patch, 1, false).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].hunks.len(), 1);
+    let empty_ctx = &files[0].hunks[0].lines[1];
+    assert_eq!(empty_ctx.kind, HunkLineKind::Context);
+    assert_eq!(empty_ctx.content, b"\r");
+    assert!(empty_ctx.has_newline);
+    assert_eq!(empty_ctx.to_bytes(), b"\r\n");
+
+    let original = b"alpha\r\n\r\nbeta\r\n";
+    let applied = apply_hunks_exact(original, &files[0].hunks).unwrap();
+    assert_eq!(applied, b"alpha\r\n\r\nBETA\r\n");
+
+    let reversed = parse_patch(patch, 1, true).unwrap();
+    let reverted = apply_hunks_exact(&applied, &reversed[0].hunks).unwrap();
+    assert_eq!(reverted, original);
+
+    // Non-empty lines starting with `\r` remain malformed.
+    let malformed = concat!(
+        "--- a/win.txt\r\n",
+        "+++ b/win.txt\r\n",
+        "@@ -1,2 +1,2 @@\r\n",
+        "\rgarbage\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+    )
+    .as_bytes();
+    assert!(parse_patch(malformed, 1, false).is_err());
+}
+
+#[test]
+fn diagnoses_hunk_and_delete_line_ending_mismatches_accurately() {
+    let crlf_patch = concat!(
+        "--- a/file.txt\r\n",
+        "+++ b/file.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " alpha\r\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+        " gamma\r\n",
+    )
+    .as_bytes();
+    let crlf_files = parse_patch(crlf_patch, 1, false).unwrap();
+
+    let lf_patch = concat!(
+        "--- a/file.txt\n",
+        "+++ b/file.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " alpha\n",
+        "-beta\n",
+        "+BETA\n",
+        " gamma\n",
+    )
+    .as_bytes();
+    let lf_files = parse_patch(lf_patch, 1, false).unwrap();
+
+    // CRLF patch against LF working copy.
+    let lf_wc = b"alpha\nbeta\ngamma\n";
+    assert!(apply_hunks_exact(lf_wc, &crlf_files[0].hunks).is_err());
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(lf_wc, &crlf_files[0].hunks),
+        Some(LineEndingMismatch::PatchCrlfWorkingCopyLf)
+    );
+
+    // LF patch against CRLF working copy.
+    let crlf_wc = b"alpha\r\nbeta\r\ngamma\r\n";
+    assert!(apply_hunks_exact(crlf_wc, &lf_files[0].hunks).is_err());
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(crlf_wc, &lf_files[0].hunks),
+        Some(LineEndingMismatch::PatchLfWorkingCopyCrlf)
+    );
+
+    // Mixed line endings between patch and working copy.
+    let mixed_wc = b"alpha\r\nbeta\ngamma\r\n";
+    let mixed_patch = concat!(
+        "--- a/file.txt\n",
+        "+++ b/file.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " alpha\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+        " gamma\n",
+    )
+    .as_bytes();
+    let mixed_files = parse_patch(mixed_patch, 1, false).unwrap();
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(mixed_wc, &mixed_files[0].hunks),
+        Some(LineEndingMismatch::Mixed)
+    );
+
+    // Genuine content mismatch does not report a line-ending mismatch.
+    let drifted_wc = b"alpha\ndrifted\ngamma\n";
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(drifted_wc, &crlf_files[0].hunks),
+        None
+    );
+
+    // Missing trailing newline is not a CRLF vs LF mismatch.
+    let no_nl_wc = b"alpha\nbeta\ngamma";
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(no_nl_wc, &lf_files[0].hunks),
+        None
+    );
+
+    // Delete-file whole-bytes diagnosis.
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(lf_wc, crlf_wc),
+        Some(LineEndingMismatch::PatchCrlfWorkingCopyLf)
+    );
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(crlf_wc, lf_wc),
+        Some(LineEndingMismatch::PatchLfWorkingCopyCrlf)
+    );
+    assert_eq!(diagnose_bytes_line_ending_mismatch(lf_wc, lf_wc), None);
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(drifted_wc, crlf_wc),
+        None
     );
 }
