@@ -183,12 +183,12 @@ result output.
 Required focused commands for this row are:
 
 ```sh
-cargo test --locked -p pqvcs-server-core m7sig
-bash scripts/check.sh --worker -p pqvcs-server-core -E 'test(m7sig)'
+cargo test --locked -p pqvcs-server-ops m7sig
+bash scripts/check.sh --worker -p pqvcs-server-ops -E 'test(m7sig)'
 python -m unittest docs/m7/test_m7_operations_contract.py
 python scripts/m7-qualify.py signals --mode contract
 cargo fmt --all -- --check
-cargo clippy --locked -p pqvcs-server-core --all-targets -- -D warnings
+cargo clippy --locked -p pqvcs-server-ops --all-targets -- -D warnings
 ```
 
 Wave 0 owned the shared qualification harness. This branch keeps M7-1.6 cases
