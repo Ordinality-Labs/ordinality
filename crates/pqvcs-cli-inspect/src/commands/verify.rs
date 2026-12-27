@@ -178,9 +178,7 @@ pub(crate) fn diagnose_repo_with_len(
     } = v.open_log_with_prefix()?;
     let corrupted = corruption_info.is_some();
     let keys = v.load_signers(&ops, corrupted)?;
-    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
-    v.check_chain(&ops);
-    let walk = v.check_objects(&ops)?;
+    let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
     v.check_bridge(&ops, &walk)?;
 
@@ -268,18 +266,14 @@ pub(crate) fn verify_repo_with_progress(
     // Step 2.
     progress("loading signers...", None);
     let keys = v.load_signers(&ops, corrupted)?;
-    // Steps 3 and 4.
-    progress("verifying signatures...", Some(to_u64(ops.len())));
-    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
-    // Step 5.
-    progress("verifying view chain...", Some(to_u64(ops.len())));
-    v.check_chain(&ops);
-    // Step 6.
-    progress("verifying objects...", None);
-    let walk = v.check_objects(&ops)?;
-    // Agent delegation path-scope checks after objects are verified.
+    super::verify_repair_pack::check_pack_indexes(repo)?;
+    // Steps 3–6: overlap signature verification with chain and object checks.
+    progress(
+        "verifying signatures and objects...",
+        Some(to_u64(ops.len())),
+    );
+    let (signers, agent_delegations, walk) = v.run_overlapped_checks(&ops, &keys)?;
     v.check_agent_scopes(&ops, &agent_delegations)?;
-    // The M3 bridge checks, after M2's object checks.
     let seen = to_u64(walk.seen.len());
     progress("verifying git bridge...", Some(seen));
     v.check_bridge(&ops, &walk)?;
@@ -333,6 +327,10 @@ struct Verify<'a> {
 impl<'a> Verify<'a> {
     fn new(repo: &'a Repo) -> Self {
         Self { repo, first: None }
+    }
+
+    fn with_first(repo: &'a Repo, first: Option<(usize, String)>) -> Self {
+        Self { repo, first }
     }
 
     /// Notes a failure at `position` if it is earlier than any so far.
@@ -926,36 +924,6 @@ impl<'a> Verify<'a> {
         }
     }
 
-    /// Step 6: everything reachable from each Operation's outputs, in log
-    /// order, so a bad object fails at the first Operation that reaches it
-    /// (Requirement 16.5).
-    fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
-        let mut walk = Walk::new(self.repo);
-        for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
-            let secondary = if matches!(
-                op.rec.operation_type,
-                op_type::GIT_IMPORT | op_type::GIT_EXPORT
-            ) {
-                Expect::GitSync
-            } else {
-                Expect::Change
-            };
-            let mut outputs = op.rec.outputs.iter();
-            let roots = outputs
-                .next()
-                .map(|v| (v, Expect::View))
-                .into_iter()
-                .chain(outputs.map(|r| (r, secondary)));
-            for (root, expect) in roots {
-                if let Err(reason) = walk.walk(root, expect, k)? {
-                    self.fail(k, reason);
-                    return Ok(walk);
-                }
-            }
-        }
-        Ok(walk)
-    }
-
     /// The M3 bridge checks (Requirement 15). The mapping is replayed in
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
@@ -1102,6 +1070,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
+        Err(err @ KernelError::PackIndex { .. }) => return Err(err.into()),
         Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
@@ -1185,7 +1154,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
 
 mod signatures;
 mod walk;
-use walk::{Expect, Walk};
+use walk::Walk;
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
