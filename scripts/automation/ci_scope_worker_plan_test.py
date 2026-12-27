@@ -161,3 +161,69 @@ class CiScopeWorkerPlanMixin:
         )
         self.assertTrue(plan.fail_closed)
         self.assertEqual(plan.crates, ())
+
+    def test_worker_plan_and_scope_helm_vscode_ord_tui(self) -> None:
+        allowlisted_cases = (
+            ("deploy/helm/ordinality-appliance/Chart.yaml", "automation", "false"),
+            ("editors/vscode/package.json", "docs", "false"),
+            ("sidecars/ord-tui/src/main.rs", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.toml", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.lock", "docs", "true"),
+            ("sidecars/ord-tui/README.md", "docs", "false"),
+        )
+        for path, expected_tier, expected_codeql_rust in allowlisted_cases:
+            with self.subTest(allowlisted_path=path):
+                out_check = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["rust"], "false")
+                self.assertEqual(out_check["deps"], "false")
+                self.assertEqual(out_check["tier"], expected_tier)
+
+                out_codeql = self.run_classify_stdin(
+                    f"{path}\n", mode="codeql", include_metadata=True
+                )
+                self.assertEqual(out_codeql["rust"], expected_codeql_rust)
+                self.assertEqual(out_codeql["deps"], "false")
+
+                standalone_lines = self._run_worker_plan(f"{path}\n")
+                self.assertIn("fault=false", standalone_lines)
+                self.assertIn("no_default=false", standalone_lines)
+                self.assertIn("e5=false", standalone_lines)
+                self.assertIn("doctest=false", standalone_lines)
+                self.assertIn("FAIL_CLOSED=0", standalone_lines)
+                self.assertEqual(
+                    [ln for ln in standalone_lines if ln.startswith("CRATE=")], []
+                )
+
+                mixed_lines = self._run_worker_plan(
+                    f"{path}\ncrates/pqvcs-server-ops/src/lib.rs\n"
+                )
+                self.assertIn("fault=false", mixed_lines)
+                self.assertIn("no_default=false", mixed_lines)
+                self.assertIn("e5=true", mixed_lines)
+                self.assertIn("FAIL_CLOSED=0", mixed_lines)
+                self.assertEqual(
+                    [ln for ln in mixed_lines if ln.startswith("CRATE=")],
+                    ["CRATE=pqvcs-server-ops"],
+                )
+
+        for unknown_path in (
+            "sidecars/other/Cargo.toml",
+            "sidecars/other/Cargo.lock",
+        ):
+            with self.subTest(unknown_sidecar_manifest=unknown_path):
+                out_check = self.run_classify_stdin(
+                    f"{unknown_path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["rust"], "true")
+                self.assertEqual(out_check["deps"], "true")
+
+                fc_lines = self._run_worker_plan(f"{unknown_path}\n")
+                self.assertIn("fault=true", fc_lines)
+                self.assertIn("no_default=true", fc_lines)
+                self.assertIn("e5=true", fc_lines)
+                self.assertIn("FAIL_CLOSED=1", fc_lines)
+                self.assertEqual(
+                    [ln for ln in fc_lines if ln.startswith("CRATE=")], []
+                )
