@@ -1585,10 +1585,23 @@ dependencies = [
  "pqvcs-server-ops",
  "pqvcs-server-proofs",
  "pqvcs-server-qualification",
+ "pqvcs-server-sim-helper",
  "pqvcs-server-sim-test-support",
  "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-server-sim-helper"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-admission",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted-types",
+ "pqvcs-server-ops-core",
 ]
 
 [[package]]
