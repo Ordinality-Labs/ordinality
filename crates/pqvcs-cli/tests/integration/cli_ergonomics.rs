@@ -32,25 +32,26 @@ fn typo_hints_exit_2_and_suggest_similar_commands_and_flags() {
 fn completions_generates_scripts_outside_repository() {
     let ord = OrdHarness::new("ergonomics-completions");
 
-    for shell in ["bash", "zsh", "fish", "powershell"] {
-        let out = ord.run(["completions", shell]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "ord completions {shell} failed: {}",
-            stderr(&out)
-        );
-        let script = stdout(&out);
-        assert!(
-            !script.trim().is_empty() && script.contains("ord"),
-            "expected non-empty completion script for {shell}, got:\n{script}"
-        );
-        assert!(
-            out.stderr.is_empty(),
-            "unexpected stderr for {shell}: {}",
-            stderr(&out)
-        );
-    }
+    // Full four-shell coverage lives in cli_presentation.rs; all shells share
+    // one repository-independent code path, so spawn a single binary here to
+    // keep end-to-end process exit status, stdout wiring, and zero-file checks.
+    let out = ord.run(["completions", "bash"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ord completions bash failed: {}",
+        stderr(&out)
+    );
+    let script = stdout(&out);
+    assert!(
+        !script.trim().is_empty() && script.contains("ord"),
+        "expected non-empty completion script for bash, got:\n{script}"
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "unexpected stderr for bash: {}",
+        stderr(&out)
+    );
 
     // Running completions outside a repo should not create any files.
     assert_eq!(fs::read_dir(ord.work()).unwrap().count(), 0);

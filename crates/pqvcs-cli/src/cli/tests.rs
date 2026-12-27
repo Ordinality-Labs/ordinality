@@ -166,8 +166,8 @@ fn two_stage_registry_covers_every_top_and_nested_subcommand() {
     );
 }
 
-#[test]
-fn differential_all_top_and_nested_help_and_errors() {
+fn run_differential_top_and_nested_shard(shard: usize, total_shards: usize) {
+    assert!(shard < total_shards);
     let mut full = build_cli_command();
     full.build();
 
@@ -190,7 +190,10 @@ fn differential_all_top_and_nested_help_and_errors() {
         })
         .collect();
 
-    for (top_name, aliases, has_subcommands, children) in &subcommands {
+    for (index, (top_name, aliases, has_subcommands, children)) in subcommands.iter().enumerate() {
+        if index % total_shards != shard {
+            continue;
+        }
         for invocation_name in std::iter::once(top_name).chain(aliases.iter()) {
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "--help"]);
             assert_parse_matches_full_cli(&mut full, &[invocation_name, "-h"]);
@@ -221,6 +224,26 @@ fn differential_all_top_and_nested_help_and_errors() {
             }
         }
     }
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_0() {
+    run_differential_top_and_nested_shard(0, 4);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_1() {
+    run_differential_top_and_nested_shard(1, 4);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_2() {
+    run_differential_top_and_nested_shard(2, 4);
+}
+
+#[test]
+fn differential_all_top_and_nested_help_and_errors_shard_3() {
+    run_differential_top_and_nested_shard(3, 4);
 }
 
 #[test]

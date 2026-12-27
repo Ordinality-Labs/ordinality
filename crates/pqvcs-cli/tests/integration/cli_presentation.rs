@@ -359,7 +359,7 @@ fn completions_command_generates_scripts_for_all_four_shells() {
     let ord = OrdHarness::new("presentation-completions");
 
     for shell in ["bash", "zsh", "fish", "powershell"] {
-        let out = ord.run(["completions", shell]);
+        let out = ord.run_in_process(["completions", shell]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -387,23 +387,13 @@ fn completions_command_generates_scripts_for_all_four_shells() {
 
         #[cfg(unix)]
         if shell == "bash" {
-            let mut child = std::process::Command::new("bash")
-                .arg("-n")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
+            let script_path = ord.work().join("ord-completions.bash");
+            fs::write(&script_path, script.as_bytes()).unwrap();
+            let check = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-n"])
+                .arg(&script_path)
+                .output()
                 .unwrap();
-            {
-                use std::io::Write;
-                child
-                    .stdin
-                    .as_mut()
-                    .unwrap()
-                    .write_all(script.as_bytes())
-                    .unwrap();
-            }
-            let check = child.wait_with_output().unwrap();
             assert!(
                 check.status.success(),
                 "bash -n rejected generated completion script: {}",
