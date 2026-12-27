@@ -300,6 +300,8 @@ enum Command {
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
     /// Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync.
+    ///
+    /// Offline-first by default: local subcommands never contact the network, and online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) only run when explicitly invoked against an enrolled self-hosted appliance.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.

@@ -700,9 +700,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
 
 pub(super) fn build_shallow_top_level_command() -> ClapCommand {
     let mut root = GlobalArgs::augment_args(ClapCommand::new("ord"))
-        .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification")
+        .about("Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync")
         .long_about(
-            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nOffline-first by default: all local commands run with zero network calls when unenrolled, contacting the network only for `ord git fetch`, `ord git push`, `ord rehearse --github`, or optional self-hosted appliance commands under `ord hosted`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
+            "Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.\n\nOffline-first by default: local commands never contact the network unless a repository is explicitly enrolled with a self-hosted appliance (`ord hosted`) or you invoke `ord git fetch`, `ord git push`, or `ord rehearse --github`. Every change is recorded as a signed operation, and `ord undo` takes it back.",
         )
         .version(version::CLAP_VERSION)
         .arg_required_else_help(true)

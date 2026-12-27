@@ -19,9 +19,10 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .map(ClapCommand::get_name)
         .collect();
 
-    assert!(
-        hidden.contains(&"hosted") && hidden.contains(&"rehearse"),
-        "expected hosted and rehearse to remain hidden, got {hidden:?}"
+    assert_eq!(
+        hidden,
+        vec!["rehearse"],
+        "expected only rehearse to remain hidden, got {hidden:?}"
     );
 
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
