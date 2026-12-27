@@ -70,7 +70,12 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
                 self.assertEqual(out["linux_rust"], "false")
                 self.assertEqual(out["rust"], "false")
                 self.assertEqual(out["static_scripts"], "false")
-                self.assertEqual(out["tier"], "docs")
+                if docs_path.startswith("deploy/appliance/"):
+                    self.assertEqual(out["automation"], "true")
+                    self.assertEqual(out["appliance_container"], "true")
+                    self.assertEqual(out["tier"], "automation")
+                else:
+                    self.assertEqual(out["tier"], "docs")
 
         for proto_path in (
             "docs/prototypes/index.html",
@@ -184,6 +189,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_SIGN_ACTION": "false",
             "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_PULUMI": "false",
+            "SCOPE_APPLIANCE_CONTAINER": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
@@ -193,6 +199,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
             "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
             "LINUX_PULUMI_RESULT": "skipped",
+            "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
             "LINUX_BUILD_RESULT": "skipped",
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
