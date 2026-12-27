@@ -5,12 +5,13 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
+#[cfg(debug_assertions)]
+use super::super::StoreBatchPool;
 use super::super::{
-    verified, BatchWorkerPool, ObjectStore, PreparedObject, MAX_PARALLEL_WORKERS,
-    PARALLEL_INLINE_THRESHOLD,
+    try_map_parallel, try_map_parallel_with_bytes, verified, ObjectStore, PreparedObject,
 };
 #[cfg(debug_assertions)]
 use super::{batch_get_hook, stage_write_hook};
@@ -73,11 +74,6 @@ pub struct BatchState {
     pack_snapshot: Option<PackIndexSnapshot>,
 }
 
-/// Minimum total encoded byte volume before [`FsStoreBatch::put_batch`]
-/// dispatches validation and hashing to its reusable worker pool instead of
-/// running inline on the calling thread.
-const PARALLEL_MIN_BYTES: usize = 64 * 1024;
-
 /// A batched writer for [`FsStore`] that defers durability barriers until
 /// [`finish`](Self::finish) before the commit point.
 ///
@@ -102,7 +98,6 @@ const PARALLEL_MIN_BYTES: usize = 64 * 1024;
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
     store: &'a FsStore,
-    pool: BatchWorkerPool,
     /// Mutex-protected staging state (test seam).
     #[doc(hidden)]
     pub state: Mutex<BatchState>,
@@ -113,7 +108,6 @@ impl fmt::Debug for FsStoreBatch<'_> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("FsStoreBatch")
             .field("store", self.store)
-            .field("pool", &self.pool)
             .field("staged", &state.staged.len())
             .field("touched_dirs", &state.touched_dirs.len())
             .finish()
@@ -124,17 +118,16 @@ impl<'a> FsStoreBatch<'a> {
     pub(super) fn new(store: &'a FsStore) -> Self {
         Self {
             store,
-            pool: BatchWorkerPool::new(MAX_PARALLEL_WORKERS),
             state: Mutex::new(BatchState::default()),
         }
     }
 
     /// Test seam returning the number of background worker threads spawned by
-    /// this batch's reusable worker pool.
+    /// the shared store batch worker pool.
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn worker_count(&self) -> usize {
-        self.pool.active_workers()
+        StoreBatchPool::global().active_workers()
     }
 
     /// Test seam returning `(staged.len(), staged_paths.len())`.
@@ -152,7 +145,6 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        self.pool.shutdown();
         let (staged, mut touched_dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() {
@@ -243,7 +235,6 @@ impl<'a> FsStoreBatch<'a> {
         E: From<KernelError>,
         F: FnOnce() -> Result<(), E>,
     {
-        self.pool.shutdown();
         let (staged, mut touched_dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.staged.is_empty() && !has_extra {
@@ -328,7 +319,6 @@ impl<'a> FsStoreBatch<'a> {
     /// the stored objects.
     #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
-        self.pool.shutdown();
         self.flush_staged()?;
         let (dirs, mut parents) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -576,27 +566,6 @@ impl<'a> FsStoreBatch<'a> {
     }
 }
 
-fn read_staged_or_store_with_index_snapshot(
-    store: &FsStore,
-    id: &ObjectId,
-    staged_path: Option<&Path>,
-    snapshot: &PackIndexSnapshot,
-) -> Result<Vec<u8>, KernelError> {
-    if let Some(temp) = staged_path {
-        #[cfg(debug_assertions)]
-        batch_get_hook::run();
-        let bytes = match read_object(temp) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return store.get_with_index_snapshot(id, snapshot);
-            }
-            Err(e) => return Err(e.into()),
-        };
-        return verified(id, bytes);
-    }
-    store.get_with_index_snapshot(id, snapshot)
-}
-
 fn read_staged_or_store_with(
     store: &FsStore,
     id: &ObjectId,
@@ -677,35 +646,12 @@ impl ObjectStore for FsStoreBatch<'_> {
             total_bytes = total_bytes.saturating_add(bytes.len());
         }
 
-        let prepared = if total_bytes < PARALLEL_MIN_BYTES || self.pool.max_workers() <= 1 {
-            let mut out = Vec::with_capacity(encoded.len());
-            for bytes in encoded {
-                check_object(bytes)?;
-                let id = ObjectId::of_encoded(self.store.alg, bytes);
-                let target = self.store.object_path(&id);
-                out.push((id, target));
-            }
-            out
-        } else {
-            let mut arena = Vec::with_capacity(total_bytes);
-            let mut ranges = Vec::with_capacity(encoded.len());
-            for bytes in encoded {
-                let start = arena.len();
-                arena.extend_from_slice(bytes);
-                ranges.push(start..arena.len());
-            }
-            let arena = Arc::new(arena);
-            let store = self.store.clone();
-            self.pool.try_map_owned(ranges, move |range| {
-                let bytes = arena.get(range.clone()).ok_or_else(|| {
-                    KernelError::Io(io::Error::other("parallel batch slice out of bounds"))
-                })?;
-                check_object(bytes)?;
-                let id = ObjectId::of_encoded(store.alg, bytes);
-                let target = store.object_path(&id);
-                Ok((id, target))
-            })?
-        };
+        let prepared = try_map_parallel_with_bytes(encoded, total_bytes, |bytes| {
+            check_object(bytes)?;
+            let id = ObjectId::of_encoded(self.store.alg, bytes);
+            let target = self.store.object_path(&id);
+            Ok((id, target))
+        })?;
 
         let mut ids = Vec::with_capacity(prepared.len());
         for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
@@ -744,33 +690,15 @@ impl ObjectStore for FsStoreBatch<'_> {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        let lookups: Vec<(ObjectId, Option<PathBuf>)> = {
+        let lookups: Vec<(&ObjectId, Option<PathBuf>)> = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             ids.iter()
-                .map(|id| ((*id).clone(), state.staged_paths.get(*id).cloned()))
+                .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
-        if lookups.len() <= PARALLEL_INLINE_THRESHOLD || self.pool.max_workers() <= 1 {
-            let pack_snapshot = self.store.pack_cache.read_snapshot()?;
-            let mut out = Vec::with_capacity(lookups.len());
-            for (id, staged_path) in &lookups {
-                out.push(self.read_staged_or_store(
-                    id,
-                    staged_path.as_deref(),
-                    Some(&pack_snapshot),
-                )?);
-            }
-            return Ok(out);
-        }
-        let pack_snapshot = self.store.pack_index_snapshot()?;
-        let store = self.store.clone();
-        self.pool.try_map_owned(lookups, move |(id, staged_path)| {
-            read_staged_or_store_with_index_snapshot(
-                &store,
-                id,
-                staged_path.as_deref(),
-                &pack_snapshot,
-            )
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
+        try_map_parallel(&lookups, |(id, staged_path)| {
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }

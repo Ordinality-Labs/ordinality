@@ -210,7 +210,7 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
-        tsa_cert: None,
+        tsa_keys: None,
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
@@ -370,7 +370,7 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
-        tsa_cert: None,
+        tsa_keys: None,
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
@@ -392,6 +392,197 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
     }
 
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn batch_workers_gt_one_keep_oidc_checks_inline_without_pool_dispatch() {
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use pqvcs_kernel::artifact::Claims;
+    use pqvcs_kernel::clock::{Clock, SystemClock};
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::hash::HashAlgorithm;
+
+    use crate::base64::encode_standard;
+    use crate::display::escape;
+    use crate::json::Json;
+    use crate::oidc::{OfflineJwks, OIDC_ATTESTATION_SCHEMA, OIDC_AUDIENCE_PREFIX};
+    use crate::oidc_pool::OidcVerifyPool;
+
+    let b64_url = |input: &[u8]| {
+        encode_standard(input)
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_owned()
+    };
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let oidc_kp =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
+    let pub_raw = oidc_kp.public_key().as_ref();
+    let jwk = format!(
+        r#"{{"kty":"EC","crv":"P-256","kid":"batch-k1","use":"sig","alg":"ES256","x":"{}","y":"{}"}}"#,
+        b64_url(&pub_raw[1..33]),
+        b64_url(&pub_raw[33..65]),
+    );
+    let issuer = "https://token.actions.githubusercontent.com";
+    let repo = "Ordinality-Labs/demo";
+    let jwks = OfflineJwks::parse(&format!(r#"{{"keys":[{jwk}]}}"#)).unwrap();
+    let resolver = JwksResolver::from_offline_jwks(issuer, jwks);
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-sign-batch-oidc-inline-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let eph = KeyPair::generate(Profile::Default).unwrap();
+    let eph_id = hex::encode(eph.key_id().as_bytes());
+    let now_ms = SystemClock.now();
+    let now_secs = now_ms / 1000;
+
+    let header = r#"{"alg":"ES256","typ":"JWT","kid":"batch-k1"}"#;
+    let payload = format!(
+        r#"{{"iss":"{issuer}","sub":"repo:{repo}:ref:refs/heads/main","aud":"{OIDC_AUDIENCE_PREFIX}{eph_id}","repository":"{repo}","iat":{},"nbf":{},"exp":{}}}"#,
+        now_secs.saturating_sub(60),
+        now_secs.saturating_sub(60),
+        now_secs + 600,
+    );
+    let signing_input = format!(
+        "{}.{}",
+        b64_url(header.as_bytes()),
+        b64_url(payload.as_bytes())
+    );
+    let sig_der = oidc_kp.sign(&rng, signing_input.as_bytes()).unwrap();
+    let der = sig_der.as_ref();
+    let mut pos = 2;
+    if der[1] & 0x80 != 0 {
+        pos += (der[1] & 0x7f) as usize;
+    }
+    let r_len = der[pos + 1] as usize;
+    let r = der[pos + 2..pos + 2 + r_len]
+        .strip_prefix(&[0x00])
+        .unwrap_or(&der[pos + 2..pos + 2 + r_len]);
+    pos += 2 + r_len;
+    let s_len = der[pos + 1] as usize;
+    let s = der[pos + 2..pos + 2 + s_len]
+        .strip_prefix(&[0x00])
+        .unwrap_or(&der[pos + 2..pos + 2 + s_len]);
+    let mut raw_sig = [0u8; 64];
+    raw_sig[32 - r.len()..32].copy_from_slice(r);
+    raw_sig[64 - s.len()..64].copy_from_slice(s);
+    let jwt = format!("{signing_input}.{}", b64_url(&raw_sig));
+
+    let mut bind_payload = Vec::new();
+    bind_payload.extend_from_slice(b"pqvcs/oidc-attestation/v1\0");
+    for part in [eph.key_id().as_bytes(), jwt.as_bytes(), b"".as_slice()] {
+        bind_payload.extend_from_slice(&u32::try_from(part.len()).unwrap().to_be_bytes());
+        bind_payload.extend_from_slice(part);
+    }
+    bind_payload.extend_from_slice(&now_ms.to_be_bytes());
+    let bind_sig = eph.sign(&bind_payload).unwrap();
+    let pk = eph.public();
+    let att_json = Json::Object(vec![
+        ("schema", Json::text(OIDC_ATTESTATION_SCHEMA)),
+        ("ephemeral_key_id", Json::text(&eph_id)),
+        ("ephemeral_algorithm", Json::text(escape(pk.alg().id()))),
+        ("ephemeral_public_key", Json::text(hex::encode(pk.encode()))),
+        ("oidc_token", Json::text(&jwt)),
+        ("rfc3161_timestamp_token", Json::Null),
+        ("created_at_ms", Json::Number(now_ms)),
+        (
+            "binding_signature",
+            Json::text(hex::encode(bind_sig.bytes())),
+        ),
+    ])
+    .render();
+
+    let mut files = Vec::new();
+    for i in 0..4 {
+        let name = format!("batch-oidc-{i}.bin");
+        let path = dir.join(&name);
+        let data = format!("batch oidc payload {i}");
+        fs::write(&path, data.as_bytes()).unwrap();
+        let (digest, length) = ArtifactDigest::of_reader(
+            HashAlgorithm::Sha384,
+            &mut std::io::Cursor::new(data.as_bytes()),
+        )
+        .unwrap();
+        let sig = SignatureFile::sign(
+            &eph,
+            digest,
+            length,
+            Claims::new(now_ms).with_name(name.as_bytes()),
+        )
+        .unwrap()
+        .encode()
+        .unwrap();
+        let sig_path = dir.join(format!("batch-oidc-{i}.bin.pqsig"));
+        fs::write(&sig_path, sig).unwrap();
+        let att_path = dir.join(format!("batch-oidc-{i}.bin.pqsig.oidc.json"));
+        fs::write(&att_path, &att_json).unwrap();
+        files.push(path);
+    }
+
+    let args = VerifyArgs {
+        files: files.clone(),
+        keys: Vec::new(),
+        key_files: Vec::new(),
+        oidc_issuer: Some(issuer.to_owned()),
+        oidc_repo: Some(repo.to_owned()),
+        oidc_jwks: None,
+        oidc_attestation: None,
+        offline: true,
+        ca_bundle: None,
+        tlog_proof: None,
+        tlog_key: None,
+        tlog_root: None,
+        tsa_cert: None,
+        revocation_file: None,
+        revocation_authorities: Vec::new(),
+        sig: None,
+        sig_dir: None,
+        digest: None,
+        profile: None,
+        name: None,
+        repo: None,
+        revision: None,
+        tag: None,
+        run: None,
+    };
+    let ctx = VerifyContext {
+        pins: Vec::new(),
+        revocations: None,
+        oidc_jwks: Some(resolver),
+        oidc_mode: true,
+        tsa_keys: None,
+        tlog_key: None,
+        tlog_root: None,
+        require_tlog: false,
+    };
+
+    let before_par = OidcVerifyPool::global().dispatch_count();
+    let par = verify_batch_with_workers(&files, &ctx, &args, 4);
+    let after_par = OidcVerifyPool::global().dispatch_count();
+    assert_eq!(
+        after_par, before_par,
+        "batch workers with workers > 1 must execute OIDC checks inline without dispatching to OidcVerifyPool"
+    );
+    assert_eq!(par.len(), files.len());
+    for outcome in &par {
+        assert!(outcome.is_ok(), "expected Ok, got {outcome:?}");
+    }
+
+    let seq = verify_batch_with_workers(&files, &ctx, &args, 1);
+    assert_eq!(seq.len(), par.len());
+    for (a, b) in seq.into_iter().zip(par) {
+        assert_eq!(a.unwrap(), b.unwrap());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -519,7 +710,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
             revocations: None,
             oidc_jwks: None,
             oidc_mode: false,
-            tsa_cert: None,
+            tsa_keys: None,
             tlog_key: None,
             tlog_root: None,
             require_tlog: false,
@@ -536,7 +727,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
             revocations: None,
             oidc_jwks: None,
             oidc_mode: false,
-            tsa_cert: None,
+            tsa_keys: None,
             tlog_key: Some(tlog_key.key_id()),
             tlog_root: None,
             require_tlog: true,
@@ -572,7 +763,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
-        tsa_cert: None,
+        tsa_keys: None,
         tlog_key: None,
         tlog_root: None,
         require_tlog: false,
@@ -594,7 +785,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: false,
-        tsa_cert: None,
+        tsa_keys: None,
         tlog_key: Some(tlog_key.key_id()),
         tlog_root: None,
         require_tlog: true,
@@ -614,7 +805,7 @@ fn backend_verify_one_parallel_matches_serial_and_preserves_error_precedence() {
         revocations: None,
         oidc_jwks: None,
         oidc_mode: true,
-        tsa_cert: None,
+        tsa_keys: None,
         tlog_key: Some(tlog_key.key_id()),
         tlog_root: None,
         require_tlog: true,

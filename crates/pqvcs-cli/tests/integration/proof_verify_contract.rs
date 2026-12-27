@@ -67,14 +67,23 @@ fn proof_verify_json_emits_structured_decode_scope_and_incomplete_contracts() {
     }
 
     // 3. Over-budget v2 bundle (> PCC_V2_MAX_BYTES) -> exit 1, ERR_PCC_RESOURCE_LIMIT with cause and v2 input metadata.
-    // Place only this 16 MiB fixture in a scoped disk temp dir so small `/dev/shm` mounts never hit ENOSPC.
+    // Prefer tmpfs (`TestDir::new`) to avoid disk-write stalls, falling back to disk if a small `/dev/shm` mount fails to write.
     {
-        let over_budget_dir = TestDir::new_on_disk("proof-verify-m5-over-budget");
-        let over_budget = over_budget_dir.path().join("over-budget-v2.ocp");
         let mut oversized = Vec::with_capacity(change_proof::PCC_V2_MAX_BYTES + 1);
         oversized.extend_from_slice(change_proof::CHANGE_PROOF_TAG_V2);
         oversized.resize(change_proof::PCC_V2_MAX_BYTES + 1, 0u8);
-        fs::write(&over_budget, &oversized).unwrap();
+
+        let tmp_dir = TestDir::new("proof-verify-m5-over-budget");
+        let tmp_path = tmp_dir.path().join("over-budget-v2.ocp");
+        let (_over_budget_dir, over_budget) = if fs::write(&tmp_path, &oversized).is_ok() {
+            (tmp_dir, tmp_path)
+        } else {
+            drop(tmp_dir);
+            let disk_dir = TestDir::new_on_disk("proof-verify-m5-over-budget");
+            let disk_path = disk_dir.path().join("over-budget-v2.ocp");
+            fs::write(&disk_path, &oversized).unwrap();
+            (disk_dir, disk_path)
+        };
         let budget_out = std::process::Command::new(binary())
             .args(["proof", "verify"])
             .arg(&over_budget)

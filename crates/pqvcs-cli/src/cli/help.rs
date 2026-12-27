@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use clap::Command as ClapCommand;
 
 pub(super) const CLI_SHORT_AFTER_HELP: &str =
-    "Run `ord --help` or `ord help --all` for all 48 commands and additional help topics.";
+    "Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.";
 
 pub(super) struct HelpCategory {
     pub(super) heading: &'static str,
@@ -66,6 +66,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "rebase",
             "merge",
             "duplicate",
+            "cherry-pick",
             "resolve",
         ],
     },
@@ -181,11 +182,34 @@ pub(super) fn with_categorized_help(cmd: ClapCommand) -> ClapCommand {
 
 pub(super) const CLI_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification";
 
+// Shared with the pre-rendered text in `help/top_level.rs`, so the
+// `hosted-client` wording cannot drift between the two.
 #[cfg(not(feature = "hosted-client"))]
-pub(super) const CLI_LONG_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). Every change is recorded as a signed operation, and `ord undo` takes it back.";
-
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`). Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
 #[cfg(feature = "hosted-client")]
-pub(super) const CLI_LONG_ABOUT: &str = "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync: runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back.";
+macro_rules! cli_long_about {
+    () => {
+        "Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.\n\nEarly developer preview built with opt-in `hosted-client` TLS appliance sync: runs locally by default with no background daemon, contacting the network only for explicit Git/forge commands (`ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), and `ord rehearse` subcommands with `--github` or `--forge`, plus `--remote` and `--repo`) or opt-in `ord hosted` TLS appliance sync. Every change is recorded as a signed operation, and `ord undo` takes it back."
+    };
+}
+#[cfg(not(feature = "hosted-client"))]
+macro_rules! hosted_run_line {
+    () => {
+        "  Run `ord hosted --help` (local-only offline enrollment pins/policies in default builds; no remote server; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in."
+    };
+}
+#[cfg(feature = "hosted-client")]
+macro_rules! hosted_run_line {
+    () => {
+        "  Run `ord hosted --help` (local enrollment pins/policies and opt-in TLS appliance sync enabled via `--features hosted-client`) to opt in."
+    };
+}
+
+pub(super) const CLI_LONG_ABOUT: &str = cli_long_about!();
 
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const HOSTED_ABOUT: &str =
@@ -201,23 +225,16 @@ pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local-only enrollment pins, s
 #[cfg(feature = "hosted-client")]
 pub(super) const HOSTED_LONG_ABOUT: &str = "Manage local enrollment pins, signed policies, sync gates, and opt-in TLS appliance sync.\n\nLocal pin, policy-import, and sync-gate subcommands operate offline; opt-in TLS subcommands (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact the pinned governance appliance only when sync is enabled.";
 
-#[cfg(not(feature = "hosted-client"))]
-pub(super) const CLI_AFTER_HELP: &str = "\
+pub(super) const CLI_AFTER_HELP: &str = concat!(
+    "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
   ord help templates   Complete log template placeholders, escapes, and styling rules
 
 Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local-only offline enrollment pins/policies in default builds; no remote server; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.";
-
-#[cfg(feature = "hosted-client")]
-pub(super) const CLI_AFTER_HELP: &str = "\
-Additional help topics:
-  ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (local enrollment pins/policies and opt-in TLS appliance sync enabled via `--features hosted-client`) to opt in.";
+",
+    hosted_run_line!()
+);
 
 pub(super) const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -329,5 +346,14 @@ pub(super) fn help_topic_text(args: &[OsString]) -> Option<&'static str> {
     }
 }
 
+mod top_level;
+
 #[cfg(test)]
-mod tests;
+pub(super) use top_level::{
+    match_top_level_help_kind, TopLevelHelpKind, TOP_LEVEL_LONG_HELP_ANSI,
+    TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+};
+pub(super) use top_level::{resolve_top_level_help, TopLevelHelpStream};
+
+#[cfg(test)]
+pub(super) mod tests;
