@@ -484,6 +484,70 @@ class DocsStaticPrePushHookTest(unittest.TestCase):
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", res.stderr)
         self.assertNotIn("==> [pre-push] documentation honesty check", res.stdout)
 
+    def test_pre_push_cli_edits_use_cli_only_and_upgrade_to_full_with_readme_or_prototypes(self) -> None:
+        gts, harness, base_sha, env, _check_log, docs_log = self._setup_instrumented_hook_repo()
+        gts.write_executable(
+            harness.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\nexit 0\n",
+        )
+        gts.git(harness.repo, "add", "scripts/check.sh")
+        gts.git(harness.repo, "commit", "-m", "stub worker check.sh")
+        stub_base = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        # 1. crates/pqvcs-cli/src/* -> prototype_audit --cli-only
+        gts.git(harness.repo, "checkout", "-b", "cli-only-main", stub_base)
+        gts.write_text(harness.repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub fn cli() {}\n")
+        gts.git(harness.repo, "add", "crates/pqvcs-cli/src/cli.rs")
+        gts.git(harness.repo, "commit", "-m", "edit pqvcs-cli")
+        cli_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        res_cli = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/cli-only-main {cli_sha} refs/heads/cli-only-main {stub_base}\n",
+            "origin",
+        )
+        self.assertEqual(res_cli.returncode, 0, res_cli.stdout + res_cli.stderr)
+        self.assertIn("prototype_audit:--cli-only", docs_log.read_text(encoding="utf-8").splitlines())
+
+        # 2. crates/pqvcs-cli-*/src/* -> prototype_audit --cli-only
+        docs_log.unlink()
+        gts.git(harness.repo, "checkout", "-b", "cli-only-subcrate", stub_base)
+        gts.write_text(harness.repo / "crates" / "pqvcs-cli-inspect" / "src" / "lib.rs", "pub fn x() {}\n")
+        gts.git(harness.repo, "add", "crates/pqvcs-cli-inspect/src/lib.rs")
+        gts.git(harness.repo, "commit", "-m", "edit pqvcs-cli-inspect")
+        sub_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        res_sub = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/cli-only-subcrate {sub_sha} refs/heads/cli-only-subcrate {stub_base}\n",
+            "origin",
+        )
+        self.assertEqual(res_sub.returncode, 0, res_sub.stdout + res_sub.stderr)
+        self.assertIn("prototype_audit:--cli-only", docs_log.read_text(encoding="utf-8").splitlines())
+
+        # 3. README.md + crates/pqvcs-cli/src/* -> upgraded to full prototype_audit
+        docs_log.unlink()
+        gts.git(harness.repo, "checkout", "-b", "cli-and-readme", stub_base)
+        gts.write_text(harness.repo / "README.md", "# Ordinality\n")
+        gts.write_text(harness.repo / "crates" / "pqvcs-cli" / "src" / "cli.rs", "pub fn cli() {}\n")
+        gts.git(harness.repo, "add", "README.md", "crates/pqvcs-cli/src/cli.rs")
+        gts.git(harness.repo, "commit", "-m", "edit readme and pqvcs-cli")
+        both_sha = gts.git(harness.repo, "rev-parse", "HEAD")
+
+        res_both = harness.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/cli-and-readme {both_sha} refs/heads/cli-and-readme {stub_base}\n",
+            "origin",
+        )
+        self.assertEqual(res_both.returncode, 0, res_both.stdout + res_both.stderr)
+        logged = set(docs_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("prototype_audit", logged)
+        self.assertNotIn("prototype_audit:--cli-only", logged)
+        self.assertNotIn("prototype_audit:--readme-anchors-only", logged)
+
 
 if __name__ == "__main__":
     unittest.main()
