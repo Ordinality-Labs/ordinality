@@ -167,30 +167,13 @@ impl TextConfig {
 
 /// Encodes bytes as lowercase hex.
 pub fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 15) as usize] as char);
-    }
-    out
+    hex::encode(bytes)
 }
 
 /// Decodes a fixed-size lowercase or uppercase hex value.
 pub fn hex_array<const N: usize>(text: &str, field: &'static str) -> Result<[u8; N], DaemonError> {
-    if text.len() != N.saturating_mul(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(config_error(field));
-    }
     let mut out = [0u8; N];
-    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let hi = (pair[0] as char)
-            .to_digit(16)
-            .ok_or_else(|| config_error(field))? as u8;
-        let lo = (pair[1] as char)
-            .to_digit(16)
-            .ok_or_else(|| config_error(field))? as u8;
-        out[index] = (hi << 4) | lo;
-    }
+    hex::decode_to_slice(text, &mut out).map_err(|_| config_error(field))?;
     Ok(out)
 }
 

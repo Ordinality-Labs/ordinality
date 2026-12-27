@@ -147,26 +147,58 @@ fn parse_template_spec(template: &str, paths: &DiffPaths) -> Result<LaunchSpec, 
     Ok(LaunchSpec { program, args })
 }
 
-/// Resolves the effective diff tool selector from explicit `--tool` or
-/// `$ORD_DIFFTOOL`. Returns `Ok(None)` when neither is set.
-pub fn resolve_effective_tool(explicit: Option<&str>) -> Option<(String, Option<String>)> {
+/// Resolves the effective diff tool selector with precedence:
+/// explicit `--tool` > `$ORD_DIFFTOOL` > configured `diff.tool` (with optional
+/// `diff.tool_cmd`). Returns `None` when none are set.
+pub fn resolve_effective_tool(
+    explicit: Option<&str>,
+    configured_tool: Option<&str>,
+    configured_cmd: Option<&str>,
+) -> Option<(String, Option<String>)> {
     let env_template = crate::env::var(DIFFTOOL_ENV)
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    let pref_cmd = configured_cmd
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     if let Some(tool) = explicit {
-        return Some((tool.to_owned(), env_template));
+        let effective_template = env_template.or(pref_cmd);
+        return Some((tool.to_owned(), effective_template));
     }
-    env_template.map(|tmpl| ("env".to_owned(), Some(tmpl)))
+    if let Some(tmpl) = env_template {
+        return Some(("env".to_owned(), Some(tmpl)));
+    }
+    configured_tool
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|tool| (tool.to_owned(), pref_cmd))
 }
 
-/// Validates the diff tool specification up front before spawning anything.
-pub fn validate_tool(tool: &str, env_template: Option<&str>) -> Result<(), CliError> {
+/// Validates the diff tool specification up front before spawning anything,
+/// consulting `$ORD_DIFFTOOL` and falling back to optional configured `diff.tool_cmd`.
+pub fn validate_tool(tool: &str, configured_cmd: Option<&str>) -> Result<(), CliError> {
+    let env_template = crate::env::var(DIFFTOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let dummy = DiffPaths {
         left: PathBuf::from("left"),
         right: PathBuf::from("right"),
     };
-    let _ = build_launch_spec(tool, env_template, &dummy)?;
+    let _ = build_launch_spec(tool, effective_template, &dummy)?;
+    Ok(())
+}
+
+/// Validates a custom diff tool command template (`diff.tool_cmd`) without
+/// requiring `$ORD_DIFFTOOL` to be set.
+pub fn validate_tool_cmd(cmd: &str) -> Result<(), CliError> {
+    let dummy = DiffPaths {
+        left: PathBuf::from("left"),
+        right: PathBuf::from("right"),
+    };
+    let _ = build_launch_spec("custom", Some(cmd), &dummy)?;
     Ok(())
 }
 
@@ -304,5 +336,40 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("vimdiff"), "{msg}");
         assert!(msg.contains("ORD_DIFFTOOL"), "{msg}");
+    }
+
+    #[test]
+    fn resolve_effective_tool_follows_cli_env_pref_precedence() {
+        let mut env = crate::env::EnvGuard::new();
+        env.remove(DIFFTOOL_ENV);
+
+        assert_eq!(resolve_effective_tool(None, None, None), None);
+        assert_eq!(
+            resolve_effective_tool(None, Some("meld"), None),
+            Some(("meld".to_owned(), None))
+        );
+        assert_eq!(
+            resolve_effective_tool(None, Some("custom"), Some("mydiff $LOCAL $REMOTE")),
+            Some((
+                "custom".to_owned(),
+                Some("mydiff $LOCAL $REMOTE".to_owned())
+            ))
+        );
+
+        env.set(DIFFTOOL_ENV, "envdiff $LOCAL $REMOTE");
+        assert_eq!(
+            resolve_effective_tool(None, Some("meld"), Some("mydiff $LOCAL $REMOTE")),
+            Some(("env".to_owned(), Some("envdiff $LOCAL $REMOTE".to_owned())))
+        );
+        assert_eq!(
+            resolve_effective_tool(Some("vimdiff"), Some("meld"), None),
+            Some((
+                "vimdiff".to_owned(),
+                Some("envdiff $LOCAL $REMOTE".to_owned())
+            ))
+        );
+
+        assert!(validate_tool_cmd("mydiff $LOCAL $REMOTE").is_ok());
+        assert!(validate_tool_cmd("   ").is_err());
     }
 }
