@@ -81,8 +81,8 @@ mod head;
 pub mod ref_state_cache;
 mod stale;
 use fast_files::{
-    copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
-    load_mapping_with_bridge, resolve_fast_state, FastFilesRead,
+    copy_state, load_cached_sync_point_with_bridge, load_mapping_with_bridge, resolve_fast_state,
+    try_fast_import, FastImportAttempt,
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
@@ -1305,49 +1305,30 @@ fn import_impl(
     let effective_sync = baseline
         .or_else(|| mapping.as_ref().and_then(Mapping::sync_point))
         .or(cached_sync.as_ref());
-    let mut fast_state = None;
-    let mut fast_fallback = None;
-    if baseline.is_none()
+    let (fast_state, fast_fallback) = if baseline.is_none()
         && let Some(bridge) = bridge_config
     {
-        match fast_files_state_with_mapping(
+        match try_fast_import(
             repo,
-            &git_dirs.git_dir,
-            &git_dirs.common_dir,
+            idx,
+            git_dirs,
             bridge.object_format,
+            publish.is_some(),
             mapping.as_ref(),
             effective_sync,
         ) {
-            FastFilesRead::State(state) => {
-                if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
-                    if publish.is_none() {
-                        ref_state_cache::refresh_if_needed(
-                            repo,
-                            idx,
-                            &git_dirs.git_dir,
-                            &git_dirs.common_dir,
-                            bridge.object_format,
-                        );
-                    }
-                    if let Some(ctx) = ctx.as_deref_mut() {
-                        set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
-                        ctx.set_git_state(state.clone());
-                    }
-                    return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
+            FastImportAttempt::Synced(state) => {
+                if let Some(ctx) = ctx.as_deref_mut() {
+                    set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
+                    ctx.set_git_state(state.clone());
                 }
-                let dirs = (git_dirs.git_dir, git_dirs.common_dir);
-                fast_state = Some((dirs.0, dirs.1, bridge.object_format, state));
+                return Ok(ImportOutcome::Synced(state, ImportSummary::default()));
             }
-            FastFilesRead::Fallback {
-                git_dir,
-                common_dir,
-                format,
-            } => {
-                fast_fallback = Some((git_dir, common_dir, format));
-            }
-            FastFilesRead::Skipped => {}
+            FastImportAttempt::Continue { state, fallback } => (state, fallback),
         }
-    }
+    } else {
+        (None, None)
+    };
     let found = match (
         ctx.as_deref_mut().and_then(|c| c.take_git()),
         ctx.as_deref_mut().and_then(|c| c.take_config()),
