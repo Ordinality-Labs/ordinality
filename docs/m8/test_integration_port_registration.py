@@ -369,5 +369,126 @@ class CargoMetadataCachingTests(unittest.TestCase):
             self.assertEqual(run_mock.call_count, 2)
 
 
+class ValidatorCacheInvalidationTests(unittest.TestCase):
+    @staticmethod
+    def _bump_mtime_ns(path: Path, step_ns: int = 1_000_000_000) -> None:
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + step_ns))
+
+    def test_load_toml_and_approved_rows_cache_invalidates_on_modification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            approved_path = root / "supply-chain" / "approved-graph.toml"
+            approved_path.parent.mkdir(parents=True)
+            approved_path.write_text(
+                'schema_version = 1\n[[package]]\nname = "alpha"\nversion = "1.0.0"\nlicense = "MIT"\n',
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(ipr._TOML_CACHE, {}, clear=True),
+                mock.patch.dict(ipr._APPROVED_ROWS_CACHE, {}, clear=True),
+                mock.patch.object(ipr.tomllib, "loads", wraps=ipr.tomllib.loads) as loads_spy,
+            ):
+                first = ipr.load_toml(approved_path)
+                second = ipr.load_toml(approved_path)
+                self.assertIs(first, second)
+                self.assertEqual(loads_spy.call_count, 1)
+
+                rows_first = ipr._approved_rows(root, first)
+                rows_second = ipr._approved_rows(root)
+                self.assertIs(rows_first, rows_second)
+                self.assertIn(("alpha", "1.0.0"), rows_first)
+                self.assertEqual(loads_spy.call_count, 1)
+
+                approved_path.write_text(
+                    'schema_version = 1\n[[package]]\nname = "alpha"\nversion = "2.0.0"\nlicense = "MIT"\n',
+                    encoding="utf-8",
+                )
+                self._bump_mtime_ns(approved_path)
+                updated = ipr.load_toml(approved_path)
+                updated_rows = ipr._approved_rows(root, updated)
+                self.assertEqual(loads_spy.call_count, 2)
+                self.assertNotIn(("alpha", "1.0.0"), updated_rows)
+                self.assertIn(("alpha", "2.0.0"), updated_rows)
+
+                approved_path.write_text("schema_version = [unterminated\n", encoding="utf-8")
+                self._bump_mtime_ns(approved_path, 2_000_000_000)
+                with self.assertRaises(ipr.RegistrationError) as invalid_err:
+                    ipr.load_toml(approved_path)
+                self.assertIn("invalid TOML input", str(invalid_err.exception))
+
+                approved_path.unlink()
+                with self.assertRaises(ipr.RegistrationError) as missing_err:
+                    ipr.load_toml(approved_path)
+                self.assertIn("missing TOML input", str(missing_err.exception))
+
+    def test_validate_file_pin_cache_invalidates_on_file_modification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "pinned.txt"
+            original = b"hello\n"
+            target.write_bytes(original)
+            pin = {
+                "path": "pinned.txt",
+                "bytes": len(original),
+                "sha384": "sha384:" + ipr.sha384_bytes(original),
+            }
+            with (
+                mock.patch.dict(ipr._FILE_PIN_CACHE, {}, clear=True),
+                mock.patch.object(ipr, "sha384_bytes", wraps=ipr.sha384_bytes) as hash_spy,
+            ):
+                ipr.validate_file_pin(root, pin, "test.pin")
+                ipr.validate_file_pin(root, pin, "test.pin")
+                self.assertEqual(hash_spy.call_count, 1)
+
+                target.write_bytes(b"hello!\n")
+                self._bump_mtime_ns(target)
+                with self.assertRaises(ipr.RegistrationError) as len_err:
+                    ipr.validate_file_pin(root, pin, "test.pin")
+                self.assertIn("changed pin byte length", str(len_err.exception))
+
+                target.write_bytes(b"world\n")
+                self._bump_mtime_ns(target, 2_000_000_000)
+                with self.assertRaises(ipr.RegistrationError) as digest_err:
+                    ipr.validate_file_pin(root, pin, "test.pin")
+                self.assertIn("changed pin digest", str(digest_err.exception))
+
+                target.unlink()
+                with self.assertRaises(ipr.RegistrationError) as missing_err:
+                    ipr.validate_file_pin(root, pin, "test.pin")
+                self.assertIn("missing pin target", str(missing_err.exception))
+
+    def test_manifest_fingerprint_cache_invalidates_on_member_manifest_modification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ws"
+            root.mkdir()
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/a"]\n', encoding="utf-8")
+            (root / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
+            member_manifest = root / "crates" / "a" / "Cargo.toml"
+            member_manifest.parent.mkdir(parents=True)
+            member_manifest.write_text('[package]\nname = "a"\nversion = "0.1.0"\n', encoding="utf-8")
+            with (
+                mock.patch.dict(ipr._TOML_CACHE, {}, clear=True),
+                mock.patch.dict(ipr._MANIFEST_FINGERPRINT_CACHE, {}, clear=True),
+                mock.patch.object(ipr.hashlib, "sha384", wraps=ipr.hashlib.sha384) as sha_spy,
+            ):
+                fp1 = ipr._manifest_fingerprint(root)
+                fp2 = ipr._manifest_fingerprint(root)
+                self.assertEqual(fp1, fp2)
+                self.assertEqual(sha_spy.call_count, 1)
+
+                member_manifest.write_text('[package]\nname = "a"\nversion = "0.2.0"\n', encoding="utf-8")
+                self._bump_mtime_ns(member_manifest)
+                fp3 = ipr._manifest_fingerprint(root)
+                self.assertNotEqual(fp1, fp3)
+                self.assertEqual(sha_spy.call_count, 2)
+
+                (root / "Cargo.lock").write_text("version = 5\n", encoding="utf-8")
+                self._bump_mtime_ns(root / "Cargo.lock")
+                fp4 = ipr._manifest_fingerprint(root)
+                self.assertNotEqual(fp3, fp4)
+                self.assertEqual(sha_spy.call_count, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
