@@ -432,3 +432,63 @@ pub(super) fn run_fast_path(
         }
     }
 }
+
+pub(super) fn execute_fast_path_binary(fast: &FastPath) -> std::process::ExitCode {
+    if fast.command == FastPathCommand::Version
+        && fast.change_dir.is_empty()
+        && fast.repository.is_none()
+    {
+        let presentation = Presentation {
+            verbosity: fast.verbosity(),
+            ..if fast.is_json() {
+                Presentation::json()
+            } else {
+                Presentation::plain()
+            }
+        };
+        presentation.verbose("running command: version");
+        let ctx = RunContext::without_directory(presentation);
+        let result = version::version(&VersionArgs {}, &ctx);
+        return std::process::ExitCode::from(super::finish_exit_code(
+            result,
+            fast.json_command(),
+            false,
+            &ctx,
+        ));
+    }
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        pqvcs_cli_runtime::term::UiPreferences::default()
+    } else {
+        super::load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+    };
+    let presentation = Presentation::resolve_with_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+    );
+    let _stderr_guard = pqvcs_cli_core::helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(fast, None, None, presentation, ui_prefs.pager);
+    if result.is_ok() {
+        return std::process::ExitCode::SUCCESS;
+    }
+    let ctx = match RunContext::current() {
+        Ok(ctx) => ctx.with_presentation(presentation),
+        Err(e) => {
+            let rendered = e.diagnostic().render_terminal();
+            pqvcs_cli_core::helpers::write_error(
+                rendered.strip_prefix("ord: ").unwrap_or(&rendered),
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    std::process::ExitCode::from(super::finish_exit_code(
+        result,
+        fast.json_command(),
+        false,
+        &ctx,
+    ))
+}
