@@ -16,14 +16,24 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY . .
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY .cargo ./.cargo
+COPY crates ./crates
 
 ENV LC_ALL=C
-RUN RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
-    -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
-    -p pqvcs-hosted-service --features postgres \
-    --bin pqvcs-hosted-service \
-    --bin pqvcs-appliance
+RUN --mount=type=cache,id=appliance-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=appliance-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=appliance-target,target=/src/target,sharing=locked \
+    RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
+        -p pqvcs-m8-production-service --features postgres --bin pqvcs-m8-production-service \
+        -p pqvcs-hosted-service --features postgres \
+        --bin pqvcs-hosted-service \
+        --bin pqvcs-appliance \
+    && mkdir -p /out \
+    && cp /src/target/release/pqvcs-m8-production-service \
+          /src/target/release/pqvcs-hosted-service \
+          /src/target/release/pqvcs-appliance \
+          /out/
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
@@ -38,9 +48,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --system --gid 1001 ordinality \
     && useradd --system --uid 1001 --gid 1001 --home-dir /var/lib/ordinality --create-home ordinality
 
-COPY --from=builder /src/target/release/pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
-COPY --from=builder /src/target/release/pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
-COPY --from=builder /src/target/release/pqvcs-appliance /usr/local/bin/pqvcs-appliance
+COPY --from=builder /out/pqvcs-m8-production-service /usr/local/bin/pqvcs-m8-production-service
+COPY --from=builder /out/pqvcs-hosted-service /usr/local/bin/pqvcs-hosted-service
+COPY --from=builder /out/pqvcs-appliance /usr/local/bin/pqvcs-appliance
 
 RUN chmod 0755 \
     /usr/local/bin/pqvcs-m8-production-service \
