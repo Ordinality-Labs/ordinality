@@ -44,6 +44,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
             objects: Objects {
                 repo: &scratch.fixture.repo,
                 store: &batch,
+                tree_cache: pqvcs_cli_core::wc::tree::TreeCache::new(&batch),
                 git: &scratch.git,
                 cfg: &cfg,
                 writer: scratch.writer(),
