@@ -34,7 +34,7 @@ use pqvcs_kernel::crypto::{
     verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_ops::hosted_operations::{
+use pqvcs_server_hosted_ops::hosted_operations::{
     AlertSeverity, Deployment, MetricObservation, MetricPhase, MetricValue, OperationOutcome,
     OperationsObservation, ServiceOperation,
 };
@@ -503,7 +503,7 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
     let strict_algorithm = item_reader.b().unwrap().bytes.to_vec();
     let strict_signature = item_reader.b().unwrap().bytes.to_vec();
     item_reader.finish().unwrap();
-    let pin = pqvcs_server_ops::strict_witness::WitnessPin {
+    let pin = pqvcs_server_ops_core::strict_witness::WitnessPin {
         domain: strict_input.domain,
         log: strict_input.log,
         kind: strict_input.kind,
@@ -511,7 +511,7 @@ fn witness_operator_mtls_signs_real_kernel_component_and_preserves_exact_old_ret
         roster_epoch: 0,
         operators: &[([5; 16], epoch0_key_id)],
     };
-    let statement = pqvcs_server_ops::strict_witness::decode(
+    let statement = pqvcs_server_ops_core::strict_witness::decode(
         &strict_payload,
         &pqvcs_server_foundation::config::ProfileSet::all(),
         &pin,

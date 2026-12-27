@@ -33,8 +33,8 @@ Ordinality's own repository is internal use, not external admission.
 M9 adds no domain tag, signed record, `pqvcs/localop/v1` op code, Tree
 Entry_Kind, View version or Conflict version. It activates no reserved tag:
 `workspace/v1` and `workattempt/v1`
-(`crates/pqvcs-server-ops/src/reserved_work.rs`) and `workcheckpoint/v1`
-and `localop/v2` (`crates/pqvcs-server-ops/src/reserved_checkpoint.rs`)
+(`crates/pqvcs-server-ops-workflows/src/reserved_work.rs`) and `workcheckpoint/v1`
+and `localop/v2` (`crates/pqvcs-server-ops-workflows/src/reserved_checkpoint.rs`)
 stay refused. Every new M9 format is either a versioned JSON output or a
 local-only state file under the ord repository directory. Diagnostic JSON
 is never wire input. A task that needs a signed record stops and goes to
