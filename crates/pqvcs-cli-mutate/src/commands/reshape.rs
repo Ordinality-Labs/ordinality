@@ -6,6 +6,7 @@
 //! `super::finish_with_context` keeps colocated Git state synchronized.
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
@@ -22,7 +23,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::term::Style;
 use crate::wc::checkout;
@@ -272,52 +273,50 @@ where
     }
     let snapshot_op = report.op.clone();
 
+    let batch = repo.store().batch();
     let (maybe_plan, extra) = (|| -> Result<(Option<ReshapePlan>, R), CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        repo.with_store_batch(|batch| compute(&repo, batch, &idx, &view))
+        compute(&repo, &batch, &idx, &view)
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let Some(plan) = maybe_plan else {
+        drop(batch);
         return emit(ctx, &repo, None, None, extra)
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
-    let needs_checkout = plan.old_wc_tree != plan.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &plan.old_wc_tree, &plan.new_wc_tree)
-            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    }
-
-    let resolved_signer = signer
-        .resolve()
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-    let op = record(
+    let _ = batch
+        .put(&plan.next_view.encode()?)
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
+    let pending_op = PendingOp {
+        op_type: op_type::REBASE,
+        view: &plan.next_view,
+        created: &plan.created,
+        second_input: None,
+    };
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
-        resolved_signer,
-        op_type::REBASE,
-        &plan.next_view,
-        &plan.created,
-        None,
+        &signer,
+        checkout::CheckoutTx {
+            from: &plan.old_wc_tree,
+            to: &plan.new_wc_tree,
+            ops: std::slice::from_ref(&pending_op),
+            batch: Some(batch),
+            wc_state: bridge.take_wc_state(),
+            head_transition: None,
+            skip_checkout: plan.old_wc_tree == plan.new_wc_tree,
+        },
     )
-    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    if needs_checkout {
-        let (_, wc_state) = checkout::checkout_with_state(
-            &repo,
-            &mut idx,
-            &signer,
-            &plan.old_wc_tree,
-            &plan.new_wc_tree,
-            bridge.take_wc_state(),
-        )
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
+    .map_err(|error| match error {
+        CliError::RecordedThenFailed { .. } => error,
+        other => after_snapshot(snapshot_op.as_ref(), other),
+    })?;
+    if let Some(wc_state) = tx_res.wc_state {
         bridge.set_wc_state(wc_state);
     }
+    let op = tx_res.op;
 
     emit(ctx, &repo, Some(&plan), Some(&op), extra)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))

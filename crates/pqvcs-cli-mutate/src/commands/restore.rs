@@ -28,10 +28,11 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::json;
-use crate::ops::{record, OpIndex};
+use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout::{self, CheckoutReport};
+use crate::wc::checkout::{self, CheckoutReport, CheckoutTx};
+use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
 
 use super::integrate::load_change;
@@ -183,26 +184,33 @@ fn restore_with_terminal_and_input(
             return Err(CliError::RestoreFromWorkingCopy);
         }
     }
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &signer, &[])?;
-    print_snapshot_warnings(ctx, &report);
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
+    let batch = repo.store().batch();
+    let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
+    print_snapshot_warnings(ctx, &scan.report);
 
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "restore needs the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
+    let view = match &scan.changed {
+        Some((snap_view, _)) => snap_view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "restore needs the init operation first",
+                ))?;
+            load_view(&batch, &view_id)?
+        }
+    };
     let plan = if let Some((selection, expected_wc_tree, source_label)) = interactive {
         let active_wc = repo.workspace_working_copy(&view)?;
-        let current = load_change(repo.store(), active_wc)?;
+        let current = load_change(&batch, active_wc)?;
         if current.tree != expected_wc_tree {
             return Err(CliError::Integrate(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
         let target_tree =
-            materialize_selected_tree(repo.store(), repo.config().hash, &current.tree, &selection)?;
+            materialize_selected_tree(&batch, repo.config().hash, &current.tree, &selection)?;
         let resolved_paths: Vec<Vec<u8>> = selection
             .files
             .iter()
@@ -225,14 +233,7 @@ fn restore_with_terminal_and_input(
             source_label,
         }
     } else {
-        plan_restore(
-            &repo,
-            repo.store(),
-            &idx,
-            &view,
-            args.from.as_deref(),
-            &paths,
-        )?
+        plan_restore(&repo, &batch, &idx, &view, args.from.as_deref(), &paths)?
     };
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
@@ -244,37 +245,49 @@ fn restore_with_terminal_and_input(
         description: plan.current.description.clone(),
         time: SystemClock.now(),
     };
-    let restored = repo.store().put(&restored_change.encode()?)?;
+    let restored = batch.put(&restored_change.encode()?)?;
+    if let Some((ref snap_view, _)) = scan.changed {
+        let _ = batch.put(&snap_view.encode()?)?;
+    }
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), restored.clone())?;
+    let _ = batch.put(&next_view.encode()?)?;
 
-    checkout::begin(&repo, &plan.current.tree, &plan.target_tree)?;
-    let op = record(
-        &repo,
-        &mut idx,
-        signer.resolve()?,
-        op_type::RESTORE,
-        &next_view,
-        std::slice::from_ref(&restored),
-        None,
-    )?;
-    let (report, wc_state) = match checkout::checkout_with_state(
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_type::RESTORE,
+        view: &next_view,
+        created: std::slice::from_ref(&restored),
+        second_input: None,
+    });
+
+    let tx_res = checkout::execute_transaction(
         &repo,
         &mut idx,
         &signer,
-        &plan.current.tree,
-        &plan.target_tree,
-        bridge.take_wc_state(),
-    ) {
-        Ok(res) => res,
-        Err(source) => {
-            return Err(CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            })
-        }
-    };
-    bridge.set_wc_state(wc_state);
+        CheckoutTx {
+            from: &plan.current.tree,
+            to: &plan.target_tree,
+            ops: &pending_ops,
+            batch: Some(batch),
+            wc_state: Some(scan.state),
+            head_transition: None,
+            skip_checkout: false,
+        },
+    )?;
+    if let Some(wc_state) = tx_res.wc_state {
+        bridge.set_wc_state(wc_state);
+    }
+    let op = tx_res.op;
+    let report = tx_res.report;
     if ctx.is_json() {
         let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
         let out = json::success_stream("restore", 384, |w| {

@@ -575,14 +575,6 @@ pub fn record(
 
 /// Records one or more chained Operations in a single durable operation-log
 /// append (`OpLogFile::append_batch`).
-///
-/// All operations in `ops` are validated before the signer file is written or
-/// any frame is appended. Each operation's `inputs[0]` chains to the previous
-/// operation's output `View` and its `previous` head hash chains to the
-/// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
-/// is verified against `SystemClock.now()` at signing time for every operation
-/// in the batch.
-/// Appends `ops` in a single atomic oplog batch.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -592,18 +584,20 @@ pub fn record_batch(
     record_batch_coalesced(repo, idx, signer, ops, None, false)
 }
 
-/// Like [`record_batch`], optionally staging sibling metadata before a
-/// coalesced Linux `syncfs(2)` barrier.
-pub fn record_batch_coalesced(
+pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
+
+/// Like [`record_batch_coalesced`], passing the signed operation IDs to
+/// `pre_sync` and returning `(op_ids, syncfs_used)`.
+pub fn record_batch_coalesced_with_op_ids(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
-    pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
+    pre_sync: Option<PreSyncHook<'_>>,
     force_syncfs: bool,
-) -> Result<Vec<ObjectId>, CliError> {
+) -> Result<(Vec<ObjectId>, bool), CliError> {
     if ops.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let _oplog_lock = repo.lock_oplog(LockMode::Write)?;
     let stale_base_view_id = idx.current_view().cloned();
@@ -817,24 +811,24 @@ pub fn record_batch_coalesced(
         prepared.push((id, op, item.git_sync));
     }
 
-    crate::ops_rebase::append_and_sync_oplog_batch(
+    let op_ids: Vec<ObjectId> = prepared.iter().map(|(id, _, _)| id.clone()).collect();
+    let syncfs_used = crate::ops_rebase::append_and_sync_oplog_batch(
         repo,
         &mut idx.log,
         store,
         &stored_records,
+        &op_ids,
         previous_view.as_ref(),
         any_view_change,
         pre_sync,
         force_syncfs,
     )?;
     idx.log_file_len = idx.log.end_offset();
-    let mut ids = Vec::with_capacity(prepared.len());
     for (id, op, git_sync) in prepared {
-        idx.apply(id.clone(), op, git_sync);
-        ids.push(id);
+        idx.apply(id, op, git_sync);
     }
     crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
-    Ok(ids)
+    Ok((op_ids, syncfs_used))
 }
 
 /// Replays the operation log without modifying it, for commands holding
