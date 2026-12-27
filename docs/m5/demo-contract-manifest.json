@@ -4,6 +4,8 @@
   "status": "frozen-review-oracle",
   "timeBudgetSeconds": 300,
   "wireContracts": {
+    "cliEnvelope": "ordinality.cli.v1",
+    "legacyProofJsonEnv": "ORD_LEGACY_PROOF_JSON=1",
     "proofBundle": "pqvcs/change-proof/v1",
     "agentChangeWarrant": "pqvcs/agent-change-warrant/v1",
     "proofCreateResult": "pqvcs/proof-create-result/v1",
@@ -35,7 +37,8 @@
         "GIT_CONFIG_GLOBAL": "<temporary-run-root>/empty-gitconfig",
         "GIT_TERMINAL_PROMPT": "0",
         "ORD_AGENT_KEY": "<cleared before ord agent starts>",
-        "ORD_AGENT_RUN": "<cleared before ord agent starts>"
+        "ORD_AGENT_RUN": "<cleared before ord agent starts>",
+        "ORD_LEGACY_PROOF_JSON": "1"
       },
       "assertions": [
         "the repository is created below a fresh temporary root",
@@ -91,10 +94,10 @@
       "id": 4,
       "name": "fresh-process proof verification",
       "required": true,
-      "command": "ord proof verify <positive proof_path> --trust-anchors .ord/signers --evaluation-time <ms> --json",
+      "command": "ord proof verify <positive proof_path> --trust-anchors <repo>/.ord/signers --evaluation-time <ms> --json",
       "outputSchema": "pqvcs/proof-verify-result/v1",
       "assertions": [
-        "the command runs in a fresh process and exits zero",
+        "the command runs in a fresh process with --trust-anchors (or --repo) and --evaluation-time and exits zero",
         "accepted is true and code is OK",
         "proof_digest and capsule_digest are SHA-384 digest strings",
         "exactly eight evidence categories are present and each has status verified",
@@ -183,11 +186,11 @@
       "required": true,
       "commands": [
         "copy <positive proof_path> verifier-only/copied-proof.ocp",
-        "copy .ord/signers verifier-only/signers",
+        "copy <repo>/.ord/signers verifier-only/signers",
         "ord proof verify verifier-only/copied-proof.ocp --trust-anchors verifier-only/signers --evaluation-time <ms> --json"
       ],
       "assertions": [
-        "only the proof bundle and public signer trust anchors (.ord/signers) are copied; private keys, repository object roots, and policy/config state are not copied",
+        "only the proof bundle and public signer trust anchors are copied; private keys, repository object roots, and policy/config state are not copied",
         "verification runs in a fresh process with network access actually removed",
         "the command exits zero",
         "the resulting JSON object is exactly equal to the step-4 verification object",

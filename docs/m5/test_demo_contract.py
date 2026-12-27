@@ -73,12 +73,24 @@ class ContractManifestTests(unittest.TestCase):
 
     def test_wire_schemas_match_runner(self) -> None:
         wires = self.manifest["wireContracts"]
+        self.assertEqual(wires["cliEnvelope"], "ordinality.cli.v1")
+        self.assertEqual(wires["legacyProofJsonEnv"], "ORD_LEGACY_PROOF_JSON=1")
         self.assertEqual(wires["proofBundle"], "pqvcs/change-proof/v1")
         self.assertEqual(wires["agentChangeWarrant"], "pqvcs/agent-change-warrant/v1")
         self.assertEqual(wires["proofCreateResult"], demo_contract.CREATE_SCHEMA)
         self.assertEqual(wires["proofRefusal"], demo_contract.REFUSAL_SCHEMA)
         self.assertEqual(wires["proofVerifyResult"], demo_contract.VERIFY_SCHEMA)
         self.assertEqual(wires["harnessResult"], demo_contract.RESULT_SCHEMA)
+
+    def test_manifest_documents_legacy_env_and_verify_flags(self) -> None:
+        step1_env = self.manifest["steps"][0]["environment"]
+        self.assertEqual(step1_env["ORD_LEGACY_PROOF_JSON"], "1")
+        step4_cmd = self.manifest["steps"][3]["command"]
+        self.assertIn("--trust-anchors", step4_cmd)
+        self.assertIn("--evaluation-time", step4_cmd)
+        step6_cmds = "\n".join(self.manifest["steps"][5]["commands"])
+        self.assertIn("--trust-anchors", step6_cmds)
+        self.assertIn("--evaluation-time", step6_cmds)
 
     def test_no_committed_key_or_nonce_literals(self) -> None:
         manifest_text = MANIFEST_PATH.read_text(encoding="utf-8")

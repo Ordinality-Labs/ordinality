@@ -2,9 +2,11 @@
 
 **Status:** Wave 1 contract for task M5-1.5
 
-**Schema pins:** `pqvcs/read-only-verifier-contract/v1`,
+**Schema pins:** `ordinality.cli.v1` (default `--json` CLI envelope),
+`pqvcs/read-only-verifier-contract/v1`, and opt-in legacy stdout projections
 `pqvcs/proof-verify-result/v1`, `pqvcs/proof-refusal/v1`, and
-`pqvcs/proof-incomplete/v1`
+`pqvcs/proof-incomplete/v1` (enabled via `ORD_LEGACY_PROOF_JSON=1` and used
+directly by the Wave 1 `verify-fixture` adapter)
 
 This contract is normative for the independent verifier used by
 `ord proof verify`. It separates four things that must never be conflated:
@@ -22,7 +24,7 @@ explicit `verify-fixture` adapter mode.
 
 ## 1. Verifier input contract
 
-The future production command surface is:
+The production command surface is:
 
 ```text
 ord proof verify PATH [--trust-anchors PATH]... [--repo PATH] [--object-root PATH]... [--witness-trust-anchors PATH] [--evaluation-time N] [--json]
@@ -33,11 +35,11 @@ The logical input is:
 | input | required | rule |
 | --- | --- | --- |
 | canonical proof bytes | yes | Exact `pqvcs/change-proof/v1` or `pqvcs/change-proof/v2` envelope bytes. A JSON projection, legacy record, wrong tag, or wrong schema is `ERR_PCC_SCHEMA_UNSUPPORTED` before semantic evaluation. |
-| signer trust anchors | at least one of `--trust-anchors` or `--repo` | Explicit trusted signer public key file or directory (`--trust-anchors PATH`, such as `.ord/signers`; repeatable). Canonical verification fails closed (`ERR_PCC_ACTION_SIGNATURE_INVALID`) when neither `--trust-anchors` nor `--repo` supplies signer trust anchors. |
-| repository path | no (unless `--trust-anchors` is omitted) | May be used only through a read-only lock/read-only object access to supply `.ord/signers` signer trust anchors and resolve referenced objects. A self-contained bundle needs no repository when `--trust-anchors` is supplied. |
-| object roots | no | Zero or more explicitly named read-only content-addressed object roots. Objects outside those roots are unavailable; missing required objects are incomplete, never success. |
+| signer trust anchors | yes (via `--trust-anchors` or `--repo`) | One or more explicit trusted signer public key files or directories (`--trust-anchors PATH`, repeatable, such as `.ord/signers`), or `--repo PATH` supplying `.ord/signers`. When neither supplies at least one trusted signer public key, `ord proof verify` fails closed with a structured refusal. |
+| repository path | no | Optional read-only repository path (`--repo PATH`) used only through a read-only lock/read-only object access to resolve referenced objects and `.ord/signers` trust anchors. A self-contained bundle needs no repository checkout when `--trust-anchors` supplies the trusted signer public keys directly. |
+| object roots | no | Zero or more explicitly named read-only content-addressed object roots (`--object-root PATH`, repeatable). Objects outside those roots are unavailable; missing required objects are incomplete (exit `3`), never success. |
 | witness trust anchors | no | Optional path to a bounded canonical `pqvcs/witness-trust-anchors/v1` file (`--witness-trust-anchors PATH`) supplying pinned witness trust anchors for protected `pqvcs/change-proof/v2` proofs. |
-| evaluation time | no | Logical unsigned 64-bit milliseconds since the Unix epoch, used only for warrant time predicates. The verifier never reads a wall clock and never fabricates one. In canonical verification, if required time evidence cannot be established, the proof is incomplete. In the synthetic Wave 1 fixture adapter the flag exercises the explicit-time oracle in the fixture's self-consistent numeric time units; when it is absent the time-window oracle is not executed. That omission is part of the explicitly non-canonical adapter scope and must not be carried into canonical acceptance. |
+| evaluation time | yes for warranted proofs | Logical unsigned 64-bit milliseconds since the Unix epoch (`--evaluation-time N`), used only for warrant time predicates. The verifier never reads a wall clock and never fabricates one. For warranted proofs, omitting `--evaluation-time` fails closed with `ERR_ACW_NOT_YET_VALID` (`warrant.notBefore`) because the default evaluation time `0` precedes the warrant's validity window. In the synthetic Wave 1 fixture adapter the flag exercises the explicit-time oracle in the fixture's self-consistent numeric time units; when it is absent the time-window oracle is not executed. That omission is part of the explicitly non-canonical adapter scope and must not be carried into canonical acceptance. |
 | caller resource budget | no | May be smaller than, never larger than, the hard budgets in section 4. |
 
 The executable Wave 1 fixture adapter input is instead one strict
@@ -83,10 +85,14 @@ The verifier shall:
 - create no temporary files as part of verification;
 - open a supplied repository at most under the owning read-only lock contract;
 - treat failure to open or read the input path, repository, or object root as
-  exit 74; treat an object verifiably absent from a readable root as incomplete
-  evidence rather than silently accepting; and
-- tolerate the producer process, repository checkout, keys, and network being
-  absent.
+  exit 74 in human (non-`--json`) mode or exit 1 with an `ordinality.cli.v1`
+  `io` error envelope on stderr in `--json` mode; treat an object verifiably
+  absent from a readable root as incomplete evidence (exit 3) rather than
+  silently accepting; and
+- tolerate the producer process, repository checkout, private keys, and network
+  being absent (requiring only explicit public signer trust anchors via
+  `--trust-anchors` or `--repo`, plus `--evaluation-time` for warranted
+  proofs).
 
 `verifier_contract.py` installs a platform-independent socket guard before
 verification and disables Python bytecode-cache writes before importing its
@@ -96,14 +102,47 @@ self-contained and requires no object root.
 
 ## 3. Verifier output JSON projection
 
-Output is one deterministic UTF-8 JSON object followed by LF. Keys are sorted
-and insignificant whitespace is not part of the contract. Consumers compare
-parsed objects. Key names use snake_case to match the frozen M5 demo contract.
+Output is one deterministic UTF-8 JSON object followed by LF. Insignificant
+whitespace is not part of the contract. Consumers compare parsed objects. Key
+names inside the verifier payload use snake_case to match the frozen M5 demo
+contract.
+
+### 3.0 Default `ordinality.cli.v1` envelope and `ORD_LEGACY_PROOF_JSON=1`
+
+By default, `ord proof verify --json` (and `ord proof create --json`) emits the
+unified `ordinality.cli.v1` CLI envelope documented in
+`docs/m2/README.md`:
+
+- **Accepted proof (exit `0`):** written to **stdout** with stderr empty:
+  `{"schema":"ordinality.cli.v1","command":"proof verify","ok":true,"data":{...}}`,
+  where `data` carries the accepted payload fields in section 3.1 (without a
+  nested `schema` key).
+- **Refused or structurally invalid proof (exit `1`):** stdout is empty;
+  written to **stderr** as
+  `{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,"error":{"kind":"proof_refused","message":"...", ...}}`,
+  where `error` carries the refusal payload fields in section 3.2.
+- **Incomplete proof (exit `3`):** stdout is empty; written to **stderr** as
+  `{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,"error":{"kind":"proof_incomplete","message":"...", ...}}`,
+  where `error` carries the incomplete payload fields in section 3.3.
+- **I/O error in `--json` mode (exit `1`):** stdout is empty; written to
+  **stderr** as
+  `{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,"error":{"kind":"io","message":"..."}}`.
+
+To maintain backward compatibility during migration from pre-v1 M5 consumers,
+setting `ORD_LEGACY_PROOF_JSON=1` (or `true`, case-insensitive) restores the
+legacy direct **stdout** projection schemas (`pqvcs/proof-verify-result/v1`,
+`pqvcs/proof-refusal/v1`, and `pqvcs/proof-incomplete/v1`, as well as
+`pqvcs/proof-create-result/v1` for `ord proof create`). Exit code `3` still
+signals incomplete proofs when `ORD_LEGACY_PROOF_JSON=1` is set. The Wave 1
+`verify-fixture` adapter (`verifier_contract.py`) emits these legacy top-level
+schemas directly on stdout.
 
 ### 3.1 Accepted output
 
-Accepted output has schema `pqvcs/proof-verify-result/v1` and these required
-fields:
+In default `ordinality.cli.v1` mode these fields appear under `data` on stdout.
+Under `ORD_LEGACY_PROOF_JSON=1` (and in the Wave 1 fixture adapter) the object
+is emitted directly on stdout with schema `pqvcs/proof-verify-result/v1` and
+these required fields:
 
 | field | rule |
 | --- | --- |
@@ -134,7 +173,10 @@ by `capsule_digest` plus `verifier_status`; it is not a ninth evidence category.
 
 ### 3.2 Refused output
 
-Refused output has schema `pqvcs/proof-refusal/v1` and these required fields:
+In default `ordinality.cli.v1` mode these fields appear under `error` (with
+`error.kind = "proof_refused"`) on stderr. Under `ORD_LEGACY_PROOF_JSON=1` (and
+in the Wave 1 fixture adapter) refused output is emitted directly on stdout
+with schema `pqvcs/proof-refusal/v1` and these required fields:
 
 | field | rule |
 | --- | --- |
@@ -168,7 +210,11 @@ migration, not to this verifier oracle.
 
 ### 3.3 Incomplete output
 
-Incomplete output has schema `pqvcs/proof-incomplete/v1`. It uses the refusal
+In default `ordinality.cli.v1` mode these fields appear under `error` (with
+`error.kind = "proof_incomplete"`) on stderr with exit code `3`. Under
+`ORD_LEGACY_PROOF_JSON=1` (and in the Wave 1 fixture adapter) incomplete output
+is emitted directly on stdout with schema `pqvcs/proof-incomplete/v1` and exit
+code `3`. It uses the refusal
 field shape with `status: "incomplete"`, a non-empty `missing_dependencies`
 list, and the most specific stable code for the first missing evidence class
 (for example `ERR_PCC_MISSING_OBJECT`, `ERR_PCC_CAPSULE_INCOMPLETE`, or
@@ -259,11 +305,11 @@ dimensions, the primary code belongs to the earliest dimension in this order.
 
 | exit | meaning | output |
 | ---: | --- | --- |
-| 0 | complete affirmative verification | accepted result schema |
-| 1 | input is structurally invalid or proof evidence is refused | refusal schema when verification input was read; usage text only for command-shape errors |
-| 2 | verification is incomplete because required evidence/object supply is absent | incomplete schema |
-| 64 | command usage error | no verdict JSON |
-| 74 | input path, repository, or object root cannot be opened/read | no verdict JSON |
+| 0 | complete affirmative verification | `ordinality.cli.v1` (`ok: true`) on stdout; or legacy `pqvcs/proof-verify-result/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
+| 1 | input is structurally invalid, proof evidence is refused, or I/O error in `--json` mode | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_refused` or `io`) on stderr; or legacy `pqvcs/proof-refusal/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` (I/O errors still emit `ordinality.cli.v1` `io` on stderr) |
+| 2 / 64 | command usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors and `verifier_contract.py`; `2` for global CLI flag conflicts such as `--json` with `--quiet` and general `ord` CLI usage errors) | no verdict JSON (usage diagnostic on stderr) |
+| 3 | verification is incomplete because required evidence, dependency objects, or capsule sections are absent | `ordinality.cli.v1` (`ok: false`, `error.kind` = `proof_incomplete`) on stderr; or legacy `pqvcs/proof-incomplete/v1` on stdout when `ORD_LEGACY_PROOF_JSON=1` |
+| 74 | input path, repository, or object root cannot be opened/read in human (non-`--json`) mode (`EX_IOERR`) | no verdict JSON (error diagnostic on stderr) |
 
 Exit status 0 is reserved for affirmative complete proof. Malformed canonical
 bytes, unknown strict fields, resource-limit violations, stale state, warrant
