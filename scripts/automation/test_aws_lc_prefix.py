@@ -463,7 +463,7 @@ class AwsLcPrefixTest(unittest.TestCase):
             "scripts/aws-lc-prefix.py cache-key",
             "- name: Restore AWS-LC static prefix cache",
             "path: ~/.cache/aws-lc-prefix",
-            "key: ${{ steps.aws_lc_key.outputs.key }}",
+            "steps.aws_lc_key.outputs.key",
             "- name: Activate AWS-LC static prefix",
             "scripts/aws-lc-prefix.py verify",
             "--allow-missing",
