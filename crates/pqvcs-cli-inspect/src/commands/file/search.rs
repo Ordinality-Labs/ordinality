@@ -4,13 +4,15 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::ops::ControlFlow;
 
+use pqvcs_cli_engine::commands::file_search::{
+    is_binary_content, PatternMatcher, BINARY_SNIFF_LEN,
+};
 use pqvcs_kernel::chunk::open_file;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::super::integrate::load_change;
 use super::super::log::print_paged;
 use super::super::{open_index_read_only, RunContext};
