@@ -160,6 +160,18 @@ pub fn scan_revision_with_store(
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
 }
 
+/// Read-only working-copy scan for `ord status --no-snapshot`, skipping
+/// duplicate Step 6 portability checks and retaining
+/// [`SnapshotTreeState`](pqvcs_cli_core::wc::tree::SnapshotTreeState).
+pub fn scan_revision_with_store_for_status(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_for_status(repo, idx, scan_store, rules)
+}
+
 /// [`scan_revision_with_store`] limited to traversing `path_scope` (and its
 /// ancestor directories), leaving non-scoped tracked entries unchanged from
 /// the persisted tree.

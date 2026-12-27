@@ -576,7 +576,8 @@ pub fn retry_pending_with_state(
         }
     }
 
-    let (report, next) = ctx.into_report_and_state();
+    let bind = (ctx.old.base_tree.as_ref() == Some(&tree)).then_some(&tree);
+    let (report, next) = ctx.into_report_and_state(bind, false);
     next.save(repo)?;
     Ok((report, Some(next)))
 }
@@ -1928,18 +1929,13 @@ impl<'a> Ctx<'a> {
         old_unchanged.chain(delta_present)
     }
 
-    /// Applies the recorded delta overlay onto `old` in place and returns the
-    /// checkout report together with the resulting [`WcState`].
-    fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
-        let mut upserts = Vec::new();
-        let mut deletes = Vec::new();
-        for (path, change) in self.next_delta {
-            match change {
-                Some(record) => upserts.push((path, record)),
-                None => deletes.push(path),
-            }
-        }
-        self.old.records.apply_delta(&upserts, &deletes);
+    /// Applies `next_delta` onto `old` in place and returns `(report, state)`.
+    fn into_report_and_state(
+        mut self,
+        target_tree: Option<&ObjectId>,
+        saw_empty_dir: bool,
+    ) -> (CheckoutReport, WcState) {
+        plan::finalize_wc_state(&mut self.old, self.next_delta, target_tree, saw_empty_dir);
         (self.report, self.old)
     }
 
@@ -3388,7 +3384,11 @@ fn run(
         }
     }
     ctx.flush_dirty_dirs()?;
-    let (report, next) = ctx.into_report_and_state();
+    let synced = mode == Mode::Normal
+        && !plan.to_saw_submodule
+        && (ctx.old.base_tree.as_ref() == Some(from)
+            || (from_root.entries().is_empty() && ctx.old.records.is_empty()));
+    let (report, next) = ctx.into_report_and_state(synced.then_some(to), plan.to_saw_empty_dir);
     next.save(repo)?;
     repo.sync_wc_rev_from_view_id(idx.current_view());
     remove_marker(repo)?;
