@@ -57,6 +57,7 @@ use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
 };
+use pqvcs_cli_mutate::commands::stash::StashShowArgs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum NestedChild {
@@ -148,6 +149,7 @@ pub(in crate::cli) enum NestedChild {
     StashPush,
     StashPop,
     StashList,
+    StashShow,
     StashDrop,
 }
 
@@ -242,6 +244,7 @@ impl NestedChild {
             (TopCommand::Stash, "push") => Some(Self::StashPush),
             (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
             _ => None,
         }
@@ -343,6 +346,7 @@ impl NestedChild {
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
             Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
@@ -590,6 +594,11 @@ impl NestedChild {
             }),
             Self::StashList => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::List(StashListArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
                     matches,
                 )?)),
             }),
