@@ -253,19 +253,19 @@ fn pager_command_resolution_and_missing_binary_fallback() {
     env.remove("PAGER");
     #[cfg(not(windows))]
     assert_eq!(
-        resolve_pager_command(),
+        resolve_pager_command(None),
         Some(("less".to_owned(), vec!["-FRX".to_owned()]))
     );
 
     env.set("PAGER", "more -s");
     assert_eq!(
-        resolve_pager_command(),
+        resolve_pager_command(None),
         Some(("more".to_owned(), vec!["-s".to_owned()]))
     );
 
     env.set("ORD_PAGER", "less '-R' \"--quit-if-one-screen\"");
     assert_eq!(
-        resolve_pager_command(),
+        resolve_pager_command(None),
         Some((
             "less".to_owned(),
             vec!["-R".to_owned(), "--quit-if-one-screen".to_owned()]
@@ -273,7 +273,7 @@ fn pager_command_resolution_and_missing_binary_fallback() {
     );
 
     env.set("ORD_PAGER", "   ");
-    assert_eq!(resolve_pager_command(), None);
+    assert_eq!(resolve_pager_command(None), None);
 
     // Unavailable pager returns Ok(false) so caller falls back cleanly.
     assert!(!try_run_pager("/nonexistent-ord-pager-binary-for-test", &[], "hello\n").unwrap());
@@ -594,7 +594,7 @@ fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
     env.set("PATH", &empty_path);
     env.set("ORD_GIT", &git_exe);
 
-    let (program, args) = resolve_pager_command().expect("expected Git-relative less.exe");
+    let (program, args) = resolve_pager_command(None).expect("expected Git-relative less.exe");
     assert_eq!(args, vec!["-FRX".to_owned()]);
     assert_eq!(
         std::fs::canonicalize(program).unwrap(),
@@ -826,4 +826,18 @@ fn style_format_error_and_warning_emit_ansi_when_colored_and_zero_escapes_when_p
     let plain_warn = Style::plain().format_warning("careful");
     assert_eq!(plain_warn, "ord: warning: careful");
     assert!(!plain_warn.as_bytes().contains(&0x1b));
+}
+
+#[test]
+fn style_search_match_wraps_non_empty_text_only_when_colored() {
+    assert_eq!(
+        Style::colored().search_match("needle"),
+        "\x1b[1;31mneedle\x1b[0m"
+    );
+    assert_eq!(Style::colored().search_match(""), "");
+    assert_eq!(Style::plain().search_match("needle"), "needle");
+    assert!(!Style::plain()
+        .search_match("needle")
+        .as_bytes()
+        .contains(&0x1b));
 }

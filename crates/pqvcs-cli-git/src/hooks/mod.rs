@@ -645,15 +645,42 @@ pub fn detect_tracked_hooks(repo_root: &Path) -> Vec<&'static str> {
     found
 }
 
-/// Best-effort detection of executable regular Git hooks in the repository's
-/// active hooks directory (`core.hooksPath` or `.git/hooks`).
-///
-/// Never fails initialization or colocation if Git is unavailable or a hook
-/// directory cannot be read.
-pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
+/// Returns `true` when a cached `core.hooksPath` value still contains Git
+/// path-interpolation syntax (`~`, `~user/`, `%(prefix)/`, etc.) that
+/// [`crate::git::config`]'s `expand_tilde_path` does not resolve.
+fn hooks_path_needs_git_expansion(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.starts_with(b"~") || bytes.starts_with(b"%(prefix)/") || bytes.starts_with(b"%(prefix)\\")
+}
+
+/// Result of mapping a cached `GitConfig.hooks_path` to a hooks directory.
+enum CachedHooksDir {
+    /// Concrete hooks directory resolved in-process from warm `config-cache`.
+    Dir(PathBuf),
+    /// `core.hooksPath` is explicitly empty (Git hooks disabled).
+    Disabled,
+    /// `core.hooksPath` requires full Git path expansion (`git config --path`).
+    NeedsGitExpansion,
+}
+
+fn resolve_cached_hooks_dir(git: &Git, hooks_path: Option<&Path>) -> CachedHooksDir {
+    match hooks_path {
+        None => CachedHooksDir::Dir(git.common_dir().join("hooks")),
+        Some(path) if path.as_os_str().is_empty() => CachedHooksDir::Disabled,
+        Some(path) if hooks_path_needs_git_expansion(path) => CachedHooksDir::NeedsGitExpansion,
+        Some(path) if path.is_absolute() => CachedHooksDir::Dir(path.to_path_buf()),
+        Some(path) => CachedHooksDir::Dir(git.work_tree().join(path)),
+    }
+}
+
+fn detect_git_hooks_via_git(repo_root: &Path) -> Vec<&'static str> {
     let Ok(git) = Git::find(repo_root) else {
         return Vec::new();
     };
+    detect_git_hooks_from_git(&git)
+}
+
+fn detect_git_hooks_from_git(git: &Git) -> Vec<&'static str> {
     let hooks_dir = match git.read_hooks_path() {
         Ok(GitHooksPath::Unset) => git.common_dir().join("hooks"),
         Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
@@ -662,17 +689,40 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
     detect_git_hooks_in_dir(&hooks_dir)
 }
 
+/// Best-effort detection of executable regular Git hooks in the repository's
+/// active hooks directory (`core.hooksPath` or `.git/hooks`).
+///
+/// Consults `.ord/git/config-cache` read-only before spawning `git`. Never
+/// fails initialization or colocation if Git is unavailable or a hook
+/// directory cannot be read.
+pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
+    match crate::git::config::read_cache_valid_at(repo_root) {
+        Ok(Some((git, config))) => {
+            match resolve_cached_hooks_dir(&git, config.hooks_path.as_deref()) {
+                CachedHooksDir::Dir(hooks_dir) => detect_git_hooks_in_dir(&hooks_dir),
+                CachedHooksDir::Disabled => Vec::new(),
+                CachedHooksDir::NeedsGitExpansion => detect_git_hooks_from_git(&git),
+            }
+        }
+        Ok(None) => detect_git_hooks_via_git(repo_root),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Best-effort detection of executable regular Git hooks using an already
-/// resolved Git directory and optional `core.hooksPath` value (avoiding extra
-/// Git subprocesses during `ord init` and `ord git colocate`).
+/// resolved Git common directory and optional `core.hooksPath` value (avoiding
+/// extra Git subprocesses during `ord init` and `ord git colocate`).
 pub fn detect_git_hooks_in(
     repo_root: &Path,
-    git_dir: &Path,
+    common_dir: &Path,
     configured_hooks_path: Option<&Path>,
 ) -> Vec<&'static str> {
     let hooks_dir = match configured_hooks_path {
-        None => git_dir.join("hooks"),
+        None => common_dir.join("hooks"),
         Some(path) if path.as_os_str().is_empty() => return Vec::new(),
+        Some(path) if hooks_path_needs_git_expansion(path) => {
+            return detect_git_hooks_via_git(repo_root);
+        }
         Some(path) if path.is_absolute() => path.to_path_buf(),
         Some(path) => repo_root.join(path),
     };
@@ -692,14 +742,30 @@ fn detect_git_hooks_in_dir(hooks_dir: &Path) -> Vec<&'static str> {
 
 /// Resolves the active Git hook named `hook_name` for a colocated repository,
 /// honoring `core.hooksPath` without applying `HOOKS_OVERRIDE`.
+///
+/// Consults `.ord/git/config-cache` read-only before falling back to
+/// [`Git::find`] and [`Git::read_hooks_path`].
 pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<PathBuf>, CliError> {
     let label = format!("git {hook_name}");
-    let git = Git::find(repo_root)
-        .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
-    let hooks_dir = match git.read_hooks_path()? {
-        GitHooksPath::Unset => git.common_dir().join("hooks"),
-        GitHooksPath::Disabled => return Ok(None),
-        GitHooksPath::Custom(path) => path,
+    let hooks_dir = match crate::git::config::read_cache_valid_at(repo_root)? {
+        Some((git, config)) => match resolve_cached_hooks_dir(&git, config.hooks_path.as_deref()) {
+            CachedHooksDir::Dir(dir) => dir,
+            CachedHooksDir::Disabled => return Ok(None),
+            CachedHooksDir::NeedsGitExpansion => match git.read_hooks_path()? {
+                GitHooksPath::Unset => git.common_dir().join("hooks"),
+                GitHooksPath::Disabled => return Ok(None),
+                GitHooksPath::Custom(path) => path,
+            },
+        },
+        None => {
+            let git = Git::find(repo_root)
+                .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
+            match git.read_hooks_path()? {
+                GitHooksPath::Unset => git.common_dir().join("hooks"),
+                GitHooksPath::Disabled => return Ok(None),
+                GitHooksPath::Custom(path) => path,
+            }
+        }
     };
     let candidate = hooks_dir.join(hook_name);
     resolve_hook_executable(&candidate, hook_name, &label, true)

@@ -38,15 +38,15 @@ pub fn format_tracked_hooks_notice(repo: &Repo) -> String {
 pub fn format_colocation_interop_notices(
     repo: &Repo,
     idx: &OpIndex,
-    git_dir: Option<&Path>,
+    common_dir: Option<&Path>,
     git_config: Option<&GitConfig>,
 ) -> Result<String, CliError> {
     let mut out = format_tracked_hooks_notice(repo);
     if !repo.config().git_hooks {
-        let detected_hooks = match (git_dir, git_config) {
-            (Some(git_dir), Some(config)) => crate::hooks::detect_git_hooks_in(
+        let detected_hooks = match (common_dir, git_config) {
+            (Some(common_dir), Some(config)) => crate::hooks::detect_git_hooks_in(
                 repo.root(),
-                git_dir,
+                common_dir,
                 config.hooks_path.as_deref(),
             ),
             _ => crate::hooks::detect_git_hooks(repo.root()),

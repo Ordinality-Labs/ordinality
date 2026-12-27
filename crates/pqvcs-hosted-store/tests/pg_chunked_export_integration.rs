@@ -105,11 +105,7 @@ fn make_export_payload(chunk_count: usize, chunk_size: usize, seed: u64) -> Vec<
 }
 
 fn export_path_bytes(export_digest: &[u8; 48]) -> Vec<u8> {
-    let mut p = b"archive/export/".to_vec();
-    for byte in export_digest {
-        p.extend_from_slice(format!("{byte:02x}").as_bytes());
-    }
-    p
+    format!("archive/export/{}", hex::encode(export_digest)).into_bytes()
 }
 
 fn export_part_path_bytes(export_digest: &[u8; 48], idx: u32) -> Vec<u8> {

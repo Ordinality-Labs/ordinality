@@ -34,6 +34,12 @@ impl PrefKey {
             Self::CoreEditor
             | Self::UserName
             | Self::UserEmail
+            | Self::UiColor
+            | Self::UiPager
+            | Self::UiTime
+            | Self::DiffContext
+            | Self::DiffTool
+            | Self::DiffToolCmd
             | Self::MergeTool
             | Self::MergeToolCmd
             | Self::Alias(_) => false,
