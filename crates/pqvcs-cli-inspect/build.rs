@@ -11,6 +11,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ORD_BUILD_COMMIT");
 
+    if let Ok(explicit) = env::var("ORD_BUILD_COMMIT") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            println!("cargo:rustc-env=ORD_GIT_SHA={trimmed}");
+            return;
+        }
+    }
+
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
     if let Some(ref dir) = manifest_dir {
         emit_git_rerun_hints(dir);
@@ -21,13 +29,6 @@ fn main() {
 }
 
 fn resolve_commit_sha(manifest_dir: Option<&Path>) -> Option<String> {
-    if let Ok(explicit) = env::var("ORD_BUILD_COMMIT") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
-    }
-
     let dir = manifest_dir?;
     let output = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])

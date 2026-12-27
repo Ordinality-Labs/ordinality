@@ -601,6 +601,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2757,6 +2758,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -4544,6 +4546,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      ORD_BUILD_COMMIT: static-check
       MACOS_TESTED_PACKAGES: >-
         -p pqvcs-path-guard
         -p pqvcs-kernel
