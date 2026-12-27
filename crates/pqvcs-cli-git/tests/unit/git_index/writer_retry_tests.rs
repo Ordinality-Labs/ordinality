@@ -10,7 +10,7 @@ use pqvcs_cli_git::git::binary::test_support::TestDir;
 #[test]
 #[allow(clippy::disallowed_methods)]
 fn write_last_index_state_and_write_marked_retry_busy_errors_and_clean_up_temps() {
-    let dir = TestDir::new("index-writers-busy");
+    let dir = TestDir::new_executable("index-writers-busy");
     let last_state_path = dir.path().join("last-index-state");
     let marked_path = dir.path().join("skip-worktree");
     let tree = GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();

@@ -348,19 +348,7 @@ fn windows_candidate_paths(base_path: &Path, extensions: &[String]) -> Vec<PathB
 mod tests {
     use super::*;
     use crate::env::EnvGuard;
-    use crate::ops::test_support::TestDir as OpsTestDir;
-
-    struct TestDir(OpsTestDir);
-
-    impl TestDir {
-        fn new(_name: &str) -> Self {
-            Self(OpsTestDir::new())
-        }
-
-        fn path(&self) -> &Path {
-            &self.0 .0
-        }
-    }
+    use crate::test_tmp::TestDir;
 
     #[test]
     fn parse_pathext_defaults_when_unset_or_empty() {

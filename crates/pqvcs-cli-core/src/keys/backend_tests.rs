@@ -1,33 +1,9 @@
 use super::*;
+use crate::test_tmp::TestDir;
 use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::record::{ActionType, DelegationScope};
 use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new() -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = crate::test_tmp::temp_root().join(format!(
-            "ord-keys-test-{}-{n}-{}",
-            std::process::id(),
-            hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 const NOT_BEFORE: u64 = 1_800_000_000_000;
 const EXPIRY: u64 = NOT_BEFORE + 8 * 3_600_000;
@@ -43,11 +19,11 @@ struct Fixture {
 }
 
 fn fixture_with(profile: Profile) -> Fixture {
-    let dir = TestDir::new();
-    let root = dir.0.join("wc");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("wc");
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, profile).unwrap();
-    let store = KeyStore::file(dir.0.join("keys"));
+    let store = KeyStore::file(dir.path().join("keys"));
     let device = match signer_from(&repo, &store, NOW, no_env, &mut Vec::new()).unwrap() {
         Signer::Device(key) => key,
         other => panic!("expected the device key, got {other:?}"),
@@ -128,11 +104,11 @@ fn as_agent(f: &Fixture, key_text: &str, now: u64) -> Result<Signer, CliError> {
 
 #[test]
 fn device_key_is_created_once_and_its_key_id_printed() {
-    let dir = TestDir::new();
-    let root = dir.0.join("wc");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("wc");
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let store = KeyStore::file(dir.0.join("keys"));
+    let store = KeyStore::file(dir.path().join("keys"));
     let mut first = Vec::new();
     let a = signer_from(&repo, &store, NOW, no_env, &mut first).unwrap();
     let id = hex::encode(a.key().key_id().as_bytes());
@@ -422,8 +398,8 @@ fn a_delegator_with_no_signer_file_is_refused() {
 
 #[test]
 fn bounded_files_accept_the_cap_and_refuse_one_byte_more() {
-    let dir = TestDir::new();
-    let path = dir.0.join("bounded");
+    let dir = TestDir::new("ord-keys-test");
+    let path = dir.path().join("bounded");
     let max = usize::try_from(MAX_SIGNER_FILE_LEN).unwrap();
     fs::write(&path, vec![0; max]).unwrap();
     assert_eq!(read_bounded(&path, MAX_SIGNER_FILE_LEN).unwrap().len(), max);
@@ -703,7 +679,7 @@ fn no_key_text_in_any_error_notice_or_debug() {
     keep(as_agent(&f, &text, NOW)); // another run
     keep(signer_from(&f.repo, &f.store, NOW, no_env, &mut Vec::new()));
     let mut notice = Vec::new();
-    let fresh = KeyStore::file(f._dir.0.join("fresh"));
+    let fresh = KeyStore::file(f._dir.path().join("fresh"));
     keep(signer_from(&f.repo, &fresh, NOW, no_env, &mut notice));
     outputs.push(String::from_utf8(notice).unwrap());
     assert_eq!(outputs.len(), 10);
@@ -757,9 +733,9 @@ fn safe_base_env(safe_base: &Path) -> impl Fn(&str) -> Option<OsString> + use<> 
 
 #[test]
 fn key_store_outside_working_copy_and_shared_prefix_sibling_pass() {
-    let dir = TestDir::new();
-    let root = dir.0.join("work");
-    let sibling = dir.0.join("work-keys");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("work");
+    let sibling = dir.path().join("work-keys");
     fs::create_dir_all(&root).unwrap();
 
     ensure_key_store_outside_repo_in(&root, &root, &KeyStore::file(&sibling), no_env).unwrap();
@@ -767,9 +743,9 @@ fn key_store_outside_working_copy_and_shared_prefix_sibling_pass() {
 
 #[test]
 fn key_store_inside_working_copy_refuses_with_copyable_setting() {
-    let dir = TestDir::new();
-    let root = dir.0.join("work");
-    let safe_base = dir.0.join("safe base");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("work");
+    let safe_base = dir.path().join("safe base");
     let inside = root.join(".keys");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&safe_base).unwrap();
@@ -798,8 +774,8 @@ fn key_store_inside_working_copy_refuses_with_copyable_setting() {
 
 #[test]
 fn key_store_inside_working_copy_with_no_safe_default_uses_placeholder() {
-    let dir = TestDir::new();
-    let root = dir.0.join("home");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("home");
     let inside = root.join(DEVICE_KEY_DIR_NAME);
     fs::create_dir_all(&root).unwrap();
 
@@ -820,8 +796,8 @@ fn key_store_inside_working_copy_with_no_safe_default_uses_placeholder() {
 
 #[test]
 fn relative_key_store_inside_working_copy_is_refused() {
-    let dir = TestDir::new();
-    let root = dir.0.join("work");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("work");
     let sub = root.join("sub");
     fs::create_dir_all(&sub).unwrap();
 
@@ -906,8 +882,8 @@ fn refusal_escapes_control_characters_and_quotes_special_paths() {
 
 #[test]
 fn lazy_signer_defers_keystore_validation_and_key_creation_until_resolve() {
-    let dir = TestDir::new();
-    let root = dir.0.join("wc");
+    let dir = TestDir::new("ord-keys-test");
+    let root = dir.path().join("wc");
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
 
@@ -932,7 +908,7 @@ fn lazy_signer_defers_keystore_validation_and_key_creation_until_resolve() {
 
     // Mismatched agent env vars are still rejected eagerly in memory at construction.
     reset_key_store_check_count();
-    let store = KeyStore::file(dir.0.join("keys"));
+    let store = KeyStore::file(dir.path().join("keys"));
     let err = LazySigner::from_env(
         &repo,
         &store,

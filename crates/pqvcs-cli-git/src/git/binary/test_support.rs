@@ -3,11 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use pqvcs_cli_core::env::EnvGuard;
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Repository- and config-directing variables cleared for isolated test
 /// Git invocations.
@@ -33,41 +30,7 @@ const ISOLATED_REMOVED_VARS: &[&str] = &[
     "GIT_TEMPLATE_DIR",
 ];
 
-/// A temporary directory, removed on drop.
-#[derive(Debug)]
-pub struct TestDir(PathBuf);
-
-impl TestDir {
-    /// Makes a new empty disk-backed temporary directory for one test.
-    ///
-    /// Uses [`pqvcs_cli_core::test_tmp::executable_root`] so executable
-    /// fixture scripts and hooks remain safe when Linux `/dev/shm` is
-    /// mounted `noexec`.
-    pub fn new(name: &str) -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli_core::test_tmp::executable_root()
-            .join(format!("pqvcs-git-test-{}-{n}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    /// Alias for [`Self::new`] expressing intent for executable fixture scripts.
-    pub fn new_executable(name: &str) -> Self {
-        Self::new(name)
-    }
-
-    /// The temporary directory's path.
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+pub use pqvcs_cli_core::test_tmp::TestDir;
 
 /// Writes a fake Git script and returns its path.
 #[cfg(debug_assertions)]

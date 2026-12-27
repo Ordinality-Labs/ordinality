@@ -4,11 +4,11 @@ use super::*;
 fn ensure_key_store_outside_repo_avoids_current_dir_when_paths_are_absolute() {
     use std::cell::Cell;
 
-    let dir = TestDir::new();
-    let root = dir.0.join("work");
-    let outside = dir.0.join("keys");
+    let dir = TestDir::new("ord-keys-verified-test");
+    let root = dir.path().join("work");
+    let outside = dir.path().join("keys");
     let inside = root.join(".keys");
-    let safe_base = dir.0.join("safe-base");
+    let safe_base = dir.path().join("safe-base");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&safe_base).unwrap();
 
@@ -65,7 +65,7 @@ fn ensure_key_store_outside_repo_avoids_current_dir_when_paths_are_absolute() {
         &KeyStore::file("keys"),
         || {
             cwd_calls.set(cwd_calls.get() + 1);
-            Ok(dir.0.clone())
+            Ok(dir.path().to_path_buf())
         },
         no_env,
     )
@@ -79,7 +79,7 @@ fn ensure_key_store_outside_repo_avoids_current_dir_when_paths_are_absolute() {
         &KeyStore::file(&inside),
         || {
             cwd_calls.set(cwd_calls.get() + 1);
-            Ok(dir.0.clone())
+            Ok(dir.path().to_path_buf())
         },
         safe_base_env(Path::new("safe-base")),
     )
@@ -90,11 +90,11 @@ fn ensure_key_store_outside_repo_avoids_current_dir_when_paths_are_absolute() {
 
 #[test]
 fn lazy_signer_resolve_and_verified_helpers_validate_key_store_once() {
-    let dir = TestDir::new();
-    let root = dir.0.join("wc");
+    let dir = TestDir::new("ord-keys-verified-test");
+    let root = dir.path().join("wc");
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let store = KeyStore::file(dir.0.join("keys"));
+    let store = KeyStore::file(dir.path().join("keys"));
 
     reset_key_store_check_count();
     let lazy = LazySigner::from_env(&repo, &store, NOW, no_env).unwrap();
@@ -144,9 +144,9 @@ fn lazy_signer_resolve_and_verified_helpers_validate_key_store_once() {
 
 #[test]
 fn verified_key_store_for_one_repo_cannot_bypass_another_repo() {
-    let dir = TestDir::new();
-    let root_a = dir.0.join("repo-a");
-    let root_b = dir.0.join("repo-b");
+    let dir = TestDir::new("ord-keys-verified-test");
+    let root_a = dir.path().join("repo-a");
+    let root_b = dir.path().join("repo-b");
     fs::create_dir(&root_a).unwrap();
     fs::create_dir(&root_b).unwrap();
     let repo_a = Repo::init(&root_a, HashAlgorithm::Sha384, Profile::Default).unwrap();
@@ -177,15 +177,15 @@ fn verified_key_store_for_one_repo_cannot_bypass_another_repo() {
 
 #[test]
 fn lazy_signer_verified_key_store_witness_matches_only_verified_pair() {
-    let dir = TestDir::new();
-    let root_a = dir.0.join("wc-a");
-    let root_b = dir.0.join("wc-b");
+    let dir = TestDir::new("ord-keys-verified-test");
+    let root_a = dir.path().join("wc-a");
+    let root_b = dir.path().join("wc-b");
     fs::create_dir(&root_a).unwrap();
     fs::create_dir(&root_b).unwrap();
     let repo_a = Repo::init(&root_a, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let repo_b = Repo::init(&root_b, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let store_a = KeyStore::file(dir.0.join("keys-a"));
-    let store_b = KeyStore::file(dir.0.join("keys-b"));
+    let store_a = KeyStore::file(dir.path().join("keys-a"));
+    let store_b = KeyStore::file(dir.path().join("keys-b"));
 
     let lazy = LazySigner::from_env(&repo_a, &store_a, NOW, no_env).unwrap();
     assert!(

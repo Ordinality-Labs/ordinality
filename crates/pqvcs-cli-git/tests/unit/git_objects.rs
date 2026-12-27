@@ -16,18 +16,10 @@ use pqvcs_cli_git::git::objects::{
     CAT_FILE_HEADER_LIMIT, CAT_FILE_OBJECT_LIMIT,
 };
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
-use pqvcs_kernel::history::ChangeId;
 
-impl Scratch {
-    fn new() -> Self {
-        let random = hex::encode(ChangeId::random().unwrap().0);
-        let path = pqvcs_cli_core::test_tmp::temp_root().join(format!("ord-git-objects-{random}"));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
+fn scratch_dir() -> pqvcs_cli_core::test_tmp::TestDir {
+    pqvcs_cli_core::test_tmp::TestDir::new("ord-git-objects")
 }
-
-struct Scratch(PathBuf);
 
 fn reference_adler32(data: &[u8]) -> u32 {
     let mut first = 1u32;
@@ -143,8 +135,8 @@ fn cat_file_does_not_consume_the_next_response() {
 
 #[test]
 fn loose_object_directory_entries_are_flushed_in_one_batch() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let scratch = scratch_dir();
+    let objects = scratch.path().join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
     let body = b"batched object";
     writer.write(GitObjectType::Blob, body).unwrap();
@@ -223,8 +215,8 @@ fn collect_temp_files(root: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn loose_writer_drop_cleans_up_uncommitted_temp_files() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let scratch = scratch_dir();
+    let objects = scratch.path().join("objects");
     let ids: Vec<GitId> = {
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let ids: Vec<GitId> = (0..6u32)
@@ -250,8 +242,8 @@ fn loose_writer_drop_cleans_up_uncommitted_temp_files() {
 #[cfg(target_os = "linux")]
 #[test]
 fn loose_writer_large_batch_uses_two_phase_syncfs() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let scratch = scratch_dir();
+    let objects = scratch.path().join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
 
     pqvcs_cli_core::repo::dir_flush_log::take();
@@ -288,8 +280,8 @@ fn loose_writer_falls_back_when_syncfs_returns_enosys_or_eperm() {
         rustix::io::Errno::NOSYS.raw_os_error(),
         rustix::io::Errno::PERM.raw_os_error(),
     ] {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
 
         let count = LINUX_SYNCFS_THRESHOLD;
@@ -321,8 +313,8 @@ fn loose_writer_falls_back_when_syncfs_returns_enosys_or_eperm() {
 
 #[test]
 fn loose_writer_handles_duplicate_objects_in_batch_and_on_disk() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let scratch = scratch_dir();
+    let objects = scratch.path().join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
     let body = b"duplicate blob body";
 
@@ -435,8 +427,8 @@ fn buffered_stored_zlib_uses_single_write_for_small_objects_and_matches_unbuffer
 fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
     let large: Vec<u8> = (0..140_000usize).map(|i| (i % 251) as u8).collect();
     for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), format);
 
         let small_id = writer.write(GitObjectType::Blob, b"hello staged").unwrap();
@@ -490,8 +482,8 @@ fn batched_writer_supports_staged_reads_before_flush_in_both_formats() {
 
 #[test]
 fn batched_writer_already_exists_during_hard_link_is_idempotent() {
-    let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let scratch = scratch_dir();
+    let objects = scratch.path().join("objects");
     let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
 
     let body = b"concurrent object";
@@ -512,8 +504,8 @@ fn batched_writer_already_exists_during_hard_link_is_idempotent() {
 fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
     // Below threshold: sync_data failure on staged file prevents publishing any file.
     {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let below_count = LINUX_SYNCFS_THRESHOLD - 1;
         let ids: Vec<GitId> = (0..below_count)
@@ -537,8 +529,8 @@ fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
 
     // At/above threshold: Phase 1 syncfs failure prevents publishing any file.
     {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let ids: Vec<GitId> = (0..LINUX_SYNCFS_THRESHOLD)
             .map(|i| {
@@ -565,8 +557,8 @@ fn linux_phase1_sync_failure_prevents_publication_below_and_at_threshold() {
 fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshold() {
     // Below threshold: uses sync_data, 0 syncfs calls.
     {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         let count = LINUX_SYNCFS_THRESHOLD - 1;
         for i in 0..count {
@@ -584,8 +576,8 @@ fn linux_batched_flush_uses_sync_data_below_threshold_and_two_syncfs_at_threshol
 
     // At/above threshold: uses 2 syncfs calls and 0 sync_data calls.
     {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
+        let scratch = scratch_dir();
+        let objects = scratch.path().join("objects");
         let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
         for i in 0..(LINUX_SYNCFS_THRESHOLD + 4) {
             writer

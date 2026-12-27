@@ -2,28 +2,9 @@
 use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
 use crate::wc::portable::Normalization;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-pub(super) struct TestDir(pub(super) PathBuf);
-
-impl TestDir {
-    pub(super) fn new() -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p =
-            crate::test_tmp::temp_root().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_tmp::TestDir;
 
 fn sample() -> Config {
     Config {
@@ -57,12 +38,10 @@ fn wrong_user_sid() -> crate::windows_owner::Sid {
     crate::windows_owner::parse_sid("S-1-1-0").unwrap()
 }
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 #[test]
 fn read_config_accepts_the_size_cap_and_refuses_one_byte_more() {
-    let dir = TestDir::new();
-    let path = dir.0.join("config");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let path = dir.path().join("config");
     let base = sample().render();
     let zeros = usize::try_from(MAX_CONFIG_LEN).unwrap() - base.len();
     let padded = base.replace(
@@ -196,9 +175,9 @@ fn cached_owner_check_evaluates_admin_membership_at_most_once() {
 #[cfg(unix)]
 #[test]
 fn discovery_refuses_a_parent_repository_owned_by_another_user() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let inner = dir.0.join("inner");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap();
     let uid = rustix::process::geteuid().as_raw().wrapping_add(1);
     let result = Repo::open_checked(
@@ -211,16 +190,16 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == dir.path().join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
 #[cfg(windows)]
 #[test]
 fn discovery_refuses_a_parent_repository_owned_by_another_user() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let inner = dir.0.join("inner");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
     let checker = WindowsOwnerChecker::new(wrong_user);
@@ -234,15 +213,15 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == dir.path().join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
 #[cfg(windows)]
 #[test]
 fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
-    let dir = TestDir::new();
-    let ord = dir.0.join(".ord");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let ord = dir.path().join(".ord");
     fs::create_dir(&ord).unwrap();
     fs::write(ord.join("config"), sample().render()).unwrap();
     fs::write(ord.join("lock"), b"").unwrap();
@@ -273,10 +252,10 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     }
 
     let admin_member = current_token_is_admin_member().unwrap();
-    let open = Repo::open(&dir.0, LockMode::Read);
+    let open = Repo::open(dir.path(), LockMode::Read);
     if admin_member {
         let repo = open.unwrap();
-        assert_eq!(repo.root(), dir.0);
+        assert_eq!(repo.root(), dir.path());
     } else {
         assert!(matches!(
             open,
@@ -289,8 +268,8 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
 #[cfg(windows)]
 #[test]
 fn init_assigns_the_current_user_as_metadata_owner() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
     let user = crate::windows_owner::current_process_sid().unwrap();
     for path in [
         ".ord",
@@ -301,7 +280,7 @@ fn init_assigns_the_current_user_as_metadata_owner() {
         ".ord/signers",
         ".ord/runs",
     ] {
-        assert!(owner_sid_is(&dir.0.join(path), user).unwrap(), "{path}");
+        assert!(owner_sid_is(dir.path().join(path), user).unwrap(), "{path}");
     }
 }
 
@@ -320,15 +299,15 @@ fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
 
 #[test]
 fn an_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
-    let dir = TestDir::new();
-    let rival = dir.0.join(".ord");
-    let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let rival = dir.path().join(".ord");
+    let r = Repo::init_with(dir.path(), HashAlgorithm::Sha384, Profile::Default, || {
         fs::create_dir(&rival).unwrap();
         fs::write(rival.join("theirs"), b"keep").unwrap();
     });
     assert!(matches!(r, Err(CliError::RepositoryExists(_))), "{r:?}");
     assert_eq!(fs::read(rival.join("theirs")).unwrap(), b"keep");
-    let names: Vec<_> = fs::read_dir(&dir.0)
+    let names: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -337,15 +316,15 @@ fn an_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
 
 #[test]
 fn an_empty_ord_dir_created_before_the_rename_is_not_replaced() {
-    let dir = TestDir::new();
-    let rival = dir.0.join(".ord");
-    let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let rival = dir.path().join(".ord");
+    let r = Repo::init_with(dir.path(), HashAlgorithm::Sha384, Profile::Default, || {
         fs::create_dir(&rival).unwrap();
     });
     assert!(matches!(r, Err(CliError::RepositoryExists(_))), "{r:?}");
     assert!(rival.is_dir());
     assert_eq!(fs::read_dir(&rival).unwrap().count(), 0, "rival kept empty");
-    let names: Vec<_> = fs::read_dir(&dir.0)
+    let names: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -354,9 +333,9 @@ fn an_empty_ord_dir_created_before_the_rename_is_not_replaced() {
 
 #[test]
 fn init_does_not_publish_when_staged_validation_fails() {
-    let dir = TestDir::new();
-    let result = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
-        let staging = fs::read_dir(&dir.0)
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let result = Repo::init_with(dir.path(), HashAlgorithm::Sha384, Profile::Default, || {
+        let staging = fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| {
@@ -373,20 +352,20 @@ fn init_does_not_publish_when_staged_validation_fails() {
         Err(CliError::Io { path, source })
             if path.ends_with("config") && source.kind() == io::ErrorKind::NotFound
     ));
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
 fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
-    let dir = TestDir::new();
-    let held = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let config = dir.0.join(".ord/config");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let held = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let config = dir.path().join(".ord/config");
     let text = fs::read_to_string(&config)
         .unwrap()
         .replace("sha384", "md5");
     fs::write(&config, text).unwrap();
     let started = Instant::now();
-    let r = Repo::open_with(&dir.0, LockMode::Write, Duration::from_secs(20));
+    let r = Repo::open_with(dir.path(), LockMode::Write, Duration::from_secs(20));
     assert!(
         matches!(r, Err(CliError::Config { ref value, .. }) if value == "md5"),
         "{r:?}"
@@ -397,36 +376,36 @@ fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
 
 #[test]
 fn a_second_writer_gives_up_with_locked_and_readers_share() {
-    let dir = TestDir::new();
-    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let writer = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let wait = Duration::from_millis(30);
     let started = std::time::Instant::now();
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Repo::open_with(dir.path(), LockMode::Write, wait),
         Err(CliError::Locked { .. })
     ));
     assert!(started.elapsed() >= wait);
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Read, wait),
+        Repo::open_with(dir.path(), LockMode::Read, wait),
         Err(CliError::Locked { .. })
     ));
     drop(writer);
 
-    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
-    let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
+    let r1 = Repo::open_with(dir.path(), LockMode::Read, wait).unwrap();
+    let r2 = Repo::open_with(dir.path(), LockMode::Read, wait).unwrap();
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Repo::open_with(dir.path(), LockMode::Write, wait),
         Err(CliError::Locked { .. })
     ));
     drop((r1, r2));
-    assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
+    assert!(Repo::open_with(dir.path(), LockMode::Write, wait).is_ok());
 }
 
 #[test]
 fn a_waiting_writer_gets_the_lock_when_the_holder_lets_go() {
-    let dir = TestDir::new();
-    let holder = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let root = dir.0.clone();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let holder = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let root = dir.path().to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
     let waiter = std::thread::spawn(move || {
         let mut tx = Some(tx);
@@ -445,8 +424,8 @@ fn a_waiting_writer_gets_the_lock_when_the_holder_lets_go() {
 
 #[test]
 fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
-    let dir = TestDir::new();
-    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let mut repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let _ = dir_flush_log::take();
 
     let mut updated = repo.config().clone();
@@ -474,10 +453,10 @@ fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
 
 #[test]
 fn with_store_batch_refuses_read_lock_without_running_closure() {
-    let dir = TestDir::new();
-    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let writer = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     drop(writer);
-    let reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let reader = Repo::open(dir.path(), LockMode::Read).unwrap();
     let mut ran = false;
     let err = reader
         .with_store_batch(|_| {
@@ -497,8 +476,8 @@ fn with_store_batch_flushes_staged_objects_and_reads_own_writes() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::store::ObjectStore;
 
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
 
     let (id1, id2, raw1, raw2) = repo
         .with_store_batch(|batch| {
@@ -533,8 +512,8 @@ fn with_store_batch_cleans_up_staged_temps_on_error() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::store::ObjectStore;
 
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let mut staged_id = None;
 
     let err: Result<(), CliError> = repo.with_store_batch(|batch| {
@@ -575,8 +554,8 @@ fn with_store_batch_cleans_up_staged_temps_on_error() {
 
 #[test]
 fn normalize_cwd_borrows_clean_absolute_paths_and_normalizes_dot_and_relative_paths() {
-    let dir = TestDir::new();
-    let clean = std::path::absolute(&dir.0).unwrap().join("a").join("b");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let clean = std::path::absolute(dir.path()).unwrap().join("a").join("b");
     let normalized = normalize_cwd(&clean).unwrap();
     assert!(
         matches!(normalized, Cow::Borrowed(_)),
@@ -698,9 +677,9 @@ fn lazy_admin_cache_skips_admin_sid_for_user_and_reuses_it_across_paths() {
 #[cfg(unix)]
 #[test]
 fn open_succeeds_from_a_relative_path() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let nested = dir.0.join("nested/dir");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let nested = dir.path().join("nested/dir");
     fs::create_dir_all(&nested).unwrap();
 
     let cwd = std::env::current_dir().unwrap();
@@ -722,7 +701,7 @@ fn open_succeeds_from_a_relative_path() {
     let repo = Repo::open(&relative, LockMode::Read).unwrap();
     assert_eq!(
         fs::canonicalize(repo.root()).unwrap(),
-        fs::canonicalize(&dir.0).unwrap()
+        fs::canonicalize(dir.path()).unwrap()
     );
 }
 
@@ -732,17 +711,17 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
     use std::os::unix::fs::symlink;
 
     for name in ["config", "lock", "oplog"] {
-        let dir = TestDir::new();
-        drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-        let ord = dir.0.join(".ord");
+        let dir = TestDir::new("pqvcs-cli-repo");
+        drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+        let ord = dir.path().join(".ord");
         let entry = ord.join(name);
-        let target = dir.0.join(format!("real-{name}"));
+        let target = dir.path().join(format!("real-{name}"));
         #[allow(clippy::disallowed_methods)]
         fs::rename(&entry, &target).unwrap();
         symlink(&target, &entry).unwrap();
 
         for mode in [LockMode::Read, LockMode::Write] {
-            let result = Repo::open(&dir.0, mode);
+            let result = Repo::open(dir.path(), mode);
             assert!(
                 matches!(
                     &result,
@@ -772,10 +751,10 @@ fn current_process_sid_is_cached_per_process() {
 #[cfg(windows)]
 #[test]
 fn probe_repo_dir_skips_open_dir_handle_for_missing_file_and_reparse_point() {
-    let dir = TestDir::new();
+    let dir = TestDir::new("pqvcs-cli-repo");
 
     // Missing path: must fail fast on metadata without calling open_dir_handle.
-    let missing = dir.0.join(".ord");
+    let missing = dir.path().join(".ord");
     let mut missing_opens = 0usize;
     let res = probe_repo_dir_with(&missing, |path| {
         missing_opens += 1;
@@ -806,7 +785,7 @@ fn probe_repo_dir_skips_open_dir_handle_for_missing_file_and_reparse_point() {
     assert_eq!(dir_opens, 1);
 
     // NTFS junction (reparse point): must skip open_dir_handle.
-    let junction = dir.0.join("junction-ord");
+    let junction = dir.path().join("junction-ord");
     let status = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(&junction)
@@ -829,9 +808,9 @@ fn probe_repo_dir_skips_open_dir_handle_for_missing_file_and_reparse_point() {
 #[cfg(windows)]
 #[test]
 fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let nested = dir.0.join("l1/l2/l3/l4/l5/l6/l7/l8");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let nested = dir.path().join("l1/l2/l3/l4/l5/l6/l7/l8");
     fs::create_dir_all(&nested).unwrap();
 
     // Scoped discovery on Windows verifies `.ord` only (no lock/oplog handles).
@@ -842,8 +821,8 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
         checker.check_handle(path, file)
     })
     .unwrap();
-    assert_eq!(found, Some(dir.0.join(".ord")));
-    assert_eq!(checked_paths, vec![dir.0.join(".ord")]);
+    assert_eq!(found, Some(dir.path().join(".ord")));
+    assert_eq!(checked_paths, vec![dir.path().join(".ord")]);
 
     // Foreign-owner `.ord` is still rejected with PermissionDenied.
     let foreign_checker = WindowsOwnerChecker::new(wrong_user_sid());
@@ -853,22 +832,22 @@ fn discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner() {
     assert!(matches!(
         denied,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == dir.path().join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
 #[cfg(windows)]
 #[test]
 fn discover_dir_windows_ignores_reparse_point_repo_dir() {
-    let real = TestDir::new();
-    drop(Repo::init(&real.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let real = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(real.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
 
-    let fake = TestDir::new();
-    let junction = fake.0.join(".ord");
+    let fake = TestDir::new("pqvcs-cli-repo");
+    let junction = fake.path().join(".ord");
     let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(&junction)
-        .arg(real.0.join(".ord"))
+        .arg(real.path().join(".ord"))
         .output();
     let Ok(output) = output else {
         return;
@@ -877,7 +856,7 @@ fn discover_dir_windows_ignores_reparse_point_repo_dir() {
         return;
     }
 
-    let nested = fake.0.join("sub/dir");
+    let nested = fake.path().join("sub/dir");
     fs::create_dir_all(&nested).unwrap();
     let discovered = Repo::discover_dir(&nested).unwrap();
     let opened = Repo::open(&nested, LockMode::Read);

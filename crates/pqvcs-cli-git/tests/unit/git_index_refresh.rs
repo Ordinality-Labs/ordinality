@@ -14,6 +14,7 @@ use pqvcs_cli_git::git::index::refresh::{
 use pqvcs_cli_git::git::MAX_ATTRIBUTES_FILE_BYTES;
 
 struct Scratch {
+    _dir: pqvcs_cli_core::test_tmp::TestDir,
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
@@ -21,27 +22,22 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("ord-refresh-{name}-{}-{stamp}", std::process::id()));
+        let dir = pqvcs_cli_core::test_tmp::TestDir::new(&format!("ord-refresh-{name}"));
+        let root = dir.path().to_path_buf();
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&work).unwrap();
-        Self { root, home, work }
+        Self {
+            _dir: dir,
+            root,
+            home,
+            work,
+        }
     }
 
     fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

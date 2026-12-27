@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use pqvcs_cli_core::ops::test_support::TestDir;
+use pqvcs_cli_core::test_tmp::TestDir;
 use pqvcs_cli_core::CliError;
 use pqvcs_cli_git::git::atomic_write::{
     atomic_write_with_retry, atomic_write_with_retry_with_rename, file_sync_log, WriteDurability,
@@ -20,20 +20,20 @@ fn list_entries(dir: &Path) -> Vec<String> {
 
 #[test]
 fn replaces_existing_target_atomically_and_leaves_no_temp_files() {
-    let dir = TestDir::new();
-    let target = dir.0.join("state");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("state");
     fs::write(&target, b"old-bytes").unwrap();
 
     atomic_write_with_retry(&target, b"new-bytes", WriteDurability::FULL).unwrap();
 
     assert_eq!(fs::read(&target).unwrap(), b"new-bytes");
-    assert_eq!(list_entries(&dir.0), vec!["state"]);
+    assert_eq!(list_entries(dir.path()), vec!["state"]);
 }
 
 #[test]
 fn creates_missing_parent_directories() {
-    let dir = TestDir::new();
-    let target = dir.0.join("nested").join("git").join("config");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("nested").join("git").join("config");
 
     atomic_write_with_retry(&target, b"format = 1\n", WriteDurability::SYNC_FILE).unwrap();
 
@@ -43,8 +43,8 @@ fn creates_missing_parent_directories() {
 
 #[test]
 fn durability_controls_file_sync_and_parent_dir_flush() {
-    let dir = TestDir::new();
-    let target = dir.0.join("cache");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("cache");
 
     file_sync_log::take();
     pqvcs_cli_core::repo::dir_flush_log::take();
@@ -59,15 +59,15 @@ fn durability_controls_file_sync_and_parent_dir_flush() {
     atomic_write_with_retry(&target, b"v3", WriteDurability::FULL).unwrap();
     assert_eq!(file_sync_log::take(), vec![target.clone()]);
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    assert_eq!(flushed, vec![dir.0.clone()]);
+    assert_eq!(flushed, vec![dir.path().to_path_buf()]);
     assert_eq!(fs::read(&target).unwrap(), b"v3");
 }
 
 #[test]
 #[allow(clippy::disallowed_methods)]
 fn retries_transient_busy_errors_and_replaces_target() {
-    let dir = TestDir::new();
-    let target = dir.0.join("mapping-cache");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("mapping-cache");
     fs::write(&target, b"before").unwrap();
 
     let mut attempts = 0usize;
@@ -95,13 +95,13 @@ fn retries_transient_busy_errors_and_replaces_target() {
     assert_eq!(attempts, 3);
     assert_eq!(waits, vec![50, 100]);
     assert_eq!(fs::read(&target).unwrap(), b"after");
-    assert_eq!(list_entries(&dir.0), vec!["mapping-cache"]);
+    assert_eq!(list_entries(dir.path()), vec!["mapping-cache"]);
 }
 
 #[test]
 fn cleans_up_temp_file_on_persistent_busy_error_and_preserves_target() {
-    let dir = TestDir::new();
-    let target = dir.0.join("config-cache");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("config-cache");
     fs::write(&target, b"original").unwrap();
 
     let mut attempts = 0usize;
@@ -135,13 +135,13 @@ fn cleans_up_temp_file_on_persistent_busy_error_and_preserves_target() {
     assert_eq!(attempts, BUSY_BACKOFF_MS.len() + 1);
     assert_eq!(waits, BUSY_BACKOFF_MS.to_vec());
     assert_eq!(fs::read(&target).unwrap(), b"original");
-    assert_eq!(list_entries(&dir.0), vec!["config-cache"]);
+    assert_eq!(list_entries(dir.path()), vec!["config-cache"]);
 }
 
 #[test]
 fn cleans_up_temp_file_immediately_on_non_busy_rename_error() {
-    let dir = TestDir::new();
-    let target = dir.0.join("skip-worktree");
+    let dir = TestDir::new("ord-git-atomic-test");
+    let target = dir.path().join("skip-worktree");
     fs::write(&target, b"keep").unwrap();
 
     let mut attempts = 0usize;
@@ -175,7 +175,7 @@ fn cleans_up_temp_file_immediately_on_non_busy_rename_error() {
     assert_eq!(attempts, 1);
     assert!(waits.is_empty());
     assert_eq!(fs::read(&target).unwrap(), b"keep");
-    assert_eq!(list_entries(&dir.0), vec!["skip-worktree"]);
+    assert_eq!(list_entries(dir.path()), vec!["skip-worktree"]);
 }
 
 #[test]

@@ -278,7 +278,7 @@ fn boolean_keys_distinguish_missing_and_explicit_empty_values() {
 
 #[test]
 fn cache_is_reused_without_git_and_refreshed_for_config_or_binary_change() {
-    let dir = TestDir::new("config-cache");
+    let dir = TestDir::new_executable("config-cache");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -342,7 +342,7 @@ fn cache_is_reused_without_git_and_refreshed_for_config_or_binary_change() {
 
 #[test]
 fn find_reuses_cached_version_without_starting_git() {
-    let dir = TestDir::new("version-cache");
+    let dir = TestDir::new_executable("version-cache");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -366,7 +366,7 @@ fn find_reuses_cached_version_without_starting_git() {
 
 #[test]
 fn appearing_global_gitconfig_invalidates_cache() {
-    let dir = TestDir::new("config-appears");
+    let dir = TestDir::new_executable("config-appears");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -390,7 +390,7 @@ fn appearing_global_gitconfig_invalidates_cache() {
 
 #[test]
 fn home_change_moves_excludes_file_in_cache() {
-    let dir = TestDir::new("config-home-move");
+    let dir = TestDir::new_executable("config-home-move");
     let root = dir.path().join("repo");
     let home1 = dir.path().join("home1");
     let home2 = dir.path().join("home2");
@@ -420,7 +420,7 @@ fn home_change_moves_excludes_file_in_cache() {
 
 #[test]
 fn ownership_refusal_stops_before_config_read() {
-    let dir = TestDir::new("ownership-refusal");
+    let dir = TestDir::new_executable("ownership-refusal");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -448,7 +448,7 @@ fn ownership_refusal_stops_before_config_read() {
 
 #[test]
 fn check_repo_config_regular_rejects_oversized_and_non_regular_files() {
-    let dir = TestDir::new("config-bounded");
+    let dir = TestDir::new_executable("config-bounded");
     let git_dir = dir.path().join(".git");
     fs::create_dir_all(&git_dir).unwrap();
     let cfg = git_dir.join("config");
@@ -502,7 +502,7 @@ fn check_repo_config_regular_rejects_oversized_and_non_regular_files() {
 
 #[test]
 fn find_and_read_reuses_cache_without_git_and_refreshes_on_change() {
-    let dir = TestDir::new("find-and-read-cache");
+    let dir = TestDir::new_executable("find-and-read-cache");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -589,7 +589,7 @@ fn filter_commands_are_parsed_with_case_preserved_and_cached() {
 
 #[test]
 fn config_read_and_cache_reject_bare_and_worktree_layouts() {
-    let dir = TestDir::new("config-unsupported-layouts");
+    let dir = TestDir::new_executable("config-unsupported-layouts");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -736,7 +736,7 @@ fn git_config_parses_core_editor_and_round_trips_through_cache() {
 
 #[test]
 fn find_and_read_read_only_reads_core_editor_without_writing_config_cache() {
-    let dir = TestDir::new("git-config-ro-editor");
+    let dir = TestDir::new_executable("git-config-ro-editor");
     let root = dir.path().join("repo");
     let repo = init_repos(&root);
     let set = real_git(&root, &["config", "core.editor", "nano --nowrap"]);
@@ -760,7 +760,7 @@ fn find_and_read_read_only_reads_core_editor_without_writing_config_cache() {
 
 #[test]
 fn executable_selection_env_changes_invalidate_config_cache() {
-    let dir = TestDir::new("config-cache-env-invalidation");
+    let dir = TestDir::new_executable("config-cache-env-invalidation");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());

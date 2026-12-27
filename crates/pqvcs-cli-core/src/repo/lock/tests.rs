@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use pqvcs_kernel::crypto::keys::Profile;
@@ -12,25 +11,7 @@ use super::{
 use crate::error::CliError;
 use crate::repo::{LockMode, Repo, LOCK_WAIT_ENV};
 
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = crate::test_tmp::temp_root()
-            .join(format!("pqvcs-lock-test-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_tmp::TestDir;
 
 #[test]
 fn next_backoff_sleep_doubles_with_bounded_jitter_and_clamps_to_remaining() {
@@ -91,8 +72,8 @@ fn resolve_lock_wait_follows_cli_env_config_default_precedence() {
 
 #[test]
 fn lock_info_fallback_on_missing_malformed_oversized_and_symlink() {
-    let dir = TempDir::new();
-    let info_path = dir.0.join(LOCK_INFO_FILE);
+    let dir = TestDir::new("pqvcs-lock-test");
+    let info_path = dir.path().join(LOCK_INFO_FILE);
 
     // Missing file
     assert_eq!(read_lock_info(&info_path), LockHolderInfo::default());
@@ -123,7 +104,7 @@ fn lock_info_fallback_on_missing_malformed_oversized_and_symlink() {
 
     #[cfg(unix)]
     {
-        let target = dir.0.join("real-info");
+        let target = dir.path().join("real-info");
         fs::write(&target, b"pid = 99\ncommand = status\n").unwrap();
         fs::remove_file(&info_path).unwrap();
         std::os::unix::fs::symlink(&target, &info_path).unwrap();
@@ -133,15 +114,15 @@ fn lock_info_fallback_on_missing_malformed_oversized_and_symlink() {
 
 #[test]
 fn open_with_options_records_command_label_and_uses_config_lock_timeout_ms() {
-    let dir = TempDir::new();
-    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-lock-test");
+    let mut repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let mut cfg = repo.config().clone();
     cfg.lock_timeout_ms = Some(25);
     repo.write_config(cfg).unwrap();
     drop(repo);
 
     let holder = Repo::open_with_options(
-        &dir.0,
+        dir.path(),
         LockMode::Write,
         Some(Duration::from_secs(1)),
         Some("save"),
@@ -151,7 +132,7 @@ fn open_with_options_records_command_label_and_uses_config_lock_timeout_ms() {
     // Only test config timeout directly when ORD_TEST_LOCK_WAIT_MS is not set in env.
     if std::env::var_os(LOCK_WAIT_ENV).is_none() {
         let err =
-            Repo::open_with_options(&dir.0, LockMode::Write, None, Some("status")).unwrap_err();
+            Repo::open_with_options(dir.path(), LockMode::Write, None, Some("status")).unwrap_err();
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(25), "elapsed={elapsed:?}");
         assert!(elapsed < Duration::from_secs(5), "elapsed={elapsed:?}");
@@ -172,9 +153,9 @@ fn open_with_options_records_command_label_and_uses_config_lock_timeout_ms() {
 
 #[test]
 fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
-    let dir = TempDir::new();
-    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let ord_dir = dir.0.join(".ord");
+    let dir = TestDir::new("pqvcs-lock-test");
+    let writer = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = dir.path().join(".ord");
     let lock_info_path = ord_dir.join(LOCK_INFO_FILE);
     assert!(
         lock_info_path.is_file(),
@@ -182,7 +163,7 @@ fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
     );
     let wait = Duration::from_millis(30);
     let started = Instant::now();
-    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+    let err = Repo::open_with(dir.path(), LockMode::Write, wait).unwrap_err();
     assert!(started.elapsed() >= wait);
     match err {
         CliError::Locked {
@@ -231,7 +212,7 @@ fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
     )
     .unwrap();
     let short_writer =
-        Repo::open_with_options(&dir.0, LockMode::Write, Some(wait), Some("s")).unwrap();
+        Repo::open_with_options(dir.path(), LockMode::Write, Some(wait), Some("s")).unwrap();
     assert_eq!(
         read_lock_info(&lock_info_path).command.as_deref(),
         Some("s"),
@@ -240,8 +221,8 @@ fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
     drop(short_writer);
     assert_eq!(fs::metadata(&lock_info_path).unwrap().len(), 0);
 
-    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
-    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+    let r1 = Repo::open_with(dir.path(), LockMode::Read, wait).unwrap();
+    let err = Repo::open_with(dir.path(), LockMode::Write, wait).unwrap_err();
     match err {
         CliError::Locked {
             holder_pid,
@@ -261,10 +242,10 @@ fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
 #[cfg(unix)]
 #[test]
 fn write_lock_info_refuses_symlink_without_modifying_target() {
-    let dir = TempDir::new();
-    let target = dir.0.join("target.txt");
+    let dir = TestDir::new("pqvcs-lock-test");
+    let target = dir.path().join("target.txt");
     fs::write(&target, b"do-not-overwrite").unwrap();
-    let info_path = dir.0.join(LOCK_INFO_FILE);
+    let info_path = dir.path().join(LOCK_INFO_FILE);
     std::os::unix::fs::symlink(&target, &info_path).unwrap();
 
     assert!(super::write_lock_info(&info_path, Some("status")).is_none());
@@ -273,8 +254,8 @@ fn write_lock_info_refuses_symlink_without_modifying_target() {
 
 #[test]
 fn config_lock_timeout_ms_round_trips_and_validates() {
-    let dir = TempDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-lock-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let base_cfg = repo.config().clone();
     assert!(!base_cfg.render().contains("lock_timeout_ms"));
 
@@ -302,18 +283,19 @@ fn config_lock_timeout_ms_round_trips_and_validates() {
 
 #[test]
 fn missing_lock_recovers_on_open_and_stays_read_only_on_nonblocking_probe() {
-    let dir = TempDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-lock-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let primary_ord = repo.dir().to_path_buf();
     let dummy_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev");
     drop(repo);
 
     // Secondary workspace pointing at primary `.ord`.
-    let ws2 = TempDir::new();
-    let ws2_repo = Repo::init_secondary_workspace(&ws2.0, "ws2", &primary_ord, &dummy_rev).unwrap();
+    let ws2 = TestDir::new("pqvcs-lock-test");
+    let ws2_repo =
+        Repo::init_secondary_workspace(ws2.path(), "ws2", &primary_ord, &dummy_rev).unwrap();
     drop(ws2_repo);
 
-    for root in [&dir.0, &ws2.0] {
+    for root in [dir.path(), ws2.path()] {
         let lock_path = root.join(".ord/lock");
         fs::remove_file(&lock_path).unwrap();
         assert!(!lock_path.exists());
@@ -348,30 +330,31 @@ fn missing_lock_recovers_on_open_and_stays_read_only_on_nonblocking_probe() {
     }
 
     // Verify `Repo::open_dir` also recreates missing `.ord/lock`.
-    let primary_lock = dir.0.join(".ord/lock");
+    let primary_lock = dir.path().join(".ord/lock");
     fs::remove_file(&primary_lock).unwrap();
-    let opened_dir = Repo::open_dir(&dir.0, &primary_ord, LockMode::Read, None, None).unwrap();
+    let opened_dir = Repo::open_dir(dir.path(), &primary_ord, LockMode::Read, None, None).unwrap();
     assert!(primary_lock.is_file(), "open_dir should recreate .ord/lock");
     drop(opened_dir);
 }
 
 #[test]
 fn symlink_or_foreign_owned_lock_file_is_still_refused() {
-    let dir = TempDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-lock-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let primary_ord = repo.dir().to_path_buf();
     let dummy_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"rev");
     drop(repo);
 
-    let ws2 = TempDir::new();
-    let ws2_repo = Repo::init_secondary_workspace(&ws2.0, "ws2", &primary_ord, &dummy_rev).unwrap();
+    let ws2 = TestDir::new("pqvcs-lock-test");
+    let ws2_repo =
+        Repo::init_secondary_workspace(ws2.path(), "ws2", &primary_ord, &dummy_rev).unwrap();
     drop(ws2_repo);
 
     // Foreign-owned `.ord/lock` must be refused by discovery (except primary
     // workspace on Windows, where `discover_dir` intentionally checks only
     // `.ord` as verified by `discover_dir_windows_checks_only_repo_dir_and_rejects_foreign_owner`)
     // and always refused by `open`.
-    for (is_primary, root) in [(true, &dir.0), (false, &ws2.0)] {
+    for (is_primary, root) in [(true, dir.path()), (false, ws2.path())] {
         let lock_path = root.join(".ord").join("lock");
         let reject_lock = |path: &std::path::Path, _: &crate::repo::OwnerCheckSubject| {
             if path == lock_path {
@@ -399,7 +382,7 @@ fn symlink_or_foreign_owned_lock_file_is_still_refused() {
 
     // Symlinked `.ord/lock` (both live and dangling) must be refused on Unix.
     #[cfg(unix)]
-    for root in [&dir.0, &ws2.0] {
+    for root in [dir.path(), ws2.path()] {
         let lock_path = root.join(".ord/lock");
         let target = root.join("outside-target");
         fs::write(&target, b"not-a-lock").unwrap();

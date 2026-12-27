@@ -71,7 +71,7 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
 }
 
 fn root(f: &pqvcs_cli_core::ops::test_support::Fixture) -> std::path::PathBuf {
-    f._dir.0.clone()
+    f._dir.path().to_path_buf()
 }
 
 fn init_git(f: &pqvcs_cli_core::ops::test_support::Fixture) {
@@ -130,7 +130,7 @@ fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGua
     let _ = name;
     let mut f = fixture();
     let mut env = EnvGuard::new();
-    isolate_git_env(&mut env, &f._dir.0);
+    isolate_git_env(&mut env, f._dir.path());
     env.remove("ORD_GIT");
     init(&mut f);
     init_git(&f);

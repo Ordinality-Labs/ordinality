@@ -14,11 +14,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, os_args, parse_test_events, parse_test_list as parse_nextest_list,
-    run_cargo as run_cargo_process, run_nextest_with_env as run_nextest_process, TestEventKind,
+    run_cargo as run_cargo_process, run_nextest_with_env as run_nextest_process, TempDirGuard,
+    TestEventKind,
 };
 use pqvcs_server_qualification::e5_test_inventory::{
     m4_e5_test_inventory, ExecutionError, ExecutionVerification, FeatureInventory, InventoryError,
@@ -444,47 +444,6 @@ fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>)
     }
 }
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn create(prefix: &str) -> Result<Self, AdapterError> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        for _ in 0..64 {
-            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
-            match fs::create_dir(&candidate) {
-                Ok(()) => return Ok(Self(candidate)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => {
-                    return Err(AdapterError::Io {
-                        action: "create temporary archive extraction directory",
-                        source: err,
-                    });
-                }
-            }
-        }
-        Err(AdapterError::Io {
-            action: "create temporary archive extraction directory",
-            source: io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "exhausted temporary directory candidates",
-            ),
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn run_cargo(
     args: Vec<OsString>,
     libtest_json: bool,
@@ -800,7 +759,14 @@ pub fn verify_execution_with_options(
     };
     let _temp_extract_dir =
         if effective_options.archive_file.is_some() && effective_options.extract_to.is_none() {
-            Some(TempDirGuard::create("pqvcs-e5-nextest-archive")?)
+            Some(
+                TempDirGuard::create("pqvcs-e5-nextest-archive").map_err(|source| {
+                    AdapterError::Io {
+                        action: "create temporary archive extraction directory",
+                        source,
+                    }
+                })?,
+            )
         } else {
             None
         };

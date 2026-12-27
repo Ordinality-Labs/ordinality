@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn config_candidates_deduplicates_paths_present_in_config_files() {
-    let dir = TestDir::new("config-candidates-dedup");
+    let dir = TestDir::new_executable("config-candidates-dedup");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -38,7 +38,7 @@ fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
 
     use pqvcs_cli_git::git::atomic_write::TestRenameHookGuard;
 
-    let dir = TestDir::new("config-cache-busy");
+    let dir = TestDir::new_executable("config-cache-busy");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -87,7 +87,7 @@ fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
 fn write_cache_performs_no_file_sync_or_dir_flush() {
     use pqvcs_cli_git::git::atomic_write::file_sync_log;
 
-    let dir = TestDir::new("config-cache-no-sync");
+    let dir = TestDir::new_executable("config-cache-no-sync");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -147,7 +147,7 @@ fn config_cache_rejects_empty_zero_filled_legacy_and_tail_truncated_inputs() {
 
     // End-to-end: read_with_discovery falls back to read_fresh on empty, zero-filled,
     // and tail-truncated config-cache files and rewrites a valid format-5 cache.
-    let dir = TestDir::new("config-cache-power-loss");
+    let dir = TestDir::new_executable("config-cache-power-loss");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());

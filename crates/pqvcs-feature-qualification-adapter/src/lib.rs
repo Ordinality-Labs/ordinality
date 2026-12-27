@@ -21,7 +21,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 mod test_list;
 mod weighted_partition;
@@ -40,7 +39,7 @@ use weighted_partition::{
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process,
-    run_nextest_with_env as run_nextest_process, TestEventKind,
+    run_nextest_with_env as run_nextest_process, TempDirGuard, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
@@ -840,47 +839,6 @@ impl<'a> ArchiveSource<'a> {
     }
 }
 
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn create(prefix: &str) -> Result<Self, AdapterError> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        for _ in 0..64 {
-            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
-            match fs::create_dir(&candidate) {
-                Ok(()) => return Ok(Self(candidate)),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(err) => {
-                    return Err(AdapterError::Io {
-                        operation: "create temporary archive extraction directory",
-                        source: err,
-                    });
-                }
-            }
-        }
-        Err(AdapterError::Io {
-            operation: "create temporary archive extraction directory",
-            source: io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "exhausted temporary directory candidates",
-            ),
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn write_debug_evidence(
     directory: Option<&Path>,
     run: RunKind,
@@ -993,7 +951,8 @@ fn execute_lane_raw(
                     ) => workspace_root.to_path_buf(),
                     None => std::env::current_dir().map_err(io_error("resolve workspace root"))?,
                 };
-                let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
+                let guard = TempDirGuard::create("pqvcs-weighted-shard-config")
+                    .map_err(io_error("create temporary archive extraction directory"))?;
                 let config_path = guard.path().join("nextest-weighted-shard.toml");
                 write_weighted_nextest_config(
                     &config_path,
@@ -1507,7 +1466,10 @@ pub fn write_lane_evidence(
     }
     let workspace_root = std::env::current_dir().map_err(io_error("resolve workspace root"))?;
     let owned_extract_dir = match (archive_file, extract_to) {
-        (Some(_), None) => Some(TempDirGuard::create("pqvcs-nextest-extract")?),
+        (Some(_), None) => Some(
+            TempDirGuard::create("pqvcs-nextest-extract")
+                .map_err(io_error("create temporary archive extraction directory"))?,
+        ),
         _ => None,
     };
     let archive = match (archive_file, extract_to, extracted_archive_dir) {

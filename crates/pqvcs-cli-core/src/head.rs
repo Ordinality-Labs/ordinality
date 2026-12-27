@@ -347,7 +347,7 @@ mod tests {
     use pqvcs_kernel::hash::HashAlgorithm;
 
     use super::*;
-    use crate::ops::test_support::TestDir;
+    use crate::test_tmp::TestDir;
 
     fn test_id(byte: u8) -> ObjectId {
         ObjectId::of_encoded(HashAlgorithm::Sha384, &[byte])
@@ -355,8 +355,8 @@ mod tests {
 
     #[test]
     fn round_trip_attached_and_detached_with_history() {
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let dir = TestDir::new("ord-head-test");
+        let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
 
         assert_eq!(read(&repo).unwrap(), None);
 
@@ -392,8 +392,8 @@ mod tests {
 
     #[test]
     fn history_is_bounded_to_max_entries() {
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let dir = TestDir::new("ord-head-test");
+        let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
 
         for i in 0..(MAX_HISTORY_ENTRIES + 10) {
             let op = test_id((i % 250) as u8);
@@ -452,10 +452,10 @@ mod tests {
 
     #[test]
     fn write_requires_write_lock() {
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let dir = TestDir::new("ord-head-test");
+        let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
         drop(repo);
-        let ro = Repo::open(&dir.0, LockMode::Read).unwrap();
+        let ro = Repo::open(dir.path(), LockMode::Read).unwrap();
         let err = write(&ro, &LocalHead::Detached).unwrap_err();
         assert!(matches!(
             err,

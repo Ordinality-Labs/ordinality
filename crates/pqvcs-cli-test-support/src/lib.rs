@@ -28,7 +28,7 @@ pub use rng::Rng;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 
 use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
@@ -44,7 +44,6 @@ use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScop
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
 
 /// Returns a process-wide read-only [`OrdHarness`] key holder initialized once
@@ -56,55 +55,45 @@ pub fn shared_keys() -> &'static OrdHarness {
 
 /// A directory under the test temp root, unique to this process and call,
 /// removed on drop.
-pub struct TestDir(PathBuf);
+#[derive(Debug)]
+pub struct TestDir(pqvcs_cli::test_tmp::TestDir);
 
 #[allow(unused_imports)]
 pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
 
 impl TestDir {
-    fn alloc_path(root: PathBuf, name: &str) -> PathBuf {
-        pqvcs_cli::register_runtime_hooks();
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = root.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        p
-    }
-
     /// Creates a unique directory removed on drop. On Linux, places it under
     /// `/dev/shm` when `/dev/shm` exists and is writable unless
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::temp_root(), name);
-        if std::fs::create_dir_all(&p).is_ok() {
-            return Self(p);
-        }
-        Self::new_on_disk(name)
+        pqvcs_cli::register_runtime_hooks();
+        Self(pqvcs_cli::test_tmp::TestDir::new(&format!(
+            "pqvcs-cli-{name}"
+        )))
     }
 
     /// Creates `<temp>/pqvcs-cli-<name>-<pid>-<n>` under
     /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
     pub fn new_on_disk(name: &str) -> Self {
-        let p = Self::alloc_path(pqvcs_cli::test_tmp::executable_root(), name);
-        std::fs::create_dir_all(&p).unwrap();
-        Self(p)
+        pqvcs_cli::register_runtime_hooks();
+        Self(pqvcs_cli::test_tmp::TestDir::new_on_disk(&format!(
+            "pqvcs-cli-{name}"
+        )))
     }
 
     /// Creates a directory for fixture files the test or its child processes
     /// execute. These use the traditional system temp root rather than
     /// `/dev/shm`, which Linux systems may mount `noexec`.
     pub fn new_executable(name: &str) -> Self {
-        Self::new_on_disk(name)
+        pqvcs_cli::register_runtime_hooks();
+        Self(pqvcs_cli::test_tmp::TestDir::new_executable(&format!(
+            "pqvcs-cli-{name}"
+        )))
     }
 
     /// The directory.
     pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 

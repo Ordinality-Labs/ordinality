@@ -2769,7 +2769,7 @@ fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection(
 
     // Plant a symlink at `a0` pointing outside the working copy, then check
     // out `a0/b0/c0/new.txt`. The symlink must be replaced, never followed.
-    let outside = f._dir.0.join("outside-eviction-target");
+    let outside = f._dir.path().join("outside-eviction-target");
     fs::create_dir(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, root(&f).join("a0")).unwrap();
 

@@ -19,7 +19,7 @@ use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::TreeEntry;
 
-use pqvcs_cli_core::ops::test_support::TestDir;
+use pqvcs_cli_core::test_tmp::TestDir;
 use pqvcs_cli_git::git::attributes::{
     read_optional, take_disk_attribute_reads, take_ord_attr_tree_decodes, Attributes,
     AttributesLoader, CrlfAttr, Text,
@@ -71,8 +71,8 @@ fn tree(repo: &Repo, entries: Vec<TreeEntry>) -> ObjectId {
 
 #[test]
 fn loads_tree_not_worktree_and_overrides_per_attribute() {
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("ord-git-attrs-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let nested = tree(
         &repo,
         vec![attr_entry(
@@ -92,11 +92,11 @@ fn loads_tree_not_worktree_and_overrides_per_attribute() {
             },
         ],
     );
-    fs::write(dir.0.join(".gitattributes"), b"* -text").unwrap();
-    fs::write(dir.0.join("global"), b"* -text crlf=input eol=lf").unwrap();
-    fs::create_dir_all(dir.0.join(".git/info")).unwrap();
+    fs::write(dir.path().join(".gitattributes"), b"* -text").unwrap();
+    fs::write(dir.path().join("global"), b"* -text crlf=input eol=lf").unwrap();
+    fs::create_dir_all(dir.path().join(".git/info")).unwrap();
     fs::write(
-        dir.0.join(".git/info/attributes"),
+        dir.path().join(".git/info/attributes"),
         b"sub/keep !text eol=crlf",
     )
     .unwrap();
@@ -191,8 +191,8 @@ fn macros_expand_only_winning_sets_in_attribute_order() {
 
 #[test]
 fn read_optional_rejects_oversized_and_non_regular_files() {
-    let dir = TestDir::new();
-    let path = dir.0.join("attributes");
+    let dir = TestDir::new("ord-git-attrs-test");
+    let path = dir.path().join("attributes");
 
     // Missing file returns empty.
     assert!(read_optional(&path, false).unwrap().is_empty());
@@ -242,7 +242,7 @@ fn read_optional_rejects_oversized_and_non_regular_files() {
         fs::remove_file(&path).unwrap();
 
         // Symlink to regular file: refused when follow_symlinks=false, allowed when true.
-        let target = dir.0.join("target-attrs");
+        let target = dir.path().join("target-attrs");
         fs::write(&target, b"*.txt text\n").unwrap();
         symlink(&target, &path).unwrap();
         assert!(matches!(
@@ -255,11 +255,15 @@ fn read_optional_rejects_oversized_and_non_regular_files() {
 
 #[test]
 fn session_loader_reads_disk_attributes_once_and_caches_subtrees() {
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    fs::write(dir.0.join("global-attrs"), b"*.glob text\n").unwrap();
-    fs::create_dir_all(dir.0.join(".git/info")).unwrap();
-    fs::write(dir.0.join(".git/info/attributes"), b"*.info eol=crlf\n").unwrap();
+    let dir = TestDir::new("ord-git-attrs-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    fs::write(dir.path().join("global-attrs"), b"*.glob text\n").unwrap();
+    fs::create_dir_all(dir.path().join(".git/info")).unwrap();
+    fs::write(
+        dir.path().join(".git/info/attributes"),
+        b"*.info eol=crlf\n",
+    )
+    .unwrap();
 
     let mut cfg = config(AutoCrlf::False, Eol::Native);
     cfg.attributes_file = Some("global-attrs".into());
@@ -469,8 +473,8 @@ fn from_tree_cached_reads_each_unique_tree_once() {
         }
     }
 
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("ord-git-attrs-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let shared_sub = tree(
         &repo,
         vec![attr_entry(&repo, EntryKind::File, b"*.txt text\n")],
@@ -509,8 +513,8 @@ fn from_tree_cached_reads_each_unique_tree_once() {
 
 #[test]
 fn from_tree_in_reads_staged_uncommitted_batch_objects() {
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("ord-git-attrs-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let cfg = config(AutoCrlf::False, Eol::Native);
     let batch = repo.store().batch();
 
@@ -644,8 +648,8 @@ fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
         }
     }
 
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("ord-git-attrs-test");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let root_attr = attr_entry(&repo, EntryKind::File, b"*.txt text\n*.bin filter=lfs\n");
     let nested_attr = attr_entry(
         &repo,

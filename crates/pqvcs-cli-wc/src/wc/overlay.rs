@@ -143,34 +143,13 @@ impl ObjectStore for ScanOverlayStore<'_> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::fs;
-    use std::path::PathBuf;
 
     use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::history::ChangeId;
     use pqvcs_kernel::object::{Blob, Chunk};
     use pqvcs_kernel::store::MemoryStore;
 
     use super::*;
-
-    struct TempStoreDir(PathBuf);
-
-    impl TempStoreDir {
-        fn new(label: &str) -> Self {
-            let dir = pqvcs_cli_core::test_tmp::temp_root().join(format!(
-                "pqvcs-overlay-{label}-{}",
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempStoreDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use pqvcs_cli_core::test_tmp::TestDir;
 
     struct BatchSpyStore {
         inner: MemoryStore,
@@ -339,8 +318,8 @@ mod tests {
 
     #[test]
     fn persist_to_fs_and_batch_persist_into_fs_store_durably() {
-        let dir = TempStoreDir::new("fs-batch");
-        let fs_store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+        let dir = TestDir::new("pqvcs-overlay-fs-batch");
+        let fs_store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
 
         // Dropping an overlay without persisting creates nothing under objects/.
         {
@@ -348,7 +327,7 @@ mod tests {
             let id = ephemeral.put(&encoded_blob(b"never-persisted")).unwrap();
             assert!(ephemeral.contains(&id).unwrap());
         }
-        assert!(!dir.0.join("objects").exists());
+        assert!(!dir.path().join("objects").exists());
 
         // persist_to_fs flushes all buffered objects via FsStore::batch().
         let overlay = ScanOverlayStore::new(&fs_store, HashAlgorithm::Sha384);

@@ -69,7 +69,7 @@ fn write_hook(path: &Path, unix: &str, windows: &str) {
 
 #[test]
 fn configured_hook_scrubs_agent_env_and_sets_metadata() {
-    let dir = TestDir::new("hook-env-scrub");
+    let dir = TestDir::new_executable("hook-env-scrub");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     let report = root.join("env-report.txt");
@@ -113,7 +113,7 @@ fn configured_hook_scrubs_agent_env_and_sets_metadata() {
 
 #[test]
 fn native_hook_is_skipped_unless_explicitly_allowed() {
-    let dir = TestDir::new("hook-default-opt-out");
+    let dir = TestDir::new_executable("hook-default-opt-out");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     #[cfg(windows)]
@@ -149,7 +149,7 @@ fn native_hook_is_skipped_unless_explicitly_allowed() {
 
 #[test]
 fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
-    let dir = TestDir::new("hook-all-stages");
+    let dir = TestDir::new_executable("hook-all-stages");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
 
@@ -229,7 +229,7 @@ fn commit_msg_post_save_and_pre_push_stages_execute_and_respect_opt_in() {
 
 #[test]
 fn timed_out_hook_is_terminated_and_reports_stage_and_timeout() {
-    let dir = TestDir::new("hook-timeout");
+    let dir = TestDir::new_executable("hook-timeout");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
 
@@ -270,7 +270,7 @@ fn timed_out_hook_is_terminated_and_reports_stage_and_timeout() {
 
 #[test]
 fn timeout_zero_disables_timeout_enforcement() {
-    let dir = TestDir::new("hook-timeout-disabled");
+    let dir = TestDir::new_executable("hook-timeout-disabled");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
 
@@ -292,7 +292,7 @@ fn timeout_zero_disables_timeout_enforcement() {
 
 #[test]
 fn non_regular_hook_files_are_refused() {
-    let dir = TestDir::new("hook-non-regular");
+    let dir = TestDir::new_executable("hook-non-regular");
     let root = dir.path().join("repo");
     let hook_path = root.join(".ord").join("hooks").join("pre-save");
     fs::create_dir_all(&hook_path).unwrap();
@@ -366,8 +366,8 @@ fn non_regular_hook_files_are_refused() {
 
 #[test]
 fn git_pre_commit_resolution_respects_core_hooks_path_and_default_fallback() {
-    let dir = TestDir::new("hook-git-path");
-    let home = TestDir::new("hook-git-home");
+    let dir = TestDir::new_executable("hook-git-path");
+    let home = TestDir::new_executable("hook-git-home");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
     env.remove("ORD_GIT");
@@ -536,7 +536,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
     }
 
     // Bounded first-line reading handles CRLF, non-shebang files, and overlong lines.
-    let dir = TestDir::new("hook-shebang-read");
+    let dir = TestDir::new_executable("hook-shebang-read");
     let crlf_hook = dir.path().join("crlf-hook");
     fs::write(&crlf_hook, "#!/usr/bin/env python3\r\nprint('hi')\r\n").unwrap();
     assert_eq!(
@@ -562,7 +562,7 @@ fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() 
 
 #[test]
 fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
-    let dir = TestDir::new("hook-shebang-resolve");
+    let dir = TestDir::new_executable("hook-shebang-resolve");
     let bin = dir.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
 
@@ -680,7 +680,7 @@ fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
 fn verify_no_symlink_components_walks_nested_intermediate_directories() {
     use std::os::unix::fs::symlink;
 
-    let dir = TestDir::new("hook-nested-symlink");
+    let dir = TestDir::new_executable("hook-nested-symlink");
     let root = dir.path().join("repo");
     let external = dir.path().join("external");
     fs::create_dir_all(&root).unwrap();
@@ -707,7 +707,7 @@ fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_an
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = TestDir::new("hook-win-prefix-junction");
+    let dir = TestDir::new_executable("hook-win-prefix-junction");
     let root = dir.path().join("repo");
     let external = dir.path().join("external");
     fs::create_dir_all(&root).unwrap();
@@ -780,7 +780,7 @@ fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_an
 #[cfg(any(windows, debug_assertions))]
 #[test]
 fn windows_hook_candidates_include_ps1_and_powershell_command_preserves_arg_order() {
-    let dir = TestDir::new("hook-ps1-dispatch");
+    let dir = TestDir::new_executable("hook-ps1-dispatch");
     let base = dir.path().join(".ord").join("hooks").join("pre-save");
     let candidates = windows_hook_candidates(&base);
     assert!(

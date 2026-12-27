@@ -12,24 +12,9 @@ use pqvcs_cli_git::git::objects::{
     read_cat_file_response, take_cat_file_read_counts, take_cat_file_starts, CatFile, LooseWriter,
 };
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
-use pqvcs_kernel::history::ChangeId;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let random = hex::encode(ChangeId::random().unwrap().0);
-        let path =
-            pqvcs_cli_core::test_tmp::temp_root().join(format!("ord-git-zlib-tests-{random}"));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn scratch_dir() -> pqvcs_cli_core::test_tmp::TestDir {
+    pqvcs_cli_core::test_tmp::TestDir::new("ord-git-zlib-tests")
 }
 
 fn loose_path(objects: &Path, id: &GitId) -> PathBuf {
@@ -76,8 +61,8 @@ fn batch_cat_file_direct(git: &Git, id: &GitId) -> (GitObjectType, Vec<u8>) {
 
 #[test]
 fn pure_rust_zlib_decodes_stored_fixed_and_dynamic_huffman_matching_git() {
-    let scratch = Scratch::new();
-    let git = init_git_repo(&scratch.0);
+    let scratch = scratch_dir();
+    let git = init_git_repo(scratch.path());
     let objects_dir = git.common_dir().join("objects");
 
     // 1. Stored-zlib (btype = 0) written by LooseWriter (small + multi-block).
@@ -149,7 +134,7 @@ fn pure_rust_zlib_decodes_stored_fixed_and_dynamic_huffman_matching_git() {
     );
 
     // 4. Tree, commit, and annotated tag loose objects written by Git.
-    fs::write(scratch.0.join("hello.txt"), b"hello world\n").unwrap();
+    fs::write(scratch.path().join("hello.txt"), b"hello world\n").unwrap();
     git.run(&[OsStr::new("add"), OsStr::new("hello.txt")], b"")
         .unwrap();
     git.run(
@@ -274,23 +259,23 @@ fn pure_rust_zlib_rejects_bad_headers_truncated_streams_size_mismatches_and_bad_
     }
 
     // Compressed file limit check.
-    let scratch = Scratch::new();
-    let file_path = scratch.0.join("obj");
+    let scratch = scratch_dir();
+    let file_path = scratch.path().join("obj");
     fs::write(&file_path, &valid).unwrap();
     assert!(read_loose_zlib_with_limits(&file_path, 4, 1024).is_err());
 }
 
 #[test]
 fn cat_file_falls_back_on_packed_replaced_oversized_and_corrupt_loose_objects() {
-    let scratch = Scratch::new();
-    let git = init_git_repo(&scratch.0);
+    let scratch = scratch_dir();
+    let git = init_git_repo(scratch.path());
     let objects_dir = git.common_dir().join("objects");
 
     // Create two blobs and commit them so they can be packed and replaced.
     let blob_a_body = b"original blob A\n".to_vec();
     let blob_b_body = b"replacement blob B\n".to_vec();
-    fs::write(scratch.0.join("a.txt"), &blob_a_body).unwrap();
-    fs::write(scratch.0.join("b.txt"), &blob_b_body).unwrap();
+    fs::write(scratch.path().join("a.txt"), &blob_a_body).unwrap();
+    fs::write(scratch.path().join("b.txt"), &blob_b_body).unwrap();
     git.run(
         &[OsStr::new("add"), OsStr::new("a.txt"), OsStr::new("b.txt")],
         b"",
@@ -401,9 +386,9 @@ fn cat_file_falls_back_on_packed_replaced_oversized_and_corrupt_loose_objects() 
 
 #[test]
 fn cat_file_in_linked_worktree_resolves_loose_and_packed_replacement_refs_via_common_dir() {
-    let dir = Scratch::new();
-    let main_repo = dir.0.join("main");
-    let wt_repo = dir.0.join("linked-wt");
+    let dir = scratch_dir();
+    let main_repo = dir.path().join("main");
+    let wt_repo = dir.path().join("linked-wt");
     fs::create_dir_all(&main_repo).unwrap();
     let main_git = init_git_repo(&main_repo);
 

@@ -53,7 +53,7 @@ fn ord_repo(root: &Path) -> Repo {
 }
 
 fn isolated(name: &str) -> (TestDir, EnvGuard) {
-    let dir = TestDir::new(name);
+    let dir = TestDir::new_executable(name);
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
     env.remove("ORD_GIT");
@@ -479,7 +479,7 @@ fn colocate_refuses_fifo_exclude_file() {
 
 #[test]
 fn validate_dot_git_rejects_missing_gitfile_and_symlink() {
-    let dir = TestDir::new("validate-dot-git");
+    let dir = TestDir::new_executable("validate-dot-git");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
 
@@ -657,7 +657,7 @@ fn write_config_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
 
     use pqvcs_cli_git::git::atomic_write::TestRenameHookGuard;
 
-    let dir = TestDir::new("colocate-config-busy");
+    let dir = TestDir::new_executable("colocate-config-busy");
     let bridge = BridgeConfig {
         object_format: ObjectFormat::Sha1,
     };

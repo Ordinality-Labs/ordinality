@@ -1,7 +1,6 @@
 //! Public-API `git::objects` unit tests relocated from `src/git/objects.rs`.
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
 use pqvcs_cli::error::CliError;
@@ -20,14 +19,11 @@ use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 
 use pqvcs_cli_test_support::lib_fixture::{isolate_git_env, EnvGuard};
 
-struct Scratch(PathBuf);
+struct Scratch(pqvcs_cli::test_tmp::TestDir);
 
 impl Scratch {
     fn new() -> Self {
-        let random = hex::encode(ChangeId::random().unwrap().0);
-        let path = pqvcs_cli::test_tmp::temp_root().join(format!("ord-git-objects-{random}"));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(pqvcs_cli::test_tmp::TestDir::new("ord-git-objects"))
     }
 
     fn git(&self, args: &[&str]) -> Vec<u8> {
@@ -58,14 +54,14 @@ impl Scratch {
             command.env_remove(var);
         }
         let output = command
-            .current_dir(&self.0)
-            .env("HOME", &self.0)
-            .env("USERPROFILE", &self.0)
-            .env("XDG_CONFIG_HOME", self.0.join(".config"))
+            .current_dir(self.0.path())
+            .env("HOME", self.0.path())
+            .env("USERPROFILE", self.0.path())
+            .env("XDG_CONFIG_HOME", self.0.path().join(".config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("PQVCS_KEY_DIR", self.0.join("keys"))
+            .env("PQVCS_KEY_DIR", self.0.path().join("keys"))
             .env("LC_ALL", "C")
             .env("GIT_AUTHOR_NAME", "Ord Test")
             .env("GIT_AUTHOR_EMAIL", "test@ord.invalid")
@@ -79,12 +75,6 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn large_loose_blob_spans_stored_blocks_and_git_reads_it() {
     let body = (u8::MIN..=u8::MAX).collect::<Vec<_>>().repeat(600);
@@ -94,7 +84,7 @@ fn large_loose_blob_spans_stored_blocks_and_git_reads_it() {
     ] {
         let scratch = Scratch::new();
         let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-        let objects = scratch.0.join(".git").join("objects");
+        let objects = scratch.0.path().join(".git").join("objects");
         let writer = LooseWriter::new(objects.clone(), format);
         let id = writer.write(GitObjectType::Blob, &body).unwrap();
         writer.flush().unwrap();
@@ -133,10 +123,10 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
     ] {
         let scratch = Scratch::new();
         let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, &scratch.0);
+        isolate_git_env(&mut env, scratch.0.path());
         env.remove("ORD_GIT");
         let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-        let writer = LooseWriter::new(scratch.0.join(".git").join("objects"), format);
+        let writer = LooseWriter::new(scratch.0.path().join(".git").join("objects"), format);
         let empty_id = writer.write(GitObjectType::Blob, b"").unwrap();
         let large_id = writer.write(GitObjectType::Blob, &large).unwrap();
         let tree = tree_body(&[
@@ -169,7 +159,7 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
         writer.flush().unwrap();
         let missing_id = git_object_id(format, GitObjectType::Blob, b"not written");
 
-        let git = Git::find(&scratch.0).unwrap();
+        let git = Git::find(scratch.0.path()).unwrap();
         let mut cat_file = CatFile::start(&git).unwrap();
         assert_eq!(
             cat_file.read(&empty_id).unwrap(),
@@ -215,7 +205,7 @@ printf '%s blob 5\nhi' "$id"
     );
     let mut env = EnvGuard::new();
     env.set("ORD_GIT", &fake);
-    let git = Git::find(&scratch.0).unwrap();
+    let git = Git::find(scratch.0.path()).unwrap();
     let mut cat_file = CatFile::start(&git).unwrap();
     let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, b"hello");
     assert!(matches!(
@@ -232,10 +222,10 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
     ] {
         let scratch = Scratch::new();
         let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, &scratch.0);
+        isolate_git_env(&mut env, scratch.0.path());
         env.remove("ORD_GIT");
         let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-        let objects = scratch.0.join(".git").join("objects");
+        let objects = scratch.0.path().join(".git").join("objects");
         let writer = LooseWriter::new(objects.clone(), format);
         let blob_id = writer
             .write(GitObjectType::Blob, b"packed sibling")
@@ -268,7 +258,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
             &hex::encode(commit_id.bytes()),
         ]);
 
-        let git = Git::find(&scratch.0).unwrap();
+        let git = Git::find(scratch.0.path()).unwrap();
         let mut checker = CatFileCheck::start(&git).unwrap();
         assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
         assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
@@ -301,7 +291,7 @@ fn cat_file_check_detects_loose_packed_and_missing_objects() {
 #[test]
 fn loose_write_never_replaces_an_existing_path() {
     let scratch = Scratch::new();
-    let objects = scratch.0.join("objects");
+    let objects = scratch.0.path().join("objects");
     let format = ObjectFormat::Sha1;
     let body = b"hello";
     let id = git_object_id(format, GitObjectType::Blob, body);

@@ -461,8 +461,8 @@ fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
 
 #[test]
 fn windows_default_pager_prefers_path_then_git_usr_bin_then_git_bin_then_none() {
-    let dir = crate::ops::test_support::TestDir::new();
-    let git_root = dir.0.join("Git");
+    let dir = pqvcs_cli_core::test_tmp::TestDir::new("ord-term-test");
+    let git_root = dir.path().join("Git");
     let git_cmd = git_root.join("cmd");
     let git_usr_bin = git_root.join("usr").join("bin");
     let git_bin = git_root.join("bin");
@@ -501,7 +501,7 @@ fn windows_default_pager_prefers_path_then_git_usr_bin_then_git_bin_then_none() 
 
     // less on PATH takes precedence over Git-relative less.exe.
     assert_eq!(
-        resolve_windows_default_pager(Some(dir.0.join("path-less.exe")), Some(&git_exe)),
+        resolve_windows_default_pager(Some(dir.path().join("path-less.exe")), Some(&git_exe)),
         Some(("less".to_owned(), vec!["-FRX".to_owned()]))
     );
 }
@@ -511,10 +511,10 @@ fn windows_default_pager_prefers_path_then_git_usr_bin_then_git_bin_then_none() 
 fn try_run_pager_resolves_program_through_executable_command_for_and_env_path() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = crate::ops::test_support::TestDir::new();
-    let bin = dir.0.join("bin");
+    let dir = pqvcs_cli_core::test_tmp::TestDir::new("ord-term-test");
+    let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let capture = dir.0.join("captured.txt");
+    let capture = dir.path().join("captured.txt");
     let pager = bin.join("ord-test-pager");
     std::fs::write(
         &pager,
@@ -536,12 +536,12 @@ fn try_run_pager_resolves_program_through_executable_command_for_and_env_path() 
 #[cfg(windows)]
 #[test]
 fn try_run_pager_spawns_extensionless_cmd_and_bat_shims_via_pathext() {
-    let dir = crate::ops::test_support::TestDir::new();
-    let bin = dir.0.join("bin");
+    let dir = pqvcs_cli_core::test_tmp::TestDir::new("ord-term-test");
+    let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
 
-    let cmd_out = dir.0.join("cmd-out.txt");
-    let bat_out = dir.0.join("bat-out.txt");
+    let cmd_out = dir.path().join("cmd-out.txt");
+    let bat_out = dir.path().join("bat-out.txt");
     std::fs::write(
         bin.join("mypager.cmd"),
         format!("@echo off\r\nfindstr \"^\" > \"{}\"\r\n", cmd_out.display()),
@@ -574,9 +574,9 @@ fn try_run_pager_spawns_extensionless_cmd_and_bat_shims_via_pathext() {
 #[cfg(windows)]
 #[test]
 fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
-    let dir = crate::ops::test_support::TestDir::new();
-    let empty_path = dir.0.join("empty-path");
-    let git_root = dir.0.join("Git");
+    let dir = pqvcs_cli_core::test_tmp::TestDir::new("ord-term-test");
+    let empty_path = dir.path().join("empty-path");
+    let git_root = dir.path().join("Git");
     let git_cmd = git_root.join("cmd");
     let git_usr_bin = git_root.join("usr").join("bin");
     std::fs::create_dir_all(&empty_path).unwrap();

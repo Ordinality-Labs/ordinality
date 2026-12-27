@@ -24,7 +24,7 @@ fn init_git(root: &Path) {
 
 #[test]
 fn find_caches_verified_version_per_resolved_executable() {
-    let dir = TestDir::new("find-version-cache");
+    let dir = TestDir::new_executable("find-version-cache");
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
     let count_a = dir.path().join("count-a");
@@ -77,7 +77,7 @@ fn find_caches_verified_version_per_resolved_executable() {
 #[cfg(unix)]
 #[test]
 fn batch_drop_closes_stdin_before_waiting() {
-    let dir = TestDir::new("batch-drop-eof");
+    let dir = TestDir::new_executable("batch-drop-eof");
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
     let marker = dir.path().join("eof.marker");
@@ -110,7 +110,7 @@ fn batch_drop_closes_stdin_before_waiting() {
 #[cfg(windows)]
 #[test]
 fn path_entry_with_spaces_works() {
-    let dir = TestDir::new("path spaces");
+    let dir = TestDir::new_executable("path spaces");
     let bin = dir.path().join("bin with spaces");
     fs::create_dir(&bin).unwrap();
     fake_git(
@@ -132,7 +132,7 @@ fn path_entry_with_spaces_works() {
 
 #[test]
 fn empty_stdin_runs_without_piping_and_non_empty_pipes_input() {
-    let dir = TestDir::new("empty-stdin");
+    let dir = TestDir::new_executable("empty-stdin");
     let root = dir.path().join("repo");
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, dir.path());
@@ -188,7 +188,7 @@ fn empty_stdin_runs_without_piping_and_non_empty_pipes_input() {
 
 #[test]
 fn selected_executable_caches_positive_results_per_env_and_never_caches_none() {
-    let dir = TestDir::new("selected-exe-cache");
+    let dir = TestDir::new_executable("selected-exe-cache");
     let bin_a = dir.path().join("bin-a");
     let bin_b = dir.path().join("bin-b");
     fs::create_dir_all(&bin_a).unwrap();
@@ -254,7 +254,7 @@ fn unwrap_cmd_trampoline_respects_msystem_and_sh_on_path() {
         }
     };
 
-    let dir = TestDir::new("msystem-trampoline");
+    let dir = TestDir::new_executable("msystem-trampoline");
     let installation = dir.path().join("Git");
     let cmd = installation.join("cmd");
     let mingw_bin = installation.join("mingw64").join("bin");
@@ -308,7 +308,7 @@ fn unwrap_cmd_trampoline_respects_msystem_and_sh_on_path() {
 
 #[test]
 fn check_discovery_rejects_mismatched_git_dir() {
-    let dir = TestDir::new("discovery-mismatch");
+    let dir = TestDir::new_executable("discovery-mismatch");
     let root = dir.path().join("repo");
     let foreign = dir.path().join("foreign");
     init_git(&root);
@@ -344,7 +344,7 @@ fn check_discovery_rejects_mismatched_git_dir() {
 fn check_discovery_succeeds_under_symlinked_parent_directory() {
     use std::os::unix::fs::symlink;
 
-    let dir = TestDir::new("discovery-symlink-parent");
+    let dir = TestDir::new_executable("discovery-symlink-parent");
     let real_parent = dir.path().join("real-parent");
     let link_parent = dir.path().join("link-parent");
     let root = real_parent.join("repo");
@@ -362,7 +362,7 @@ fn check_discovery_succeeds_under_symlinked_parent_directory() {
 #[cfg(unix)]
 #[test]
 fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
-    let dir = TestDir::new("interactive-env-tty");
+    let dir = TestDir::new_executable("interactive-env-tty");
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
     let capture_tty = dir.path().join("capture-tty.txt");
@@ -456,7 +456,7 @@ fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
 
 #[test]
 fn override_executable_is_thread_local_and_restores_on_drop() {
-    let dir = TestDir::new("override-executable");
+    let dir = TestDir::new_executable("override-executable");
     let root = dir.path().join("repo");
     fs::create_dir(&root).unwrap();
     let custom = fake_git(
@@ -492,7 +492,7 @@ fn override_executable_is_thread_local_and_restores_on_drop() {
 fn worktree_helpers_use_ord_git_scrub_env_and_disable_hooks() {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = TestDir::new("git-worktree-helpers");
+    let dir = TestDir::new_executable("git-worktree-helpers");
     let root = dir.path().join("repo");
     init_git(&root);
 

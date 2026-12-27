@@ -936,46 +936,12 @@ pub fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
 pub mod test_support {
     //! A repository with stored Revisions, for unit tests across `pqvcs-cli*`.
 
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use pqvcs_kernel::crypto::{KeyPair, Profile};
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel::history::{Change, ChangeId, Tree};
 
     use super::{op_type, record, Canonical, ObjectId, ObjectStore, OpIndex, Repo, Signer, View};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-    pub struct TestDir(pub PathBuf);
-
-    impl TestDir {
-        #[allow(clippy::new_without_default)]
-        pub fn new() -> Self {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = crate::test_tmp::temp_root().join(format!(
-                "ord-ops-test-{}-{n}-{}",
-                std::process::id(),
-                hex::encode(ChangeId::random().unwrap().0)
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Default for TestDir {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    pub use crate::test_tmp::TestDir;
 
     pub struct Fixture {
         pub _dir: TestDir,
@@ -985,8 +951,8 @@ pub mod test_support {
     }
 
     pub fn fixture() -> Fixture {
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+        let dir = TestDir::new("ord-ops-test");
+        let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
         Fixture {

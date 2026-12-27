@@ -217,12 +217,12 @@ fn delegates_even_when_text_conversion_is_off() {
 
 #[test]
 fn add_and_checkout_agree_with_conversion_of_indexed_mixed_text() {
-    let dir = TestDir::new();
+    let dir = TestDir::new("ord-git-convert-test");
     let git = |args: &[&str]| {
         let output = Command::new("git")
-            .current_dir(&dir.0)
-            .env("HOME", &dir.0)
-            .env("XDG_CONFIG_HOME", &dir.0)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ATTR_NOSYSTEM", "1")
             .args([
@@ -244,8 +244,8 @@ fn add_and_checkout_agree_with_conversion_of_indexed_mixed_text() {
     };
     git(&["init", "-q"]);
     let cfg = config(AutoCrlf::True, Eol::Lf);
-    let attributes = dir.0.join(".gitattributes");
-    let file = dir.0.join("file");
+    let attributes = dir.path().join(".gitattributes");
+    let file = dir.path().join("file");
     let parent = b"old\r\n";
     fs::write(&attributes, b"* -text").unwrap();
     fs::write(&file, parent).unwrap();

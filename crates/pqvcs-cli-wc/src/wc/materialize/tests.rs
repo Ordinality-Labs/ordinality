@@ -11,30 +11,10 @@ use super::{materialize_tree_diff, materialize_tree_full, validate_path_for_plat
 use crate::wc::state::Entry;
 use crate::wc::tree::build_tree;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use pqvcs_cli_core::test_tmp::TestDir;
 
 fn make_temp_dir(label: &str) -> TestDir {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("ord-mat-{label}-{}-{seq}", std::process::id()));
-    let _ = fs::remove_dir_all(&path);
-    fs::create_dir_all(&path).unwrap();
-    TestDir(path)
+    TestDir::new(&format!("ord-mat-{label}"))
 }
 
 fn empty_tree(store: &dyn ObjectStore) -> ObjectId {

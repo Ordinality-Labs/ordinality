@@ -565,7 +565,7 @@ struct ReferenceProposalFields {
 #[test]
 fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
     let dir = TestDir::new();
-    let root = dir.0.join("spaced worktree root");
+    let root = dir.path().join("spaced worktree root");
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();

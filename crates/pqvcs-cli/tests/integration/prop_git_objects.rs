@@ -13,7 +13,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, LooseWriter, NewCommit};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
@@ -173,16 +172,6 @@ struct Written {
     id: GitId,
 }
 
-static HASH_BATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempDirCleanup(PathBuf);
-
-impl Drop for TempDirCleanup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn write_loose(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
     let writer = repo.writer();
     let id = writer
@@ -210,15 +199,7 @@ fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(),
         return Ok(());
     }
 
-    let batch_id = HASH_BATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp_dir = repo.ord.dir().join(format!("hash-batch-{batch_id}"));
-    fs::create_dir_all(&temp_dir).map_err(|error| {
-        format!(
-            "create hash-object temp dir {}: {error}",
-            temp_dir.display()
-        )
-    })?;
-    let _cleanup = TempDirCleanup(temp_dir.clone());
+    let temp_dir = pqvcs_cli::test_tmp::TestDir::new("ord-hash-batch");
 
     let mut by_type: [Vec<(usize, &Written)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (index, object) in written.iter().enumerate() {
@@ -246,7 +227,7 @@ fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(),
         }
         let mut stdin_paths = String::new();
         for &(index, object) in group {
-            let file_path = temp_dir.join(format!("{index}.bin"));
+            let file_path = temp_dir.path().join(format!("{index}.bin"));
             fs::write(&file_path, &object.body).map_err(|error| {
                 format!("write hash-object input {}: {error}", file_path.display())
             })?;

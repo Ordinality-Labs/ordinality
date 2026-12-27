@@ -145,7 +145,7 @@ fn start_repo(name: &str) -> (Fixture, EnvGuard) {
     let _ = name;
     let mut f = fixture();
     let mut env = EnvGuard::new();
-    isolate_git_env(&mut env, &f._dir.0);
+    isolate_git_env(&mut env, f._dir.path());
     env.remove("ORD_GIT");
     init(&mut f);
     init_git(&f);

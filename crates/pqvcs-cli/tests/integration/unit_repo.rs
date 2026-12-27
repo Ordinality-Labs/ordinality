@@ -1,8 +1,6 @@
 //! Public-API `repo` unit tests relocated from `src/repo.rs`.
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::repo::{
@@ -14,25 +12,7 @@ use pqvcs_cli::wc::portable::Normalization;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-/// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new() -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = pqvcs_cli::test_tmp::temp_root()
-            .join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use pqvcs_cli::test_tmp::TestDir;
 
 fn sample() -> Config {
     Config {
@@ -97,8 +77,6 @@ fn path_units(path: &std::path::Path) -> usize {
 
     path.as_os_str().encode_wide().count()
 }
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn config_text_is_exact_and_round_trips() {
@@ -233,11 +211,11 @@ fn config_errors_do_not_echo_long_or_control_text() {
 #[test]
 #[cfg(not(windows))]
 fn case_probe_reports_case_sensitive_on_linux() {
-    let dir = TestDir::new();
+    let dir = TestDir::new("pqvcs-cli-repo");
     // macOS disks are usually case-insensitive; Linux ones are not.
-    assert_eq!(case_probe(&dir.0).unwrap(), cfg!(target_os = "macos"));
+    assert_eq!(case_probe(dir.path()).unwrap(), cfg!(target_os = "macos"));
     assert_eq!(
-        fs::read_dir(&dir.0).unwrap().count(),
+        fs::read_dir(dir.path()).unwrap().count(),
         0,
         "probe file removed"
     );
@@ -245,8 +223,8 @@ fn case_probe_reports_case_sensitive_on_linux() {
 
 #[test]
 fn normalization_probe_matches_the_platform_and_cleans_up() {
-    let dir = TestDir::new();
-    let found = normalization_probe(&dir.0).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let found = normalization_probe(dir.path()).unwrap();
     // ext4 and NTFS don't fold canonical equivalents. Both APFS and HFS+
     // do; only a macOS host can tell which of the two probe dialects applies.
     if cfg!(target_os = "macos") {
@@ -255,7 +233,7 @@ fn normalization_probe_matches_the_platform_and_cleans_up() {
         assert_eq!(found, Normalization::None);
     }
     assert_eq!(
-        fs::read_dir(&dir.0).unwrap().count(),
+        fs::read_dir(dir.path()).unwrap().count(),
         0,
         "probe files removed"
     );
@@ -379,10 +357,10 @@ fn config_hook_settings_round_trip_and_reject_invalid_values() {
 #[test]
 #[cfg(windows)]
 fn case_probe_reports_case_insensitive_on_ntfs() {
-    let dir = TestDir::new();
-    assert!(case_probe(&dir.0).unwrap());
+    let dir = TestDir::new("pqvcs-cli-repo");
+    assert!(case_probe(dir.path()).unwrap());
     assert_eq!(
-        fs::read_dir(&dir.0).unwrap().count(),
+        fs::read_dir(dir.path()).unwrap().count(),
         0,
         "probe file removed"
     );
@@ -390,50 +368,53 @@ fn case_probe_reports_case_insensitive_on_ntfs() {
 
 #[test]
 fn init_builds_the_layout_and_open_finds_it_from_a_subdirectory() {
-    let dir = TestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict).unwrap();
-    assert_eq!(repo.dir(), dir.0.join(".ord"));
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha512, Profile::Strict).unwrap();
+    assert_eq!(repo.dir(), dir.path().join(".ord"));
     assert_eq!(repo.config().hash, HashAlgorithm::Sha512);
     assert_eq!(repo.config().profile, Profile::Strict);
     assert_eq!(repo.config().max_new_file_size, 1_048_576);
     assert_ne!(repo.config().repository, [0; 16]);
     assert_eq!(repo.store().alg(), HashAlgorithm::Sha512);
     for d in ["objects", "signers", "runs"] {
-        assert!(dir.0.join(".ord").join(d).is_dir(), "{d}");
+        assert!(dir.path().join(".ord").join(d).is_dir(), "{d}");
     }
-    assert_eq!(fs::metadata(dir.0.join(".ord/oplog")).unwrap().len(), 0);
     assert_eq!(
-        fs::read_dir(&dir.0).unwrap().count(),
+        fs::metadata(dir.path().join(".ord/oplog")).unwrap().len(),
+        0
+    );
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
         1,
         "only .ord in the root"
     );
-    let config = fs::read(dir.0.join(".ord/config")).unwrap();
+    let config = fs::read(dir.path().join(".ord/config")).unwrap();
     assert_eq!(Config::parse(&config).unwrap(), *repo.config());
     let want = repo.config().clone();
     drop(repo);
 
-    let deep = dir.0.join("a/b/c");
+    let deep = dir.path().join("a/b/c");
     fs::create_dir_all(&deep).unwrap();
     let again = Repo::open(&deep, LockMode::Read).unwrap();
-    assert_eq!(again.root(), dir.0);
+    assert_eq!(again.root(), dir.path());
     assert_eq!(*again.config(), want);
 }
 
 #[test]
 fn init_twice_reports_the_repository_exists_and_changes_nothing() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let before = fs::read(dir.0.join(".ord/config")).unwrap();
-    let r = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict);
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let before = fs::read(dir.path().join(".ord/config")).unwrap();
+    let r = Repo::init(dir.path(), HashAlgorithm::Sha512, Profile::Strict);
     assert!(matches!(r, Err(CliError::RepositoryExists(_))));
-    assert_eq!(fs::read(dir.0.join(".ord/config")).unwrap(), before);
-    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert_eq!(fs::read(dir.path().join(".ord/config")).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
 fn init_in_a_missing_directory_is_an_io_error_and_creates_nothing() {
-    let dir = TestDir::new();
-    let gone = dir.0.join("missing");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let gone = dir.path().join("missing");
     let r = Repo::init(&gone, HashAlgorithm::Sha384, Profile::Default);
     assert!(matches!(r, Err(CliError::Io { .. })));
     assert!(!gone.exists());
@@ -441,32 +422,32 @@ fn init_in_a_missing_directory_is_an_io_error_and_creates_nothing() {
 
 #[test]
 fn open_ignores_init_leftovers_and_an_ord_file() {
-    let dir = TestDir::new();
+    let dir = TestDir::new("pqvcs-cli-repo");
     assert!(matches!(
-        Repo::open(&dir.0, LockMode::Read),
+        Repo::open(dir.path(), LockMode::Read),
         Err(CliError::NoRepository)
     ));
-    fs::create_dir(dir.0.join(".ord-init-0123")).unwrap();
-    fs::create_dir(dir.0.join(".ord-init-0123/config")).unwrap();
+    fs::create_dir(dir.path().join(".ord-init-0123")).unwrap();
+    fs::create_dir(dir.path().join(".ord-init-0123/config")).unwrap();
     assert!(matches!(
-        Repo::open(&dir.0, LockMode::Read),
+        Repo::open(dir.path(), LockMode::Read),
         Err(CliError::NoRepository)
     ));
-    fs::write(dir.0.join(".ord"), b"not a directory").unwrap();
+    fs::write(dir.path().join(".ord"), b"not a directory").unwrap();
     assert!(matches!(
-        Repo::open(&dir.0, LockMode::Read),
+        Repo::open(dir.path(), LockMode::Read),
         Err(CliError::NoRepository)
     ));
 }
 
 #[test]
 fn an_empty_ord_dir_is_not_a_repository_and_init_names_rmdir() {
-    let dir = TestDir::new();
-    let ord = dir.0.join(".ord");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let ord = dir.path().join(".ord");
     fs::create_dir(&ord).unwrap();
 
-    let open = Repo::open(&dir.0, LockMode::Read);
-    let init = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default);
+    let open = Repo::open(dir.path(), LockMode::Read);
+    let init = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default);
     let init_error = init.expect_err("init must refuse an empty .ord");
     let shown = init_error.to_string();
     let open_is_no_repository = matches!(&open, Err(CliError::NoRepository));
@@ -485,24 +466,24 @@ fn an_empty_ord_dir_is_not_a_repository_and_init_names_rmdir() {
 
     fs::write(ord.join("stray"), b"not empty").unwrap();
     assert!(matches!(
-        Repo::open(&dir.0, LockMode::Read),
+        Repo::open(dir.path(), LockMode::Read),
         Err(CliError::Io { .. })
     ));
 
     fs::write(ord.join("config"), sample().render()).unwrap();
     fs::write(ord.join("lock"), b"").unwrap();
-    let inner = dir.0.join("inner");
+    let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap();
     fs::create_dir(inner.join(".ord")).unwrap();
     let repo = Repo::open(&inner, LockMode::Read).unwrap();
-    assert_eq!(repo.root(), dir.0);
+    assert_eq!(repo.root(), dir.path());
 }
 
 #[test]
 fn open_uses_the_nearest_repository() {
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let inner = dir.0.join("inner");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let inner = dir.path().join("inner");
     fs::create_dir(&inner).unwrap();
     drop(Repo::init(&inner, HashAlgorithm::Sha512, Profile::Default).unwrap());
     let repo = Repo::open(&inner.join(".."), LockMode::Read).unwrap();
@@ -527,13 +508,13 @@ fn open_reads_metadata_owner_on_a_path_over_the_win32_limit() {
         }
     }
 
-    let dir = TestDir::new();
-    let base_units = path_units(&dir.0);
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let base_units = path_units(dir.path());
     if base_units >= 249 {
         println!("SKIP long path: the temporary directory is already too long");
         return;
     }
-    let root = dir.0.join("a".repeat(250 - base_units - 1));
+    let root = dir.path().join("a".repeat(250 - base_units - 1));
     assert_eq!(path_units(&root), 250);
     assert_eq!(path_units(&root.join(".ord")), 255);
     assert_eq!(path_units(&root.join(".ord/config")), 262);
@@ -548,16 +529,16 @@ fn open_reads_metadata_owner_on_a_path_over_the_win32_limit() {
 
 #[test]
 fn flush_dir_accepts_a_directory() {
-    let dir = TestDir::new();
-    flush_dir(&dir.0).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    flush_dir(dir.path()).unwrap();
 }
 
 #[test]
 fn write_config_refuses_read_lock() {
-    let dir = TestDir::new();
-    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let writer = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     drop(writer);
-    let mut reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let mut reader = Repo::open(dir.path(), LockMode::Read).unwrap();
     let mut updated = reader.config().clone();
     updated.max_new_file_size = 42;
     assert!(reader.write_config(updated).is_err());

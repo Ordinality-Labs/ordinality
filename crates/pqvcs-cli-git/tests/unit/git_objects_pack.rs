@@ -1,30 +1,15 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::objects::pack::{apply_delta, PackIndex, PackStore};
 use pqvcs_cli_git::git::objects::{read_cat_file_response, take_cat_file_starts, CatFile};
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
-use pqvcs_kernel::history::ChangeId;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let random = hex::encode(ChangeId::random().unwrap().0);
-        let path =
-            pqvcs_cli_core::test_tmp::temp_root().join(format!("ord-git-pack-tests-{random}"));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn scratch_dir() -> pqvcs_cli_core::test_tmp::TestDir {
+    pqvcs_cli_core::test_tmp::TestDir::new("ord-git-pack-tests")
 }
 
 fn init_git_repo(root: &Path, format: ObjectFormat) -> Git {
@@ -319,9 +304,9 @@ fn populate_deltifiable_repo(root: &Path, git: &Git, format: ObjectFormat) -> Ve
 #[test]
 fn pack_reader_decodes_ofs_delta_and_undeltified_objects_sha1_and_sha256() {
     for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
-        let scratch = Scratch::new();
-        let git = init_git_repo(&scratch.0, format);
-        let ids = populate_deltifiable_repo(&scratch.0, &git, format);
+        let scratch = scratch_dir();
+        let git = init_git_repo(scratch.path(), format);
+        let ids = populate_deltifiable_repo(scratch.path(), &git, format);
 
         git.run(
             &[
@@ -379,9 +364,9 @@ fn pack_reader_decodes_ofs_delta_and_undeltified_objects_sha1_and_sha256() {
 #[test]
 fn pack_reader_decodes_ref_delta_pack_sha1_and_sha256() {
     for format in [ObjectFormat::Sha1, ObjectFormat::Sha256] {
-        let scratch = Scratch::new();
-        let git = init_git_repo(&scratch.0, format);
-        let ids = populate_deltifiable_repo(&scratch.0, &git, format);
+        let scratch = scratch_dir();
+        let git = init_git_repo(scratch.path(), format);
+        let ids = populate_deltifiable_repo(scratch.path(), &git, format);
 
         // Build a pack explicitly WITHOUT --delta-base-offset so Git emits REF_DELTA entries.
         let rev_list = git
@@ -452,12 +437,12 @@ fn pack_reader_decodes_ref_delta_pack_sha1_and_sha256() {
 
 #[test]
 fn pack_reader_falls_back_on_replacements_alternates_corrupt_pack_and_concurrent_repack() {
-    let scratch = Scratch::new();
-    let git = init_git_repo(&scratch.0, ObjectFormat::Sha1);
+    let scratch = scratch_dir();
+    let git = init_git_repo(scratch.path(), ObjectFormat::Sha1);
     let objects_dir = git.common_dir().join("objects");
 
-    fs::write(scratch.0.join("a.txt"), b"packed A\n").unwrap();
-    fs::write(scratch.0.join("b.txt"), b"packed B\n").unwrap();
+    fs::write(scratch.path().join("a.txt"), b"packed A\n").unwrap();
+    fs::write(scratch.path().join("b.txt"), b"packed B\n").unwrap();
     git.run(&[OsStr::new("add"), OsStr::new(".")], b"").unwrap();
     git.run(
         &[
@@ -551,7 +536,7 @@ fn pack_reader_falls_back_on_replacements_alternates_corrupt_pack_and_concurrent
     assert_eq!(take_cat_file_starts(), 0);
 
     // Add a new commit and repack so a brand-new object only exists in the new pack.
-    fs::write(scratch.0.join("c.txt"), b"packed C\n").unwrap();
+    fs::write(scratch.path().join("c.txt"), b"packed C\n").unwrap();
     git.run(&[OsStr::new("add"), OsStr::new("c.txt")], b"")
         .unwrap();
     git.run(

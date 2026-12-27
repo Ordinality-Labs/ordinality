@@ -98,8 +98,8 @@ fn clean_prepare_and_finish_load_wc_state_once() {
     s.written_ms = file_mtime_ms + 10_000;
     s.save(&f.repo).unwrap();
 
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().to_path_buf());
     let verified_key_store = ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     crate::wc::state::reset_load_count();
@@ -124,8 +124,8 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
     use pqvcs_kernel::history::EntryKind;
     use pqvcs_kernel::object::Blob;
 
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().to_path_buf());
 
     // 1. retry_pending: pending removal resolved on disk updates returned WcState.
     {
@@ -411,11 +411,11 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
 
 #[test]
 fn status_json_and_save_allow_empty_validate_key_store_once() {
-    let dir = crate::ops::test_support::TestDir::new();
-    let root = dir.0.join("wc");
+    let dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let root = dir.path().join("wc");
     fs::create_dir(&root).unwrap();
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.join("keys"));
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().join("keys"));
 
     {
         let repo = Repo::init(
@@ -512,17 +512,17 @@ fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
     let mut f = fixture();
     let _wc = init(&mut f);
     let root = f.repo.root().to_path_buf();
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().to_path_buf());
     let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
-    let home = crate::ops::test_support::TestDir::new();
+    let home = crate::test_tmp::TestDir::new("ord-cmd-test");
     let run_git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .current_dir(&root)
-            .env("HOME", &home.0)
+            .env("HOME", home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", home.0.join("gitconfig"))
+            .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
@@ -580,8 +580,8 @@ fn colocated_prepare_and_finish_with_context_reuses_wc_state_on_export() {
 #[test]
 fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
     let f = crate::ops::test_support::fixture();
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let explicit_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let explicit_store = KeyStore::file(key_dir.path().to_path_buf());
 
     let default_ctx = RunContext::resolve_from(f.repo.root(), &[], None).unwrap();
     assert_eq!(default_ctx.key_store_dir(), None);
@@ -620,7 +620,7 @@ fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
     crate::keys::publish_delegation(&f.repo, &run_id, &delegation, f.device.key().public())
         .unwrap();
 
-    let fake_git_path = key_dir.0.join("custom-git");
+    let fake_git_path = key_dir.path().join("custom-git");
     let agent_ctx = default_ctx
         .clone()
         .with_key_store(&explicit_store)
@@ -629,8 +629,8 @@ fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
             secret_text.as_str(),
         ))
         .with_git_executable(&fake_git_path);
-    assert_eq!(agent_ctx.key_store_dir(), Some(key_dir.0.as_path()));
-    assert_eq!(agent_ctx.key_store().unwrap().dir(), key_dir.0.as_path());
+    assert_eq!(agent_ctx.key_store_dir(), Some(key_dir.path()));
+    assert_eq!(agent_ctx.key_store().unwrap().dir(), key_dir.path());
     assert_eq!(agent_ctx.git_executable(), Some(fake_git_path.as_path()));
     assert!(agent_ctx.in_agent_run());
 
@@ -649,7 +649,7 @@ fn run_context_key_store_agent_credentials_and_git_executable_overrides() {
     assert_eq!(signer.key().key_id(), agent_pair.key_id());
 
     let device_ctx = default_ctx
-        .with_key_store_dir(key_dir.0.clone())
+        .with_key_store_dir(key_dir.path().to_path_buf())
         .without_agent_credentials();
     assert_eq!(
         device_ctx.agent_credentials(),
@@ -681,8 +681,8 @@ fn prepare_rejects_keystore_inside_repo_without_matching_witness() {
 
     // 2. A VerifiedKeyStore minted for another repository must NOT bypass the
     //    check when bound to f.repo or when key materialization runs.
-    let other_dir = crate::ops::test_support::TestDir::new();
-    let mismatched = ensure_key_store_outside_repo(&other_dir.0, &inside_store).unwrap();
+    let other_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let mismatched = ensure_key_store_outside_repo(other_dir.path(), &inside_store).unwrap();
     assert_in_wc(
         crate::keys::LazySigner::from_verified(&f.repo, mismatched.clone(), 0).unwrap_err(),
     );
@@ -698,8 +698,8 @@ fn prepare_rejects_keystore_inside_repo_without_matching_witness() {
     assert!(!f.repo.root().join(".keys").exists());
 
     // 4. LazySigner for (f.repo, outside_store) succeeds on dirty prepare.
-    let outside_dir = crate::ops::test_support::TestDir::new();
-    let outside_store = KeyStore::file(outside_dir.0.join("keys"));
+    let outside_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let outside_store = KeyStore::file(outside_dir.path().join("keys"));
     let lazy = crate::keys::LazySigner::new(&f.repo, &outside_store, 0).unwrap();
     prepare(&f.repo, &mut f.idx, &lazy, &lazy, &[]).unwrap();
 }
@@ -749,8 +749,8 @@ fn restore_decodes_wc_state_once_across_prepare_checkout_and_finish() {
     // Modify `a.txt` on disk to "v2".
     fs::write(f.repo.root().join("a.txt"), b"v2").unwrap();
 
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().to_path_buf());
     let verified_key_store =
         crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
@@ -848,8 +848,8 @@ fn clean_status_after_git_export_skips_full_mapping_read_and_git_import_still_ex
     .unwrap();
 
     fs::write(f.repo.root().join("a.txt"), b"hello\n").unwrap();
-    let key_dir = crate::ops::test_support::TestDir::new();
-    let key_store = KeyStore::file(key_dir.0.clone());
+    let key_dir = crate::test_tmp::TestDir::new("ord-cmd-test");
+    let key_store = KeyStore::file(key_dir.path().to_path_buf());
     let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
 
     // Initial save + export so the latest Git sync operation is GIT_EXPORT and

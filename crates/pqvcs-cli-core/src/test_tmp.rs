@@ -7,10 +7,7 @@
 //! suites remain safe when `/dev/shm` is mounted `noexec`.
 
 use std::ffi::OsStr;
-#[cfg(any(target_os = "linux", test))]
-use std::path::Path;
-use std::path::PathBuf;
-#[cfg(any(target_os = "linux", test))]
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
@@ -26,6 +23,83 @@ static SHM_WRITABLE: OnceLock<bool> = OnceLock::new();
 
 #[cfg(any(target_os = "linux", test))]
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// RAII temporary directory guard for CLI unit and integration tests, removed
+/// recursively on drop.
+#[derive(Debug)]
+pub struct TestDir(PathBuf);
+
+impl TestDir {
+    fn alloc_path(root: &Path, prefix: &str) -> PathBuf {
+        let seq = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("{prefix}-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        path
+    }
+
+    #[allow(clippy::expect_used)]
+    fn create_in_roots(primary_root: &Path, fallback_root: &Path, prefix: &str) -> Self {
+        let primary = Self::alloc_path(primary_root, prefix);
+        if std::fs::create_dir_all(&primary).is_ok() {
+            return Self(primary);
+        }
+        let fallback = Self::alloc_path(fallback_root, prefix);
+        std::fs::create_dir_all(&fallback)
+            .expect("create fallback temporary test directory under disk temp root");
+        Self(fallback)
+    }
+
+    /// Creates a unique directory removed on drop.
+    ///
+    /// On Linux, places it under [`temp_root`] (`/dev/shm` when writable unless
+    /// `ORD_TEST_DISK_TMP` is set), falling back to [`executable_root`]
+    /// ([`std::env::temp_dir`]) if directory creation under the primary root
+    /// fails.
+    pub fn new(prefix: &str) -> Self {
+        let primary = temp_root();
+        let fallback = executable_root();
+        Self::create_in_roots(&primary, &fallback, prefix)
+    }
+
+    /// Creates a unique directory under [`executable_root`]
+    /// ([`std::env::temp_dir`]), opting out of Linux `/dev/shm` tmpfs storage.
+    #[allow(clippy::expect_used)]
+    pub fn new_on_disk(prefix: &str) -> Self {
+        let root = executable_root();
+        let path = Self::alloc_path(&root, prefix);
+        std::fs::create_dir_all(&path)
+            .expect("create temporary test directory under disk temp root");
+        Self(path)
+    }
+
+    /// Creates a disk-backed directory for fixture files or hooks that the test
+    /// or its child processes execute.
+    ///
+    /// Uses [`executable_root`] ([`std::env::temp_dir`]) rather than `/dev/shm`,
+    /// which Linux systems may mount `noexec`.
+    pub fn new_executable(prefix: &str) -> Self {
+        Self::new_on_disk(prefix)
+    }
+
+    /// Returns the path to this temporary directory.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Returns `true` when `value` disables Linux `/dev/shm` tmpfs temp roots.
 ///
@@ -210,5 +284,58 @@ mod tests {
     #[test]
     fn temp_root_uses_std_temp_dir_on_non_linux() {
         assert_eq!(temp_root(), std::env::temp_dir());
+    }
+
+    #[test]
+    fn test_dir_new_uses_temp_root_and_removes_on_drop() {
+        let dir = TestDir::new("ord-test-tmp-guard");
+        let path = dir.path().to_path_buf();
+        assert!(path.is_dir());
+        assert_eq!(path.parent(), Some(temp_root().as_path()));
+        assert_eq!(dir.as_ref(), path.as_path());
+
+        let nested = path.join("sub");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("file.txt"), b"data").unwrap();
+
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn test_dir_new_executable_and_on_disk_use_executable_root() {
+        let exec_dir = TestDir::new_executable("ord-test-tmp-exec");
+        let disk_dir = TestDir::new_on_disk("ord-test-tmp-disk");
+        let expected_root = executable_root();
+
+        assert!(exec_dir.path().is_dir());
+        assert!(disk_dir.path().is_dir());
+        assert_eq!(exec_dir.path().parent(), Some(expected_root.as_path()));
+        assert_eq!(disk_dir.path().parent(), Some(expected_root.as_path()));
+        assert_ne!(exec_dir.path(), disk_dir.path());
+
+        let exec_path = exec_dir.path().to_path_buf();
+        let disk_path = disk_dir.path().to_path_buf();
+        drop(exec_dir);
+        drop(disk_dir);
+        assert!(!exec_path.exists());
+        assert!(!disk_path.exists());
+    }
+
+    #[test]
+    fn test_dir_falls_back_to_disk_root_when_primary_creation_fails() {
+        let sandbox = TestDir::new_on_disk("ord-test-tmp-fallback-sandbox");
+        let blocked_primary = sandbox.path().join("file-not-a-dir");
+        std::fs::write(&blocked_primary, b"blocker").unwrap();
+        let fallback_root = sandbox.path().join("disk-root");
+        std::fs::create_dir(&fallback_root).unwrap();
+
+        let dir = TestDir::create_in_roots(&blocked_primary, &fallback_root, "ord-fallback");
+        let path = dir.path().to_path_buf();
+        assert!(path.is_dir());
+        assert_eq!(path.parent(), Some(fallback_root.as_path()));
+
+        drop(dir);
+        assert!(!path.exists());
     }
 }

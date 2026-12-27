@@ -1,5 +1,5 @@
 use super::*;
-use crate::ops::test_support::TestDir;
+use crate::test_tmp::TestDir;
 
 fn id(n: u8) -> ObjectId {
     ObjectId::of_encoded(HashAlgorithm::Sha384, &[n])
@@ -296,26 +296,26 @@ fn rejects_records_that_do_not_fit_their_state() {
 
 #[test]
 fn save_is_atomic_and_load_reads_it_back() {
-    let dir = TestDir::new();
+    let dir = TestDir::new("ord-wc-state-test");
     assert_eq!(
-        WcState::load_from(&dir.0.join(FILE_NAME)).unwrap(),
+        WcState::load_from(&dir.path().join(FILE_NAME)).unwrap(),
         WcState::default()
     );
     let s = sample();
-    s.save_to(&dir.0).unwrap();
-    assert_eq!(WcState::load_from(&dir.0.join(FILE_NAME)).unwrap(), s);
+    s.save_to(dir.path()).unwrap();
+    assert_eq!(WcState::load_from(&dir.path().join(FILE_NAME)).unwrap(), s);
     // Saving again replaces it and leaves no temporary file.
     let t = WcState::new(9);
-    t.save_to(&dir.0).unwrap();
-    assert_eq!(WcState::load_from(&dir.0.join(FILE_NAME)).unwrap(), t);
-    let names: Vec<_> = fs::read_dir(&dir.0)
+    t.save_to(dir.path()).unwrap();
+    assert_eq!(WcState::load_from(&dir.path().join(FILE_NAME)).unwrap(), t);
+    let names: Vec<_> = fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(names, [FILE_NAME]);
     // A damaged file is an error, not an empty cache.
-    fs::write(dir.0.join(FILE_NAME), b"pqvcs/wcstate/v1\0\x01").unwrap();
-    assert!(WcState::load_from(&dir.0.join(FILE_NAME)).is_err());
+    fs::write(dir.path().join(FILE_NAME), b"pqvcs/wcstate/v1\0\x01").unwrap();
+    assert!(WcState::load_from(&dir.path().join(FILE_NAME)).is_err());
 }
 
 #[test]
@@ -609,12 +609,12 @@ fn populated_state(count: usize, written_ms: u64) -> WcState {
 
 #[test]
 fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_journal() {
-    let dir = TestDir::new();
-    let base_path = dir.0.join(FILE_NAME);
-    let jpath = dir.0.join(JOURNAL_FILE_NAME);
+    let dir = TestDir::new("ord-wc-state-test");
+    let base_path = dir.path().join(FILE_NAME);
+    let jpath = dir.path().join(JOURNAL_FILE_NAME);
 
     let initial = populated_state(60, 10_000);
-    initial.save_to(&dir.0).unwrap();
+    initial.save_to(dir.path()).unwrap();
     let base_bytes = fs::read(&base_path).unwrap();
     assert!(!jpath.exists());
 
@@ -665,7 +665,9 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
         &[b"src/mod_0000/file_0001.rs".to_vec()],
     );
     let _ = crate::repo::dir_flush_log::take();
-    loaded.save_with_delta_to(&dir.0, Some(&delta1)).unwrap();
+    loaded
+        .save_with_delta_to(dir.path(), Some(&delta1))
+        .unwrap();
     assert_eq!(fs::read(&base_path).unwrap(), base_bytes, "base untouched");
     assert!(jpath.exists(), "journal created");
     assert!(
@@ -679,7 +681,9 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
     let delta2 = WcStateDelta::TimestampOnly { written_ms: 15_000 };
     loaded.written_ms = 15_000;
     let _ = crate::repo::dir_flush_log::take();
-    loaded.save_with_delta_to(&dir.0, Some(&delta2)).unwrap();
+    loaded
+        .save_with_delta_to(dir.path(), Some(&delta2))
+        .unwrap();
     assert_eq!(fs::read(&base_path).unwrap(), base_bytes, "base untouched");
     assert!(
         crate::repo::dir_flush_log::take().is_empty(),
@@ -696,11 +700,11 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
 #[test]
 fn journal_compacts_on_frame_count_and_size_thresholds() {
     // 1. Frame count threshold (> 256 frames).
-    let dir = TestDir::new();
-    let base_path = dir.0.join(FILE_NAME);
-    let jpath = dir.0.join(JOURNAL_FILE_NAME);
+    let dir = TestDir::new("ord-wc-state-test");
+    let base_path = dir.path().join(FILE_NAME);
+    let jpath = dir.path().join(JOURNAL_FILE_NAME);
     let initial = populated_state(300, 10_000);
-    initial.save_to(&dir.0).unwrap();
+    initial.save_to(dir.path()).unwrap();
     let base_bytes = fs::read(&base_path).unwrap();
 
     let mut loaded = WcState::load_from(&base_path).unwrap();
@@ -708,7 +712,7 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
         let ts = 10_000 + i as u64;
         loaded.written_ms = ts;
         let delta = WcStateDelta::TimestampOnly { written_ms: ts };
-        loaded.save_with_delta_to(&dir.0, Some(&delta)).unwrap();
+        loaded.save_with_delta_to(dir.path(), Some(&delta)).unwrap();
     }
     assert!(jpath.exists(), "journal stays active up to 256 frames");
     assert_eq!(fs::read(&base_path).unwrap(), base_bytes);
@@ -719,7 +723,7 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
     let _ = crate::repo::dir_flush_log::take();
     loaded
         .save_with_delta_to(
-            &dir.0,
+            dir.path(),
             Some(&WcStateDelta::TimestampOnly { written_ms: ts }),
         )
         .unwrap();
@@ -729,11 +733,11 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
     assert_eq!(WcState::load_from(&base_path).unwrap(), loaded);
 
     // 2. Size threshold (> 10% of base file).
-    let dir2 = TestDir::new();
-    let base_path2 = dir2.0.join(FILE_NAME);
-    let jpath2 = dir2.0.join(JOURNAL_FILE_NAME);
+    let dir2 = TestDir::new("ord-wc-state-test");
+    let base_path2 = dir2.path().join(FILE_NAME);
+    let jpath2 = dir2.path().join(JOURNAL_FILE_NAME);
     let small_base = populated_state(30, 1_000);
-    small_base.save_to(&dir2.0).unwrap();
+    small_base.save_to(dir2.path()).unwrap();
     let base_bytes2 = fs::read(&base_path2).unwrap();
     let mut loaded2 = WcState::load_from(&base_path2).unwrap();
     let mut compacted = false;
@@ -752,7 +756,9 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
         };
         loaded2.written_ms = 2_000 + i as u64;
         loaded2.records.insert(p, r);
-        loaded2.save_with_delta_to(&dir2.0, Some(&delta)).unwrap();
+        loaded2
+            .save_with_delta_to(dir2.path(), Some(&delta))
+            .unwrap();
         if !jpath2.exists() {
             compacted = true;
             break;
@@ -768,21 +774,21 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
 
 #[test]
 fn stale_superseded_journal_is_ignored_and_replaced_on_next_delta() {
-    let dir = TestDir::new();
-    let base_path = dir.0.join(FILE_NAME);
-    let jpath = dir.0.join(JOURNAL_FILE_NAME);
+    let dir = TestDir::new("ord-wc-state-test");
+    let base_path = dir.path().join(FILE_NAME);
+    let jpath = dir.path().join(JOURNAL_FILE_NAME);
 
     let g1 = populated_state(60, 1_000);
-    g1.save_to(&dir.0).unwrap();
+    g1.save_to(dir.path()).unwrap();
     let mut s1 = WcState::load_from(&base_path).unwrap();
     let delta1 = WcStateDelta::TimestampOnly { written_ms: 2_000 };
     s1.written_ms = 2_000;
-    s1.save_with_delta_to(&dir.0, Some(&delta1)).unwrap();
+    s1.save_with_delta_to(dir.path(), Some(&delta1)).unwrap();
     let stale_journal_bytes = fs::read(&jpath).unwrap();
 
     // Simulate atomic base replacement to G2 with a crash before unlinking J1.
     let g2 = populated_state(60, 5_000);
-    g2.save_to(&dir.0).unwrap();
+    g2.save_to(dir.path()).unwrap();
     fs::write(&jpath, &stale_journal_bytes).unwrap();
 
     let mut loaded = WcState::load_from(&base_path).unwrap();
@@ -791,15 +797,17 @@ fn stale_superseded_journal_is_ignored_and_replaced_on_next_delta() {
     // Next delta on G2 atomically replaces the stale journal.
     let delta2 = WcStateDelta::TimestampOnly { written_ms: 9_000 };
     loaded.written_ms = 9_000;
-    loaded.save_with_delta_to(&dir.0, Some(&delta2)).unwrap();
+    loaded
+        .save_with_delta_to(dir.path(), Some(&delta2))
+        .unwrap();
     assert_eq!(WcState::load_from(&base_path).unwrap(), loaded);
 }
 
 #[test]
 fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fail_closed() {
-    let dir = TestDir::new();
-    let base_path = dir.0.join(FILE_NAME);
-    let jpath = dir.0.join(JOURNAL_FILE_NAME);
+    let dir = TestDir::new("ord-wc-state-test");
+    let base_path = dir.path().join(FILE_NAME);
+    let jpath = dir.path().join(JOURNAL_FILE_NAME);
 
     let mut base = populated_state(60, 1_000);
     base.records.insert(
@@ -824,7 +832,7 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
             written: Some(id(5)),
         }),
     );
-    base.save_to(&dir.0).unwrap();
+    base.save_to(dir.path()).unwrap();
     let base_bytes = fs::read(&base_path).unwrap();
 
     let mut loaded = WcState::load_from(&base_path).unwrap();
@@ -840,13 +848,13 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
     loaded.written_ms = 2_000;
     loaded.records.insert(b"conf2".to_vec(), conflict_rec);
     loaded.records.remove(&b"src/mod_0000/file_0000.rs"[..]);
-    loaded.save_with_delta_to(&dir.0, Some(&d1)).unwrap();
+    loaded.save_with_delta_to(dir.path(), Some(&d1)).unwrap();
     let after_first_frame = loaded.clone();
     let first_frame_end = fs::metadata(&jpath).unwrap().len() as usize;
 
     let d2 = WcStateDelta::TimestampOnly { written_ms: 3_000 };
     loaded.written_ms = 3_000;
-    loaded.save_with_delta_to(&dir.0, Some(&d2)).unwrap();
+    loaded.save_with_delta_to(dir.path(), Some(&d2)).unwrap();
 
     let good_journal = fs::read(&jpath).unwrap();
     let clean = WcState::load_from(&base_path).unwrap();
@@ -897,7 +905,7 @@ fn torn_journal_tail_replays_valid_prefix_and_compacts_while_header_and_base_fai
     assert!(recovered.journal_had_truncated_tail());
     let d3 = WcStateDelta::TimestampOnly { written_ms: 4_000 };
     recovered.written_ms = 4_000;
-    recovered.save_with_delta_to(&dir.0, Some(&d3)).unwrap();
+    recovered.save_with_delta_to(dir.path(), Some(&d3)).unwrap();
     assert!(
         !jpath.exists(),
         "next save must compact and remove torn journal"

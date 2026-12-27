@@ -62,7 +62,7 @@ fn linked_worktree_drift_and_import_if_needed_use_fast_files_without_git_spawns(
     );
     git(&primary_root, &["branch", "wt-branch"]);
 
-    let wt_parent = TestDir::new("linked-wt-drift-wt");
+    let wt_parent = TestDir::new_executable("linked-wt-drift-wt");
     let wt_root = wt_parent.path().join("worktree");
     git(
         &primary_root,
@@ -166,7 +166,7 @@ fn linked_worktree_drift_and_import_if_needed_use_fast_files_without_git_spawns(
 fn reftable_linked_worktree_skips_fast_files_reader() {
     let mut f = fixture();
     let mut env = EnvGuard::new();
-    isolate_git_env(&mut env, &f._dir.0);
+    isolate_git_env(&mut env, f._dir.path());
     env.remove("ORD_GIT");
     init(&mut f);
 
@@ -185,7 +185,7 @@ fn reftable_linked_worktree_skips_fast_files_reader() {
     );
     git(&primary_root, &["branch", "wt-reftable"]);
 
-    let wt_parent = TestDir::new("linked-wt-reftable");
+    let wt_parent = TestDir::new_executable("linked-wt-reftable");
     let wt_root = wt_parent.path().join("worktree");
     git(
         &primary_root,

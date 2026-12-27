@@ -17,7 +17,6 @@ use std::time::Duration;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::git::ObjectFormat;
@@ -38,6 +37,7 @@ use pqvcs_cli_git::git::index::{
 const FAST: [u64; 5] = [1, 1, 1, 1, 1];
 
 struct Scratch {
+    _dir: pqvcs_cli_core::test_tmp::TestDir,
     root: PathBuf,
     home: PathBuf,
     work: PathBuf,
@@ -45,27 +45,22 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("ord-index-{name}-{}-{stamp}", std::process::id()));
+        let dir = pqvcs_cli_core::test_tmp::TestDir::new(&format!("ord-index-{name}"));
+        let root = dir.path().to_path_buf();
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&work).unwrap();
-        Scratch { root, home, work }
+        Scratch {
+            _dir: dir,
+            root,
+            home,
+            work,
+        }
     }
 
     fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

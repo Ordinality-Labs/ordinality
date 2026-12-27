@@ -219,7 +219,7 @@ fn create_temp_dir_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::test_support::TestDir;
+    use crate::test_tmp::TestDir;
 
     #[test]
     fn alpha_suffix_is_lowercase_ascii_and_unique() {
@@ -233,46 +233,46 @@ mod tests {
 
     #[test]
     fn create_temp_file_retries_on_already_exists() {
-        let dir = TestDir::new();
-        let colliding = dir.0.join("item.tmp-dup");
+        let dir = TestDir::new("ord-temp-name-test");
+        let colliding = dir.path().join("item.tmp-dup");
         fs::write(&colliding, b"existing").unwrap();
 
         let mut suffixes = ["dup", "dup", "fresh"].into_iter();
         let (path, file, suffix) = create_temp_file_with(
-            &dir.0,
+            dir.path(),
             || suffixes.next().unwrap().to_owned(),
             |s| format!("item.tmp-{s}"),
         )
         .unwrap();
         drop(file);
         assert_eq!(suffix, "fresh");
-        assert_eq!(path, dir.0.join("item.tmp-fresh"));
+        assert_eq!(path, dir.path().join("item.tmp-fresh"));
         assert!(path.is_file());
         assert_eq!(fs::read(&colliding).unwrap(), b"existing");
     }
 
     #[test]
     fn create_temp_dir_retries_on_already_exists() {
-        let dir = TestDir::new();
-        let colliding = dir.0.join(".ord-init-dup");
+        let dir = TestDir::new("ord-temp-name-test");
+        let colliding = dir.path().join(".ord-init-dup");
         fs::create_dir(&colliding).unwrap();
 
         let mut suffixes = ["dup", "fresh"].into_iter();
         let path = create_temp_dir_with(
-            &dir.0,
+            dir.path(),
             || suffixes.next().unwrap().to_owned(),
             |s| format!(".ord-init-{s}"),
         )
         .unwrap();
-        assert_eq!(path, dir.0.join(".ord-init-fresh"));
+        assert_eq!(path, dir.path().join(".ord-init-fresh"));
         assert!(path.is_dir());
     }
 
     #[test]
     fn prefixed_helpers_and_registry_cover_all_repo_temp_patterns() {
-        let dir = TestDir::new();
+        let dir = TestDir::new("ord-temp-name-test");
         let (file_path, file) =
-            create_prefixed_temp_file(&dir.0, CHECKOUT_PENDING_TEMP_PREFIX).unwrap();
+            create_prefixed_temp_file(dir.path(), CHECKOUT_PENDING_TEMP_PREFIX).unwrap();
         drop(file);
         assert!(file_path
             .file_name()
@@ -280,7 +280,7 @@ mod tests {
             .is_some_and(|n| n.starts_with(CHECKOUT_PENDING_TEMP_PREFIX)));
         assert!(file_path.is_file());
 
-        let init_dir = create_prefixed_temp_dir(&dir.0, INIT_DIR_PREFIX).unwrap();
+        let init_dir = create_prefixed_temp_dir(dir.path(), INIT_DIR_PREFIX).unwrap();
         assert!(init_dir
             .file_name()
             .and_then(|n| n.to_str())

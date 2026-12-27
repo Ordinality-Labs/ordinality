@@ -3,19 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::env::EnvGuard;
-use crate::ops::test_support::TestDir as OpsTestDir;
-
-struct TestDir(OpsTestDir);
-
-impl TestDir {
-    fn new(_name: &str) -> Self {
-        Self(OpsTestDir::new())
-    }
-
-    fn path(&self) -> &Path {
-        &self.0 .0
-    }
-}
+use crate::test_tmp::TestDir;
 
 fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
     env.set("HOME", home);

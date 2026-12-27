@@ -604,9 +604,9 @@ mod tests {
 
     #[test]
     fn load_merged_or_warn_reports_global_keystore_error_and_keeps_local_entries() {
-        let dir = crate::ops::test_support::TestDir::new();
+        let dir = pqvcs_cli_core::test_tmp::TestDir::new("ord-trust-test");
         let repo = Repo::init(
-            &dir.0,
+            dir.path(),
             pqvcs_kernel::hash::HashAlgorithm::Sha384,
             pqvcs_kernel::crypto::Profile::Default,
         )

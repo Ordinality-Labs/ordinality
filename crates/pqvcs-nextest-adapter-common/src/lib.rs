@@ -7,8 +7,11 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
@@ -19,6 +22,44 @@ pub const LIBTEST_JSON_ENV: &str = "NEXTEST_EXPERIMENTAL_LIBTEST_JSON";
 /// Convert static string slice arguments into owned [`OsString`] values.
 pub fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
+}
+
+/// RAII temporary directory guard removed recursively on drop.
+#[derive(Debug)]
+pub struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    /// Create a unique temporary directory under [`std::env::temp_dir`] with
+    /// the given `prefix`.
+    pub fn create(prefix: &str) -> io::Result<Self> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted temporary directory candidates",
+        ))
+    }
+
+    /// Return the temporary directory path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn run_program_with_env(
@@ -402,5 +443,39 @@ mod tests {
             parse_test_events(unknown_event).unwrap_err(),
             "line 1: unknown terminal event mystery"
         );
+    }
+
+    #[test]
+    fn temp_dir_guard_creates_directory_exposes_path_and_removes_on_drop() {
+        let first = TempDirGuard::create("pqvcs-nextest-adapter-common-test").unwrap();
+        let second = TempDirGuard::create("pqvcs-nextest-adapter-common-test").unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        assert!(second.path().is_dir());
+
+        let name = first
+            .path()
+            .file_name()
+            .and_then(|value| value.to_str())
+            .expect("UTF-8 directory name");
+        assert!(
+            name.starts_with(&format!(
+                "pqvcs-nextest-adapter-common-test-{}-",
+                std::process::id()
+            )),
+            "unexpected directory name: {name}"
+        );
+
+        let nested = first.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("artifact.txt"), b"ok").unwrap();
+
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        drop(first);
+        drop(second);
+
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
     }
 }

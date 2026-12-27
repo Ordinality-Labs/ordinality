@@ -60,7 +60,7 @@ fn write_hook(path: &Path, unix: &str, windows: &str) {
 
 #[test]
 fn hook_predicates_gate_tracked_hooks_on_config_and_reject_invalid_when_enabled() {
-    let dir = TestDir::new("hook-predicate-gating");
+    let dir = TestDir::new_executable("hook-predicate-gating");
     let root = dir.path().join("repo");
     let hooks_dir = root.join(".ord").join("hooks");
     fs::create_dir_all(&hooks_dir).unwrap();

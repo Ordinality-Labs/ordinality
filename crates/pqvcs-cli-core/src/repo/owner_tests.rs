@@ -1,5 +1,5 @@
-use super::tests::TestDir;
 use super::*;
+use crate::test_tmp::TestDir;
 
 /// Test-only thread-local counter of dedicated Windows security handle opens
 /// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).
@@ -214,8 +214,8 @@ fn builtin_administrators_sid_and_admin_membership_are_cached_per_process() {
     // process SID and administrator membership state. Prime current_process_sid
     // as well so no parallel test can initialize any token cache mid-assertion.
     let _ = crate::windows_owner::current_process_sid().unwrap();
-    let dir = TestDir::new();
-    let file_path = dir.0.join("sample");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let file_path = dir.path().join("sample");
     fs::write(&file_path, b"ok").unwrap();
     let (file, _) = open_file_nofollow(&file_path, FileAccess::SecurityOnly).unwrap();
     let token_opens_before = crate::windows_owner::open_process_token_count();
@@ -245,12 +245,12 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
     let token_opens_before = crate::windows_owner::open_process_token_count();
     let token_info_before = crate::windows_owner::get_token_information_count();
 
-    let dir = TestDir::new();
+    let dir = TestDir::new("pqvcs-cli-repo");
 
     // Repo::init: 7 metadata entries in set_init_metadata_owner (1 handle each)
     // + 4 entries in validate_repo_owner = 11 dedicated security handle opens.
     security_handle_log::reset();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
     let init_handles = security_handle_log::count();
     assert_eq!(
         init_handles, 11,
@@ -261,7 +261,7 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
     // dedicated security handles (config and lock are checked on their data
     // handles, for 4 owner-checked handles total).
     security_handle_log::reset();
-    drop(Repo::open(&dir.0, LockMode::Write).unwrap());
+    drop(Repo::open(dir.path(), LockMode::Write).unwrap());
     let open_handles = security_handle_log::count();
     assert_eq!(
         open_handles, 2,
@@ -274,7 +274,7 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
 
     // Single-handle set_owner on an already-owned path.
     security_handle_log::reset();
-    set_owner(&dir.0.join(".ord/config"), user).unwrap();
+    set_owner(dir.path().join(".ord/config"), user).unwrap();
     assert_eq!(security_handle_log::count(), 1);
 
     // Zero additional OpenProcessToken or GetTokenInformation calls after warm-up.
@@ -293,18 +293,19 @@ fn init_and_open_minimize_security_handle_opens_and_token_queries() {
 fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
     use std::os::unix::fs::symlink;
 
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let ord = dir.0.join(".ord");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let ord = dir.path().join(".ord");
     let oplog = ord.join("oplog");
-    let target = dir.0.join("real-oplog");
+    let target = dir.path().join("real-oplog");
     pqvcs_kernel::atomic_rename::rename_with_retry(&oplog, &target).unwrap();
     symlink(&target, &oplog).unwrap();
 
     // Config-only open and directory discovery succeed without checking oplog.
-    assert_eq!(Repo::discover_dir(&dir.0).unwrap(), Some(ord));
+    assert_eq!(Repo::discover_dir(dir.path()).unwrap(), Some(ord));
     let read_repo =
-        Repo::open_without_oplog_check_with_options(&dir.0, LockMode::Read, None, None).unwrap();
+        Repo::open_without_oplog_check_with_options(dir.path(), LockMode::Read, None, None)
+            .unwrap();
     let err = crate::ops::OpIndex::open_read_only(&read_repo).unwrap_err();
     assert!(
         matches!(
@@ -317,7 +318,8 @@ fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
     drop(read_repo);
 
     let write_repo =
-        Repo::open_without_oplog_check_with_options(&dir.0, LockMode::Write, None, None).unwrap();
+        Repo::open_without_oplog_check_with_options(dir.path(), LockMode::Write, None, None)
+            .unwrap();
     let err = crate::ops::OpIndex::open(&write_repo).unwrap_err();
     assert!(
         matches!(
@@ -331,20 +333,20 @@ fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
 
 #[test]
 fn is_clean_absolute_path_distinguishes_clean_from_normalized_or_relative() {
-    let dir = TestDir::new();
-    assert!(is_clean_absolute_path(&dir.0));
+    let dir = TestDir::new("pqvcs-cli-repo");
+    assert!(is_clean_absolute_path(dir.path()));
     assert!(!is_clean_absolute_path(Path::new("relative/path")));
-    assert!(!is_clean_absolute_path(&dir.0.join(".")));
+    assert!(!is_clean_absolute_path(&dir.path().join(".")));
     assert!(!is_clean_absolute_path(
-        &dir.0.join("a").join("..").join("b")
+        &dir.path().join("a").join("..").join("b")
     ));
-    assert!(!is_clean_absolute_path(&dir.0.join(".").join("child")));
+    assert!(!is_clean_absolute_path(&dir.path().join(".").join("child")));
 }
 
 #[test]
 fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
-    let dir = TestDir::new();
-    let nested_no_repo = dir.0.join("a/b/c/d/e/f/g/h");
+    let dir = TestDir::new("pqvcs-cli-repo");
+    let nested_no_repo = dir.path().join("a/b/c/d/e/f/g/h");
     fs::create_dir_all(&nested_no_repo).unwrap();
 
     let mut owner_checks = 0usize;
@@ -376,9 +378,9 @@ fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
         "non-repo open must not invoke owner checks"
     );
 
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    drop(Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap());
     let discovered = Repo::discover_dir(&nested_no_repo).unwrap();
-    assert_eq!(discovered, Some(dir.0.join(".ord")));
+    assert_eq!(discovered, Some(dir.path().join(".ord")));
 }
 
 #[cfg(windows)]

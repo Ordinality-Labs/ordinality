@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 use pqvcs_cli::keys::Signer;
@@ -24,8 +23,6 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-static OPS_COUNTER: AtomicU64 = AtomicU64::new(0);
-static GIT_COUNTER: AtomicU64 = AtomicU64::new(0);
 static SHARED_DEVICE: LazyLock<Signer> =
     LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
 
@@ -37,7 +34,7 @@ pub fn shared_device_signer() -> &'static Signer {
 
 /// A temporary directory for library-level repository tests, removed on drop.
 #[derive(Debug)]
-pub struct OpsTestDir(pub PathBuf);
+pub struct OpsTestDir(pqvcs_cli::test_tmp::TestDir);
 
 impl OpsTestDir {
     pub fn new() -> Self {
@@ -46,26 +43,17 @@ impl OpsTestDir {
 
     pub fn new_named(prefix: &str) -> Self {
         pqvcs_cli::register_runtime_hooks();
-        let n = OPS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli::test_tmp::temp_root().join(format!(
-            "{prefix}-{}-{n}-{}",
-            std::process::id(),
-            hex::encode(ChangeId::random().unwrap().0)
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(pqvcs_cli::test_tmp::TestDir::new(prefix))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
     }
 }
 
 impl Default for OpsTestDir {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Drop for OpsTestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -79,7 +67,7 @@ pub struct Fixture {
 
 pub fn fixture() -> Fixture {
     let dir = OpsTestDir::new();
-    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let repo = Repo::init(dir.path(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
     let device = shared_device_signer();
     Fixture {
@@ -189,7 +177,7 @@ const ISOLATED_REMOVED_VARS: &[&str] = &[
 
 /// A temporary directory for Git-binary tests, removed on drop.
 #[derive(Debug)]
-pub struct GitTestDir(PathBuf);
+pub struct GitTestDir(pqvcs_cli::test_tmp::TestDir);
 
 impl GitTestDir {
     /// Creates a unique directory removed on drop. On Linux, places it under
@@ -197,14 +185,9 @@ impl GitTestDir {
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`Self::new_executable`].
     pub fn new(name: &str) -> Self {
         pqvcs_cli::register_runtime_hooks();
-        let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli::test_tmp::temp_root()
-            .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        if fs::create_dir_all(&path).is_ok() {
-            return Self(path);
-        }
-        Self::new_executable(name)
+        Self(pqvcs_cli::test_tmp::TestDir::new(&format!(
+            "pqvcs-git-ext-{name}"
+        )))
     }
 
     /// Creates a disk-backed directory under `executable_root()` so fixture
@@ -212,22 +195,13 @@ impl GitTestDir {
     /// `noexec`.
     pub fn new_executable(name: &str) -> Self {
         pqvcs_cli::register_runtime_hooks();
-        let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = pqvcs_cli::test_tmp::executable_root()
-            .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(pqvcs_cli::test_tmp::TestDir::new_executable(&format!(
+            "pqvcs-git-ext-{name}"
+        )))
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for GitTestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 
@@ -319,7 +293,7 @@ pub fn setup() -> Fixture {
 /// initial `INIT` Operation recorded.
 pub fn setup_named(name: &str) -> Fixture {
     let dir = OpsTestDir::new_named(name);
-    let wc = dir.0.join("wc");
+    let wc = dir.path().join("wc");
     fs::create_dir(&wc).unwrap();
     let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();

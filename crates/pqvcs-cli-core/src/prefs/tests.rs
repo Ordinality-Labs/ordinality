@@ -1,27 +1,6 @@
 use super::*;
 use crate::env::EnvGuard;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TestDir(PathBuf);
-
-impl TestDir {
-    fn new(tag: &str) -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = crate::test_tmp::temp_root()
-            .join(format!("pqvcs-cli-prefs-{tag}-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_tmp::TestDir;
 
 #[test]
 fn preferences_parse_render_and_roundtrip() {
@@ -69,8 +48,8 @@ fn preferences_reject_invalid_utf8_duplicates_unknowns_and_shadowing() {
 
 #[test]
 fn preferences_atomic_write_and_size_limit() {
-    let dir = TestDir::new("atomic");
-    let path = dir.0.join("nested").join("preferences");
+    let dir = TestDir::new("pqvcs-cli-prefs-atomic");
+    let path = dir.path().join("nested").join("preferences");
     let mut prefs = Preferences::new();
     prefs.set(PrefKey::MergeTool, "meld".to_owned()).unwrap();
     write_preferences(&path, &prefs).unwrap();
@@ -93,9 +72,9 @@ fn preferences_atomic_write_and_size_limit() {
 
 #[test]
 fn read_preferences_if_exists_handles_empty_exact_limit_and_limit_plus_one() {
-    let dir = TestDir::new("bounds");
+    let dir = TestDir::new("pqvcs-cli-prefs-bounds");
 
-    let empty_path = dir.0.join("empty");
+    let empty_path = dir.path().join("empty");
     fs::write(&empty_path, b"").unwrap();
     assert_eq!(
         read_preferences_if_exists(&empty_path).unwrap(),
@@ -103,7 +82,7 @@ fn read_preferences_if_exists_handles_empty_exact_limit_and_limit_plus_one() {
     );
 
     let max_len = usize::try_from(MAX_PREFS_LEN).unwrap();
-    let exact_path = dir.0.join("exact");
+    let exact_path = dir.path().join("exact");
     let mut exact = String::from("merge.tool = meld\n# ");
     exact.push_str(&"a".repeat(max_len - exact.len() - 1));
     exact.push('\n');
@@ -112,7 +91,7 @@ fn read_preferences_if_exists_handles_empty_exact_limit_and_limit_plus_one() {
     let loaded = read_preferences_if_exists(&exact_path).unwrap();
     assert_eq!(loaded.get(&PrefKey::MergeTool), Some("meld"));
 
-    let over_path = dir.0.join("over");
+    let over_path = dir.path().join("over");
     let mut over = exact;
     over.push('\n');
     assert_eq!(over.len(), max_len + 1);
@@ -148,27 +127,27 @@ fn layered_precedence_local_overrides_global_and_default() {
 
 #[test]
 fn global_path_honors_ord_config_home_and_xdg() {
-    let dir = TestDir::new("env");
+    let dir = TestDir::new("pqvcs-cli-prefs-env");
     let mut env = EnvGuard::new();
-    env.set(CONFIG_HOME_ENV, dir.0.join("ord-home"));
+    env.set(CONFIG_HOME_ENV, dir.path().join("ord-home"));
     assert_eq!(
         global_preferences_path().unwrap(),
-        dir.0.join("ord-home").join("preferences")
+        dir.path().join("ord-home").join("preferences")
     );
 
     #[cfg(not(windows))]
     {
         env.remove(CONFIG_HOME_ENV);
-        env.set("XDG_CONFIG_HOME", dir.0.join("xdg"));
+        env.set("XDG_CONFIG_HOME", dir.path().join("xdg"));
         assert_eq!(
             global_preferences_path().unwrap(),
-            dir.0.join("xdg").join("ord").join("preferences")
+            dir.path().join("xdg").join("ord").join("preferences")
         );
         env.remove("XDG_CONFIG_HOME");
-        env.set("HOME", dir.0.join("home"));
+        env.set("HOME", dir.path().join("home"));
         assert_eq!(
             global_preferences_path().unwrap(),
-            dir.0
+            dir.path()
                 .join("home")
                 .join(".config")
                 .join("ord")

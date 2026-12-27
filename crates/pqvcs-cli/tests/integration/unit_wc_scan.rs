@@ -56,9 +56,9 @@ fn logical_units(path: &Path) -> usize {
 fn setup_long_root() -> Fixture {
     let dir = TestDir::new();
     let padding = 201usize
-        .saturating_sub(logical_units(&dir.0).saturating_add(1))
+        .saturating_sub(logical_units(dir.path()).saturating_add(1))
         .max(1);
-    let root = dir.0.join("r".repeat(padding));
+    let root = dir.path().join("r".repeat(padding));
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
@@ -78,7 +78,7 @@ fn setup_long_root() -> Fixture {
 /// when it has an extension.
 fn visible_file_supported(path: &str) -> bool {
     let dir = TestDir::new();
-    let p = dir.0.join(path);
+    let p = dir.path().join(path);
     if p.parent().is_some_and(|d| fs::create_dir_all(d).is_err()) {
         eprintln!(
             "skipping {path}: this OS does not create directory entries for reserved device names"
