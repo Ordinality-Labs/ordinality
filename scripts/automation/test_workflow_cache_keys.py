@@ -919,6 +919,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 self.assertIn("--repo-root sidecars/sentry-telemetry", body)
                 self.assertIn("uses: ./actions/export-gha-cache-env", body)
                 self.assertIn("run: sccache --show-stats", body)
+                self.assertLess(body.index("- name: Restore sidecar target cache"), body.index("- name: Export GitHub Actions cache env"))
+                self.assertLess(body.index("- name: Export GitHub Actions cache env"), body.index("- name: Configure sccache"))
+                self.assertIn("if: runner.environment == 'github-hosted' && steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
+                self.assertIn("if: runner.environment != 'github-hosted' || steps.sidecar_target_cache.outputs.cache-matched-key == ''", body)
 
                 tgt_restore = [s for s in steps if s.name == "Restore sidecar target cache"]
                 tgt_save = [s for s in steps if s.name == "Save sidecar target cache"]

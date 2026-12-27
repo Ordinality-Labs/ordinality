@@ -35,7 +35,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -244,7 +244,7 @@ def plan_cache_pruning(
     target_ref: str = "refs/heads/main",
     keep: int = 1,
     main_max_age_days: int = 5,
-    sccache_max_mib: int = 2560,
+    sccache_max_mib: int = 512,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -453,7 +453,7 @@ def select_superseded_caches(
     target_ref: str = "refs/heads/main",
     keep: int = 1,
     main_max_age_days: int = 5,
-    sccache_max_mib: int = 2560,
+    sccache_max_mib: int = 512,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
     pr_max_mib: int = 512,
@@ -691,8 +691,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--sccache-max-mib",
         type=int,
-        default=2560,
-        help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 2560).",
+        default=512,
+        help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 512).",
     )
     parser.add_argument(
         "--pr-max-age-days",
