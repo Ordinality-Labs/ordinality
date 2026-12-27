@@ -14,10 +14,15 @@ pub mod pack;
 #[doc(hidden)]
 pub mod pack_cache;
 mod pool;
+mod zstd_codec;
 
 #[doc(hidden)]
 pub use batch_pool::StoreBatchPool;
-pub use fs::{CleanupStats, FsStore, FsStoreBatch, LooseObjectStats, PackConsolidationSummary};
+pub use fs::{
+    decode_loose_object_bytes, decode_loose_sha384_bytes, decode_loose_sha384_hex,
+    materialize_decoded_sha384_dir, CleanupStats, FsStore, FsStoreBatch, LooseObjectStats,
+    PackConsolidationSummary,
+};
 pub use memory::MemoryStore;
 pub use pack::{PackFileInfo, PackIndexIssue, PackIndexIssueKind, PackSummary};
 pub use pack_cache::PackIndexSnapshot;
