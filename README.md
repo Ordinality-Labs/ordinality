@@ -56,9 +56,10 @@ flowchart LR
 The excerpt below was captured directly from a compiled `ord` binary in a
 disposable Git repository. It initializes Ordinality beside Git, runs a
 path-scoped coding agent (`--scope "src/**"` with `--deny-path "src/secrets/**"`),
-refuses an out-of-scope write to `src/secrets/key.txt` with exit code `1` and
-unchanged history, creates and verifies a portable proof bundle offline, and
-rolls back the accepted agent run in one command:
+refuses an out-of-scope write to `src/secrets/key.txt` with exit code `1`,
+automatically reverts the rejected file, and leaves history unchanged, creates
+and verifies a portable proof bundle offline, and rolls back the accepted agent
+run in one command:
 
 ```console
 $ export ORD="${ORD:-ordinality}"   # or path to target/release-dist/ord
@@ -74,10 +75,8 @@ saved xqxyoqxz (1 added, 0 modified, 0 deleted): add helper
 proof /tmp/ord-demo.TVKCTB/repo/.ord/objects/sha384/4a/19b6afe6362f4fe6384039921ea710f33d22c42b839a9e5e9917a020b15a457ba88a0e158009f5f42f5619ff8ef6e1
 $ "$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"'; echo "exit=$?"
 ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; denied: src/secrets/**)
-hint: run 'ord restore src/secrets/key.txt'
+hint: rejected path(s) were kept on disk; run 'ord restore src/secrets/key.txt'
 exit=1
-$ "$ORD" restore src/secrets/key.txt
-restored src/secrets/key.txt
 $ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
 proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
 $ "$ORD" proof verify --repo . notes.ocp

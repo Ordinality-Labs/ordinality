@@ -3,6 +3,9 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 use super::{close::close_dead_runs, scope::normalize_scope_pattern, *};
 use crate::keys::device_signer;
 use crate::ops::test_support::{fixture, init, revision, view, Fixture, TestDir};
+use crate::prefs::ScopeViolationAction;
+
+const REVERT: ScopeViolationAction = ScopeViolationAction::Revert;
 
 /// An Agent signer for `run` whose Delegation, signed by the fixture's
 /// device key, covers `not_before..expiry`.
@@ -206,7 +209,7 @@ fn a_run_ending_after_expiry_records_nothing_and_keeps_wc_state() {
     let state = WcState::load(&f.repo).unwrap();
     let before = f.idx.ops().len();
 
-    let err = end_run(&f.repo, &mut f.idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert_eq!(WcState::load(&f.repo).unwrap(), state, "WC_State unsaved");
@@ -225,9 +228,10 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     let mut metadata = RunMetadata {
         description: Some("expired task".to_owned()),
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
-    let end_result = finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0);
+    let end_result =
+        finalize_after_child_exit(&f.repo, &run, &mut metadata, &agent, 100, 100, 0, REVERT);
     assert!(matches!(end_result, Err(CliError::AgentWindow)));
     assert_eq!(
         read_run_metadata(&f.repo, &run).exit_code,
@@ -236,27 +240,27 @@ fn expired_agent_run_saves_exit_metadata_and_fails_by_default_unless_opted_in() 
     );
 
     // Default behavior returns Err(CliError::AgentWindow) even when child exited 0.
-    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false);
+    let default_exit = resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, false, None);
     assert!(matches!(default_exit, Err(CliError::AgentWindow)));
 
     // Explicit `--allow-expired-exit` preserves the child exit status.
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 0, 0, true, None).unwrap(),
         0
     );
     assert_eq!(
-        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true).unwrap(),
+        resolve_child_exit_after_end(Err(CliError::AgentWindow), 42, 42, true, None).unwrap(),
         42
     );
 
     // Case 2: Delegation expires during `end_run` (`now < expiry` check passed, but signer window expired).
-    let mut metadata_during = RunMetadata {
+    let mut meta = RunMetadata {
         description: None,
         command: Some(vec!["true".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     let during_result =
-        finalize_after_child_exit(&f.repo, &run, &mut metadata_during, &agent, u64::MAX, 0, 0);
+        finalize_after_child_exit(&f.repo, &run, &mut meta, &agent, u64::MAX, 0, 0, REVERT);
     assert!(matches!(during_result, Err(CliError::AgentWindow)));
     assert_eq!(read_run_metadata(&f.repo, &run).exit_code, Some(0));
 }
@@ -332,7 +336,7 @@ fn changed_by_run_skips_untouched_sibling_directories() {
         fs::write(f.repo.root().join("touched/target.txt"), format!("v{i}\n")).unwrap();
         wc::scan::snapshot(&f.repo, &mut f.idx, &agent).unwrap();
     }
-    end_run(&f.repo, &mut f.idx, &agent, false).unwrap();
+    end_run(&f.repo, &mut f.idx, &agent, false, REVERT).unwrap();
 
     let start = f
         .idx
@@ -1229,7 +1233,7 @@ fn run_metadata_atomic_write_read_missing_and_malformed_handling() {
     let initial = RunMetadata {
         description: Some("Fix tests".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
-        exit_code: None,
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &initial).unwrap();
     assert_eq!(read_run_metadata(&f.repo, &run), initial);
@@ -1282,11 +1286,12 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
         description: Some("Long-running task".to_owned()),
         command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
         exit_code: Some(9),
+        ..RunMetadata::default()
     };
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
     // Delegation already expired, so end_run records nothing and returns AgentWindow.
-    let err = end_run(&f.repo, &mut idx, &agent, false).unwrap_err();
+    let err = end_run(&f.repo, &mut idx, &agent, false, REVERT).unwrap_err();
     assert!(matches!(err, CliError::AgentWindow), "{err}");
     assert!(idx.run_is_open(&start_id));
 
@@ -1308,27 +1313,19 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
 
 #[test]
 fn check_args_validates_message_length_bounds() {
-    let base_args = |message: Option<String>| AgentArgs {
-        subcommand: None,
-        profile: None,
-        name: None,
-        hours: None,
-        scope: vec![],
-        deny_path: vec![],
+    let base = |message: Option<String>| AgentArgs {
         message,
-        no_default_deny: false,
-        allow_expired_exit: false,
-        command: vec![OsString::from("true")],
+        ..AgentArgs::for_command(vec![OsString::from("true")])
     };
-    assert!(check_args(&base_args(None)).is_ok());
-    assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
-    assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+    assert!(check_args(&base(None)).is_ok());
+    assert!(check_args(&base(Some("Fix tests".to_owned()))).is_ok());
+    assert!(check_args(&base(Some("x".repeat(4096)))).is_ok());
     assert!(matches!(
-        check_args(&base_args(Some(String::new()))),
+        check_args(&base(Some(String::new()))),
         Err(CliError::BadAgentArgs(_))
     ));
     assert!(matches!(
-        check_args(&base_args(Some("x".repeat(4097)))),
+        check_args(&base(Some("x".repeat(4097)))),
         Err(CliError::BadAgentArgs(_))
     ));
 }

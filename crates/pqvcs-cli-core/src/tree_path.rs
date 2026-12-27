@@ -440,5 +440,4 @@ fn name_bytes(name: &OsStr) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-#[path = "tree_path_tests.rs"]
 mod tests;
