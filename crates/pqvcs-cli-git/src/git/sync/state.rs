@@ -170,7 +170,7 @@ pub(super) fn same_git_state(left: &GitState, right: &GitState) -> bool {
     left.head == right.head && left.refs == right.refs
 }
 
-pub(super) fn state_from_sync(ws_name: &[u8], sync: &GitSyncRecord) -> Option<GitState> {
+pub(crate) fn state_from_sync(ws_name: &[u8], sync: &GitSyncRecord) -> Option<GitState> {
     let head = sync.head_for_workspace(ws_name)?.clone();
     Some(GitState {
         head,
