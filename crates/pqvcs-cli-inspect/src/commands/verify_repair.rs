@@ -352,30 +352,20 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-fn confirm_repair(
+fn run_repair_confirmation(
     ctx: &RunContext,
     yes: bool,
-    corrupt_position: u64,
-    valid_ops: u64,
-    valid_prefix_bytes: u64,
-    oplog_len: u64,
-    last_valid_op: &ObjectId,
+    is_terminal: bool,
+    prompt: &str,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
 ) -> Result<bool, CliError> {
     if yes {
         return Ok(true);
     }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
+    if ctx.is_json() || !ctx.is_interactive(is_terminal) {
         return Err(CliError::NeedsYes);
     }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
-    let prompt = format!(
-        "Repair will back up .ord, truncate .ord/oplog from {oplog_len} to {valid_prefix_bytes} bytes \
-         (keeping {valid_ops} operations up to {}, discarding corrupt frame {corrupt_position} and later), \
-         and re-sync the working copy.\nProceed? [y/N] ",
-        last_valid_op.render(),
-    );
     output
         .write_all(prompt.as_bytes())
         .and_then(|()| output.flush())
@@ -401,6 +391,34 @@ fn confirm_repair(
             })?;
     }
     Ok(accepted)
+}
+
+fn confirm_repair(
+    ctx: &RunContext,
+    yes: bool,
+    corrupt_position: u64,
+    valid_ops: u64,
+    valid_prefix_bytes: u64,
+    oplog_len: u64,
+    last_valid_op: &ObjectId,
+) -> Result<bool, CliError> {
+    let prompt = format!(
+        "Repair will back up .ord, truncate .ord/oplog from {oplog_len} to {valid_prefix_bytes} bytes \
+         (keeping {valid_ops} operations up to {}, discarding corrupt frame {corrupt_position} and later), \
+         and re-sync the working copy.\nProceed? [y/N] ",
+        last_valid_op.render(),
+    );
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    run_repair_confirmation(
+        ctx,
+        yes,
+        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        &prompt,
+        &mut input,
+        &mut output,
+    )
 }
 
 /// Copies `.ord` to a timestamped sibling backup directory `<root>/.ord-backup-<unix-ms>`.
@@ -588,15 +606,6 @@ fn confirm_local_metadata_repair(
     yes: bool,
     issues: &LocalMetadataIssues,
 ) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
     let items = issues.describe_items().join(", ");
     let warning = if issues.rebuilds_wc_state_from_scratch() {
         "\nWarning: rebuilding .ord/wc-state from scratch cannot recover unmaterialized, pending, or conflict-written cache records if any existed."
@@ -606,31 +615,17 @@ fn confirm_local_metadata_repair(
     let prompt = format!(
         "Repair will back up .ord and rebuild damaged local working-copy metadata ({items}).{warning}\nProceed? [y/N] "
     );
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    if !accepted {
-        output
-            .write_all(b"repair cancelled; .ord was not modified\n")
-            .and_then(|()| output.flush())
-            .map_err(|source| CliError::Io {
-                path: PathBuf::from("<standard output>"),
-                source,
-            })?;
-    }
-    Ok(accepted)
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut output = ctx.stdout_writer();
+    run_repair_confirmation(
+        ctx,
+        yes,
+        stdin.is_terminal() && ctx.stdout_is_terminal(),
+        &prompt,
+        &mut input,
+        &mut output,
+    )
 }
 
 fn apply_local_metadata_repair(
@@ -761,4 +756,102 @@ fn rebuild_wc_state_from_view_and_disk(
     let mut kept_records = scan.state.records;
     kept_records.retain(|path, rec| old_entries.get(path) == rec.state.entry().as_ref());
     WcState::from_parts(scan.state.written_ms, kept_records).save(repo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PanicReader;
+
+    impl io::Read for PanicReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            panic!("verify --repair must not read stdin when non-interactive");
+        }
+    }
+
+    impl io::BufRead for PanicReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            panic!("verify --repair must not read stdin when non-interactive");
+        }
+
+        fn consume(&mut self, _amt: usize) {}
+    }
+
+    #[test]
+    fn repair_confirmation_blocks_prompt_when_non_interactive_env_or_agent_run() {
+        let mut env = crate::env::EnvGuard::new();
+        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+        env.remove(pqvcs_cli_core::keys::AGENT_RUN_VAR);
+        env.remove(pqvcs_cli_core::keys::AGENT_KEY_VAR);
+
+        let base_ctx = RunContext::without_directory(crate::term::Presentation::plain());
+        let mut out = Vec::new();
+
+        // 1. --non-interactive returns NeedsYes without reading stdin even on a TTY.
+        let err = run_repair_confirmation(
+            &base_ctx.clone().with_non_interactive(true),
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+        assert!(out.is_empty());
+
+        // 2. ORD_NON_INTERACTIVE=1 returns NeedsYes without reading stdin.
+        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "1");
+        let err = run_repair_confirmation(
+            &base_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+
+        // 3. Empty ORD_NON_INTERACTIVE="" is treated as unset and prompts on a TTY.
+        env.set(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR, "");
+        let mut yes_input = io::Cursor::new(b"y\n".to_vec());
+        assert!(run_repair_confirmation(
+            &base_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut yes_input,
+            &mut out,
+        )
+        .unwrap());
+        env.remove(pqvcs_cli_runtime::run_context::NON_INTERACTIVE_VAR);
+
+        // 4. Active agent run returns NeedsYes without reading stdin.
+        let agent_ctx = base_ctx.clone().with_agent_credentials(
+            pqvcs_cli_core::keys::AgentCredentials::from_str_pair("00112233", "secret-key"),
+        );
+        let err = run_repair_confirmation(
+            &agent_ctx,
+            false,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::NeedsYes), "{err:?}");
+
+        // 5. --yes bypasses confirmation even when non-interactive.
+        assert!(run_repair_confirmation(
+            &base_ctx.with_non_interactive(true),
+            true,
+            true,
+            "Proceed? [y/N] ",
+            &mut PanicReader,
+            &mut out,
+        )
+        .unwrap());
+    }
 }
