@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::*;
+use crate::error::CliError;
 
 #[test]
 fn path_conflicted_diagnostic_shell_quotes_escaped_path_in_hint() {
