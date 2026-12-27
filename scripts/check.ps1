@@ -908,30 +908,30 @@ try {
         }
     }
 
-    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
-        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Step $name $cmd -NoExit:$NoExit
-            return
+    $clippyWrapperArgs = @("--config", "build.rustc-wrapper=''")
+    function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {
+        $prevW = Test-Path Env:RUSTC_WRAPPER; $origW = $env:RUSTC_WRAPPER
+        $prevBW = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER; $origBW = $env:CARGO_BUILD_RUSTC_WRAPPER
+        try {
+            $env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""; & $cmd
+        } finally {
+            if ($prevW) { $env:RUSTC_WRAPPER = $origW } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
+            if ($prevBW) { $env:CARGO_BUILD_RUSTC_WRAPPER = $origBW } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
         }
+    }
+    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) { Step $name $cmd -NoExit:$NoExit; return }
         $script:lastStepExitCode = 0
         $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
-        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
-            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
-        }
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) { New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null }
         Write-Host "==> $name" -ForegroundColor Cyan
         $lines = @(& $cmd)
         $cmdExit = $LASTEXITCODE
-        if ($lines.Count -gt 0) {
-            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
-            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
-        }
+        if ($lines.Count -gt 0) { [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$lines, [Text.UTF8Encoding]::new($false)) }
+        elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) { [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false)) }
         if ($cmdExit -ne 0) {
-            $script:lastStepExitCode = $cmdExit
-            Write-Host "FAILED: $name" -ForegroundColor Red
-            if (-not $NoExit) {
-                exit $cmdExit
-            }
+            $script:lastStepExitCode = $cmdExit; Write-Host "FAILED: $name" -ForegroundColor Red
+            if (-not $NoExit) { exit $cmdExit }
         }
     }
 
@@ -1741,15 +1741,15 @@ try {
         $ciStaticClippyFault = ($ScopeFault -ne "false")
         $ciStaticClippyNoDefault = ($ScopeNoDefault -ne "false")
 
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } }
         if ($ciStaticClippyFault) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
         }
         if ($ciStaticClippyNoDefault) {
-            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings }
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } }
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } }
         } else {
             Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
         }
@@ -1983,16 +1983,16 @@ try {
         $workerClippyExit = 0
         if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
             $clippyPkgArray = $workerClippyPkgArgs.ToArray()
-            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @clippyPkgArray --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         } else {
-            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
         }
 
         if ($workerClippyExit -eq 0) {
             if ($workerClippyFault) {
-                Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
+                Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
             } else {
                 Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
@@ -2001,9 +2001,9 @@ try {
 
         if ($workerClippyExit -eq 0) {
             if ($workerClippyNoDefault) {
-                Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+                Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
                 if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode }
-                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
+                if ($workerClippyExit -eq 0) { Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit; if ($script:lastStepExitCode -ne 0) { $workerClippyExit = $script:lastStepExitCode } }
             } else {
                 Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
             }
@@ -2292,7 +2292,7 @@ try {
 
     $localClippyExit = 0
     if (Test-StepEnabled "ClippyDefault") {
-        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked --workspace --lib --bins --tests --examples @featureArgs @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     # Scope secondary feature passes to feature-affected targets: fault-injection
@@ -2300,19 +2300,19 @@ try {
     # pqvcs-kernel/sign/keystore; CLI crates enforced by check-cli-mldsa-cfg.py),
     # and pqvcs-sign's opt-in https-transport feature.
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyFaultHostedClient")) {
-        Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (fault-injection)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "ClippyNoDefault")) {
-        Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (no default features)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked @interimClippy --lib --bin pqvcs-sign --test integration --test unit_backend --test unit_core @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         if ($localClippyExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (pqvcs-sign https-transport)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-sign --features https-transport --lib --bin pqvcs-sign --test integration @clippyMessageFormatArgs -- -D warnings } } -NoExit
             if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
         }
     }
     if ($localClippyExit -eq 0 -and (Test-StepEnabled "BuildFirewall")) {
-        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } -NoExit
+        Record-CargoJsonUnits "cargo clippy (pqvcs-build-firewall provenance)" { Invoke-WithoutRustcWrapper { cargo clippy @clippyWrapperArgs --locked -p pqvcs-build-firewall --all-targets --features provenance @clippyMessageFormatArgs -- -D warnings } } -NoExit
         if ($script:lastStepExitCode -ne 0) { $localClippyExit = $script:lastStepExitCode }
     }
 
