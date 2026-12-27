@@ -2,14 +2,17 @@
 //! symmetry, candidates that conflict with the base, the overlay cap and
 //! read-only behavior.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::process::Output;
 use std::sync::OnceLock;
 
 use pqvcs_cli::term::strip_ansi;
-use pqvcs_cli_test_support::git::{git_ok, ord_command};
+use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
-use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
+use pqvcs_cli_test_support::git_in_process::{
+    init_default_in_process, save_message_in_process, write_loose_branch,
+};
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::{shared_keys, OrdHarness};
 
@@ -74,24 +77,16 @@ fn four_branches_repo(name: &str) -> (OrdHarness, String) {
     (template.instantiate(name), base.clone())
 }
 
-/// Creates Git branch `name` from `from` with `files` written and committed,
-/// then returns to the branch checked out before.
+/// Creates Git branch `name` from `from` with `files` written and committed
+/// in-process without spawning Git.
 fn branch(ord: &OrdHarness, from: &str, name: &str, files: &[(&str, Vec<u8>)]) {
-    let home = git_text(ord, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    git_ok(ord, &["switch", "--quiet", "--detach", from]);
-    git_ok(ord, &["switch", "--quiet", "-c", name]);
-    for (path, bytes) in files {
-        fs::write(ord.work().join(path), bytes).unwrap();
-        git_ok(ord, &["add", path]);
-    }
-    git_ok(ord, &["commit", "--quiet", "-m", name]);
-    git_ok(ord, &["switch", "--quiet", &home]);
+    let _ = write_loose_branch(ord, from, name, files);
 }
 
 fn pairs(ord: &OrdHarness, base: &str, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "pairs", "--json", "--base", base];
     args.extend_from_slice(extra);
-    pqvcs_cli_test_support::git::run_ord_in_process(ord, &args)
+    run_ord_in_process(ord, &args)
 }
 
 /// The JSON object text of every item of the top-level array `key`.
@@ -213,11 +208,10 @@ fn m9_rehearse_pairs_separates_file_overlap_from_true_conflict() {
     assert_eq!(field(pair_of(&json, "f2", "f4"), "class"), "clean-overlap");
     assert_eq!(field(pair_of(&json, "f3", "f4"), "class"), "clean-disjoint");
 
-    let text = stdout(
-        &ord_command(&ord, &["rehearse", "pairs", "--base", &base])
-            .output()
-            .unwrap(),
-    );
+    let text = stdout(&run_ord_in_process(
+        &ord,
+        &["rehearse", "pairs", "--base", &base],
+    ));
     assert!(
         text.contains("conflict git-ref:refs/heads/f1 + git-ref:refs/heads/f4"),
         "{text}"
@@ -335,9 +329,7 @@ fn m9_rehearse_pairs_lists_an_unreadable_candidate_without_failing() {
 #[test]
 fn m9_rehearse_pairs_without_a_base_uses_the_one_all_candidates_declare() {
     let (ord, _base) = four_branches_repo("m9-pairs-declared-base");
-    let out = ord_command(&ord, &["rehearse", "pairs", "--json"])
-        .output()
-        .unwrap();
+    let out = run_ord_in_process(&ord, &["rehearse", "pairs", "--json"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         field(pair_of(&stdout(&out), "f1", "f4"), "class"),
@@ -348,9 +340,7 @@ fn m9_rehearse_pairs_without_a_base_uses_the_one_all_candidates_declare() {
 #[test]
 fn m9_rehearse_pairs_refuses_an_unknown_base() {
     let (ord, _base) = base_repo("m9-pairs-bad-base");
-    let out = ord_command(&ord, &["rehearse", "pairs", "--base", "no-such-thing"])
-        .output()
-        .unwrap();
+    let out = run_ord_in_process(&ord, &["rehearse", "pairs", "--base", "no-such-thing"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no-such-thing"));
 }
@@ -362,9 +352,7 @@ fn m9_rehearse_pairs_changes_nothing_outside_memory() {
     let refs_before = git_ok(&ord, &["for-each-ref"]);
     let ok_run = pairs(&ord, &base, &[]);
     assert!(ok_run.status.success());
-    let failed = ord_command(&ord, &["rehearse", "pairs", "--base", "no-such-thing"])
-        .output()
-        .unwrap();
+    let failed = run_ord_in_process(&ord, &["rehearse", "pairs", "--base", "no-such-thing"]);
     assert!(!failed.status.success());
     let capped = pairs(&ord, &base, &["--overlay-cap-mib", "1"]);
     assert!(capped.status.success());
@@ -422,7 +410,7 @@ fn m9_rehearse_pairs_stops_at_the_overlay_cap_and_says_incomplete() {
 fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details() {
     let (ord, base) = four_branches_repo("m9-pairs-matrix");
 
-    let plain_out = ord_command(
+    let plain_out = run_ord_in_process(
         &ord,
         &[
             "--color=never",
@@ -433,9 +421,7 @@ fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details
             "--format",
             "matrix",
         ],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(plain_out.status.success(), "{plain_out:?}");
     assert!(!plain_out.stdout.contains(&0x1b));
     let plain = stdout(&plain_out);
@@ -451,7 +437,7 @@ fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details
     assert!(plain.contains("-"), "{plain}");
 
     // Deterministic across runs.
-    let repeat_out = ord_command(
+    let repeat_out = run_ord_in_process(
         &ord,
         &[
             "--color=never",
@@ -462,13 +448,11 @@ fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details
             "--format",
             "matrix",
         ],
-    )
-    .output()
-    .unwrap();
+    );
     assert_eq!(plain_out.stdout, repeat_out.stdout);
 
     // Colored mode emits ANSI codes and strips back to byte-identical plain text.
-    let colored_out = ord_command(
+    let colored_out = run_ord_in_process(
         &ord,
         &[
             "--color=always",
@@ -479,9 +463,7 @@ fn m9_rehearse_pairs_format_matrix_renders_symmetric_grid_legend_key_and_details
             "--format",
             "matrix",
         ],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(colored_out.status.success(), "{colored_out:?}");
     assert!(colored_out.stdout.contains(&0x1b));
     assert_eq!(strip_ansi(&stdout(&colored_out)), plain);
@@ -492,19 +474,18 @@ fn m9_rehearse_pairs_format_dot_and_mermaid_emit_valid_graphs_without_ansi_or_pa
     let (ord, base) = four_branches_repo("m9-pairs-graphs");
 
     for format in ["dot", "mermaid"] {
-        let plain_out = ord_command(
+        let plain_out = run_ord_in_process(
             &ord,
             &["rehearse", "pairs", "--base", &base, "--format", format],
-        )
-        .output()
-        .unwrap();
+        );
         assert!(plain_out.status.success(), "{plain_out:?}");
         assert!(!plain_out.stdout.contains(&0x1b));
 
         // Even with --color=always, CLICOLOR_FORCE=1, and a bogus pager, output is clean and identical.
-        let mut forced_cmd = ord_command(
+        let forced_out = run_ord_in_process_with_env(
             &ord,
-            &[
+            &ord.work(),
+            [
                 "--color=always",
                 "rehearse",
                 "pairs",
@@ -513,12 +494,12 @@ fn m9_rehearse_pairs_format_dot_and_mermaid_emit_valid_graphs_without_ansi_or_pa
                 "--format",
                 format,
             ],
+            &[
+                ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
+                ("ORD_PAGER", Some(OsStr::new("/nonexistent-ord-pager"))),
+                ("NO_COLOR", None),
+            ],
         );
-        forced_cmd
-            .env("CLICOLOR_FORCE", "1")
-            .env("ORD_PAGER", "/nonexistent-ord-pager")
-            .env_remove("NO_COLOR");
-        let forced_out = forced_cmd.output().unwrap();
         assert!(forced_out.status.success(), "{forced_out:?}");
         assert!(!forced_out.stdout.contains(&0x1b));
         assert_eq!(forced_out.stdout, plain_out.stdout);
@@ -546,14 +527,12 @@ fn m9_rehearse_pairs_format_dot_and_mermaid_emit_valid_graphs_without_ansi_or_pa
 fn m9_rehearse_pairs_format_conflicts_with_json() {
     let (ord, base) = base_repo("m9-pairs-format-conflict");
     for format in ["text", "matrix", "dot", "mermaid"] {
-        let out = ord_command(
+        let out = run_ord_in_process(
             &ord,
             &[
                 "rehearse", "pairs", "--base", &base, "--format", format, "--json",
             ],
-        )
-        .output()
-        .unwrap();
+        );
         assert!(
             !out.status.success(),
             "expected conflict for --format {format} --json"
@@ -570,28 +549,22 @@ fn m9_rehearse_pairs_format_conflicts_with_json() {
 fn m9_rehearse_pairs_text_styling_color_always_and_never() {
     let (ord, base) = four_branches_repo("m9-pairs-color");
 
-    let piped = ord_command(&ord, &["rehearse", "pairs", "--base", &base])
-        .output()
-        .unwrap();
+    let piped = run_ord_in_process(&ord, &["rehearse", "pairs", "--base", &base]);
     assert!(piped.status.success(), "{piped:?}");
     assert!(!piped.stdout.contains(&0x1b));
 
-    let never = ord_command(
+    let never = run_ord_in_process(
         &ord,
         &["--color=never", "rehearse", "pairs", "--base", &base],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(never.status.success(), "{never:?}");
     assert!(!never.stdout.contains(&0x1b));
     assert_eq!(piped.stdout, never.stdout);
 
-    let always = ord_command(
+    let always = run_ord_in_process(
         &ord,
         &["--color=always", "rehearse", "pairs", "--base", &base],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(always.status.success(), "{always:?}");
     assert!(always.stdout.contains(&0x1b));
     assert_eq!(strip_ansi(&stdout(&always)), stdout(&never));
