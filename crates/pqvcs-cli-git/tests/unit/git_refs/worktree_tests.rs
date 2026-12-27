@@ -9,13 +9,11 @@ use std::process::Command;
 use pqvcs_kernel::git::{HeadState, ObjectFormat};
 
 use super::{
-    commit_file, git_ok, git_version_at_least, init_repo, init_scratch, isolate, test_config,
-    Scratch,
+    commit_file, git_ok, git_version_at_least, init_repo, init_scratch, isolate,
+    logging_git_wrapper, test_config, Scratch,
 };
-#[cfg(not(windows))]
-use pqvcs_cli_git::git::binary::test_support::shell_quote;
-use pqvcs_cli_git::git::binary::test_support::{fake_git, EnvGuard, TestDir};
-use pqvcs_cli_git::git::binary::{find_on_path, Git};
+use pqvcs_cli_git::git::binary::test_support::{EnvGuard, TestDir};
+use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::config::RefStorage;
 use pqvcs_cli_git::git::refs::barriers::file_sync_log;
 use pqvcs_cli_git::git::refs::{
@@ -30,34 +28,6 @@ fn run_git_in(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
     let out = command.output().unwrap();
     assert!(out.status.success(), "git {args:?} in {dir:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-#[cfg(windows)]
-fn batch_path(path: &Path) -> String {
-    let text = path.to_string_lossy().into_owned();
-    text.strip_prefix(r"\\?\")
-        .map_or_else(|| text.clone(), str::to_owned)
-}
-
-fn logging_git_wrapper(bin_dir: &Path, log_path: &Path) -> std::path::PathBuf {
-    let real_git = find_on_path().unwrap();
-    #[cfg(not(windows))]
-    let unix = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
-        shell_quote(log_path),
-        shell_quote(&real_git),
-    );
-    #[cfg(not(windows))]
-    let windows = String::new();
-    #[cfg(windows)]
-    let unix = String::new();
-    #[cfg(windows)]
-    let windows = format!(
-        "@echo off\r\necho %* >> \"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
-        batch_path(log_path),
-        batch_path(&real_git),
-    );
-    fake_git(bin_dir, "git-wrap", &unix, &windows)
 }
 
 #[test]
@@ -142,6 +112,26 @@ fn linked_worktree_reads_head_from_git_dir_and_shared_refs_from_common_dir_witho
     assert_eq!(state.head, fallback.head);
     assert_eq!(state.refs, fallback.refs);
     assert_eq!(state.raw_tag_oids, fallback.raw_tag_oids);
+
+    // While `refs/heads/feat` is still packed (no loose ref in common_dir),
+    // `read_head_and_commit` must resolve HEAD from git_dir and `refs/heads/feat`
+    // from common_dir/packed-refs with 0 git spawns.
+    assert!(
+        !git.common_dir().join("refs/heads/feat").exists(),
+        "expected packed ref without loose ref in common_dir"
+    );
+    fs::write(&log_path, "").unwrap();
+    let (packed_head, packed_commit) = read_head_and_commit(git.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        packed_head,
+        HeadState::Attached(b"refs/heads/feat".to_vec())
+    );
+    assert_eq!(packed_commit, Some(feat_commit));
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(
+        logged.is_empty(),
+        "read_head_and_commit in linked worktree must not spawn git for packed managed ref; got:\n{logged}"
+    );
 
     // Advance `feat` so `common_dir/refs/heads/feat` is a loose ref, then verify
     // `read_head_and_commit` resolves HEAD from git_dir and refs/heads/feat from
