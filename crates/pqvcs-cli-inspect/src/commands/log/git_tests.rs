@@ -399,7 +399,7 @@ fn log_and_who_read_each_git_record_at_most_once() {
         assert_eq!(counted.count(id), 1, "log read git object more than once");
     }
 
-    // 2. `ord log --ops` reads each Git record at most once.
+    // 2. `ord log --ops` reads displayed GitSyncRecords once and zero GitCommitRecords.
     let counted = CountingStore::new(f.repo.store());
     let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
     let ops_out = listing
@@ -414,12 +414,11 @@ fn log_and_who_read_each_git_record_at_most_once() {
         .unwrap();
     assert!(ops_out.contains("git import"), "{ops_out}");
     assert!(ops_out.contains("git export"), "{ops_out}");
-    for id in git_ids {
-        assert_eq!(
-            counted.count(id),
-            1,
-            "log --ops read git object more than once"
-        );
+    for id in [&import_sync_id, &export_sync_id] {
+        assert_eq!(counted.count(id), 1, "log --ops should read sync once");
+    }
+    for id in [&old_commit, &new_commit] {
+        assert_eq!(counted.count(id), 0, "log --ops must not read commits");
     }
 
     // 3. `ord who` reads each Git record at most once.
@@ -946,3 +945,5 @@ fn colocated_log_json_shares_mapping_cache_and_ops_json_skips_full_load() {
     // Strictly read-only: mapping-cache bytes are untouched.
     assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
 }
+
+mod adjacent_sync_tests;

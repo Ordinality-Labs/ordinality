@@ -19,7 +19,6 @@ use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
 use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -284,45 +283,71 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
     )
 }
 
-/// Replays recorded Git sync operations once to populate per-operation summaries
-/// (and returns the reconstructed [`Mapping`]).
-pub(super) fn load_git_operations(
-    repo: &Repo,
+/// Decodes and caches a `GitSyncRecord` in `git_sync_records` on demand.
+pub(super) fn ensure_git_sync_record(
+    store: &impl ObjectStore,
+    sync_id: &ObjectId,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<(), CliError> {
+    if !git_sync_records.contains_key(sync_id) {
+        let bytes = store.get(sync_id)?;
+        let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
+        git_sync_records.insert(sync_id.clone(), sync);
+    }
+    Ok(())
+}
+
+/// Resolves operation summary metadata for the Git sync at `op_position` by
+/// decoding only its `GitSyncRecord` and immediate predecessor.
+pub(super) fn resolve_git_operation_info(
     store: &impl ObjectStore,
     idx: &OpIndex,
-) -> Result<(Mapping, HashMap<usize, GitOperationInfo>), CliError> {
-    let git_op_positions: Vec<usize> = idx
-        .ops()
-        .iter()
-        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(|op| op.position)
-        .collect();
-    if git_op_positions.len() != idx.git_syncs().len() {
-        return Err(CliError::GitData(
-            "git sync operation has no Git_Sync_Record output",
-        ));
+    op_position: usize,
+    git_sync_positions: &mut Option<Vec<usize>>,
+    git_sync_records: &mut HashMap<ObjectId, GitSyncRecord>,
+) -> Result<GitOperationInfo, CliError> {
+    let missing = || CliError::GitData("git sync operation has no Git_Sync_Record output");
+    let positions = match git_sync_positions {
+        Some(positions) => positions,
+        None => {
+            let collected: Vec<usize> = idx
+                .ops()
+                .iter()
+                .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+                .map(|op| op.position)
+                .collect();
+            if collected.len() != idx.git_syncs().len() {
+                return Err(missing());
+            }
+            git_sync_positions.insert(collected)
+        }
+    };
+    let sync_index = positions
+        .binary_search(&op_position)
+        .map_err(|_| missing())?;
+    let sync_id = idx.git_syncs().get(sync_index).ok_or_else(missing)?;
+    let prev_sync_id = sync_index
+        .checked_sub(1)
+        .and_then(|prev| idx.git_syncs().get(prev));
+    ensure_git_sync_record(store, sync_id, git_sync_records)?;
+    if let Some(prev_id) = prev_sync_id {
+        ensure_git_sync_record(store, prev_id, git_sync_records)?;
     }
-    let mut git_operations = HashMap::new();
-    let mapping = mapping::load_single_pass_with_store(
-        repo,
-        store,
-        idx,
-        |sync_index, previous, sync| {
-            let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
-                "git sync operation has no Git_Sync_Record output",
-            ))?;
-            git_operations.insert(
-                position,
-                GitOperationInfo {
-                    commits: sync.commits.len(),
-                    refs_since_previous_sync: changed_git_refs(previous, sync),
-                },
-            );
-            Ok(())
-        },
-        |_sync, _commit_id, _commit| Ok(()),
-    )?;
-    Ok((mapping, git_operations))
+    let sync = git_sync_records
+        .get(sync_id)
+        .ok_or(CliError::GitData("git sync record not loaded"))?;
+    let previous = match prev_sync_id {
+        Some(prev_id) => Some(
+            git_sync_records
+                .get(prev_id)
+                .ok_or(CliError::GitData("git sync record not loaded"))?,
+        ),
+        None => None,
+    };
+    Ok(GitOperationInfo {
+        commits: sync.commits.len(),
+        refs_since_previous_sync: changed_git_refs(previous, sync),
+    })
 }
 
 pub(crate) use pqvcs_cli_engine::commands::log_helpers::format_stat_bar;
