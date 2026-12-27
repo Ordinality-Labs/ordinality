@@ -51,21 +51,6 @@ impl TreeStats {
             max_depth,
         })
     }
-
-    /// Total expanded entry count (intermediate directories plus leaves).
-    pub const fn entries(self) -> usize {
-        self.entries
-    }
-
-    /// Total expanded path bytes across all entries.
-    pub const fn path_bytes(self) -> usize {
-        self.path_bytes
-    }
-
-    /// Maximum directory depth below this node.
-    pub const fn max_depth(self) -> usize {
-        self.max_depth
-    }
 }
 
 /// Computes exact [`TreeStats`] from a strictly ascending sequence of leaf

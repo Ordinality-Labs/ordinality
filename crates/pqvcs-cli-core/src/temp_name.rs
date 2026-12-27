@@ -32,6 +32,8 @@ pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 pub(crate) const OPINDEX_CACHE_TEMP_PREFIX: &str = "opindex.cache.tmp-";
 /// Prefix for atomic `.ord/tree-stats.cache` staging files.
 pub(crate) const TREE_STATS_CACHE_TEMP_PREFIX: &str = "tree-stats.cache.tmp-";
+/// Prefix for atomic `.ord/loose-objects.cache` staging files.
+pub(crate) const LOOSE_OBJECTS_CACHE_TEMP_PREFIX: &str = "loose-objects.cache.tmp-";
 /// Prefix for atomic `.ord/git/export-pending` staging files.
 pub const GIT_EXPORT_PENDING_TEMP_PREFIX: &str = "export-pending.tmp-";
 /// Prefix for atomic `.ord/git/mapping-cache` staging files.
@@ -94,6 +96,10 @@ pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
     RepoTempPattern {
         scope: RepoTempScope::RepoRoot,
         prefix: TREE_STATS_CACHE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: LOOSE_OBJECTS_CACHE_TEMP_PREFIX,
     },
     RepoTempPattern {
         scope: RepoTempScope::Subdir("git"),
@@ -282,7 +288,6 @@ mod tests {
         drop(file);
         let name = file_path.file_name().and_then(|n| n.to_str()).unwrap();
         assert!(name.starts_with(CHECKOUT_PENDING_TEMP_PREFIX) && file_path.is_file());
-
         let init_dir = create_prefixed_temp_dir(&dir.0, INIT_DIR_PREFIX).unwrap();
         assert!(init_dir
             .file_name()
@@ -299,6 +304,7 @@ mod tests {
             (RepoTempScope::RepoRoot, HOSTED_ENROLLMENT_TEMP_PREFIX),
             (RepoTempScope::RepoRoot, OPINDEX_CACHE_TEMP_PREFIX),
             (RepoTempScope::RepoRoot, TREE_STATS_CACHE_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, LOOSE_OBJECTS_CACHE_TEMP_PREFIX),
             (RepoTempScope::Subdir("git"), GIT_EXPORT_PENDING_TEMP_PREFIX),
             (RepoTempScope::Subdir("git"), GIT_MAPPING_CACHE_TEMP_PREFIX),
             (RepoTempScope::ChildDirsOf("runs"), RUN_METADATA_TEMP_PREFIX),
