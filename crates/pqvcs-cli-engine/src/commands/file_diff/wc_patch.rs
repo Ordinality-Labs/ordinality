@@ -179,7 +179,13 @@ where
     };
     // `repo` and its read lock are dropped before interactive hunk prompting.
     let mut out_writer = ctx.stdout_writer();
-    let selection = prompt_select_hunks(&candidates, verb, input, &mut out_writer)?;
+    let selection = prompt_select_hunks(
+        &candidates,
+        verb,
+        input,
+        &mut out_writer,
+        ctx.presentation().style(),
+    )?;
     if !selection.has_accepted() {
         return Err(none_selected_err());
     }
