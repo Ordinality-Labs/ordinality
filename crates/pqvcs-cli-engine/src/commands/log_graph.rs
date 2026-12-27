@@ -143,49 +143,66 @@ pub(crate) fn render(nodes: &[GraphNode]) -> String {
     render_with_options(nodes, RenderOptions::ascii_plain())
 }
 
-/// Renders `nodes` (in topological order, children before parents) with a DAG
-/// graph prefix formatted according to `opts`.
-pub fn render_with_options(nodes: &[GraphNode], opts: RenderOptions) -> String {
-    let mut out = String::new();
-    let mut lanes: Vec<ObjectId> = Vec::new();
-    let total = nodes.len();
+/// Stateful incremental DAG graph renderer for `ord log`.
+///
+/// Keeps active `lanes` across emitted [`GraphNode`] rows so callers can stream
+/// formatted graph lines one revision at a time without buffering all commits.
+#[derive(Debug, Clone)]
+pub struct GraphRenderer {
+    lanes: Vec<ObjectId>,
+    opts: RenderOptions,
+}
 
-    for (idx, node) in nodes.iter().enumerate() {
-        let is_last = idx.saturating_add(1) >= total;
+impl GraphRenderer {
+    /// Creates an incremental graph renderer with the given display `opts`.
+    pub const fn new(opts: RenderOptions) -> Self {
+        Self {
+            lanes: Vec::new(),
+            opts,
+        }
+    }
 
+    /// Appends the formatted graph lines (row, optional detail lines, and
+    /// trailing lane connectors unless `is_last`) for one `node` into `out`.
+    pub fn render_node(&mut self, node: &GraphNode, is_last: bool, out: &mut String) {
         // Find the first lane waiting for this node, or open a new rightmost lane.
-        let col = if let Some(pos) = lanes.iter().position(|lane| lane == &node.id) {
+        let col = if let Some(pos) = self.lanes.iter().position(|lane| lane == &node.id) {
             pos
         } else {
-            lanes.push(node.id.clone());
-            lanes.len().saturating_sub(1)
+            self.lanes.push(node.id.clone());
+            self.lanes.len().saturating_sub(1)
         };
 
         // Render the revision line itself.
-        let symbol = node_glyph(node.kind, opts.style);
-        let pipe = match opts.style {
+        let symbol = node_glyph(node.kind, self.opts.style);
+        let pipe = match self.opts.style {
             GraphStyle::Ascii => "|",
             GraphStyle::Unicode => "│",
         };
-        let mut prefix = String::with_capacity(lanes.len().saturating_mul(2));
-        for c in 0..lanes.len() {
+        let mut prefix = String::with_capacity(self.lanes.len().saturating_mul(2));
+        for c in 0..self.lanes.len() {
             if c == col {
-                push_colored_char(&mut prefix, symbol, node_color(node, col), opts.use_color);
+                push_colored_char(
+                    &mut prefix,
+                    symbol,
+                    node_color(node, col),
+                    self.opts.use_color,
+                );
                 prefix.push(' ');
             } else {
-                push_colored(&mut prefix, pipe, lane_color(c), opts.use_color);
+                push_colored(&mut prefix, pipe, lane_color(c), self.opts.use_color);
                 prefix.push(' ');
             }
         }
         let _ = writeln!(out, "{prefix}{}", node.row);
 
         if !node.details.is_empty() {
-            let mut detail_prefix = String::with_capacity(lanes.len().saturating_mul(2));
-            for c in 0..lanes.len() {
+            let mut detail_prefix = String::with_capacity(self.lanes.len().saturating_mul(2));
+            for c in 0..self.lanes.len() {
                 if is_last || (c == col && node.parents.is_empty()) {
                     detail_prefix.push_str("  ");
                 } else {
-                    push_colored(&mut detail_prefix, pipe, lane_color(c), opts.use_color);
+                    push_colored(&mut detail_prefix, pipe, lane_color(c), self.opts.use_color);
                     detail_prefix.push(' ');
                 }
             }
@@ -195,75 +212,101 @@ pub fn render_with_options(nodes: &[GraphNode], opts: RenderOptions) -> String {
         }
 
         if is_last {
-            break;
+            return;
         }
 
-        // Collapse any duplicate lanes that were also waiting for `node.id`
+        self.update_lanes(col, &node.id, &node.parents, out);
+    }
+
+    /// Advances active lanes past a filtered-out intermediate commit `id` by
+    /// replacing any lane waiting on `id` with `parents` and appending any
+    /// resulting connector lines to `out`.
+    pub fn skip_node(&mut self, id: &ObjectId, parents: &[ObjectId], out: &mut String) {
+        let Some(col) = self.lanes.iter().position(|lane| lane == id) else {
+            return;
+        };
+        self.update_lanes(col, id, parents, out);
+    }
+
+    fn update_lanes(&mut self, col: usize, id: &ObjectId, parents: &[ObjectId], out: &mut String) {
+        // Collapse any duplicate lanes that were also waiting for `id`
         // (defensive: normal updates collapse eagerly below).
-        let mut extra_same: Vec<usize> = lanes
+        let mut extra_same: Vec<usize> = self
+            .lanes
             .iter()
             .enumerate()
-            .filter_map(|(i, lane)| (i > col && lane == &node.id).then_some(i))
+            .filter_map(|(i, lane)| (i > col && lane == id).then_some(i))
             .collect();
         while let Some(drop_col) = extra_same.pop() {
-            emit_collapse_line(&mut out, lanes.len(), col, drop_col, opts);
-            lanes.remove(drop_col);
+            emit_collapse_line(out, self.lanes.len(), col, drop_col, self.opts);
+            self.lanes.remove(drop_col);
         }
 
-        // Update active lanes according to `node.parents`.
-        match node.parents.as_slice() {
+        // Update active lanes according to `parents`.
+        match parents {
             [] => {
                 // Root or truncated edge: close `col` and shift lanes to its right left.
-                let old_len = lanes.len();
-                lanes.remove(col);
+                let old_len = self.lanes.len();
+                self.lanes.remove(col);
                 if col.saturating_add(1) < old_len {
-                    emit_shift_left_line(&mut out, old_len, col, opts);
+                    emit_shift_left_line(out, old_len, col, self.opts);
                 }
             }
             [only_parent] => {
-                if let Some(slot) = lanes.get_mut(col) {
+                if let Some(slot) = self.lanes.get_mut(col) {
                     *slot = only_parent.clone();
                 }
-                collapse_duplicates(&mut out, &mut lanes, only_parent, opts);
+                collapse_duplicates(out, &mut self.lanes, only_parent, self.opts);
             }
             [first_parent, rest @ ..] => {
-                if let Some(slot) = lanes.get_mut(col) {
+                if let Some(slot) = self.lanes.get_mut(col) {
                     *slot = first_parent.clone();
                 }
                 // Extra parents not already tracked in a lane open new lanes to the right of `col`.
                 let mut new_parents: Vec<ObjectId> = Vec::new();
                 for parent in rest {
                     if parent != first_parent
-                        && !lanes.contains(parent)
+                        && !self.lanes.contains(parent)
                         && !new_parents.contains(parent)
                     {
                         new_parents.push(parent.clone());
                     }
                 }
                 if !new_parents.is_empty() {
-                    let old_len = lanes.len();
+                    let old_len = self.lanes.len();
                     let added = new_parents.len();
-                    emit_fork_line(&mut out, old_len, col, added, opts);
+                    emit_fork_line(out, old_len, col, added, self.opts);
                     let insert_at = col.saturating_add(1);
                     for (offset, parent) in new_parents.into_iter().enumerate() {
-                        lanes.insert(insert_at.saturating_add(offset), parent);
+                        self.lanes.insert(insert_at.saturating_add(offset), parent);
                     }
                 } else {
                     // All extra parents are already tracked in existing lanes; show a
                     // merge connector if any extra parent sits in another lane.
                     if let Some(target) = rest
                         .iter()
-                        .filter_map(|p| lanes.iter().position(|l| l == p))
+                        .filter_map(|p| self.lanes.iter().position(|l| l == p))
                         .find(|&pos| pos != col)
                     {
-                        emit_existing_merge_line(&mut out, lanes.len(), col, target, opts);
+                        emit_existing_merge_line(out, self.lanes.len(), col, target, self.opts);
                     }
                 }
-                collapse_duplicates(&mut out, &mut lanes, first_parent, opts);
+                collapse_duplicates(out, &mut self.lanes, first_parent, self.opts);
             }
         }
     }
+}
 
+/// Renders `nodes` (in topological order, children before parents) with a DAG
+/// graph prefix formatted according to `opts`.
+pub fn render_with_options(nodes: &[GraphNode], opts: RenderOptions) -> String {
+    let mut out = String::new();
+    let mut renderer = GraphRenderer::new(opts);
+    let total = nodes.len();
+    for (idx, node) in nodes.iter().enumerate() {
+        let is_last = idx.saturating_add(1) >= total;
+        renderer.render_node(node, is_last, &mut out);
+    }
     out
 }
 
@@ -750,3 +793,7 @@ o c1
         assert_eq!(out, expected);
     }
 }
+
+#[cfg(test)]
+#[path = "log_graph_tests.rs"]
+mod renderer_tests;

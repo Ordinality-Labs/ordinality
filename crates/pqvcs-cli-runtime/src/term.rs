@@ -17,6 +17,7 @@ mod pager;
 mod time;
 
 use pager::split_pager_command;
+pub use pager::PagedWriter;
 #[cfg(test)]
 use pager::{resolve_pager_command, resolve_windows_default_pager, try_run_pager};
 

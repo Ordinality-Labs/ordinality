@@ -49,7 +49,7 @@ impl OutputBuffer {
         }
     }
 
-    fn append(&self, data: &[u8]) {
+    pub(crate) fn append(&self, data: &[u8]) {
         match self.bytes.lock() {
             Ok(mut guard) => guard.extend_from_slice(data),
             Err(poisoned) => poisoned.into_inner().extend_from_slice(data),
@@ -512,6 +512,26 @@ impl RunContext {
             return self.print_stdout(text);
         }
         crate::term::print_paged_with_cmd(text, self.presentation, self.pager_cmd.as_deref())
+    }
+
+    /// Opens a streaming [`crate::term::PagedWriter`] targeting either a lazily
+    /// spawned pager (when enabled by [`Self::presentation`] and writing to real
+    /// stdout), direct stdout, an in-memory capture buffer, or a quiet no-op sink.
+    pub fn paged_writer(&self) -> crate::term::PagedWriter {
+        if self.presentation.is_quiet() {
+            return crate::term::PagedWriter::quiet();
+        }
+        match &self.stdout {
+            OutputSink::Buffer(buf) => crate::term::PagedWriter::buffer(buf.clone()),
+            OutputSink::Stderr => crate::term::PagedWriter::stdout(),
+            OutputSink::Stdout => {
+                if self.presentation.pager {
+                    crate::term::PagedWriter::paged(self.presentation, self.pager_cmd.as_deref())
+                } else {
+                    crate::term::PagedWriter::stdout()
+                }
+            }
+        }
     }
 
     /// Writes `text` to stderr (best-effort, matching `eprint!`).

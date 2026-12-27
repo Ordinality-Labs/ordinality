@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -59,8 +59,8 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod stream;
 mod template;
-mod topo;
 
 use template::LOG_AFTER_HELP;
 
@@ -75,10 +75,7 @@ use format::{
 pub(crate) use format::{format_stat_bar, read_workload};
 pub use format::{GraphStyleArg, LogFormat};
 
-use super::rev_order::{
-    ensure_change_cached, make_topo_key, resolve_effective_parents, topo_sort_revisions, TopoKey,
-};
-use topo::find_effective_parents_within_explored;
+use super::rev_order::ensure_change_cached;
 
 pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -218,7 +215,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
-    let text = if args.ops {
+    if args.ops {
         let query = OpsQuery {
             limit,
             op_type: args.op_type.as_deref(),
@@ -227,69 +224,71 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             until_ms,
             reverse: args.reverse,
         };
-        if ctx.is_json() {
+        let text = if ctx.is_json() {
             listing.operations_json(&query)?
         } else {
             listing.operations(&query)?
-        }
+        };
+        return print_paged(&text, ctx);
+    }
+
+    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let (render_options, patch_mode) = if ctx.is_json() {
+        (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
     } else {
-        let prefs = ctx.layered_preferences(Some(repo.dir()))?;
-        let (render_options, patch_mode) = if ctx.is_json() {
-            (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
-        } else {
-            let is_terminal = ctx.stdout_is_terminal();
-            let mode = PatchRenderMode::from_presentation(is_terminal, ctx.presentation());
-            let opts = resolve_render_options(
-                args.graph_style,
-                ctx.presentation().color,
-                is_terminal,
-                crate::env::var_os("NO_COLOR").is_none(),
-            );
-            (opts, mode)
-        };
-        let configured_revset = prefs
-            .configured_get(&PrefKey::LogDefaultRevset)
-            .map(|(v, _)| v.to_owned());
-        let effective_revision = match args.revision.as_deref() {
-            Some(rev) => Some(rev),
-            None if !args.all => configured_revset.as_deref(),
-            None => None,
-        };
-        let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
-        let template = if ctx.is_json() {
-            None
-        } else if let Some(raw) = args.template.as_deref() {
-            Some(LogTemplate::parse_cli(raw)?)
-        } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-            Some(LogTemplate::parse(raw)?)
-        } else {
-            None
-        };
-        let query = RevisionQuery {
-            limit,
-            revision: effective_revision,
-            revset_aliases: revset_aliases.as_ref(),
-            all: args.all,
-            no_graph: args.no_graph,
-            format: args.format,
-            render_options,
-            grep: args.grep.as_deref(),
-            diff_filter: diff_filter.as_ref(),
-            author: args.author.as_deref(),
-            template: template.as_ref(),
-            since_ms,
-            until_ms,
-            stat: args.stat,
-            name_status: args.name_status,
-            patch: args.patch,
-            patch_mode,
-            reverse: args.reverse,
-            json: ctx.is_json(),
-            paths: &paths,
-        };
-        listing.revisions(&query)?
+        let is_terminal = ctx.stdout_is_terminal();
+        let mode = PatchRenderMode::from_presentation(is_terminal, ctx.presentation());
+        let opts = resolve_render_options(
+            args.graph_style,
+            ctx.presentation().color,
+            is_terminal,
+            crate::env::var_os("NO_COLOR").is_none(),
+        );
+        (opts, mode)
     };
-    print_paged(&text, ctx)
+    let configured_revset = prefs
+        .configured_get(&PrefKey::LogDefaultRevset)
+        .map(|(v, _)| v.to_owned());
+    let effective_revision = match args.revision.as_deref() {
+        Some(rev) => Some(rev),
+        None if !args.all => configured_revset.as_deref(),
+        None => None,
+    };
+    let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
+    let template = if ctx.is_json() {
+        None
+    } else if let Some(raw) = args.template.as_deref() {
+        Some(LogTemplate::parse_cli(raw)?)
+    } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
+        Some(LogTemplate::parse(raw)?)
+    } else {
+        None
+    };
+    let query = RevisionQuery {
+        limit,
+        revision: effective_revision,
+        revset_aliases: revset_aliases.as_ref(),
+        all: args.all,
+        no_graph: args.no_graph,
+        format: args.format,
+        render_options,
+        grep: args.grep.as_deref(),
+        diff_filter: diff_filter.as_ref(),
+        author: args.author.as_deref(),
+        template: template.as_ref(),
+        since_ms,
+        until_ms,
+        stat: args.stat,
+        name_status: args.name_status,
+        patch: args.patch,
+        patch_mode,
+        reverse: args.reverse,
+        json: ctx.is_json(),
+        paths: &paths,
+    };
+    let mut writer = ctx.paged_writer();
+    listing.stream_revisions(&query, &mut |chunk| writer.write_chunk(chunk))?;
+    writer.finish()
 }
 
 struct RevisionQuery<'a> {
@@ -670,305 +669,14 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
+    #[cfg(test)]
     fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
-        let view = self.view()?;
-        if query.revision.is_none() && query.limit < usize::MAX {
-            if query.limit == 0 {
-                return Ok(empty_revisions_output(query));
-            }
-            let Some(view) = view else {
-                return Ok(empty_revisions_output(query));
-            };
-            return self.revisions_bounded(&view, query);
-        }
-
-        let (repo, store, idx) = (self.repo, self.store, self.idx);
-        let empty_aliases = BTreeMap::new();
-        let revset_aliases = query.revset_aliases.unwrap_or(&empty_aliases);
-        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-        let mut selected = if query.all {
-            let mut set = revset::all_reachable_cached(repo, store, idx, &mut changes)?;
-            if let Some(expr) = query.revision {
-                let extra = revset::resolve_log_set_cached(
-                    repo,
-                    store,
-                    idx,
-                    expr,
-                    revset_aliases,
-                    self,
-                    &mut changes,
-                )?;
-                set.extend(extra);
-            }
-            set
-        } else if let Some(expr) = query.revision {
-            revset::resolve_log_set_cached(
-                repo,
-                store,
-                idx,
-                expr,
-                revset_aliases,
-                self,
-                &mut changes,
-            )?
-        } else {
-            match &view {
-                Some(view) => {
-                    revset::ancestors_of_cached(store, [view.working_copy.clone()], &mut changes)?
-                }
-                None => return Ok(empty_revisions_output(query)),
-            }
-        };
-
-        if query.limit == 0 || selected.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        for id in &selected {
-            ensure_change_cached(self.store, id, &mut changes)?;
-        }
-
-        if let Some(grep) = query.grep {
-            let needle = grep.to_lowercase();
-            selected.retain(|id| {
-                changes.get(id).is_some_and(|change| {
-                    utf8_or_escape(&change.description)
-                        .to_lowercase()
-                        .contains(&needle)
-                })
-            });
-        }
-
-        if let Some(author) = query.author {
-            let needle = author.to_lowercase();
-            let mut kept = HashSet::with_capacity(selected.len());
-            for id in selected {
-                let fields = self.author_fields(&id)?;
-                if fields
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(&needle))
-                {
-                    kept.insert(id);
-                }
-            }
-            selected = kept;
-        }
-
-        if let Some(since) = query.since_ms {
-            selected.retain(|id| changes.get(id).is_some_and(|change| change.time >= since));
-        }
-
-        if let Some(until) = query.until_ms {
-            selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
-        }
-
-        if !query.paths.is_empty() && !selected.is_empty() {
-            let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-            let mut kept = HashSet::with_capacity(selected.len());
-            for id in &selected {
-                if matches_paths(
-                    self.repo,
-                    self.store,
-                    id,
-                    query.paths,
-                    &mut changes,
-                    &mut path_cache,
-                )? {
-                    kept.insert(id.clone());
-                }
-            }
-            selected = kept;
-        }
-
-        if let Some(df) = query.diff_filter
-            && !selected.is_empty()
-        {
-            let f = self.repo.config().name_folding();
-            selected = df.filter_revisions(self.store, &selected, &mut changes, query.paths, f)?;
-        }
-
-        if selected.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        // Compute effective parent edges within `selected` (nearest selected
-        // ancestors), preserving edges when intermediate revisions are filtered.
-        let effective_parents =
-            resolve_effective_parents(self.store, &selected, None, &mut changes)?;
-
-        let working_copy = view.as_ref().map(|v| v.working_copy.clone());
-        let mut ordered = topo_sort_revisions(
-            &selected,
-            &effective_parents,
-            &changes,
-            self.idx,
-            working_copy.as_ref(),
-        );
-        ordered.truncate(query.limit);
-        if query.reverse {
-            ordered.reverse();
-        }
-
-        self.render_revisions(
-            &ordered,
-            &effective_parents,
-            &mut changes,
-            view.as_ref(),
-            query,
-        )
-    }
-
-    /// Streams bounded root-based queries (`@` or `--all`) via a max-heap
-    /// frontier ordered by [`TopoKey`], decoding each visited `Change` once
-    /// and stopping once `query.limit` matching revisions are collected.
-    fn revisions_bounded(
-        &mut self,
-        view: &View,
-        query: &RevisionQuery<'_>,
-    ) -> Result<String, CliError> {
-        let active_wc = self.repo.workspace_working_copy(view)?;
-        let mut roots = Vec::with_capacity(if query.all {
-            view.branches()
-                .len()
-                .saturating_add(view.tags().len())
-                .saturating_add(view.workspaces().len())
-                .saturating_add(1)
-        } else {
-            1
-        });
-        roots.push(active_wc.clone());
-        if query.all {
-            roots.push(view.working_copy.clone());
-            for (_, rev) in view.workspaces() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.branches() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.tags() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in self.ensure_git_mapping()?.remote_branches() {
-                roots.push(rev);
-            }
-        }
-
-        let grep_needle = query.grep.map(str::to_lowercase);
-        let author_needle = query.author.map(str::to_lowercase);
-        let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-        let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
-        let mut tree_cache = TreeCache::new(self.store);
-        let mut discovered: HashSet<ObjectId> = HashSet::new();
-        let mut expanded: HashSet<ObjectId> = HashSet::new();
-        let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
-
-        for root in roots {
-            if discovered.insert(root.clone()) {
-                ensure_change_cached(self.store, &root, &mut changes)?;
-                heap.push(make_topo_key(&root, &changes, self.idx, Some(active_wc)));
-            }
-        }
-
-        let mut matched: Vec<ObjectId> = Vec::with_capacity(query.limit.min(64));
-        while matched.len() < query.limit {
-            let Some(key) = heap.pop() else {
-                break;
-            };
-            let id = key.id;
-
-            let mut keep = true;
-            if let Some(needle) = &grep_needle {
-                keep = changes.get(&id).is_some_and(|change| {
-                    utf8_or_escape(&change.description)
-                        .to_lowercase()
-                        .contains(needle)
-                });
-            }
-            if keep && let Some(needle) = &author_needle {
-                let fields = self.author_fields(&id)?;
-                keep = fields
-                    .iter()
-                    .any(|field| field.to_lowercase().contains(needle));
-            }
-            if keep && let Some(since) = query.since_ms {
-                keep = changes.get(&id).is_some_and(|change| change.time >= since);
-            }
-            if keep && let Some(until) = query.until_ms {
-                keep = changes.get(&id).is_some_and(|change| change.time <= until);
-            }
-            if keep && !query.paths.is_empty() {
-                keep = matches_paths(
-                    self.repo,
-                    self.store,
-                    &id,
-                    query.paths,
-                    &mut changes,
-                    &mut path_cache,
-                )?;
-            }
-            if keep && let Some(diff_filter) = query.diff_filter {
-                keep = diff_filter.matches_revision_id(
-                    self.store,
-                    &id,
-                    &mut changes,
-                    &mut tree_cache,
-                    query.paths,
-                    self.repo.config().name_folding(),
-                )?;
-            }
-            if keep {
-                matched.push(id.clone());
-            }
-
-            if matched.len() < query.limit {
-                expanded.insert(id.clone());
-                let parents = changes
-                    .get(&id)
-                    .map_or_else(Vec::new, |c| c.parents.clone());
-                for parent in parents {
-                    if discovered.insert(parent.clone()) {
-                        ensure_change_cached(self.store, &parent, &mut changes)?;
-                        heap.push(make_topo_key(
-                            &parent,
-                            &changes,
-                            self.idx,
-                            Some(&view.working_copy),
-                        ));
-                    }
-                }
-            }
-        }
-
-        if matched.is_empty() {
-            return Ok(empty_revisions_output(query));
-        }
-
-        let selected: HashSet<ObjectId> = matched.into_iter().collect();
-        let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
-            HashMap::with_capacity(selected.len());
-        for id in &selected {
-            let parents =
-                find_effective_parents_within_explored(id, &selected, &expanded, &changes);
-            effective_parents.insert(id.clone(), parents);
-        }
-
-        let mut ordered = topo_sort_revisions(
-            &selected,
-            &effective_parents,
-            &changes,
-            self.idx,
-            Some(&view.working_copy),
-        );
-        if query.reverse {
-            ordered.reverse();
-        }
-        self.render_revisions(
-            &ordered,
-            &effective_parents,
-            &mut changes,
-            Some(view),
-            query,
-        )
+        let mut out = String::new();
+        self.stream_revisions(query, &mut |chunk| {
+            out.push_str(chunk);
+            Ok(true)
+        })?;
+        Ok(out)
     }
 
     /// Formats `ordered` revisions either as flat `--no-graph` rows or as an

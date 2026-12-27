@@ -5,11 +5,12 @@ use std::io::{self, Write};
 #[cfg(any(windows, test))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Child, ChildStdin, Stdio};
 
 use pqvcs_cli_core::repo::bad;
 
 use crate::error::CliError;
+use crate::run_context::OutputBuffer;
 
 use super::Presentation;
 
@@ -228,3 +229,187 @@ pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Resul
     let _ = child.wait();
     Ok(true)
 }
+
+enum PagedSink {
+    Quiet,
+    Buffer(OutputBuffer),
+    Stdout,
+    PendingPager {
+        program: String,
+        args: Vec<String>,
+    },
+    RunningPager {
+        program: String,
+        child: Child,
+        stdin: Option<ChildStdin>,
+    },
+    Closed,
+}
+
+/// Streaming writer that sends formatted chunks incrementally to a lazily
+/// spawned pager, direct stdout, an in-memory capture buffer, or a quiet sink.
+///
+/// Treats `io::ErrorKind::BrokenPipe` as a clean early stop (`Ok(false)`) so
+/// callers can halt commit traversal immediately when the user quits the pager
+/// or a downstream pipe (`head`) closes.
+pub struct PagedWriter {
+    sink: PagedSink,
+}
+
+impl PagedWriter {
+    pub(crate) const fn quiet() -> Self {
+        Self {
+            sink: PagedSink::Quiet,
+        }
+    }
+
+    pub(crate) const fn buffer(buf: OutputBuffer) -> Self {
+        Self {
+            sink: PagedSink::Buffer(buf),
+        }
+    }
+
+    pub(crate) const fn stdout() -> Self {
+        Self {
+            sink: PagedSink::Stdout,
+        }
+    }
+
+    pub(crate) fn paged(presentation: Presentation, configured_pager: Option<&str>) -> Self {
+        if presentation.is_quiet() {
+            return Self::quiet();
+        }
+        if !presentation.pager {
+            return Self::stdout();
+        }
+        match resolve_pager_command(configured_pager) {
+            Some((program, args)) => Self {
+                sink: PagedSink::PendingPager { program, args },
+            },
+            None => Self::stdout(),
+        }
+    }
+
+    /// Writes `text` to the underlying sink.
+    ///
+    /// Returns `Ok(true)` if the caller should continue streaming, or
+    /// `Ok(false)` if output stopped cleanly (quiet mode or `BrokenPipe`).
+    pub fn write_chunk(&mut self, text: &str) -> Result<bool, CliError> {
+        if text.is_empty() {
+            return Ok(!matches!(self.sink, PagedSink::Quiet | PagedSink::Closed));
+        }
+        if let PagedSink::PendingPager { program, args } = &self.sink {
+            let program_owned = program.clone();
+            let args_owned = args.clone();
+            let mut command = crate::executable::command_for(OsStr::new(&program_owned), None);
+            command.args(&args_owned).stdin(Stdio::piped());
+            match command.spawn() {
+                Ok(mut child) => {
+                    let stdin = child.stdin.take();
+                    self.sink = PagedSink::RunningPager {
+                        program: program_owned,
+                        child,
+                        stdin,
+                    };
+                }
+                Err(_) => {
+                    self.sink = PagedSink::Stdout;
+                }
+            }
+        }
+        match &mut self.sink {
+            PagedSink::Quiet | PagedSink::Closed => Ok(false),
+            PagedSink::Buffer(buf) => {
+                buf.append(text.as_bytes());
+                Ok(true)
+            }
+            PagedSink::Stdout => {
+                let mut out = io::stdout().lock();
+                match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        self.sink = PagedSink::Closed;
+                        Ok(false)
+                    }
+                    Err(e) => Err(CliError::Io {
+                        path: PathBuf::from("standard output"),
+                        source: e,
+                    }),
+                }
+            }
+            PagedSink::RunningPager {
+                program,
+                child,
+                stdin,
+            } => {
+                let write_res = if let Some(pipe) = stdin.as_mut() {
+                    pipe.write_all(text.as_bytes()).and_then(|()| pipe.flush())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "pager stdin closed",
+                    ))
+                };
+                match write_res {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                        let _ = stdin.take();
+                        let _ = child.wait();
+                        self.sink = PagedSink::Closed;
+                        Ok(false)
+                    }
+                    Err(e) => {
+                        let path = PathBuf::from(program.as_str());
+                        let _ = stdin.take();
+                        let _ = child.wait();
+                        self.sink = PagedSink::Closed;
+                        Err(CliError::Io { path, source: e })
+                    }
+                }
+            }
+            PagedSink::PendingPager { .. } => unreachable!("transitioned above"),
+        }
+    }
+
+    /// Flushes and closes any running pager, waiting cleanly for it to exit.
+    pub fn finish(mut self) -> Result<(), CliError> {
+        self.close_pager();
+        Ok(())
+    }
+
+    fn close_pager(&mut self) {
+        if let PagedSink::RunningPager {
+            mut child,
+            mut stdin,
+            ..
+        } = std::mem::replace(&mut self.sink, PagedSink::Closed)
+        {
+            drop(stdin.take());
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for PagedWriter {
+    fn drop(&mut self) {
+        self.close_pager();
+    }
+}
+
+impl std::fmt::Debug for PagedWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match &self.sink {
+            PagedSink::Quiet => "Quiet",
+            PagedSink::Buffer(_) => "Buffer",
+            PagedSink::Stdout => "Stdout",
+            PagedSink::PendingPager { .. } => "PendingPager",
+            PagedSink::RunningPager { .. } => "RunningPager",
+            PagedSink::Closed => "Closed",
+        };
+        f.debug_struct("PagedWriter").field("sink", &kind).finish()
+    }
+}
+
+#[cfg(test)]
+#[path = "pager_tests.rs"]
+mod tests;
