@@ -371,7 +371,7 @@ fn cat_file_falls_back_on_packed_replaced_oversized_and_corrupt_loose_objects() 
     );
     assert_eq!(take_cat_file_starts(), 0);
 
-    // 3. Corrupt loose object backed by a packed object falls back to git cat-file --batch.
+    // 3a. Packed object with a corrupt loose duplicate is resolved pack-first in-process.
     let corrupt_path = loose_path(&objects_dir, &blob_b_id);
     fs::create_dir_all(corrupt_path.parent().unwrap()).unwrap();
     fs::write(&corrupt_path, b"not-a-valid-zlib-stream").unwrap();
@@ -381,8 +381,22 @@ fn cat_file_falls_back_on_packed_replaced_oversized_and_corrupt_loose_objects() 
         corrupt_reader.read(&blob_b_id).unwrap(),
         Some((GitObjectType::Blob, blob_b_body))
     );
-    assert_eq!(take_cat_file_starts(), 1);
+    assert_eq!(take_cat_file_starts(), 0);
     let _ = fs::remove_file(&corrupt_path);
+
+    // 3b. Unpacked corrupt loose object falls back to git cat-file --batch.
+    let unpacked_corrupt_id = GitId::new(ObjectFormat::Sha1, &[0xde; 20]).unwrap();
+    let unpacked_corrupt_path = loose_path(&objects_dir, &unpacked_corrupt_id);
+    fs::create_dir_all(unpacked_corrupt_path.parent().unwrap()).unwrap();
+    fs::write(&unpacked_corrupt_path, b"not-a-valid-zlib-stream").unwrap();
+    let _ = take_cat_file_starts();
+    let mut unpacked_corrupt_reader = CatFile::start(&git).unwrap();
+    assert_eq!(
+        unpacked_corrupt_reader.read(&unpacked_corrupt_id).unwrap(),
+        None
+    );
+    assert_eq!(take_cat_file_starts(), 1);
+    let _ = fs::remove_file(&unpacked_corrupt_path);
 
     // 4. Oversized loose object (> MAX_LOOSE_INFLATE_COMPRESSED_BYTES) falls back to git cat-file.
     let oversized_len = usize::try_from(MAX_LOOSE_INFLATE_COMPRESSED_BYTES).unwrap() + 1024;
