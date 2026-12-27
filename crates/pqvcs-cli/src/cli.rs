@@ -15,6 +15,7 @@ mod alias_tests;
 mod color;
 #[cfg(test)]
 mod color_tests;
+mod command_name;
 mod complete;
 #[cfg(test)]
 mod complete_tests;
@@ -38,8 +39,9 @@ pub use in_process::{run_in_process, InProcessOutput};
 use alias::expand_cli_aliases_from;
 #[cfg(test)]
 use alias::scan_leading_for_alias;
+use command_name::command_name;
 use fast_path::{match_fast_path, run_fast_path, FastPath, FastPathCommand};
-use metadata::{command_label, command_name, supports_json};
+use metadata::{command_label, supports_json};
 
 use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
@@ -175,39 +177,7 @@ struct GlobalArgs {
     verbose: bool,
 }
 
-fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
-    if raw.is_empty() {
-        return Err("lock timeout cannot be empty".to_owned());
-    }
-    if let Some(ms_str) = raw.strip_suffix("ms") {
-        let ms = parse_unsigned_digits(ms_str, raw)?;
-        return Ok(Duration::from_millis(ms));
-    }
-    if let Some(sec_str) = raw.strip_suffix('s') {
-        let secs = parse_unsigned_digits(sec_str, raw)?;
-        return Ok(Duration::from_secs(secs));
-    }
-    if let Some(min_str) = raw.strip_suffix('m') {
-        let mins = parse_unsigned_digits(min_str, raw)?;
-        let secs = mins
-            .checked_mul(60)
-            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
-        return Ok(Duration::from_secs(secs));
-    }
-    let ms = parse_unsigned_digits(raw, raw)?;
-    Ok(Duration::from_millis(ms))
-}
-
-fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
-        ));
-    }
-    digits
-        .parse::<u64>()
-        .map_err(|_| format!("lock timeout '{raw}' is too large"))
-}
+use dispatch::parse_lock_timeout;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -587,7 +557,7 @@ pub fn run_binary() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {
         if let Some(topic_text) = help_topic_text(rest) {
-            let _ = std::io::Write::write_all(&mut std::io::stdout(), topic_text.as_bytes());
+            let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), topic_text.as_bytes());
             return ExitCode::SUCCESS;
         }
         if let Some(top_help) = help::resolve_top_level_help(
@@ -625,27 +595,28 @@ pub fn run_binary() -> ExitCode {
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,
         Err(err) => {
-            if dispatch::targets_proof_verify(&expanded_args)
+            let clap_color = color::resolve_clap_color_choice(&expanded_args);
+            let override_code = (dispatch::targets_proof_verify(&expanded_args)
                 && !matches!(
                     err.kind(),
                     clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-                )
-            {
-                let _ = err.print();
-                return ExitCode::from(64);
-            }
-            err.exit();
+                ))
+            .then_some(64);
+            return color::exit_clap_error(&err, clap_color, override_code);
         }
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
     if cli.global.quiet && json_cmd.is_some() {
-        let mut cmd = Cli::command();
-        cmd.error(
+        let mut cmd = color::apply_clap_color(
+            Cli::command(),
+            color::resolve_clap_color_choice(&expanded_args),
+        );
+        let err = cmd.error(
             ErrorKind::ArgumentConflict,
             "--json can't be combined with --quiet",
-        )
-        .exit();
+        );
+        return color::exit_clap_error(&err, clap::ColorChoice::Never, None);
     }
     let verbosity =
         Verbosity::from_flags(cli.global.quiet && json_cmd.is_none(), cli.global.verbose);

@@ -55,6 +55,7 @@ use pqvcs_cli_inspect::commands::key::{
     KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
     KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
+use pqvcs_cli_mutate::commands::git::SetupSigningArgs;
 use pqvcs_cli_mutate::commands::stash::StashShowArgs;
 use pqvcs_cli_rehearse::commands::pr::{
     PrCheckArgs, PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs,
@@ -101,6 +102,7 @@ pub(in crate::cli) enum NestedChild {
     GitLfs,
     GitSubmodule,
     GitMapping,
+    GitSetupSigning,
     PrCheck,
     PrList,
     PrView,
@@ -210,6 +212,7 @@ impl NestedChild {
             (TopCommand::Git, "lfs") => Some(Self::GitLfs),
             (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
+            (TopCommand::Git, "setup-signing") => Some(Self::GitSetupSigning),
             (TopCommand::Pr, "check") => Some(Self::PrCheck),
             (TopCommand::Pr, "list") => Some(Self::PrList),
             (TopCommand::Pr, "view") => Some(Self::PrView),
@@ -324,6 +327,9 @@ impl NestedChild {
             Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
             Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
+            Self::GitSetupSigning => {
+                SetupSigningArgs::augment_args(ClapCommand::new("setup-signing"))
+            }
             Self::PrCheck => PrCheckArgs::augment_args(ClapCommand::new("check")),
             Self::PrList => PrListArgs::augment_args(ClapCommand::new("list")),
             Self::PrView => PrViewArgs::augment_args(ClapCommand::new("view")),
@@ -438,6 +444,9 @@ impl NestedChild {
             Self::GitLfs => "Delegate Git LFS operations and keep Ordinality synchronized",
             Self::GitSubmodule => "Delegate Git submodule operations and keep Ordinality synchronized",
             Self::GitMapping => "List every Git commit the Repository records, with its Revision",
+            Self::GitSetupSigning => {
+                "Configure forge-compatible SSH (or dual SSH + .pqsig) Git commit and tag signing"
+            }
             Self::PrCheck => "Run local read-only readiness checks (verify, provenance, rehearsal, proof)",
             Self::PrList => "List pull requests or merge requests on the detected forge",
             Self::PrView => "View metadata and diff for a pull request or merge request",
@@ -601,6 +610,9 @@ impl NestedChild {
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
+            Self::GitSetupSigning => Command::Git(GitCommand::SetupSigning(
+                SetupSigningArgs::from_arg_matches(matches)?,
+            )),
             Self::PrCheck => Command::Pr(PrCommand::Check(PrCheckArgs::from_arg_matches(matches)?)),
             Self::PrList => Command::Pr(PrCommand::List(PrListArgs::from_arg_matches(matches)?)),
             Self::PrView => Command::Pr(PrCommand::View(PrViewArgs::from_arg_matches(matches)?)),
