@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::*;
@@ -179,5 +180,175 @@ fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status
     assert_eq!(
         status_json::render_status_json(&cached_status),
         status_json::render_status_json(&cold_status),
+    );
+}
+
+#[test]
+fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos() {
+    struct TreeCountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        tree_gets: RefCell<Vec<ObjectId>>,
+    }
+
+    impl ObjectStore for TreeCountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            let bytes = self.inner.get(id)?;
+            if pqvcs_kernel::history::Tree::decode(&bytes).is_ok() {
+                self.tree_gets.borrow_mut().push(id.clone());
+            }
+            Ok(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let mut f = fixture();
+    init(&mut f);
+    let key_store = pqvcs_keystore::KeyStore::file(
+        std::env::temp_dir().join(format!("ord-status-ro-reuse-keys-{}", std::process::id())),
+    );
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+
+    for d in 0..4u8 {
+        std::fs::create_dir_all(f.repo.root().join(format!("dir{d}/sub"))).unwrap();
+        std::fs::write(
+            f.repo.root().join(format!("dir{d}/sub/f.txt")),
+            format!("content-{d}\n"),
+        )
+        .unwrap();
+    }
+    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
+
+    // 1. Clean read-only status: zero Tree decodes across scan + collect_status.
+    let clean_counting = TreeCountingStore {
+        inner: f.repo.store(),
+        tree_gets: RefCell::new(Vec::new()),
+    };
+    let clean_overlay = ScanOverlayStore::new(&clean_counting, f.repo.config().hash);
+    let mut clean_scan =
+        scan::scan_revision_with_store_for_status(&f.repo, &f.idx, &clean_overlay).unwrap();
+    let clean_snapshot_tree = clean_scan.take_snapshot_tree();
+    assert!(
+        clean_snapshot_tree.is_some(),
+        "scan_revision_with_store_for_status must retain SnapshotTreeState"
+    );
+    let mut ro_bridge = snapshot::read_only_bridge(clean_scan.state.clone(), clean_snapshot_tree);
+    let ro_clean = collect_status_with_store_and_view(
+        &f.repo,
+        &clean_overlay,
+        &f.idx,
+        clean_scan.changed.map(|(view, _)| view),
+        &clean_scan.report,
+        &mut ro_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        clean_counting.tree_gets.borrow().is_empty(),
+        "clean read-only status must decode zero Tree objects, got {}",
+        clean_counting.tree_gets.borrow().len()
+    );
+
+    let mut cold_bridge = BridgeContext::default();
+    let cold_clean = collect_status(
+        &f.repo,
+        &f.idx,
+        &clean_scan.report,
+        &mut cold_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        status_render::render_status_text(&ro_clean, Style::plain()),
+        status_render::render_status_text(&cold_clean, Style::plain()),
+    );
+    assert_eq!(
+        status_json::render_status_json(&ro_clean),
+        status_json::render_status_json(&cold_clean),
+    );
+
+    // 2. WcState-only fallback (no SnapshotTreeState) also decodes zero Trees on clean repo.
+    let wc_only_counting = TreeCountingStore {
+        inner: f.repo.store(),
+        tree_gets: RefCell::new(Vec::new()),
+    };
+    let mut wc_only_bridge = BridgeContext::default();
+    wc_only_bridge.set_wc_state(clean_scan.state);
+    let wc_only_clean = collect_status_with_store(
+        &f.repo,
+        &wc_only_counting,
+        &f.idx,
+        &clean_scan.report,
+        &mut wc_only_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        wc_only_counting.tree_gets.borrow().is_empty(),
+        "clean status with synchronized WcState must decode zero Tree objects"
+    );
+    assert_eq!(
+        status_render::render_status_text(&wc_only_clean, Style::plain()),
+        status_render::render_status_text(&cold_clean, Style::plain()),
+    );
+
+    // 3. Dirty read-only status: view_override matches snapshot_tree without a second flatten.
+    std::fs::write(f.repo.root().join("dir1/sub/f.txt"), b"modified-ro\n").unwrap();
+    let dirty_counting = TreeCountingStore {
+        inner: f.repo.store(),
+        tree_gets: RefCell::new(Vec::new()),
+    };
+    let dirty_overlay = ScanOverlayStore::new(&dirty_counting, f.repo.config().hash);
+    let mut dirty_scan =
+        scan::scan_revision_with_store_for_status(&f.repo, &f.idx, &dirty_overlay).unwrap();
+    assert!(dirty_scan.changed.is_some());
+    let scan_tree_gets = dirty_counting.tree_gets.borrow().len();
+    assert_eq!(
+        scan_tree_gets, 3,
+        "depth-2 dirty read-only scan should read only 3 ancestor trees"
+    );
+    let dirty_snapshot_tree = dirty_scan.take_snapshot_tree();
+    let dirty_view = dirty_scan.changed.map(|(view, _)| view);
+    let mut dirty_bridge = snapshot::read_only_bridge(dirty_scan.state, dirty_snapshot_tree);
+    let ro_dirty = collect_status_with_store_and_view(
+        &f.repo,
+        &dirty_overlay,
+        &f.idx,
+        dirty_view.clone(),
+        &dirty_scan.report,
+        &mut dirty_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    let total_tree_gets = dirty_counting.tree_gets.borrow().len();
+    assert!(
+        total_tree_gets < 9,
+        "dirty read-only status must avoid full second flatten (got {total_tree_gets} tree reads)"
+    );
+
+    let mut cold_dirty_bridge = BridgeContext::default();
+    let cold_dirty = collect_status_with_store_and_view(
+        &f.repo,
+        &dirty_overlay,
+        &f.idx,
+        dirty_view,
+        &dirty_scan.report,
+        &mut cold_dirty_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        status_render::render_status_text(&ro_dirty, Style::plain()),
+        status_render::render_status_text(&cold_dirty, Style::plain()),
+    );
+    assert_eq!(
+        status_json::render_status_json(&ro_dirty),
+        status_json::render_status_json(&cold_dirty),
     );
 }

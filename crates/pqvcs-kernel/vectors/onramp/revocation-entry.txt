@@ -1,0 +1,14 @@
+# Golden revocation/rotation signing payload vector (signing on-ramp). Part of the open file-format spec.
+# Rotates the published RFC 10073 Appendix E strict test Key_ID (vectors/onramp/secret-key-strict.txt) to the composite test Key_ID (vectors/onramp/secret-key-rfc-composite.txt) with reason "superseded" and effective_at_ms = 1735689600000.
+# encoding = "pqvcs/revocation/v1" || 0x00 || enc(kind) || enc(revoked_key_id) || enc(replacement_key_id) || enc(reason) || u64(effective_at_ms).
+# Signed raw without SignedHeader.
+# Format: `key = lowercasehex`; text fields are ASCII bytes in hex.
+
+tcId = revocation-entry
+kind = 726f74617465
+revoked_key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
+replacement_key_id = 102888b4ce720ccb88dbe1bb63896d0c77504ff27911573a5cebd0482d6ed88faccfa67cbc0bb3cd472c5adaf68022b6
+reason = 73757065727365646564
+effective_at_ms = 000001941f297c00
+encoding = 70717663732f7265766f636174696f6e2f76310000000006726f74617465000000304e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac36339400000030102888b4ce720ccb88dbe1bb63896d0c77504ff27911573a5cebd0482d6ed88faccfa67cbc0bb3cd472c5adaf68022b60000000a73757065727365646564000001941f297c00
+sha384 = fa3ec4e966bcfbb2bd74ef4469fb770f355b4f2aca4cab447e2dd3cc68a6943c3aff5adf1d7d94a4dd28c3927c971eea
