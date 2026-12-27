@@ -1,14 +1,14 @@
 //! Fast-path matcher and executor for common read-only `ord` invocations that
 //! bypass full `clap::Command` construction.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::{OutputBuffer, RunContext};
-use crate::term::Presentation;
+use crate::term::{ColorChoice, Presentation};
 use crate::CliError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +42,60 @@ impl FastPath {
     }
 }
 
-pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
-    if let [single] = args {
-        let s = single.as_os_str();
-        if s == OsStr::new("--version") || s == OsStr::new("-V") {
-            return Some(FastPath {
-                command: FastPathCommand::Version,
-                json: false,
-                change_dir: Vec::new(),
-                repository: None,
-            });
+fn match_version_flag_fast_path(args: &[OsString]) -> Option<FastPath> {
+    let mut no_pager = false;
+    let mut color = false;
+    let mut idx: usize = 0;
+
+    while let Some(arg) = args.get(idx) {
+        let text = arg.to_str()?;
+        if text == "--version" || text == "-V" {
+            if idx.saturating_add(1) == args.len() {
+                return Some(FastPath {
+                    command: FastPathCommand::Version,
+                    json: false,
+                    change_dir: Vec::new(),
+                    repository: None,
+                });
+            }
+            return None;
         }
+        if text == "--no-pager" {
+            if no_pager {
+                return None;
+            }
+            no_pager = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" {
+            if color {
+                return None;
+            }
+            let val = args.get(idx.saturating_add(1))?.to_str()?;
+            ColorChoice::parse(val)?;
+            color = true;
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if let Some(val) = text.strip_prefix("--color=") {
+            if color {
+                return None;
+            }
+            ColorChoice::parse(val)?;
+            color = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        return None;
+    }
+
+    None
+}
+
+pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
+    if let Some(version_fast) = match_version_flag_fast_path(args) {
+        return Some(version_fast);
     }
 
     let mut json = false;

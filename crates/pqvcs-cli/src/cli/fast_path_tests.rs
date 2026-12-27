@@ -35,6 +35,22 @@ fn fast_path_matches_exact_commands() {
         match_fast_path(&os_args(&["-V"])),
         Some(fast_path(FastPathCommand::Version, false, &[], None))
     );
+    for flagged_version in [
+        &["--no-pager", "--version"][..],
+        &["--no-pager", "-V"],
+        &["--color=never", "--version"],
+        &["--color=auto", "--version"],
+        &["--color=always", "-V"],
+        &["--color", "never", "--version"],
+        &["--no-pager", "--color=never", "--version"],
+        &["--color=never", "--no-pager", "-V"],
+    ] {
+        assert_eq!(
+            match_fast_path(&os_args(flagged_version)),
+            Some(fast_path(FastPathCommand::Version, false, &[], None)),
+            "args={flagged_version:?}"
+        );
+    }
     assert_eq!(
         match_fast_path(&os_args(&["version", "--json"])),
         Some(fast_path(FastPathCommand::Version, true, &[], None))
@@ -243,6 +259,14 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["-R", ".", "--version"],
         &["--version", "--extra"],
         &["-V", "--extra"],
+        &["--no-pager", "--no-pager", "--version"],
+        &["--color=invalid", "--version"],
+        &["--color", "invalid", "--version"],
+        &["--color=never", "--color=always", "--version"],
+        &["--color", "--version"],
+        &["--no-pager", "--version", "--extra"],
+        &["--no-pager"],
+        &["--color=never"],
         &["-C"],
         &["-R"],
         &["--repository"],
