@@ -149,6 +149,7 @@ where
     K: KeyStoreProvider + ?Sized,
     F: FnOnce(&Repo, &mut OpIndex, &K, &S) -> Result<(), CliError>,
 {
+    bisect::refuse_bisect_in_progress(repo)?;
     let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
     if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
         cached_state = None;

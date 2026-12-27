@@ -168,7 +168,8 @@ pub(crate) fn effective_active_branch(
         && let Some(sync_id) = idx.git_syncs().last()
     {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
-        if let HeadState::Attached(ref_name) = sync.head
+        if let Some(HeadState::Attached(ref_name)) =
+            sync.head_for_workspace(repo.workspace_name().as_bytes())
             && let Some(branch) = ref_name.strip_prefix(b"refs/heads/")
             && !branch.is_empty()
             && view.branch(branch).is_some()
