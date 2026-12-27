@@ -16,7 +16,23 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_BASE_DELAY_S = 0.5
 DEFAULT_RETRY_MAX_DELAY_S = 15.0
+DEFAULT_WAIT_FOR_INDEX_SECONDS = 0.0
+DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 RETRYABLE_HTTP_STATUSES = frozenset({429})
+
+
+def is_placeholder_url(
+    url: str,
+    *,
+    hosts: frozenset[str],
+    suffixes: tuple[str, ...],
+) -> bool:
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return host in hosts or any(host.endswith(suffix) for suffix in suffixes)
 
 
 def is_retryable_http_status(code: int) -> bool:
@@ -56,6 +72,29 @@ def compute_retry_delay(
     return min(max_delay, capped * (0.5 + 0.5 * random.random()))
 
 
+def is_pollable_spannercg_errors(errors: Sequence[str], spannercg: Any) -> bool:
+    """Return True only when SpannerCG is non-ready/stale with no fatal validation errors."""
+    if not errors or not isinstance(spannercg, dict) or not spannercg:
+        return False
+    fatal_prefixes = (
+        "spannercg block is missing or empty",
+        "spannercg block must not contain credential field",
+        "spannercg.repo uses retired repository slug",
+        "spannercg.status reports unhealthy state:",
+        "spannercg.repo must be a non-empty string",
+        "spannercg.project must be a non-empty string",
+        "spannercg.status must be a non-empty string",
+        "spannercg.commit_sha must be a non-empty string",
+    )
+    if any(err.startswith(fatal_prefixes) for err in errors):
+        return False
+    return any(
+        err.startswith("spannercg.status reports non-ready indexing state")
+        or err.startswith("spannercg.commit_sha mismatch")
+        for err in errors
+    )
+
+
 def http_json_request(
     url: str,
     *,
@@ -74,6 +113,7 @@ def http_json_request(
     redact_fn: Callable[[str, Sequence[str]], str],
     snapshot_secrets_fn: Callable[[Sequence[str] | None, threading.Lock | None], tuple[str, ...]],
 ) -> dict[str, Any]:
+    import http.client
     import json
     import urllib.error
     import urllib.request
@@ -89,6 +129,8 @@ def http_json_request(
 
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
+        retry_headers: Any = None
+        retryable = False
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
@@ -102,46 +144,32 @@ def http_json_request(
             detail = f" ({body[:240]})" if body else ""
             secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
             err_msg = redact_fn(f"HTTP {exc.code} from {url}{detail}", secret_snapshot)
-            if attempt < retries and is_retryable_http_status(exc.code):
-                delay = compute_retry_delay(
-                    attempt,
-                    base_delay=retry_base_delay,
-                    max_delay=retry_max_delay,
-                    headers=getattr(exc, "headers", None),
-                )
-                if on_retry is not None:
-                    on_retry()
-                sys.stderr.write(
-                    redact_fn(
-                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                        secret_snapshot,
-                    )
-                )
-                sleeper(delay)
-                continue
-            raise sync_error_cls(err_msg) from None
-        except urllib.error.URLError as exc:
+            retryable = is_retryable_http_status(exc.code)
+            retry_headers = getattr(exc, "headers", None)
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             secret_snapshot = snapshot_secrets_fn(secrets, secrets_lock)
-            err_msg = redact_fn(
-                f"network error contacting {url}: {exc.reason}", secret_snapshot
+            detail = exc.reason if isinstance(exc, urllib.error.URLError) else (str(exc) or type(exc).__name__)
+            err_msg = redact_fn(f"network error contacting {url}: {detail}", secret_snapshot)
+            retryable = True
+
+        if attempt < retries and retryable:
+            delay = compute_retry_delay(
+                attempt,
+                base_delay=retry_base_delay,
+                max_delay=retry_max_delay,
+                headers=retry_headers,
             )
-            if attempt < retries:
-                delay = compute_retry_delay(
-                    attempt,
-                    base_delay=retry_base_delay,
-                    max_delay=retry_max_delay,
+            if on_retry is not None:
+                on_retry()
+            sys.stderr.write(
+                redact_fn(
+                    f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
+                    secret_snapshot,
                 )
-                if on_retry is not None:
-                    on_retry()
-                sys.stderr.write(
-                    redact_fn(
-                        f"warning: transient {err_msg}; retrying ({attempt + 1}/{retries}) in {delay:.2f}s\n",
-                        secret_snapshot,
-                    )
-                )
-                sleeper(delay)
-                continue
-            raise sync_error_cls(err_msg) from None
+            )
+            sleeper(delay)
+            continue
+        raise sync_error_cls(err_msg) from None
 
     if not raw.strip():
         return {}
@@ -290,6 +318,7 @@ def render_step_summary(telemetry: Mapping[str, Any]) -> str:
         f"| Commit SHA | `{telemetry.get('commit_sha', 'unknown')}` |",
         f"| Published | `{telemetry.get('published', False)}` |",
         f"| SpannerCG Status | `{telemetry.get('spannercg_status', 'unknown')}` |",
+        f"| SpannerCG Polling | `attempts={telemetry.get('spannercg_poll_attempts', 0)}, wait={telemetry.get('spannercg_wait_s', 0.0):.3f}s` |",
         f"| References Resolved | `{telemetry.get('references_resolved_pct', 'n/a')}%` |",
         f"| Snapshot Bytes | `{telemetry.get('payload_bytes', 0)}` |",
         f"| HTTP Retries | `{telemetry.get('http_retries', 0)}` |",
@@ -312,10 +341,11 @@ def build_parser(
     repo_root: str | os.PathLike[str],
     default_timeout: float = DEFAULT_TIMEOUT_SECONDS,
     default_max_retries: int = DEFAULT_MAX_RETRIES,
+    default_wait_for_index_seconds: float = DEFAULT_WAIT_FOR_INDEX_SECONDS,
+    default_poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
 ) -> argparse.ArgumentParser:
     import argparse
     from pathlib import Path
-
     parser = argparse.ArgumentParser(
         description=(
             "Orchestrate SpannerCG status checks, offline stitch_snapshot.py "
@@ -397,5 +427,22 @@ def build_parser(
         type=int,
         default=default_max_retries,
         help="Maximum retry attempts for transient HTTP 429/5xx and network errors.",
+    )
+    parser.add_argument(
+        "--wait-for-index-seconds",
+        type=float,
+        default=default_wait_for_index_seconds,
+        help="Maximum seconds to poll SpannerCG while indexing catches up (default: 0, fail fast).",
+    )
+    parser.add_argument(
+        "--poll-interval-seconds",
+        type=float,
+        default=default_poll_interval_seconds,
+        help="Seconds between SpannerCG readiness polls when --wait-for-index-seconds > 0.",
+    )
+    parser.add_argument(
+        "--skip-doc-drift-check",
+        action="store_true",
+        help="Skip context doc-drift checks during snapshot build (when preflight already ran).",
     )
     return parser
