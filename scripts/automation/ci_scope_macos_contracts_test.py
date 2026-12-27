@@ -185,6 +185,7 @@ class CiScopeMacosContractsMixin:
         )
 
         self.assertIn("needs: [scope]", macos_clippy_body)
+        self.assertIn("ORD_BUILD_COMMIT: static-check", macos_clippy_body)
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
             macos_clippy_body,
