@@ -397,7 +397,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             )
             guide = tmp_root / "guide.md"
             guide.write_text(
-                "# Guide\n\n### `ord git`\n\n### `ord agent`\n",
+                "# Guide\n\n### `ord git <sync | fetch>`\n\n### `ord agent <list | diff>`\n",
                 encoding="utf-8",
             )
             readme = tmp_root / "README.md"
@@ -625,6 +625,323 @@ class CliDocsCoverageTests(unittest.TestCase):
                     "git": ["sync"],
                 },
             )
+
+    def test_fails_on_duplicate_command_headings_within_or_across_guides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "enum Command {\n    Branch,\n    Switch,\n}\n",
+                encoding="utf-8",
+            )
+            guide1 = tmp_root / "guide1.md"
+            guide1.write_text(
+                "# Guide 1\n\n### `ord branch <list>`\n\n### `ord branch <set>`\n\n### `ord switch <target>`\n",
+                encoding="utf-8",
+            )
+            guide2 = tmp_root / "guide2.md"
+            guide2.write_text(
+                "# Guide 2\n\n### `ord switch <target>`\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("branch", "switch"), guide_links=("guide1.md", "guide2.md")),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide1, guide2),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("Duplicate command heading `ord branch`" in e for e in errors), errors)
+            self.assertTrue(any("Duplicate command heading `ord switch`" in e for e in errors), errors)
+
+    def test_fails_on_missing_guide_subcommand_and_unknown_guide_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text(
+                "struct Cli {\n    #[arg(long)]\n    pub json: bool,\n}\n"
+                "enum Command {\n"
+                "    #[command(subcommand)]\n"
+                "    Op(OpCommand),\n"
+                "}\n"
+                "enum OpCommand {\n"
+                "    Log(OpLogArgs),\n"
+                "    Restore,\n"
+                "}\n"
+                "struct OpLogArgs {\n"
+                "    #[arg(short = 'n')]\n"
+                "    pub count: Option<u64>,\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            guide = tmp_root / "guide.md"
+            guide.write_text(
+                "# Guide\n\n### `ord op <log>`\n\nRun `ord op log --bogus`.\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                "## Command reference\n\n"
+                "The `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n"
+                "| --- | --- |\n"
+                "| `ord op` | Operations (`log`, `restore`). |\n\n"
+                "- [Guide](guide.md)\n",
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("ord op restore" in e and "missing" in e for e in errors), errors)
+            self.assertTrue(any("unknown flag `--bogus`" in e for e in errors), errors)
+
+    def test_fails_on_pqvcs_sign_drift_and_extra_cli_doc_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            readme = tmp_root / "README.md"
+            readme.write_text(make_readme(commands=("init",)), encoding="utf-8")
+
+            sign_rs = tmp_root / "pqvcs_sign_main.rs"
+            sign_rs.write_text(
+                "enum Command {\n    Sign(SignArgs),\n    Verify,\n}\n"
+                "struct SignArgs {\n    #[arg(long)]\n    pub tag: Option<String>,\n}\n",
+                encoding="utf-8",
+            )
+            onramp = tmp_root / "onramp.md"
+            onramp.write_text(
+                "# Onramp\n\n#### `pqvcs-sign sign`\n\nRun `pqvcs-sign sign --unknown-opt file.bin`.\n",
+                encoding="utf-8",
+            )
+            agents = tmp_root / "AGENTS.md"
+            agents.write_text("Run `ord init --nonexistent`.\n", encoding="utf-8")
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+                pqvcs_sign_src=sign_rs,
+                onramp_readme=onramp,
+                extra_cli_docs=(agents,),
+            )
+            self.assertTrue(any("pqvcs-sign verify" in e for e in errors), errors)
+            self.assertTrue(any("--unknown-opt" in e for e in errors), errors)
+            self.assertTrue(any("AGENTS.md:1:" in e and "--nonexistent" in e for e in errors), errors)
+
+    def test_fails_on_action_manifest_input_and_output_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            main_rs = tmp_root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = tmp_root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            action_dir = tmp_root / "actions" / "demo"
+            action_dir.mkdir(parents=True)
+            (action_dir / "action.yml").write_text(
+                "name: demo\n"
+                "inputs:\n"
+                "  files:\n"
+                "    description: Files\n"
+                "  missing-in-doc:\n"
+                "    description: Extra\n"
+                "outputs:\n"
+                "  result:\n"
+                "    description: Result\n",
+                encoding="utf-8",
+            )
+            (action_dir / "README.md").write_text(
+                "# Demo\n\n## Inputs\n\n| Input | Meaning |\n| --- | --- |\n"
+                "| `files` | Files |\n| `removed-in-yml` | Gone |\n\n"
+                "## Outputs\n\n| Output | Meaning |\n| --- | --- |\n",
+                encoding="utf-8",
+            )
+            readme = tmp_root / "README.md"
+            readme.write_text(
+                make_readme(commands=("init",), guide_links=("guide.md", "actions/demo/README.md")),
+                encoding="utf-8",
+            )
+
+            _, _, errors = self.mod.check_coverage(
+                main_rs=main_rs,
+                guides=(guide,),
+                readme=readme,
+                root=tmp_root,
+            )
+            self.assertTrue(any("Action input `missing-in-doc`" in e for e in errors), errors)
+            self.assertTrue(any("removed input `removed-in-yml`" in e for e in errors), errors)
+            self.assertTrue(any("Action output `result`" in e for e in errors), errors)
+
+    def test_onramp_and_actions_parity_passes_at_head(self) -> None:
+        errors = self.mod.check_onramp_and_actions_parity()
+        self.assertEqual(errors, [], f"unexpected onramp/actions parity errors: {errors}")
+
+        global_longs, global_shorts, cmd_flags = self.mod.extract_pqvcs_sign_surface(
+            ROOT / "crates" / "pqvcs-sign" / "src"
+        )
+        self.assertIn("--color", global_longs)
+        self.assertIn("--json", global_longs)
+        self.assertIn("--quiet", global_longs)
+        self.assertIn("-q", global_shorts)
+        self.assertIn("-V", global_shorts)
+        for cmd in (
+            "sign",
+            "verify",
+            "inspect",
+            "key",
+            "key rotate",
+            "key revoke",
+            "key attest-oidc",
+            "setup-ci",
+            "keygen",
+            "git-signer",
+        ):
+            self.assertIn(cmd, cmd_flags)
+
+    def test_extract_action_yaml_io_parses_inputs_and_outputs(self) -> None:
+        inputs, outputs = self.mod.extract_action_yaml_io(
+            "name: Test Action\n"
+            "inputs:\n"
+            "  files:\n"
+            "    description: >-\n"
+            "      Files to sign.\n"
+            "    required: true\n"
+            "  key:\n"
+            "    required: false\n"
+            "  profile:\n"
+            "    default: default\n"
+            "outputs:\n"
+            "  bundle:\n"
+            "    description: Bundle path\n"
+            "  attestations:\n"
+            "    description: Attestation paths\n"
+            "runs:\n"
+            "  using: composite\n"
+        )
+        self.assertEqual(inputs, ["files", "key", "profile"])
+        self.assertEqual(outputs, ["bundle", "attestations"])
+
+    def _build_synthetic_onramp_repo(self, tmp_root: Path) -> None:
+        sign_src = tmp_root / "crates" / "pqvcs-sign" / "src"
+        (sign_src / "cli").mkdir(parents=True)
+        (sign_src / "cli" / "mod.rs").write_text(
+            "struct GlobalArgs {\n"
+            '    #[arg(long = "color")]\n'
+            "    pub color: String,\n"
+            "}\n"
+            "struct Cli {\n"
+            "    #[arg(short = 'V', long)]\n"
+            "    pub version: bool,\n"
+            "}\n"
+            "enum Command {\n"
+            "    Sign(SignArgs),\n"
+            "    GitSigner(GitSignerArgs),\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (sign_src / "sign.rs").write_text(
+            "pub struct SignArgs {\n"
+            "    #[arg(short = 'f', long)]\n"
+            "    pub force: bool,\n"
+            '    #[arg(long = "tlog-url")]\n'
+            "    pub tlog_url: Option<String>,\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (sign_src / "git_signer.rs").write_text(
+            "pub struct GitSignerArgs {\n"
+            '    #[arg(long = "verify")]\n'
+            "    pub verify: bool,\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        onramp = tmp_root / "docs" / "onramp" / "README.md"
+        onramp.parent.mkdir(parents=True)
+        onramp.write_text(
+            "### Global flags and output modes\n\n"
+            "| Flag | Effect |\n| --- | --- |\n"
+            "| `--color <WHEN>` | Color |\n"
+            "| `-V`, `--version` | Version |\n\n"
+            "#### `pqvcs-sign sign [OPTIONS]`\n\n"
+            "- `-f`, `--force`: Force.\n"
+            "- `--tlog-url <URL>`: Tlog.\n\n"
+            "#### `pqvcs-sign git-signer [OPTIONS]`\n\n"
+            "- `--verify`: Verify.\n",
+            encoding="utf-8",
+        )
+        for action_name in ("sign", "verify-proof"):
+            action_dir = tmp_root / "actions" / action_name
+            action_dir.mkdir(parents=True)
+            (action_dir / "action.yml").write_text(
+                "name: test\n"
+                "inputs:\n"
+                "  files:\n"
+                "    required: true\n"
+                "  profile:\n"
+                "    default: default\n"
+                "outputs:\n"
+                "  attestations:\n"
+                "    value: x\n"
+                "runs:\n"
+                "  steps:\n"
+                "    - run: cargo build --profile release-dist --locked\n",
+                encoding="utf-8",
+            )
+            (action_dir / "README.md").write_text(
+                "# Action\n\n"
+                "## Inputs\n\n"
+                "| Input | Default | Meaning |\n| --- | --- | --- |\n"
+                "| `files` | (required) | Files |\n"
+                "| `profile` | `default` | Profile |\n\n"
+                "## Outputs\n\n"
+                "| Output | Meaning |\n| --- | --- |\n"
+                "| `attestations` | Attestations |\n",
+                encoding="utf-8",
+            )
+
+    def test_onramp_parity_fails_when_command_flag_input_or_output_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            self._build_synthetic_onramp_repo(tmp_root)
+            self.assertEqual(self.mod.check_onramp_and_actions_parity(root=tmp_root), [])
+
+            # Remove a documented CLI flag and command.
+            onramp = tmp_root / "docs" / "onramp" / "README.md"
+            text = onramp.read_text(encoding="utf-8")
+            onramp.write_text(
+                text.replace("- `--tlog-url <URL>`: Tlog.\n", "").replace(
+                    "#### `pqvcs-sign git-signer [OPTIONS]`\n\n- `--verify`: Verify.\n", ""
+                ),
+                encoding="utf-8",
+            )
+            # Remove a documented Action input, output, and inject stale --release claim.
+            sign_readme = tmp_root / "actions" / "sign" / "README.md"
+            sign_readme.write_text(
+                sign_readme.read_text(encoding="utf-8")
+                .replace("| `profile` | `default` | Profile |\n", "")
+                .replace("| `attestations` | Attestations |\n", "")
+                + "\nUses `cargo build --release --locked`.\n",
+                encoding="utf-8",
+            )
+
+            errors = self.mod.check_onramp_and_actions_parity(root=tmp_root)
+            self.assertTrue(any("--tlog-url" in e for e in errors), errors)
+            self.assertTrue(any("git-signer" in e for e in errors), errors)
+            self.assertTrue(any("input `profile`" in e for e in errors), errors)
+            self.assertTrue(any("output `attestations`" in e for e in errors), errors)
+            self.assertTrue(any("cargo build --release --locked" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

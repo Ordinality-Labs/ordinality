@@ -45,6 +45,7 @@ from docs.prototypes.prototype_audit_a11y import (
     audit_html_prohibited_generic_aria,
     audit_js_prohibited_generic_aria,
 )
+from docs.prototypes.test_prototype_cli_audit import TestPrototypeCliAuditRegressions  # noqa: F401
 
 
 class PrototypeAuditTest(unittest.TestCase):
@@ -984,6 +985,12 @@ class PrototypeAuditTest(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+
+try:
+    from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
+except ModuleNotFoundError:
+    from test_prototype_audit_parity import PrototypeAuditParityTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
 
 
 if __name__ == "__main__":

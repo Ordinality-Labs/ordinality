@@ -286,6 +286,18 @@ fn malformed_target_positions_are_exact() {
         ("src/COM\u{b9}".as_bytes(), 4),
         ("src/LPT\u{b2}.log".as_bytes(), 4),
         ("src/COM\u{b3}".as_bytes(), 4),
+        (b".git:$DATA", 0),
+        (b".ord:$DATA", 0),
+        (b"src/.git :$DATA", 4),
+        (b"src/.ord.:stream", 4),
+        (b"src/GIT~1:$DATA", 4),
+        ("src/.g\u{131}t:$DATA".as_bytes(), 4),
+        (b"src/CON:$DATA", 4),
+        (b"src/NUL:stream", 4),
+        (b"src/CON .txt", 4),
+        (b"src/COM1 .txt", 4),
+        (b"src/COM0 .log", 4),
+        ("src/LPT\u{b9} .txt".as_bytes(), 4),
         (b"**/x", 0),
     ] {
         let mut input = input(&request, &roster, &policy);
@@ -295,6 +307,7 @@ fn malformed_target_positions_are_exact() {
         assert_eq!(error.position(), position, "path {path:?}");
         assert_eq!(error.http_status(), CONCEALMENT_ACL_MALFORMED_STATUS);
     }
+    assert_eq!(segment_invalid_position(b"2026-12-25T12:00.log", 0), None);
 }
 
 #[test]
