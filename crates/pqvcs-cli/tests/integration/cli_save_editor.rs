@@ -413,4 +413,60 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         !editor_marker.exists(),
         "merge ORD_NON_INTERACTIVE spawned $EDITOR"
     );
+
+    // 6. `ord stash push -p` and `ord restore -p` must fail fast on a simulated
+    // TTY without reading stdin under --non-interactive, ORD_NON_INTERACTIVE=1,
+    // and active agent runs.
+    let stash_args = pqvcs_cli_mutate::commands::stash::StashPushArgs {
+        name: Some("non-interactive-stash".to_owned()),
+        message: Some("should fail".to_owned()),
+        patch: true,
+        force: false,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    let restore_args = pqvcs_cli::commands::restore::RestoreArgs {
+        from: None,
+        patch: true,
+        force: false,
+        dry_run: false,
+        paths: Vec::new(),
+    };
+    for (label, ctx, env_val) in [
+        (
+            "--non-interactive",
+            base_ctx.clone().with_non_interactive(true),
+            None,
+        ),
+        ("ORD_NON_INTERACTIVE=1", base_ctx.clone(), Some("1")),
+        ("active agent run", agent_ctx.clone(), None),
+    ] {
+        if let Some(v) = env_val {
+            env.set("ORD_NON_INTERACTIVE", v);
+        }
+        let err = pqvcs_cli_mutate::commands::stash::stash_push_with_terminal_and_input_for_test(
+            &stash_args,
+            &ctx,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CliError::Editor(_)),
+            "stash push -p under {label}: {err:?}"
+        );
+
+        let err = pqvcs_cli::commands::restore::restore_with_terminal_and_input_for_test(
+            &restore_args,
+            &ctx,
+            true,
+            &mut PanicReader,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CliError::Editor(_)),
+            "restore -p under {label}: {err:?}"
+        );
+        env.remove("ORD_NON_INTERACTIVE");
+    }
 }

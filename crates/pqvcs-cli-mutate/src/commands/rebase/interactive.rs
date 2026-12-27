@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -77,6 +77,14 @@ struct PreparedInteractive {
 
 /// Runs `ord rebase -i` / `--interactive` atomically.
 pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    rebase_interactive_with_terminal(args, ctx, ctx.stdin_is_interactive())
+}
+
+pub(in crate::commands) fn rebase_interactive_with_terminal(
+    args: &RebaseArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+) -> Result<(), CliError> {
     if args.dry_run {
         return Err(CliError::Integrate(
             "cannot combine --interactive with --dry-run".to_owned(),
@@ -92,8 +100,12 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
             "cannot combine --interactive with -r/--revision; pass <base> or -s <rev>".to_owned(),
         ));
     }
-
-    let is_terminal = io::stdin().is_terminal();
+    if !ctx.is_interactive(true) {
+        return Err(CliError::Editor(
+            "ord rebase -i/--interactive cannot launch an editor in non-interactive mode"
+                .to_owned(),
+        ));
+    }
 
     // Phase 1: Inspect the repository under `LockMode::Read`, validate range
     // and editor availability, then drop the lock before spawning any editor.
@@ -102,7 +114,7 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
         super::super::bisect::refuse_bisect_in_progress(&repo)?;
         refuse_git_in_progress(&repo, args.force)?;
 
-        let editor_spec = resolve_interactive_editor(&repo, is_terminal)?;
+        let editor_spec = resolve_interactive_editor(ctx, &repo, is_terminal)?;
 
         let idx = super::super::open_index_read_only(&repo)?;
         let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
@@ -199,13 +211,16 @@ pub(super) fn rebase_interactive(args: &RebaseArgs, ctx: &RunContext) -> Result<
     )
 }
 
-fn resolve_interactive_editor(repo: &Repo, is_terminal: bool) -> Result<EditorCommand, CliError> {
-    if !is_terminal && !has_explicit_editor(repo)? {
-        return Err(CliError::Editor(
-            "ord rebase -i/--interactive requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
-                .to_owned(),
-        ));
-    }
+pub(in crate::commands) fn resolve_interactive_editor(
+    ctx: &RunContext,
+    repo: &Repo,
+    is_terminal: bool,
+) -> Result<EditorCommand, CliError> {
+    ctx.require_interactive_editor(
+        is_terminal,
+        has_explicit_editor(repo)?,
+        "ord rebase -i/--interactive",
+    )?;
     editor::resolve_editor_for_repo(repo)
 }
 

@@ -373,7 +373,7 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -670,9 +670,9 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
             let _ = git.run(&git_args, b"")?;
         }
     } else if run_push_hooks {
-        git.run_interactive_with_hooks(&git_args)?;
+        git.run_interactive_with_hooks(&git_args, ctx.stdin_is_interactive())?;
     } else {
-        git.run_interactive(&git_args)?;
+        git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -757,7 +757,7 @@ fn run_delegated_git_subcommand(
     // Release the repository lock during Git execution / network I/O so
     // concurrent `ord` commands do not block until `LOCK_WAIT`.
     drop(repo);
-    git.run_interactive(&git_args)?;
+    git.run_interactive(&git_args, ctx.stdin_is_interactive())?;
 
     if mutating {
         let (repo, mut idx, key_store) = open_write(ctx)?;

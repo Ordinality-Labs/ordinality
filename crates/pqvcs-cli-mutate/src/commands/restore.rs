@@ -1,6 +1,6 @@
 //! `ord restore [--from R] [--force] [P...]` (Requirement 11.5).
 
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -71,7 +71,7 @@ struct RestorePlan {
 pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    restore_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
+    restore_with_terminal_and_input(args, ctx, ctx.stdin_is_interactive(), &mut input)
 }
 
 /// Test-only entrypoint allowing integration tests to drive interactive
@@ -93,10 +93,8 @@ fn restore_with_terminal_and_input(
     input: &mut dyn BufRead,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord restore -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord restore -p/--patch")?;
     }
     let interactive: Option<(HunkSelection, ObjectId, String)> = if args.patch {
         let (candidates, expected_wc_tree, source_label) = {

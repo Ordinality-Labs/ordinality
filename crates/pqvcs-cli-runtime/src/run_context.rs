@@ -430,6 +430,99 @@ impl RunContext {
                 .is_some_and(|value| !value.is_empty())
     }
 
+    /// Returns whether interactive prompting and editor launches are permitted
+    /// for this run context using the process's standard input terminal state.
+    pub fn stdin_is_interactive(&self) -> bool {
+        self.is_interactive(io::stdin().is_terminal())
+    }
+
+    /// Prompts for `[y/N]` confirmation on standard output / standard input.
+    ///
+    /// Returns `Ok(true)` immediately when `yes` is `true`, and
+    /// `Err(CliError::NeedsYes)` when `--json` is active or interactive mode is
+    /// disallowed for the current terminal state.
+    pub fn confirm_prompt(&self, yes: bool, prompt: &str) -> Result<bool, CliError> {
+        if yes {
+            return Ok(true);
+        }
+        let stdin = io::stdin();
+        let is_terminal = stdin.is_terminal() && self.stdout_is_terminal();
+        let mut input = stdin.lock();
+        let mut output = self.stdout_writer();
+        self.confirm_prompt_in(yes, is_terminal, prompt, &mut input, &mut output)
+    }
+
+    /// Prompts for `[y/N]` confirmation using explicit terminal state and I/O
+    /// streams, gating on `!self.is_json() && self.is_interactive(is_terminal)`.
+    pub fn confirm_prompt_in(
+        &self,
+        yes: bool,
+        is_terminal: bool,
+        prompt: &str,
+        input: &mut dyn io::BufRead,
+        output: &mut dyn Write,
+    ) -> Result<bool, CliError> {
+        if yes {
+            return Ok(true);
+        }
+        if self.is_json() || !self.is_interactive(is_terminal) {
+            return Err(CliError::NeedsYes);
+        }
+        output
+            .write_all(prompt.as_bytes())
+            .and_then(|()| output.flush())
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard output>"),
+                source,
+            })?;
+        let mut answer = String::new();
+        input
+            .read_line(&mut answer)
+            .map_err(|source| CliError::Io {
+                path: PathBuf::from("<standard input>"),
+                source,
+            })?;
+        Ok(matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "y" | "yes"
+        ))
+    }
+
+    /// Requires interactive mode for a patch or interactive prompt workflow,
+    /// returning [`CliError::Editor`] when `is_terminal` is `false` or any
+    /// non-interactive guard is active.
+    pub fn require_interactive(&self, is_terminal: bool, action: &str) -> Result<(), CliError> {
+        if !self.is_interactive(is_terminal) {
+            return Err(CliError::Editor(format!(
+                "{action} requires an interactive terminal"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Requires interactive mode for an editor-driven workflow (such as
+    /// `ord rebase -i`), blocking launches whenever `--non-interactive`,
+    /// `ORD_NON_INTERACTIVE`, or an active agent run is set even if an
+    /// explicit editor (`$VISUAL`, `$EDITOR`, or `core.editor`) is configured.
+    pub fn require_interactive_editor(
+        &self,
+        is_terminal: bool,
+        has_explicit_editor: bool,
+        action: &str,
+    ) -> Result<(), CliError> {
+        if !self.is_interactive(true) {
+            return Err(CliError::Editor(format!(
+                "{action} cannot launch an editor in non-interactive mode"
+            )));
+        }
+        if !self.is_interactive(is_terminal || has_explicit_editor) {
+            return Err(CliError::Editor(format!(
+                "{action} requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
+            )));
+        }
+        Ok(())
+    }
+
     /// Attaches explicit in-memory capture buffers for stdout and stderr.
     pub fn with_output_buffers(mut self, stdout: OutputBuffer, stderr: OutputBuffer) -> Self {
         self.stdout = OutputSink::Buffer(stdout);

@@ -5,7 +5,7 @@
 //! `.ord/shelves/<name>.json` manifests.
 
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal};
+use std::io::{self, BufRead};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -238,7 +238,7 @@ pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    push_with_terminal_and_input(args, ctx, stdin.is_terminal(), &mut input)
+    push_with_terminal_and_input(args, ctx, ctx.stdin_is_interactive(), &mut input)
 }
 
 fn push_with_terminal_and_input(
@@ -250,10 +250,8 @@ fn push_with_terminal_and_input(
     if let Some(name) = args.name.as_deref() {
         validate_shelf_name(name)?;
     }
-    if args.patch && !is_terminal {
-        return Err(CliError::Editor(
-            "ord stash push -p/--patch requires an interactive terminal".to_owned(),
-        ));
+    if args.patch {
+        ctx.require_interactive(is_terminal, "ord stash push -p/--patch")?;
     }
 
     let interactive: Option<(HunkSelection, ObjectId)> = if args.patch {

@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::record::op_type;
@@ -767,37 +767,37 @@ fn apply_repair(item: &PlannedRepair, repo: &Repo) -> Result<ApplyOutcome, CliEr
     }
 }
 
-fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
-    if yes {
-        return Ok(true);
-    }
-    if ctx.is_json() || !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
-        return Err(CliError::NeedsYes);
-    }
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    let mut output = ctx.stdout_writer();
+fn format_fix_prompt(planned: &[PlannedRepair]) -> String {
     let mut prompt = format!("ord doctor --fix will apply {} repair(s):\n", planned.len());
     for item in planned {
         let _ = writeln!(prompt, "  - {}: {}", item.id(), item.action());
     }
     prompt.push_str("Proceed? [y/N] ");
-    output
-        .write_all(prompt.as_bytes())
-        .and_then(|()| output.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })?;
-    let mut answer = String::new();
-    input
-        .read_line(&mut answer)
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard input>"),
-            source,
-        })?;
-    let accepted = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-    Ok(accepted)
+    prompt
+}
+
+fn confirm_fix(ctx: &RunContext, yes: bool, planned: &[PlannedRepair]) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt(yes, &prompt)
+}
+
+#[cfg(test)]
+fn confirm_fix_in(
+    ctx: &RunContext,
+    yes: bool,
+    is_terminal: bool,
+    planned: &[PlannedRepair],
+    input: &mut dyn io::BufRead,
+    output: &mut dyn io::Write,
+) -> Result<bool, CliError> {
+    if yes {
+        return Ok(true);
+    }
+    let prompt = format_fix_prompt(planned);
+    ctx.confirm_prompt_in(yes, is_terminal, &prompt, input, output)
 }
 
 fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
@@ -816,3 +816,7 @@ fn collect_known_run_hexes(idx: &OpIndex) -> HashSet<String> {
 fn short_hex(hex_str: &str) -> &str {
     hex_str.get(..SHORT_ID_LEN).unwrap_or(hex_str)
 }
+
+#[cfg(test)]
+#[path = "repair_tests.rs"]
+mod tests;

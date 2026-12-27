@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -283,36 +283,15 @@ impl Git {
     /// request links, and interactive authentication prompts reach the user.
     ///
     /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
-    /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
-    /// terminal.
-    pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_inner(args, io::stdin().is_terminal(), false)
-    }
-
-    #[cfg(unix)]
-    #[doc(hidden)]
-    pub fn run_interactive_with_tty(
-        &self,
-        args: &[&OsStr],
-        stdin_is_tty: bool,
-    ) -> Result<(), CliError> {
-        self.run_interactive_inner(args, stdin_is_tty, false)
-    }
-
-    #[cfg(unix)]
-    #[doc(hidden)]
-    pub fn run_interactive_with_hooks_and_tty(
-        &self,
-        args: &[&OsStr],
-        stdin_is_tty: bool,
-    ) -> Result<(), CliError> {
-        self.run_interactive_inner(args, stdin_is_tty, true)
+    /// and sets `GIT_TERMINAL_PROMPT=0` whenever `allow_prompts` is `false`.
+    pub fn run_interactive(&self, args: &[&OsStr], allow_prompts: bool) -> Result<(), CliError> {
+        self.run_interactive_inner(args, allow_prompts, false)
     }
 
     fn run_interactive_inner(
         &self,
         args: &[&OsStr],
-        stdin_is_tty: bool,
+        allow_prompts: bool,
         allow_hooks: bool,
     ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
@@ -329,7 +308,7 @@ impl Git {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         pqvcs_cli_core::env::apply_to_command(&mut command);
-        scrub_environment_interactive(&mut command, stdin_is_tty);
+        scrub_environment_interactive(&mut command, allow_prompts);
         let name = command_name(args);
         let mut child =
             spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
@@ -344,9 +323,14 @@ impl Git {
 
     /// Runs `git clone` with inherited stdio from `cwd` without `--git-dir` or
     /// `--work-tree`, keeping [`REMOVED_ENVIRONMENT`] scrubbing and
-    /// [`HOOKS_OVERRIDE`] active.
-    pub fn run_clone_interactive(&self, cwd: &Path, args: &[&OsStr]) -> Result<(), CliError> {
-        let stdin_is_tty = io::stdin().is_terminal();
+    /// [`HOOKS_OVERRIDE`] active, and setting `GIT_TERMINAL_PROMPT=0` whenever
+    /// `allow_prompts` is `false`.
+    pub fn run_clone_interactive(
+        &self,
+        cwd: &Path,
+        args: &[&OsStr],
+        allow_prompts: bool,
+    ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
         command
             .args(["-c", HOOKS_OVERRIDE])
@@ -356,7 +340,7 @@ impl Git {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         pqvcs_cli_core::env::apply_to_command(&mut command);
-        scrub_environment_interactive(&mut command, stdin_is_tty);
+        scrub_environment_interactive(&mut command, allow_prompts);
         let name = command_name(args);
         let mut child =
             spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
@@ -807,12 +791,12 @@ fn scrub_environment(command: &mut Command) {
 }
 
 /// Removes every environment variable that can redirect Git and the agent key,
-/// while allowing interactive terminal prompts when standard input is a TTY.
-fn scrub_environment_interactive(command: &mut Command, stdin_is_tty: bool) {
+/// while allowing interactive terminal prompts only when `allow_prompts` is `true`.
+fn scrub_environment_interactive(command: &mut Command, allow_prompts: bool) {
     for variable in REMOVED_ENVIRONMENT {
         command.env_remove(variable);
     }
-    if !stdin_is_tty {
+    if !allow_prompts {
         command.env("GIT_TERMINAL_PROMPT", "0");
     }
 }
