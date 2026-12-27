@@ -75,8 +75,8 @@ pub struct Repo {
     pub(crate) _lock: Option<File>,
     /// Whether `.ord/oplog` has already passed reparse-point and owner checks.
     pub(crate) oplog_owner_checked: AtomicBool,
-    /// Whether this handle points at a temporary `.ord-init` staging directory
-    /// that will be flushed in one pass before atomic rename to `.ord`.
+    /// Whether this handle points at an `.ord-init` staging dir flushed before rename.
+    #[cfg(target_os = "linux")]
     pub(crate) defer_staging_sync: bool,
 }
 
