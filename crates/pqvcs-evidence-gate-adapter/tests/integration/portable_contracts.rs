@@ -12,6 +12,7 @@ use pqvcs_evidence_gate_adapter::portable::{
 use pqvcs_evidence_gate_adapter::AdapterError;
 use pqvcs_server_proofs::change_proof::{decode as decode_proof, sha384};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
@@ -328,24 +329,62 @@ fn inventory_entries() -> Vec<Value> {
     ]
 }
 
-fn export_proof_entry(id_byte: u8, index: usize, object_count: usize) -> Value {
-    let mut objects = Vec::new();
-    for dependency in 0..object_count.saturating_sub(1) {
-        objects.push(descriptor(
-            &format!("objects/{index:02}/{dependency:04}.bin"),
-            "dependency",
-            0x44,
-            1,
-        ));
-    }
+fn write_export_proof_entry(out: &mut String, id_byte: u8, index: usize, object_count: usize) {
+    use std::fmt::Write as _;
+
+    let proof_id = hex48(id_byte);
+    let proof_digest = hex48(id_byte + 1);
+    let dep_sha = hex48(0x44);
     let object_name = format!("proofs/{index:02}/change.ocp");
-    objects.push(descriptor(&object_name, "proof", id_byte, 128));
-    json!({
-        "proofIdHex": hex48(id_byte),
-        "proofDigestHex": hex48(id_byte + 1),
-        "byteLength": 128,
-        "objectName": object_name,
-        "objects": objects,
+    let _ = write!(
+        out,
+        r#"{{"proofIdHex":"{proof_id}","proofDigestHex":"{proof_digest}","byteLength":128,"objectName":"{object_name}","objects":["#
+    );
+    for dependency in 0..object_count.saturating_sub(1) {
+        let _ = write!(
+            out,
+            r#"{{"name":"objects/{index:02}/{dependency:04}.bin","kind":"dependency","sha384Hex":"{dep_sha}","byteLength":1}},"#
+        );
+    }
+    let _ = write!(
+        out,
+        r#"{{"name":"{object_name}","kind":"proof","sha384Hex":"{proof_id}","byteLength":128}}]}}"#
+    );
+}
+
+fn overlimit_export_inventory_fixture() -> &'static (Vec<u8>, Vec<[u8; 48]>) {
+    static FIXTURE: OnceLock<(Vec<u8>, Vec<[u8; 48]>)> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let full_proofs = MAX_EXPORT_OBJECTS / MAX_ARCHIVE_OBJECTS_PER_PROOF;
+        let remainder = (MAX_EXPORT_OBJECTS % MAX_ARCHIVE_OBJECTS_PER_PROOF) + 1;
+        let counts: Vec<usize> = (0..full_proofs)
+            .map(|_| MAX_ARCHIVE_OBJECTS_PER_PROOF)
+            .chain(std::iter::once(remainder))
+            .collect();
+        let multi_ids: Vec<[u8; 48]> = (0..counts.len())
+            .map(|index| [0x41 + index as u8; 48])
+            .collect();
+
+        let scope_str = serde_json::to_string(&scope_json()).unwrap();
+        let outcome_str = serde_json::to_string(&outcome_json()).unwrap();
+        let mut buf = String::with_capacity(MAX_EXPORT_OBJECTS * 192 + 2048);
+        buf.push_str(r#"{"schema":""#);
+        buf.push_str(INVENTORY_CONTRACT_SCHEMA);
+        buf.push_str(r#"","scope":"#);
+        buf.push_str(&scope_str);
+        buf.push_str(r#","outcome":"#);
+        buf.push_str(&outcome_str);
+        buf.push_str(r#","purpose":"export","inventoryRevision":12,"proofs":["#);
+        for (index, count) in counts.iter().copied().enumerate() {
+            if index > 0 {
+                buf.push(',');
+            }
+            write_export_proof_entry(&mut buf, 0x41 + index as u8, index, count);
+        }
+        buf.push_str(
+            r#"],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#,
+        );
+        (buf.into_bytes(), multi_ids)
     })
 }
 
@@ -406,27 +445,15 @@ fn portable_inventory_contract_rejects_escaping_duplicate_and_overlimit_entries(
         "strictly ordered by unique name",
     );
 
-    let full_proofs = MAX_EXPORT_OBJECTS / MAX_ARCHIVE_OBJECTS_PER_PROOF;
-    let remainder = (MAX_EXPORT_OBJECTS % MAX_ARCHIVE_OBJECTS_PER_PROOF) + 1;
-    let proof_entries: Vec<Value> = (0..full_proofs)
-        .map(|_| MAX_ARCHIVE_OBJECTS_PER_PROOF)
-        .chain(std::iter::once(remainder))
-        .enumerate()
-        .map(|(index, count)| export_proof_entry(0x41 + index as u8, index, count))
-        .collect();
-    let mut multi = inventory_message("export", Vec::new());
-    multi["proofs"] = json!(proof_entries);
-    let multi_ids: Vec<[u8; 48]> = (0..proof_entries.len())
-        .map(|index| [0x41 + index as u8; 48])
-        .collect();
+    let (overlimit_bytes, multi_ids) = overlimit_export_inventory_fixture();
     expect_shape(
         parse_inventory_contract(
-            serde_json::to_vec(&multi).unwrap().as_slice(),
+            overlimit_bytes.as_slice(),
             &PortableInventoryExpectation {
                 scope: &scope,
                 purpose: PortableInventoryPurpose::Export,
                 inventory_revision: 12,
-                proof_ids: &multi_ids,
+                proof_ids: multi_ids,
             },
         ),
         "export inventory exceeds fixture budget",
@@ -440,6 +467,135 @@ fn portable_inventory_contract_rejects_escaping_duplicate_and_overlimit_entries(
             &expected,
         ),
         "missing array field objects",
+    );
+}
+
+#[test]
+fn portable_inventory_overlimit_guard_preserves_error_precedence() {
+    let scope = scope();
+    let (overlimit_bytes, multi_ids) = overlimit_export_inventory_fixture();
+    let multi_expected = PortableInventoryExpectation {
+        scope: &scope,
+        purpose: PortableInventoryPurpose::Export,
+        inventory_revision: 12,
+        proof_ids: multi_ids,
+    };
+    let overlimit_str = std::str::from_utf8(overlimit_bytes).unwrap();
+
+    // Non-array `objects` must still fail as `missing array field objects`
+    // even when another proof's `objects` array exceeds MAX_EXPORT_OBJECTS.
+    let mut non_array_overlimit = String::with_capacity(MAX_EXPORT_OBJECTS * 2 + 1024);
+    let scope_str = serde_json::to_string(&scope_json()).unwrap();
+    let outcome_str = serde_json::to_string(&outcome_json()).unwrap();
+    let p0_id = hex48(0x41);
+    let p0_digest = hex48(0x42);
+    let p1_id = hex48(0x43);
+    let p1_digest = hex48(0x44);
+    non_array_overlimit.push_str(r#"{"schema":""#);
+    non_array_overlimit.push_str(INVENTORY_CONTRACT_SCHEMA);
+    non_array_overlimit.push_str(r#"","scope":"#);
+    non_array_overlimit.push_str(&scope_str);
+    non_array_overlimit.push_str(r#","outcome":"#);
+    non_array_overlimit.push_str(&outcome_str);
+    non_array_overlimit
+        .push_str(r#","purpose":"export","inventoryRevision":12,"proofs":[{"proofIdHex":""#);
+    non_array_overlimit.push_str(&p0_id);
+    non_array_overlimit.push_str(r#"","proofDigestHex":""#);
+    non_array_overlimit.push_str(&p0_digest);
+    non_array_overlimit.push_str(
+        r#"","byteLength":128,"objectName":"proofs/00/change.ocp","objects":"not-an-array"},{"proofIdHex":""#,
+    );
+    non_array_overlimit.push_str(&p1_id);
+    non_array_overlimit.push_str(r#"","proofDigestHex":""#);
+    non_array_overlimit.push_str(&p1_digest);
+    non_array_overlimit
+        .push_str(r#"","byteLength":128,"objectName":"proofs/01/change.ocp","objects":["#);
+    for idx in 0..=MAX_EXPORT_OBJECTS {
+        if idx > 0 {
+            non_array_overlimit.push(',');
+        }
+        non_array_overlimit.push('0');
+    }
+    non_array_overlimit.push_str(
+        r#"]}],"reports":[],"verificationInputs":{"evaluationTimeMs":null,"objectRoots":["objects"]}}"#,
+    );
+    let two_ids = [[0x41; 48], [0x43; 48]];
+    expect_shape(
+        parse_inventory_contract(
+            non_array_overlimit.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 12,
+                proof_ids: &two_ids,
+            },
+        ),
+        "missing array field objects",
+    );
+
+    // Duplicate root key in an overlimit payload must still fail with `duplicate object key`.
+    let dup_root = overlimit_str.replacen(
+        r#""purpose":"export""#,
+        r#""purpose":"export","purpose":"export""#,
+        1,
+    );
+    assert_ne!(dup_root, overlimit_str);
+    expect_shape(
+        parse_inventory_contract(dup_root.as_bytes(), &multi_expected),
+        "duplicate object key",
+    );
+
+    // Duplicate key inside a proof header in an overlimit payload must fail with `duplicate object key`.
+    let dup_proof_header = overlimit_str.replacen(
+        r#""byteLength":128,"objectName":"proofs/00/change.ocp""#,
+        r#""byteLength":128,"byteLength":128,"objectName":"proofs/00/change.ocp""#,
+        1,
+    );
+    assert_ne!(dup_proof_header, overlimit_str);
+    expect_shape(
+        parse_inventory_contract(dup_proof_header.as_bytes(), &multi_expected),
+        "duplicate object key",
+    );
+
+    // Malformed trailing JSON on an overlimit payload must fail as JSON syntax, not budget.
+    let mut malformed = overlimit_bytes.clone();
+    malformed.extend_from_slice(b" trailing");
+    let err = parse_inventory_contract(&malformed, &multi_expected).unwrap_err();
+    assert!(matches!(err, AdapterError::Shape(_)));
+    assert!(
+        !err.to_string()
+            .contains("export inventory exceeds fixture budget"),
+        "malformed JSON must take precedence over budget refusal: {err}"
+    );
+
+    // MAX_CONTROL_MESSAGE_BYTES still takes precedence over streaming pre-check.
+    let oversized = vec![b' '; MAX_CONTROL_MESSAGE_BYTES + 1];
+    expect_shape(
+        parse_inventory_contract(&oversized, &multi_expected),
+        "control message exceeds byte budget",
+    );
+
+    // Valid-sized export inventory with duplicate key inside a descriptor still fails.
+    let valid_bytes =
+        serde_json::to_string(&inventory_message("export", inventory_entries())).unwrap();
+    let dup_descriptor = valid_bytes.replacen(
+        r#""kind":"dependency""#,
+        r#""kind":"dependency","kind":"dependency""#,
+        1,
+    );
+    assert_ne!(dup_descriptor, valid_bytes);
+    let single_id = [[0x41; 48]];
+    expect_shape(
+        parse_inventory_contract(
+            dup_descriptor.as_bytes(),
+            &PortableInventoryExpectation {
+                scope: &scope,
+                purpose: PortableInventoryPurpose::Export,
+                inventory_revision: 12,
+                proof_ids: &single_id,
+            },
+        ),
+        "duplicate object key",
     );
 }
 

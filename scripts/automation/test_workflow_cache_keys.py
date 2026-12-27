@@ -701,7 +701,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate",
             "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-runtime",
             "crates/pqvcs-cli-wc", "crates/pqvcs-kernel", "crates/pqvcs-keystore",
-            "crates/pqvcs-path-guard", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
+            "crates/pqvcs-path-guard", "crates/pqvcs-platform-signers", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs",
             "crates/pqvcs-server-error",
         ):
             self.assertIn(crate_dir, text)
@@ -773,7 +773,16 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             for dep in ws_deps.get(cur, ()):
                 if dep in ws_deps:
                     stack.append(dep)
-        self.assertEqual(sorted(closure), ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-sign"])
+        self.assertEqual(
+            sorted(closure),
+            [
+                "pqvcs-kernel",
+                "pqvcs-keystore",
+                "pqvcs-path-guard",
+                "pqvcs-platform-signers",
+                "pqvcs-sign",
+            ],
+        )
         self.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)
         self.assertNotIn("restore-keys:", text)
         for crate_name in sorted(closure):
@@ -825,7 +834,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             body = match.group(1)
             for token in (
                 "CARGO_INCREMENTAL: 0", "CARGO_PROFILE_DEV_DEBUG: 0", f"uses: {CARGO_REGISTRY_CACHE_ACTION}",
-                "key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0",
+                "uses: ./actions/setup-ci-tools",
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold",
                 "uses: ./actions/export-gha-cache-env", "run: scripts/sccache-probe.sh", "run: sccache --show-stats",
                 "scripts/aws-lc-prefix.py cache-key", "scripts/aws-lc-prefix.py verify", 'build-from-source: "true"',

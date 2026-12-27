@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use pqvcs_cli_core::helpers::{classify_metadata, is_symlink_or_reparse, FsEntryKind};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
@@ -171,20 +172,6 @@ pub(super) fn extract_trusted_anchor<'a>(
     dest_abs.starts_with(cwd).then_some(cwd)
 }
 
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
-
 fn symlink_extract_error(path: &Path) -> CliError {
     CliError::Resolve(format!(
         "cannot extract through symlink {}",
@@ -269,7 +256,7 @@ fn ensure_dir_no_symlinks(dir: &Path, trusted_anchor: Option<&Path>) -> Result<(
                     Ok(meta) if is_symlink_or_reparse(&meta) => {
                         return Err(symlink_extract_error(&cur));
                     }
-                    Ok(meta) if meta.file_type().is_dir() => {}
+                    Ok(meta) if classify_metadata(&meta) == FsEntryKind::RealDir => {}
                     Ok(_) => {
                         return Err(CliError::Resolve(format!(
                             "cannot extract through non-directory {}",
@@ -290,7 +277,7 @@ fn ensure_dir_no_symlinks(dir: &Path, trusted_anchor: Option<&Path>) -> Result<(
                                 if is_symlink_or_reparse(&meta) {
                                     return Err(symlink_extract_error(&cur));
                                 }
-                                if !meta.file_type().is_dir() {
+                                if classify_metadata(&meta) != FsEntryKind::RealDir {
                                     return Err(CliError::Resolve(format!(
                                         "cannot extract through non-directory {}",
                                         escape(cur.as_os_str().as_encoded_bytes())

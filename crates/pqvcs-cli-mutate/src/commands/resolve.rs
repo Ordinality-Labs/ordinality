@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::{ArgGroup, Args};
+use pqvcs_cli_core::helpers::{classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -29,7 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias};
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -390,11 +391,11 @@ fn render_conflict_list(
         conflicts.keys().cloned().collect::<Vec<_>>()
     } else {
         let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        let case_insensitive = repo.config().case_insensitive;
+        let folding = repo.config().name_folding();
         let mut out = Vec::with_capacity(paths.len());
         let mut seen = BTreeSet::new();
         for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, case_insensitive)?;
+            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
             }
@@ -544,7 +545,7 @@ fn extract_side(
     };
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
-    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().case_insensitive)?;
+    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().name_folding())?;
     let entry = conflicts
         .get(&resolved)
         .ok_or_else(|| not_conflicted_error(req_path, &conflicts))?;
@@ -586,7 +587,7 @@ fn extract_side(
             )));
         }
         _ => {
-            return Err(KernelError::InvalidParams("invalid conflict side").into());
+            return Err(CliError::Resolve("invalid conflict side".to_owned()));
         }
     }
 
@@ -657,7 +658,7 @@ fn apply_resolution(
     }
 
     let pre_conflicts = conflict_entries(&pre_target.flat);
-    let case_insensitive = repo.config().case_insensitive;
+    let folding = repo.config().name_folding();
     let resolved_paths = if all {
         if pre_conflicts.is_empty() {
             return Err(CliError::Resolve(
@@ -669,7 +670,7 @@ fn apply_resolution(
         let mut out = Vec::with_capacity(paths.len());
         let mut seen = BTreeSet::new();
         for req in &paths {
-            let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
+            let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
             if seen.insert(resolved.clone()) {
                 out.push(resolved);
             }
@@ -897,7 +898,7 @@ fn apply_tool_workflow(
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
         let pre_conflicts = conflict_entries(&pre_target.flat);
-        let case_insensitive = repo.config().case_insensitive;
+        let folding = repo.config().name_folding();
         let resolved_paths = if all {
             if pre_conflicts.is_empty() {
                 return Err(CliError::Resolve(
@@ -909,7 +910,7 @@ fn apply_tool_workflow(
             let mut out = Vec::with_capacity(paths.len());
             let mut seen = BTreeSet::new();
             for req in &paths {
-                let resolved = resolve_conflict_path(&pre_conflicts, req, case_insensitive)?;
+                let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
                 if seen.insert(resolved.clone()) {
                     out.push(resolved);
                 }
@@ -1431,7 +1432,7 @@ fn select_side<'a>(
                 ConflictSideArg::Before => conflict.adds.get(1),
                 ConflictSideArg::AddIndex(_) | ConflictSideArg::BaseIndex(_) => None,
             };
-            selected.ok_or_else(|| KernelError::InvalidParams("invalid conflict side").into())
+            selected.ok_or_else(|| CliError::Resolve("invalid conflict side".to_owned()))
         }
     }
 }
@@ -1439,27 +1440,24 @@ fn select_side<'a>(
 fn resolve_conflict_path(
     conflicts: &BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
-    case_insensitive: bool,
+    folding: NameFolding,
 ) -> Result<Vec<u8>, CliError> {
     if conflicts.contains_key(path) {
         return Ok(path.to_vec());
     }
-    if case_insensitive && !path.is_empty() {
-        let wanted: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(fold_key).collect();
-        let matches: Vec<&Vec<u8>> = conflicts
-            .keys()
-            .filter(|candidate| {
-                let parts: Vec<Vec<u8>> = candidate.split(|&b| b == b'/').map(fold_key).collect();
-                parts == wanted
-            })
-            .collect();
+    if folding.any() && !path.is_empty() {
+        let key = |p: &[u8]| {
+            p.split(|&b| b == b'/')
+                .map(|c| folding.key(c))
+                .collect::<Vec<_>>()
+        };
+        let wanted = key(path);
+        let matches: Vec<&Vec<u8>> = conflicts.keys().filter(|c| key(c) == wanted).collect();
         match matches.as_slice() {
             [only] => return Ok((*only).clone()),
             [] => {}
             _ => {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    "ambiguous path differing only in case; pass the exact spelling",
-                )));
+                return Err(CliError::AmbiguousPath(path.to_vec()));
             }
         }
     }
@@ -1482,7 +1480,7 @@ fn load_tool_side_bytes(
             read_file(store, target).map_err(CliError::from)
         }
         (None, None) => Ok(Vec::new()),
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+        _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
 
@@ -1517,7 +1515,7 @@ fn apply_conflict_side(
             );
             Ok(())
         }
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+        _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
 
@@ -1641,62 +1639,62 @@ fn apply_disk_state_for_platform(
         }
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
-    let ft = meta.file_type();
-    if ft.is_symlink() {
-        let link = fs::read_link(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-            KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-        ))?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        target_flat.insert(
-            path.to_vec(),
-            Entry {
-                kind: EntryKind::Symlink,
-                target,
-            },
-        );
-        return Ok(());
-    }
-    if ft.is_file() {
-        let bytes = fs::read(&abs).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
-        if !allow_markers && conflict::contains_markers(&bytes) {
-            return Err(conflict_markers_error(path));
+    match classify_metadata_at(&abs, &meta) {
+        FsEntryKind::Symlink => {
+            let link = fs::read_link(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
+            ))?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            target_flat.insert(
+                path.to_vec(),
+                Entry {
+                    kind: EntryKind::Symlink,
+                    target,
+                },
+            );
+            Ok(())
         }
-        let kind = file_kind::classify_resolved_file_for_platform(
-            is_unix,
-            file_kind::owner_exec_bit(&meta),
-            path,
-            ConflictSideKinds::from_multi_conflict(conflict),
-            wc_state.records.get(path).map(|r| &r.state),
-        )?;
-        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-        target_flat.insert(path.to_vec(), Entry { kind, target });
-        return Ok(());
+        FsEntryKind::RealFile => {
+            let bytes = fs::read(&abs).map_err(|source| CliError::Io {
+                path: abs.clone(),
+                source,
+            })?;
+            if !allow_markers && conflict::contains_markers(&bytes) {
+                return Err(conflict_markers_error(path));
+            }
+            let kind = file_kind::classify_resolved_file_for_platform(
+                is_unix,
+                file_kind::owner_exec_bit(&meta),
+                path,
+                ConflictSideKinds::from_multi_conflict(conflict),
+                wc_state.records.get(path).map(|r| &r.state),
+            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+            target_flat.insert(path.to_vec(), Entry { kind, target });
+            Ok(())
+        }
+        FsEntryKind::RealDir => {
+            let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
+            scan_dir_into_flat(
+                repo,
+                store,
+                &abs,
+                path,
+                wc_state,
+                &dir_sides,
+                is_unix,
+                target_flat,
+            )
+        }
+        FsEntryKind::ReparsePoint | FsEntryKind::Other => Err(CliError::Resolve(format!(
+            "cannot mark {} resolved: unsupported file type on disk",
+            escape(path)
+        ))),
     }
-    if ft.is_dir() {
-        let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
-        scan_dir_into_flat(
-            repo,
-            store,
-            &abs,
-            path,
-            wc_state,
-            &dir_sides,
-            is_unix,
-            target_flat,
-        )?;
-        return Ok(());
-    }
-    Err(CliError::Resolve(format!(
-        "cannot mark {} resolved: unsupported file type on disk",
-        escape(path)
-    )))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1747,41 +1745,49 @@ fn scan_dir_into_flat(
             path: child_abs.clone(),
             source,
         })?;
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
-                KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
-            ))?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(
-                child_rel,
-                Entry {
-                    kind: EntryKind::Symlink,
-                    target,
-                },
-            );
-        } else if ft.is_file() {
-            let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
-                path: child_abs.clone(),
-                source,
-            })?;
-            let kind = file_kind::classify_resolved_file_for_platform(
-                is_unix,
-                file_kind::owner_exec_bit(&meta),
-                &child_rel,
-                dir_sides.side_kinds(&child_rel),
-                wc_state.records.get(&child_rel).map(|r| &r.state),
-            )?;
-            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            out.insert(child_rel, Entry { kind, target });
-        } else if ft.is_dir() {
-            scan_dir_into_flat(
-                repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
-            )?;
+        match classify_metadata_at(&child_abs, &meta) {
+            FsEntryKind::Symlink => {
+                let link = fs::read_link(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
+                    KernelError::InvalidParams(
+                        "symlink target is not valid Unicode on this platform",
+                    ),
+                ))?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(
+                    child_rel,
+                    Entry {
+                        kind: EntryKind::Symlink,
+                        target,
+                    },
+                );
+            }
+            FsEntryKind::RealFile => {
+                let bytes = fs::read(&child_abs).map_err(|source| CliError::Io {
+                    path: child_abs.clone(),
+                    source,
+                })?;
+                let kind = file_kind::classify_resolved_file_for_platform(
+                    is_unix,
+                    file_kind::owner_exec_bit(&meta),
+                    &child_rel,
+                    dir_sides.side_kinds(&child_rel),
+                    wc_state.records.get(&child_rel).map(|r| &r.state),
+                )?;
+                let target =
+                    store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
+                out.insert(child_rel, Entry { kind, target });
+            }
+            FsEntryKind::RealDir => {
+                scan_dir_into_flat(
+                    repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+                )?;
+            }
+            FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
         }
     }
     Ok(())
