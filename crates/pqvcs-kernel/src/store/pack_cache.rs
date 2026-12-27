@@ -394,10 +394,24 @@ impl PackCache {
         Ok(self.lookup_hit(id, false)?.is_some())
     }
 
+    /// Reads and verifies `id` from fresh cached pack indexes without forcing a
+    /// directory rescan on a miss.
+    pub(super) fn get_cached(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
+        self.get_with_rescan(id, false)
+    }
+
     /// Reads and verifies `id` from the cached packfiles, or returns `Ok(None)` if absent.
     #[doc(hidden)]
     pub fn get(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
-        let Some((pack_path, hit)) = self.lookup_hit(id, true)? else {
+        self.get_with_rescan(id, true)
+    }
+
+    fn get_with_rescan(
+        &self,
+        id: &ObjectId,
+        rescan_on_miss: bool,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        let Some((pack_path, hit)) = self.lookup_hit(id, rescan_on_miss)? else {
             return Ok(None);
         };
         let pack = self.get_or_open_pack(&pack_path, id)?;

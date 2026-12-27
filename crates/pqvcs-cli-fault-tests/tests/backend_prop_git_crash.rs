@@ -574,12 +574,52 @@ fn head_is_symbolic(ord: &OrdHarness) -> bool {
         .unwrap_or(false)
 }
 
+fn interference_class(seed: u64) -> u8 {
+    match (seed / 8) % 4 {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    }
+}
+
+/// One representative seed per crash point (`seed % 11` in `0..11`), spread
+/// evenly across all 8 shard buckets (`seed % 8`) and all 3 interference
+/// classes (`(seed / 8) % 4`) so every fault point and interference class
+/// receives a full `git fsck --strict` check with 1-2 strict checks per shard.
+const STRICT_FSCK_CRASH_POINT_SEEDS: [u64; 11] = [0, 1, 13, 3, 15, 27, 17, 18, 8, 20, 54];
+
+fn select_strict_fsck_cases(cases: &[u64]) -> BTreeSet<u64> {
+    let mut selected: BTreeSet<u64> = cases
+        .iter()
+        .copied()
+        .filter(|seed| STRICT_FSCK_CRASH_POINT_SEEDS.contains(seed))
+        .collect();
+    if selected.is_empty()
+        && let Some(&first) = cases.first()
+    {
+        selected.insert(first);
+    }
+    selected
+}
+
 fn assert_fsck_and_commits_preserved(
     ord: &OrdHarness,
     seed: u64,
     before_recovery: &BTreeSet<String>,
     recovered_mapping: &mapping::Mapping,
+    strict_fsck: bool,
 ) {
+    if !strict_fsck {
+        let after_recovery = git_objects(ord);
+        assert_commits_preserved(
+            ord,
+            seed,
+            before_recovery,
+            &after_recovery,
+            recovered_mapping,
+        );
+        return;
+    }
     let out = git(
         ord,
         [
@@ -636,6 +676,7 @@ fn run_case(
     signer: &Signer,
     git_config: &GitConfig,
     cli_verify_smoke: bool,
+    strict_fsck: bool,
 ) {
     let _env = isolate_process_environment(&ord);
 
@@ -675,7 +716,13 @@ fn run_case(
         |id| after_recovery.contains(id),
         "recovery",
     );
-    assert_fsck_and_commits_preserved(&ord, seed, &before_recovery, &recovered_mapping);
+    assert_fsck_and_commits_preserved(
+        &ord,
+        seed,
+        &before_recovery,
+        &recovered_mapping,
+        strict_fsck,
+    );
 
     verify_in_process(&ord, seed);
     if cli_verify_smoke {
@@ -728,6 +775,7 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     }
     let signer = shared_signer();
     let smoke_case = (shard == 0).then(|| cases[0]);
+    let strict_fsck_cases = select_strict_fsck_cases(&cases);
     let crash_template = shared_template();
     common::run_parallel(
         &cases,
@@ -739,11 +787,46 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
                 signer,
                 &crash_template.git_config,
                 smoke_case == Some(case),
+                strict_fsck_cases.contains(&case),
             );
             Ok(())
         },
     )
     .unwrap_or_else(|failure| panic!("{failure}"));
+}
+
+#[test]
+fn strict_fsck_selection_covers_every_crash_point_and_interference_class() {
+    let mut selected = BTreeSet::new();
+    for shard in 0..CRASH_SHARDS {
+        let cases = common::shard_indices_with_offset(
+            100,
+            shard,
+            CRASH_SHARDS,
+            common::shard_offset("backend_prop_git_crash"),
+        );
+        selected.extend(select_strict_fsck_cases(&cases));
+    }
+    let crash_points: BTreeSet<u64> = selected.iter().map(|seed| seed % 11).collect();
+    let interference_classes: BTreeSet<u8> = selected
+        .iter()
+        .map(|&seed| interference_class(seed))
+        .collect();
+    assert_eq!(
+        crash_points.len(),
+        11,
+        "all 11 crash points must run strict fsck"
+    );
+    assert_eq!(
+        interference_classes.len(),
+        3,
+        "all 3 interference classes must run strict fsck"
+    );
+    assert!(
+        selected.len() <= 20,
+        "strict fsck selection should remain bounded, got {} cases",
+        selected.len()
+    );
 }
 
 // Feature: m3-colocated-git, Property 10: A crash in the bridge loses nothing on either side

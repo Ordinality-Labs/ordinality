@@ -131,7 +131,7 @@ gh api repos/Ordinality-Labs/ordinality \
   --jq '{default_branch, description, homepage, has_pages, has_discussions, delete_branch_on_merge, topics}'
 
 gh api repos/Ordinality-Labs/ordinality/community/profile \
-  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name}'
+  --jq '{health_percentage, code_of_conduct: .files.code_of_conduct.name, issue_template: .files.issue_template.html_url}'
 
 # Confirm live HTTP 200 responses for the hosted walkthrough and Discussions.
 curl -fsSI https://ordinality-labs.github.io/ordinality/ | head -n 1
@@ -147,7 +147,7 @@ Expected output confirms:
 - `"has_discussions": true` with `/discussions` returning HTTP 200
 - `"delete_branch_on_merge": true`
 - all curated preview-honest topics above
-- `"health_percentage": 100` with `CODE_OF_CONDUCT.md` detected on `main`
+- `"health_percentage": 100` with both `CODE_OF_CONDUCT.md` and a Markdown issue template (`.github/ISSUE_TEMPLATE/documentation.md`, alongside the structured YAML forms) detected on `main`
 
 ---
 
@@ -155,13 +155,14 @@ Expected output confirms:
 
 ### Background inventory
 
-At the storefront audit snapshot, `origin` accumulated 670 remote branches
-(growing from 343+ in an earlier snapshot), primarily historical task and
-automation refs (`stitch/*`, `m4-task-*`, `m8/*`, `SCRUM-*`, `m4/*`, `devin/*`,
-`cursor/*`, `dependabot/*`). Because many pull requests were squash-merged into
-`main`, `git branch -r --merged origin/main` alone does not identify every
-merged branch; this runbook cross-checks live GitHub pull request state before
-classifying candidates.
+At the latest storefront audit snapshot, `origin` accumulated 1,313 remote
+branches (growing from 670 and 343+ in earlier snapshots), primarily historical
+task and automation refs (`1,057` `stitch/*`, `103` `m4-task-*`, `47` `m8/*`,
+`16` `SCRUM-*`, `10` `m4/*`, `6` `dependabot/*`, `4` `devin/*`, `4` `m5-task-*`,
+`2` `cursor/*`, and `64` other refs). Because many pull requests were
+squash-merged into `main`, `git branch -r --merged origin/main` alone does not
+identify every merged branch; this runbook cross-checks live GitHub pull request
+state before classifying candidates.
 
 ### Mandatory exclusions (never delete)
 
@@ -179,8 +180,8 @@ The dry-run audit must unconditionally exclude:
 ### Step 1: Read-only dry-run audit
 
 Run the following read-only audit into a temporary directory. It modifies no
-remote refs and produces `excluded.txt`, `candidates.txt`, and `review.tsv` for
-maintainer inspection.
+remote refs and produces `excluded.txt`, `candidates.txt`, and
+`manual-review.txt` for maintainer inspection.
 
 ```bash
 AUDIT_DIR="$(mktemp -d)"
