@@ -387,6 +387,36 @@ def normalize_repo_path(raw: str) -> str:
     return path
 
 
+_RATCHET_CLASSIFY_SOURCE: Any = None
+_RATCHET_CLASSIFY_LOADED = False
+
+
+def _load_classify_source() -> Any:
+    global _RATCHET_CLASSIFY_SOURCE, _RATCHET_CLASSIFY_LOADED
+    if _RATCHET_CLASSIFY_LOADED:
+        return _RATCHET_CLASSIFY_SOURCE
+    _RATCHET_CLASSIFY_LOADED = True
+    try:
+        from scripts.check_file_size_ratchet import classify_source
+    except ModuleNotFoundError:
+        repo_root = AUTOMATION_DIR.parents[1] if len(AUTOMATION_DIR.parents) >= 2 else None
+        if (
+            repo_root is not None
+            and (repo_root / "scripts" / "check_file_size_ratchet.py").is_file()
+        ):
+            repo_root_str = str(repo_root)
+            if repo_root_str not in sys.path:
+                sys.path.insert(0, repo_root_str)
+            try:
+                from scripts.check_file_size_ratchet import classify_source
+            except ModuleNotFoundError:
+                classify_source = None
+        else:
+            classify_source = None
+    _RATCHET_CLASSIFY_SOURCE = classify_source
+    return classify_source
+
+
 def discover_test_modules(automation_dir: Path = AUTOMATION_DIR) -> list[str]:
     return sorted(
         path.stem
@@ -401,6 +431,9 @@ def select_modules_for_paths(
 ) -> list[str]:
     all_modules = sorted(discovered) if discovered is not None else discover_test_modules()
     discovered_set = set(all_modules)
+    classify_source = (
+        _load_classify_source() if "test_file_size_ratchet" in discovered_set else None
+    )
     selected: set[str] = set()
     saw_path = False
 
@@ -440,6 +473,9 @@ def select_modules_for_paths(
                 if module not in discovered_set:
                     return all_modules
                 selected.add(module)
+
+        if classify_source is not None and classify_source(path) is not None:
+            selected.add("test_file_size_ratchet")
 
     if not saw_path or not selected:
         return all_modules
