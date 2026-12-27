@@ -302,7 +302,7 @@ pub(in crate::cli) fn resolve_top_level_help(
 }
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_PLAIN: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync
 
 Usage: ord [OPTIONS] <COMMAND>
 
@@ -336,13 +336,13 @@ Options:
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.
 
-Early developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.
+Early developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.
 
 Usage: ord [OPTIONS] <COMMAND>
 
@@ -391,6 +391,7 @@ Agent control, proofs, and verification:
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path
   key          Export, list, label, and manage local trust for signer keys
+  hosted       Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync
 
 Inspection and Git colocation:
   show         Show revision metadata, signer provenance, and diff output
@@ -455,13 +456,10 @@ Options:
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
   ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_SHORT_HELP_ANSI: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync
 
 \x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>
 
@@ -495,13 +493,13 @@ Options:
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 51 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
-Local-first signed, undoable version control with Git colocation, coding-agent attribution, and offline proof verification.
+Local-first signed, undoable version control with Git colocation, coding-agent attribution, offline proof verification, and optional self-hosted governance appliance sync.
 
-Early developer preview: runs locally with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and opt-in `--features hosted-client` sync. Every change is recorded as a signed operation, and `ord undo` takes it back.
+Early developer preview: offline-first by default with no remote server or daemon, contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git` remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`), `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and `--repo`), and explicit self-hosted appliance sync (`ord hosted`, included by default via `--features hosted-client` or omitted with `--no-default-features --features mldsa-context`). Every change is recorded as a signed operation, and `ord undo` takes it back.
 
 \x1b[1m\x1b[4mUsage:\x1b[0m \x1b[1mord\x1b[0m [OPTIONS] <COMMAND>
 
@@ -550,6 +548,7 @@ Agent control, proofs, and verification:
   provenance   Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline)
   who          Show this computer's key, or who changed a path
   key          Export, list, label, and manage local trust for signer keys
+  hosted       Manage enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync
 
 Inspection and Git colocation:
   show         Show revision metadata, signer provenance, and diff output
@@ -614,7 +613,4 @@ Options:
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
   ord help templates   Complete log template placeholders, escapes, and styling rules
-
-Experimental preview commands (hidden from the default list):
-  Run `ord hosted --help` (offline enrollment pins/policies by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) to opt in.
 ";

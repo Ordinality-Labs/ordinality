@@ -19,7 +19,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 50 local commands covering everyday version control,
+The `ord` CLI ships 51 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -79,6 +79,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
 | `ord who` | Show this computer's device key, or who changed a path. |
 | `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
+| `ord hosted` | Manage local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, `login`, `policy-pull`, `proof-push`, `sync-status`). |
 
 ### Inspection and Git colocation
 
@@ -96,6 +97,3 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord sparse` | Manage Git sparse-checkout patterns in a colocated repository (`init`, `set`, `add`, `list`, `disable`) while preserving skip-worktree index tracking. |
 | `ord pr` | Check readiness offline, or list, view, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks, manage daily lifecycle, review (including inline comments), or merge pull or merge requests on GitHub or GitLab via `gh`/`glab` (`check`, `list`, `view`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
 | `ord rehearse` | Rehearse candidate branches and pull requests in memory without modifying the working copy or refs (`inventory`, `pairs`, `plan`, `package`, `pr`). |
-
-> **Experimental preview command (hidden from default `ord --help`):**
-> `ord hosted` (offline enrollment pins, signed policies, and sync gates by default; opt-in `--features hosted-client` adds TLS appliance sync and HTTPS bundle fetches) remains available for opted-in evaluation and qualification. Run `ord hosted --help` to inspect its subcommands.
