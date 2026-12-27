@@ -7,6 +7,7 @@
 //! non-blocking on both Linux and Windows.
 
 mod locks;
+pub(crate) use locks::detect_foreign_path;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{File, TryLockError};
