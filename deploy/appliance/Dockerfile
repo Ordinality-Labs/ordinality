@@ -27,6 +27,11 @@ RUN RUSTUP_TOOLCHAIN="${RUST_VERSION}" cargo build --release --locked \
 
 FROM ${RUNTIME_IMAGE} AS runtime
 
+LABEL org.opencontainers.image.title="Ordinality Self-Hosted Governance Appliance" \
+      org.opencontainers.image.description="Single-tenant self-hosted Ordinality governance appliance (pqvcs-m8-production-service, pqvcs-hosted-service, pqvcs-appliance) with OIDC IAM and SIEM JSONL audit export." \
+      org.opencontainers.image.source="https://github.com/Ordinality-Labs/ordinality" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
@@ -47,6 +52,6 @@ RUN chmod 0755 \
 USER ordinality:ordinality
 WORKDIR /var/lib/ordinality
 
-EXPOSE 8443 8444 8445 8446 8447
+EXPOSE 8443 8444 8445 8446 8447 8448
 ENTRYPOINT ["/usr/local/bin/pqvcs-m8-production-service"]
 CMD ["--config", "/var/lib/ordinality/service-config.json"]

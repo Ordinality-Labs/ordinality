@@ -7,15 +7,15 @@ use pqvcs_hosted_store::transaction::{
 use pqvcs_hosted_store::{HostedAuditReplay, HostedStateStore, PendingResolution};
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::FenceToken;
-use pqvcs_server_hosted::hosted_archive::{
+use pqvcs_server_hosted_ops::hosted_operations::AuditChain;
+use pqvcs_server_hosted_runtime::hosted_archive::{
     ArchiveReceipt, CancellationReceipt, DeletionReport, ExportArtifact, ProofSetInput,
 };
-use pqvcs_server_hosted::hosted_exit::TrustedServiceTime;
-use pqvcs_server_hosted::hosted_scope::{
+use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
+use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_ops::hosted_operations::AuditChain;
-use pqvcs_server_proofs::change_proof::{self, sha384};
+use pqvcs_server_proofs_change::change_proof::{self, sha384};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
 use crate::control_plane::FencedOperationExecutor;
@@ -52,7 +52,10 @@ pub struct LifecycleWorker<S> {
 
 impl<S> LifecycleWorker<S>
 where
-    S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore + Send + 'static,
+    S: HostedStateStore
+        + pqvcs_server_hosted_runtime::hosted_archive::HostedArchiveStore
+        + Send
+        + 'static,
 {
     /// Creates a worker using the scoped archive reducer state subject.
     pub fn new(store: S) -> Self {
@@ -325,7 +328,7 @@ where
         if !scope_service.authorized(
             caller,
             &input.scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::WriteEvidence,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::WriteEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -333,10 +336,10 @@ where
             return Err(malformed("archive inventory mismatch"));
         }
         let mut source =
-            pqvcs_server_proofs::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
-        let bundle = pqvcs_server_proofs::offline_bundle::read_change_proof_bundle(
+            pqvcs_server_proofs_change::offline_bundle::SliceBundleBytes::new(&input.proof_bytes);
+        let bundle = pqvcs_server_proofs_change::offline_bundle::read_change_proof_bundle(
             &mut source,
-            &pqvcs_server_proofs::offline_bundle::OfflineBundleBudget::default(),
+            &pqvcs_server_proofs_change::offline_bundle::OfflineBundleBudget::default(),
         )
         .map_err(|_| malformed("canonical change proof"))?;
         if !proof_matches_scope(&bundle.envelope, &input.scope)? {
@@ -441,7 +444,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::ExportEvidence,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::ExportEvidence,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
@@ -616,7 +619,7 @@ where
         if !scope_service.authorized(
             caller,
             scope,
-            pqvcs_server_hosted::hosted_scope::HostedOperation::ChangeRetention,
+            pqvcs_server_hosted_runtime::hosted_scope::HostedOperation::ChangeRetention,
         ) {
             return Ok(HostOutcome::DenyScope);
         }
