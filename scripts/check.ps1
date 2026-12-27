@@ -2388,13 +2388,13 @@ try {
         if (-not $hadPrimitiveBoundary -or [string]::IsNullOrEmpty($env:PQVCS_PRIMITIVE_BOUNDARY)) {
             $boundaryTargetDir = Resolve-CargoTargetDir
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-server-identity --example aws_lc_primitive_boundary }
+                Record-CargoJsonUnits "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-bench --example aws_lc_primitive_boundary }
             } else {
-                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-server-identity --example aws_lc_primitive_boundary }
+                Step "cargo build (aws_lc_primitive_boundary)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-bench --example aws_lc_primitive_boundary }
             }
             $boundaryExeName = if ($IsLinux -or $IsMacOS) { "aws_lc_primitive_boundary" } else { "aws_lc_primitive_boundary.exe" }
             $boundaryCandidate = Join-Path (Join-Path (Join-Path $boundaryTargetDir "debug") "examples") $boundaryExeName
-            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-server-identity --example aws_lc_primitive_boundary." }
+            if (-not (Test-Path -LiteralPath $boundaryCandidate -PathType Leaf)) { throw "Expected aws_lc_primitive_boundary binary at $boundaryCandidate after cargo build -p pqvcs-bench --example aws_lc_primitive_boundary." }
             $boundaryEnvValue = $boundaryCandidate.Replace('\', '/')
             if ($boundaryEnvValue -match '\s') { $boundaryEnvValue = '"' + $boundaryEnvValue.Replace('"', '\"') + '"' }
             $localPrimitiveBoundary = $boundaryEnvValue

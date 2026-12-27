@@ -807,7 +807,7 @@ class CheckShCiStaticBehaviorTest(CheckShCiStaticScriptOnlyMixin, unittest.TestC
         self.assertNotIn("--no-default-features", fw_build_calls[0])
         boundary_build_calls = [
             c for c in calls_st
-            if c[:1] == ["build"] and "pqvcs-server-identity" in c and "aws_lc_primitive_boundary" in c
+            if c[:1] == ["build"] and "pqvcs-bench" in c and "aws_lc_primitive_boundary" in c
         ]
         self.assertEqual(len(boundary_build_calls), 1, boundary_build_calls)
         self.assertTrue(
