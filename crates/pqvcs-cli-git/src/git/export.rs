@@ -51,7 +51,7 @@ pub fn export(
     export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
-mod batch;
+pub(crate) mod batch;
 #[doc(hidden)]
 pub use batch::export_with_config;
 pub(crate) use batch::{flush_export_batch_and_writer, stage_export_with_batch};

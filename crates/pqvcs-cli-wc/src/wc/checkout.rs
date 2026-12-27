@@ -2013,6 +2013,20 @@ impl<'a> Ctx<'a> {
 
     /// Records `state` at `path`, with the disk's size and modification time.
     fn set_record(&mut self, path: &[u8], state: PathState) {
+        self.set_record_with_metadata(
+            path,
+            state,
+            #[cfg(windows)]
+            None,
+        );
+    }
+
+    fn set_record_with_metadata(
+        &mut self,
+        path: &[u8],
+        state: PathState,
+        #[cfg(windows)] captured: Option<WindowsRecordMetadata>,
+    ) {
         let (size, mtime, fingerprint) = if matches!(&state, PathState::Unmaterialized { .. }) {
             (0, 0, None)
         } else {
@@ -2064,11 +2078,17 @@ impl<'a> Ctx<'a> {
             }
             #[cfg(windows)]
             {
-                abs_path(self.root(), path)
-                    .and_then(|a| {
-                        pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
-                    })
-                    .unwrap_or((0, 0, None))
+                if let Some(meta) = captured {
+                    dir_cache::note_windows_set_record_captured_hit();
+                    meta
+                } else {
+                    dir_cache::note_windows_set_record_path_open();
+                    abs_path(self.root(), path)
+                        .and_then(|a| {
+                            pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
+                        })
+                        .unwrap_or((0, 0, None))
+                }
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -2748,6 +2768,7 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         e: &Entry,
         prepared: PreparedWrite,
+        #[cfg(windows)] captured_metadata: Option<WindowsRecordMetadata>,
     ) -> Result<(), CliError> {
         let (abs, staged) = match prepared {
             PreparedWrite::Skip => return Ok(()),
@@ -2871,7 +2892,14 @@ impl<'a> Ctx<'a> {
                             Staged::Temp { state, .. } => (state, true),
                             Staged::Absent { state } => (state, false),
                         };
-                        self.set_record(path, st);
+                        #[cfg(windows)]
+                        let captured_metadata = if present { captured_metadata } else { None };
+                        self.set_record_with_metadata(
+                            path,
+                            st,
+                            #[cfg(windows)]
+                            captured_metadata,
+                        );
                         self.note_listing(path, present);
                         self.report.written.push(path.to_vec());
                     }
@@ -2896,27 +2924,6 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-    }
-
-    /// Writes the target entry `e` at `path` (design.md, "CLI: checkout",
-    /// step 4).
-    fn write(&mut self, path: &[u8], e: &Entry) -> Result<(), CliError> {
-        let mut prepared = self.stage_write(path, e)?;
-        if let PreparedWrite::Staged {
-            abs,
-            staged,
-            pending_sync,
-        } = &mut prepared
-            && let PendingSync::File(file) = std::mem::take(pending_sync)
-        {
-            let res = file.sync_all();
-            drop(file);
-            if let Err(err) = res {
-                staged.cleanup();
-                return Err(CliError::io(abs.as_path(), err));
-            }
-        }
-        self.commit_prepared_write(path, e, prepared)
     }
 
     /// Working-copy relative parent directories that Step 4 may modify:
@@ -2976,42 +2983,9 @@ impl<'a> Ctx<'a> {
     }
 }
 
-enum Staged {
-    Temp {
-        temp: PathBuf,
-        dir_link: bool,
-        state: PathState,
-    },
-    Absent {
-        state: PathState,
-    },
-}
-
-impl Staged {
-    fn cleanup(&self) {
-        if let Self::Temp { temp, dir_link, .. } = self {
-            let _ = remove_entry(temp, *dir_link);
-        }
-    }
-}
-
-struct StagedGuard(Option<Staged>);
-
-impl StagedGuard {
-    fn cleanup(&mut self) {
-        if let Some(staged) = self.0.take() {
-            staged.cleanup();
-        }
-    }
-}
-
-impl Drop for StagedGuard {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
-}
-
-use self::staging::{BatchGuard, PreparedWrite};
+#[cfg(windows)]
+use self::staging::WindowsRecordMetadata;
+use self::staging::{BatchGuard, PreparedWrite, Staged, StagedGuard};
 
 #[allow(clippy::too_many_arguments)]
 fn run(
