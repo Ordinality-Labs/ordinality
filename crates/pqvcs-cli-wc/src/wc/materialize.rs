@@ -930,37 +930,7 @@ fn remove_path_verified_fallback(abs: &Path) -> Result<(), CliError> {
 
 #[cfg(not(unix))]
 fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(CliError::io(dir, e)),
-    };
-    for entry_res in entries {
-        let entry = entry_res.map_err(|e| CliError::io(dir, e))?;
-        let child = entry.path();
-        match fs::symlink_metadata(&child) {
-            Ok(m) if is_real_dir_metadata(&m) => remove_dir_tree_non_unix(&child)?,
-            Ok(m) => {
-                let res = if is_dir_link(&m) || (m.is_dir() && is_reparse_point(&m)) {
-                    fs::remove_dir(&child)
-                } else {
-                    fs::remove_file(&child)
-                };
-                match res {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(CliError::io(child.as_path(), e)),
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(CliError::io(child.as_path(), e)),
-        }
-    }
-    match fs::remove_dir(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(CliError::io(dir, e)),
-    }
+    pqvcs_cli_core::helpers::remove_dir_tree_no_follow(dir).map(|_| ())
 }
 
 #[cfg(test)]
