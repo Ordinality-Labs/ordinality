@@ -298,6 +298,7 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/generate_firewall_graph.py",
     "actions/cargo-registry-cache/*",
     "actions/export-gha-cache-env/*",
+    "actions/restore-aws-lc-prefix/*",
     "actions/setup-ci-tools/*",
 )
 

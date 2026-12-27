@@ -359,3 +359,423 @@ fn stack_ref_checks_use_single_for_each_ref_and_skip_merge_base_when_oids_match(
     drop(env_guard);
     let _ = fs::remove_dir_all(&log_dir);
 }
+
+#[test]
+fn effective_config_and_cache_round_trip_branch_tracking_and_fetch_refspecs() {
+    use std::path::PathBuf;
+
+    use pqvcs_cli_git::git::config::{
+        effective_config, parse_cache, parse_config_output, render_cache, Cache, FileKey,
+    };
+
+    let entries: &[(&[u8], &[u8])] = &[
+        (b"branch.main.remote", b"origin"),
+        (b"branch.main.merge", b"refs/heads/main"),
+        // Case-sensitive subsection names must stay distinct.
+        (b"Branch.Feature/Upper.Remote", b"Upstream"),
+        (b"Branch.Feature/Upper.Merge", b"refs/heads/upper"),
+        (b"branch.feature/upper.remote", b"."),
+        (b"branch.feature/upper.merge", b"main"),
+        // Branch name containing '=' must round-trip cleanly through config-cache.
+        (b"branch.eq=branch.remote", b"origin"),
+        (b"branch.eq=branch.merge", b"refs/heads/eq=branch"),
+        // Later empty value clears branch tracking.
+        (b"branch.cleared.remote", b"origin"),
+        (b"branch.cleared.remote", b""),
+        (b"branch.cleared.merge", b"refs/heads/cleared"),
+        (b"branch.cleared.merge", b""),
+        // Empty remote.<name>.fetch resets earlier refspecs.
+        (
+            b"remote.origin.fetch",
+            b"+refs/heads/old/*:refs/remotes/origin/old/*",
+        ),
+        (b"remote.origin.fetch", b""),
+        (
+            b"remote.origin.fetch",
+            b"+refs/heads/*:refs/remotes/origin/*",
+        ),
+        (
+            b"remote.origin.fetch",
+            b"+refs/tags/release/*:refs/remotes/origin/tags/*",
+        ),
+        (
+            b"Remote.Upstream.Fetch",
+            b"+refs/heads/*:refs/remotes/Upstream/*",
+        ),
+    ];
+
+    let mut raw = Vec::new();
+    for (key, value) in entries {
+        raw.extend_from_slice(b"file:x\0");
+        raw.extend_from_slice(key);
+        raw.push(b'\n');
+        raw.extend_from_slice(value);
+        raw.push(0);
+    }
+
+    let parsed_entries = parse_config_output(&raw).expect("parse config output");
+    let cfg = effective_config(&parsed_entries).expect("effective_config");
+
+    assert_eq!(
+        cfg.branch_remotes.get(b"main".as_slice()),
+        Some(&b"origin".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_merges.get(b"main".as_slice()),
+        Some(&b"refs/heads/main".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_remotes.get(b"Feature/Upper".as_slice()),
+        Some(&b"Upstream".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_remotes.get(b"feature/upper".as_slice()),
+        Some(&b".".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_remotes.get(b"eq=branch".as_slice()),
+        Some(&b"origin".to_vec())
+    );
+    assert_eq!(
+        cfg.branch_merges.get(b"eq=branch".as_slice()),
+        Some(&b"refs/heads/eq=branch".to_vec())
+    );
+    assert!(!cfg.branch_remotes.contains_key(b"cleared".as_slice()));
+    assert!(!cfg.branch_merges.contains_key(b"cleared".as_slice()));
+    assert_eq!(
+        cfg.remote_fetches.get(b"origin".as_slice()),
+        Some(&vec![
+            b"+refs/heads/*:refs/remotes/origin/*".to_vec(),
+            b"+refs/tags/release/*:refs/remotes/origin/tags/*".to_vec(),
+        ])
+    );
+    assert_eq!(
+        cfg.remote_fetches.get(b"Upstream".as_slice()),
+        Some(&vec![b"+refs/heads/*:refs/remotes/Upstream/*".to_vec()])
+    );
+
+    let cache = Cache {
+        version: (2, 44, 0),
+        binary: FileKey {
+            path: PathBuf::from("git"),
+            size: 1,
+            mtime_ns: 2,
+        },
+        git_dir: PathBuf::from("/tmp/example/.git"),
+        files: Vec::new(),
+        candidates: Vec::new(),
+        home: None,
+        xdg_config_home: None,
+        git_config_nosystem: None,
+        userprofile: None,
+        ord_git: None,
+        path: None,
+        pathext: None,
+        msystem: None,
+        config: cfg.clone(),
+    };
+    let rendered = render_cache(&cache);
+    assert!(rendered.starts_with("format = 8\n"));
+    let round_tripped = parse_cache(rendered.as_bytes()).expect("parse rendered cache");
+    assert_eq!(round_tripped.config.branch_remotes, cfg.branch_remotes);
+    assert_eq!(round_tripped.config.branch_merges, cfg.branch_merges);
+    assert_eq!(round_tripped.config.remote_fetches, cfg.remote_fetches);
+}
+
+#[cfg(unix)]
+#[test]
+fn observe_branch_upstream_resolves_in_process_and_falls_back_only_when_needed() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use pqvcs_cli_core::env::EnvGuard;
+    use pqvcs_cli_git::git::binary::Git;
+    use pqvcs_cli_git::git::config;
+    use pqvcs_cli_git::git::refs;
+    use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-git-observe-branch-upstream-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let root = dir.join("repo");
+    fs::create_dir_all(&root).unwrap();
+
+    let run_real_git = |args: &[&str], ts: &str| -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .env("GIT_AUTHOR_DATE", format!("{ts} +0000"))
+            .env("GIT_COMMITTER_DATE", format!("{ts} +0000"))
+            .output()
+            .expect("run real git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    run_real_git(&["init", "--initial-branch=main"], "1700000000");
+    run_real_git(&["config", "user.name", "Tester"], "1700000000");
+    run_real_git(
+        &["config", "user.email", "tester@example.invalid"],
+        "1700000000",
+    );
+    run_real_git(
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+        "1700000000",
+    );
+
+    // Base commit on main.
+    fs::write(root.join("base.txt"), "base\n").unwrap();
+    run_real_git(&["add", "base.txt"], "1700000001");
+    run_real_git(&["commit", "-m", "base"], "1700000001");
+    let base_sha = run_real_git(&["rev-parse", "HEAD"], "1700000001");
+
+    // 1. Synced branch: main tracks origin/main at base_sha.
+    run_real_git(
+        &["update-ref", "refs/remotes/origin/main", &base_sha],
+        "1700000001",
+    );
+    run_real_git(
+        &["branch", "--set-upstream-to=origin/main", "main"],
+        "1700000001",
+    );
+
+    // 2. Diverged branch: ahead 2, behind 1 relative to origin/diverged.
+    run_real_git(&["checkout", "-b", "diverged"], "1700000002");
+    fs::write(root.join("u1.txt"), "u1\n").unwrap();
+    run_real_git(&["add", "u1.txt"], "1700000002");
+    run_real_git(&["commit", "-m", "upstream-1"], "1700000002");
+    let upstream_div_sha = run_real_git(&["rev-parse", "HEAD"], "1700000002");
+    run_real_git(
+        &[
+            "update-ref",
+            "refs/remotes/origin/diverged",
+            &upstream_div_sha,
+        ],
+        "1700000002",
+    );
+    run_real_git(&["reset", "--hard", &base_sha], "1700000003");
+    fs::write(root.join("l1.txt"), "l1\n").unwrap();
+    run_real_git(&["add", "l1.txt"], "1700000003");
+    run_real_git(&["commit", "-m", "local-1"], "1700000003");
+    fs::write(root.join("l2.txt"), "l2\n").unwrap();
+    run_real_git(&["add", "l2.txt"], "1700000004");
+    run_real_git(&["commit", "-m", "local-2"], "1700000004");
+    run_real_git(
+        &["branch", "--set-upstream-to=origin/diverged", "diverged"],
+        "1700000004",
+    );
+
+    // 3. Gone upstream: branch configured to track deleted origin/gone-branch.
+    run_real_git(&["checkout", "-b", "gone-branch", &base_sha], "1700000005");
+    run_real_git(
+        &["config", "branch.gone-branch.remote", "origin"],
+        "1700000005",
+    );
+    run_real_git(
+        &[
+            "config",
+            "branch.gone-branch.merge",
+            "refs/heads/gone-branch",
+        ],
+        "1700000005",
+    );
+
+    // 4. Untracked branch in a repo where other branches track upstreams.
+    run_real_git(&["checkout", "-b", "untracked", &base_sha], "1700000006");
+
+    // 5. Local '.' upstream tracking main (ahead 1, behind 0).
+    run_real_git(&["checkout", "-b", "local-track", &base_sha], "1700000007");
+    fs::write(root.join("local-track.txt"), "lt\n").unwrap();
+    run_real_git(&["add", "local-track.txt"], "1700000007");
+    run_real_git(&["commit", "-m", "local-track-1"], "1700000007");
+    run_real_git(
+        &["branch", "--set-upstream-to=main", "local-track"],
+        "1700000007",
+    );
+
+    // 6. Exotic remote refspec (negative refspec -> must fall back to single-branch for-each-ref).
+    run_real_git(
+        &[
+            "remote",
+            "add",
+            "exotic",
+            "https://example.invalid/exotic.git",
+        ],
+        "1700000008",
+    );
+    run_real_git(
+        &[
+            "config",
+            "--add",
+            "remote.exotic.fetch",
+            "^refs/heads/ignored",
+        ],
+        "1700000008",
+    );
+    run_real_git(
+        &["checkout", "-b", "exotic-branch", &base_sha],
+        "1700000008",
+    );
+    run_real_git(
+        &["update-ref", "refs/remotes/exotic/exotic-branch", &base_sha],
+        "1700000008",
+    );
+    run_real_git(
+        &[
+            "branch",
+            "--set-upstream-to=exotic/exotic-branch",
+            "exotic-branch",
+        ],
+        "1700000008",
+    );
+
+    // Set up logging git wrapper.
+    let log_file = dir.join("git.log");
+    let wrapper = dir.join("git-wrapper.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nexec git \"$@\"\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut env_guard = EnvGuard::new();
+    env_guard.set("ORD_GIT", &wrapper);
+    let git = Git::find(&root).expect("find wrapped git");
+    let cfg = config::read_uncached(&git).expect("read config");
+    let state = refs::read_state(git.git_dir(), &cfg, &git).expect("read state");
+
+    let clear_log = || {
+        let _ = fs::remove_file(&log_file);
+    };
+    let read_log = || fs::read_to_string(&log_file).unwrap_or_default();
+
+    // Synced branch -> 0 Git spawns.
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"main"),
+        Some(BranchUpstream {
+            name: b"origin/main".to_vec(),
+            full_ref: b"refs/remotes/origin/main".to_vec(),
+            ahead: 0,
+            behind: 0,
+            gone: false,
+        })
+    );
+    assert!(
+        read_log().is_empty(),
+        "expected 0 spawns for synced branch, log={}",
+        read_log()
+    );
+
+    // Diverged branch -> 0 Git spawns, exact (ahead=2, behind=1).
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"diverged"),
+        Some(BranchUpstream {
+            name: b"origin/diverged".to_vec(),
+            full_ref: b"refs/remotes/origin/diverged".to_vec(),
+            ahead: 2,
+            behind: 1,
+            gone: false,
+        })
+    );
+    assert!(
+        read_log().is_empty(),
+        "expected 0 spawns for diverged branch, log={}",
+        read_log()
+    );
+
+    // Gone upstream -> 0 Git spawns.
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"gone-branch"),
+        Some(BranchUpstream {
+            name: b"origin/gone-branch".to_vec(),
+            full_ref: b"refs/remotes/origin/gone-branch".to_vec(),
+            ahead: 0,
+            behind: 0,
+            gone: true,
+        })
+    );
+    assert!(
+        read_log().is_empty(),
+        "expected 0 spawns for gone upstream, log={}",
+        read_log()
+    );
+
+    // Untracked branch in repo with other tracked branches -> 0 Git spawns, None.
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"untracked"),
+        None
+    );
+    assert!(
+        read_log().is_empty(),
+        "expected 0 spawns for untracked branch, log={}",
+        read_log()
+    );
+
+    // Local '.' upstream -> 0 Git spawns, ahead 1.
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"local-track"),
+        Some(BranchUpstream {
+            name: b"main".to_vec(),
+            full_ref: b"refs/heads/main".to_vec(),
+            ahead: 1,
+            behind: 0,
+            gone: false,
+        })
+    );
+    assert!(
+        read_log().is_empty(),
+        "expected 0 spawns for local '.' upstream, log={}",
+        read_log()
+    );
+
+    // Exotic refspec -> falls back to single-branch `git for-each-ref`.
+    clear_log();
+    assert_eq!(
+        observe_branch_upstream(&git, &cfg, &state, b"exotic-branch"),
+        Some(BranchUpstream {
+            name: b"exotic/exotic-branch".to_vec(),
+            full_ref: b"refs/remotes/exotic/exotic-branch".to_vec(),
+            ahead: 0,
+            behind: 0,
+            gone: false,
+        })
+    );
+    let fallback_log = read_log();
+    let lines: Vec<&str> = fallback_log.lines().collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected 1 fallback spawn, log={fallback_log}"
+    );
+    assert!(
+        lines[0].contains("for-each-ref") && lines[0].contains("refs/heads/exotic-branch"),
+        "expected single-branch for-each-ref fallback, log={fallback_log}"
+    );
+
+    drop(env_guard);
+    let _ = fs::remove_dir_all(&dir);
+}
