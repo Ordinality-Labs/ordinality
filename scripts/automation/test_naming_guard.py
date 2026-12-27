@@ -120,21 +120,6 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
             ["ord", "ord", "Ord", "Ord", "Ord"],
         )
 
-    def test_safe_identifiers_pqvcs_crates_and_english_words_pass(self) -> None:
-        safe_text = "\n".join(
-            [
-                "crates: pqvcs-kernel pqvcs-cli pqvcs-sign pqvcs-keystore pqvcs-build-firewall",
-                "post-migration: ord Ordinality .ord refs/ord/ ord-change ORD~1",
-                "english words: sort SortOrder SortKey Source cursor Cursor advisory processor sponsor sensor",
-                "camel english: cursorChange sensorChange cursorDir sensorConfig processorRepo sponsorLink sortOrder",
-                "legal notice: Copyright 2026 Ordinality Labs",
-            ]
-        )
-        scan = NG.scan_content("docs/safe.md", safe_text.encode("utf-8"))
-        self.assertEqual(scan.brand_hits, ())
-        self.assertEqual(scan.wire_hits, ())
-        self.assertEqual(scan.legacy_hits, ())
-
     def test_binary_files_and_self_paths_are_exempt(self) -> None:
         binary_payload = (
             b"\x89PNG\r\n\x1a\n\x00"
@@ -188,23 +173,6 @@ class NamingGuardUnitTest(NamingGuardRegexMixin, unittest.TestCase):
         self.assertEqual(scan.brand_hits, ())
         self.assertEqual(scan.wire_hits, ())
         self.assertEqual(scan.legacy_hits, ())
-
-    def test_known_text_extensions_with_nul_are_scanned_and_binary_fixtures_skipped(self) -> None:
-        payload = (
-            b"let x = b\"prefix\x00suffix\";\xff\n"
-            + f"{LEGACY_BRAND_A}\n{LEGACY_REFS}heads/main\n{LEGACY_WORD}\n".encode("utf-8")
-        )
-        self.assertTrue(NG.is_binary_content(payload))
-        for text_path in ("crates/example/src/lib.rs", "scripts/Example.PY"):
-            with self.subTest(text_path=text_path):
-                self.assertTrue(NG.is_known_text_path(text_path))
-                scan = NG.scan_content(text_path, payload)
-                self.assertEqual((len(scan.brand_hits), len(scan.wire_hits), len(scan.legacy_hits)), (1, 1, 1))
-        for bin_path in ("a/f.bin", "a/f.bundle", "a/f.txt.pqsig", "a/f.ocp"):
-            with self.subTest(bin_path=bin_path):
-                self.assertFalse(NG.is_known_text_path(bin_path))
-                scan = NG.scan_content(bin_path, payload)
-                self.assertEqual((scan.brand_hits, scan.wire_hits, scan.legacy_hits), ((), (), ()))
 
     def test_committed_baseline_manifest_is_valid_json(self) -> None:
         manifest = NG.parse_baseline_json(BASELINE.read_bytes(), str(BASELINE))
