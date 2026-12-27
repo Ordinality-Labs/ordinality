@@ -1,0 +1,28 @@
+[book]
+title = "Ordinality Documentation"
+description = "Local-first version control beside Git for parallel coding agents with signed operation history, offline proof receipts, and one-command rollback."
+authors = ["Ordinality Labs"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+site-url = "/ordinality/"
+git-repository-url = "https://github.com/Ordinality-Labs/ordinality"
+no-section-label = true
+
+[output.html.search]
+enable = true
+limit-results = 30
+teaser-word-count = 30
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 1
+boost-paragraph = 1
+expand = true
+heading-split-level = 3

@@ -4,7 +4,7 @@ description = "M7/M8 authenticated hosted transport service with production adap
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-license.workspace = true
+license-file = "../../LICENSE-COMMERCIAL"
 autotests = false
 
 [lib]

@@ -24,6 +24,7 @@ fn setup_oidc_appliance(
     let out = bootstrap_appliance(&BootstrapOptions {
         output_dir: dir.clone(),
         skip_db: true,
+        local_evaluation_pilot: true,
         ..BootstrapOptions::default()
     })
     .expect("bootstrap should succeed");
