@@ -5,13 +5,15 @@
 //! RSA/ECDSA signature verification goes through `pqvcs-kernel::crypto::jws`
 //! (`aws-lc-rs`).
 
+use std::path::Path;
+
 use pqvcs_kernel::crypto::jws::{
-    sha256_digest, sha384_digest, sha512_digest, verify_ecdsa_p256_sha256_asn1,
+    random_bytes, sha256_digest, sha384_digest, sha512_digest, verify_ecdsa_p256_sha256_asn1,
     verify_ecdsa_p384_sha384_asn1, verify_jws_rs256, verify_rsa_pkcs1_sha384,
     verify_rsa_pkcs1_sha512,
 };
 
-use crate::https::parse_pem_certificates;
+use crate::https::{https_request_with_headers, parse_pem_certificates};
 
 // Well-known OID encodings (content bytes without tag 0x06 and length).
 /// `1.2.840.113549.1.7.2` (`id-signedData`)
@@ -654,7 +656,6 @@ fn verify_parsed_rfc3161_signature(
 /// Verifies an RFC 3161 timestamp token's CMS signature against one or more
 /// trusted TSA certificates (PEM or DER) and checks that `TSTInfo.messageImprint`
 /// matches the digest of `expected_timestamped_data`.
-#[allow(dead_code)]
 pub fn verify_rfc3161_timestamp(
     der: &[u8],
     expected_timestamped_data: &[u8],
@@ -664,6 +665,106 @@ pub fn verify_rfc3161_timestamp(
     check_rfc3161_imprint(&parsed, expected_timestamped_data)?;
     let trusted_keys = parse_tsa_certificates(tsa_cert_bytes)?;
     verify_parsed_rfc3161_signature(&parsed, &trusted_keys)
+}
+
+/// Encodes a non-negative integer value as an ASN.1 DER INTEGER (tag 0x02).
+fn encode_der_positive_integer(bytes: &[u8]) -> Vec<u8> {
+    let trimmed = bytes
+        .iter()
+        .position(|&b| b != 0)
+        .map_or(&[0u8][..], |idx| bytes.get(idx..).unwrap_or(&[0u8]));
+    let mut val = Vec::with_capacity(trimmed.len().saturating_add(1));
+    if trimmed.first().is_some_and(|&b| b & 0x80 != 0) {
+        val.push(0x00);
+    }
+    val.extend_from_slice(trimmed);
+    encode_der_tlv(0x02, &val)
+}
+
+/// Constructs an RFC 3161 `TimeStampReq` DER payload for `message` using `alg`.
+pub fn build_timestamp_request(
+    message: &[u8],
+    alg: TsaHashAlg,
+    nonce: Option<&[u8]>,
+    cert_req: bool,
+) -> Vec<u8> {
+    let oid = match alg {
+        TsaHashAlg::Sha256 => OID_SHA256,
+        TsaHashAlg::Sha384 => OID_SHA384,
+        TsaHashAlg::Sha512 => OID_SHA512,
+    };
+    let digest = alg.digest(message);
+
+    // AlgorithmIdentifier ::= SEQUENCE { algorithm OBJECT IDENTIFIER, parameters NULL }
+    let mut alg_id_body = encode_der_tlv(0x06, oid);
+    alg_id_body.extend_from_slice(&[0x05, 0x00]);
+    let alg_id = encode_der_tlv(0x30, &alg_id_body);
+
+    // MessageImprint ::= SEQUENCE { hashAlgorithm AlgorithmIdentifier, hashedMessage OCTET STRING }
+    let mut imprint_body = alg_id;
+    imprint_body.extend_from_slice(&encode_der_tlv(0x04, &digest));
+    let message_imprint = encode_der_tlv(0x30, &imprint_body);
+
+    // TimeStampReq ::= SEQUENCE {
+    //   version INTEGER { v1(1) },
+    //   messageImprint MessageImprint,
+    //   nonce INTEGER OPTIONAL,
+    //   certReq BOOLEAN DEFAULT FALSE
+    // }
+    let mut req_body = Vec::new();
+    req_body.extend_from_slice(&[0x02, 0x01, 0x01]); // version = 1
+    req_body.extend_from_slice(&message_imprint);
+    if let Some(n) = nonce
+        && !n.is_empty()
+    {
+        req_body.extend_from_slice(&encode_der_positive_integer(n));
+    }
+    if cert_req {
+        req_body.extend_from_slice(&[0x01, 0x01, 0xff]); // certReq = TRUE
+    }
+    encode_der_tlv(0x30, &req_body)
+}
+
+/// Requests an RFC 3161 timestamp token for `message` from `tsa_url` over HTTPS,
+/// validates the `TimeStampResp` structure and `messageImprint`, and optionally
+/// verifies its CMS signature against `tsa_cert_bytes`.
+pub fn request_timestamp_https(
+    tsa_url: &str,
+    message: &[u8],
+    tsa_cert_bytes: Option<&[u8]>,
+    ca_bundle: Option<&Path>,
+) -> Result<Vec<u8>, String> {
+    let url = tsa_url.trim();
+    if !url.starts_with("https://") {
+        return Err(format!(
+            "RFC 3161 TSA URL must use https:// (refusing insecure URL '{url}')"
+        ));
+    }
+    let mut nonce = [0u8; 8];
+    random_bytes(&mut nonce).map_err(|_| "failed to generate RFC 3161 nonce".to_owned())?;
+    let req_der = build_timestamp_request(message, TsaHashAlg::Sha256, Some(&nonce), true);
+    let resp_body = https_request_with_headers(
+        "POST",
+        url,
+        Some(&req_der),
+        Some("application/timestamp-query"),
+        Some("application/timestamp-reply"),
+        &[],
+        128 * 1024,
+        ca_bundle,
+        None,
+    )?;
+    let parsed = parse_rfc3161_der(&resp_body)?;
+    let expected_digest = parsed.imprint_alg.digest(message);
+    if parsed.message_imprint != expected_digest {
+        return Err(
+            "RFC 3161 TSA response messageImprint does not match requested message".to_owned(),
+        );
+    }
+    if let Some(cert_bytes) = tsa_cert_bytes {
+        let _ = verify_rfc3161_timestamp(&resp_body, message, cert_bytes)?;
+    }
+    Ok(resp_body)
 }
 
 #[cfg(test)]
@@ -687,5 +788,33 @@ mod tests {
     #[test]
     fn minimal_garbage_sequence_is_rejected() {
         assert!(validate_rfc3161_der(&[0x30, 0x02, 0x05, 0x00]).is_err());
+    }
+
+    #[test]
+    fn build_timestamp_request_encodes_valid_der_structure() {
+        let msg = b"hello rfc3161";
+        let req = build_timestamp_request(msg, TsaHashAlg::Sha256, Some(&[0x80, 0x01]), true);
+        let body = expect_exact_tlv(&req, 0x30).unwrap();
+        let (ver, rest) = read_expected_tlv(body, 0x02).unwrap();
+        assert_eq!(ver, &[1]);
+        let (imprint, rest) = read_expected_tlv(rest, 0x30).unwrap();
+        let (alg_id, after_alg) = read_expected_tlv(imprint, 0x30).unwrap();
+        let (oid, _) = read_expected_tlv(alg_id, 0x06).unwrap();
+        assert_eq!(oid, OID_SHA256);
+        let (hashed, after_hash) = read_expected_tlv(after_alg, 0x04).unwrap();
+        assert!(after_hash.is_empty());
+        assert_eq!(hashed, sha256_digest(msg));
+        let (nonce, rest) = read_expected_tlv(rest, 0x02).unwrap();
+        assert_eq!(nonce, &[0x00, 0x80, 0x01]);
+        let (cert_req, rest) = read_expected_tlv(rest, 0x01).unwrap();
+        assert_eq!(cert_req, &[0xff]);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn request_timestamp_https_rejects_http_url() {
+        let err = request_timestamp_https("http://tsa.example.com", b"msg", None, None)
+            .expect_err("http URL must be rejected");
+        assert!(err.contains("https://"));
     }
 }
