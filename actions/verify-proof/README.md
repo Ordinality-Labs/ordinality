@@ -50,6 +50,7 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | `json` | `false` | `true` prints the raw `ord proof verify --json` output for each file to step logs; `false` prints a concise status line per file. |
 | `version` | empty | Ordinality release tag to download (for example `v0.1.0` or `latest`). Empty uses this action's semver tag ref when present, else `latest`. |
 | `build-from-source` | `false` | `true` compiles `ord` from this repository's source with the pinned Rust `1.100.1` toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
+| `build-profile` | `release-dist` | Cargo profile used when compiling `ord` from source (`release-dist` or `release`). Defaults to `release-dist` for release-parity builds. |
 | `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
 | `token` | `${{ github.token }}` | GitHub token used when verifying build provenance attestations via `gh`. |
 | `cache` | `true` | `true` caches the compiled `ord` `release-dist` binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: "true"` or after a prebuilt download fallback via `--allow-fallback`). |

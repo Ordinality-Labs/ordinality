@@ -11,7 +11,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_wire::hosted_bundle::SignedEnrollmentBundle;
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(super) fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
     SystemRandom::new().fill(&mut buf).expect("rng");
     buf
@@ -80,7 +80,7 @@ fn bootstrap_provisions_valid_configs_and_signed_bundle() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn tls13_http_request(
+pub(super) fn tls13_http_request(
     addr: std::net::SocketAddr,
     ca_der: &[u8],
     server_name: &str,
@@ -416,5 +416,109 @@ fn multi_repo_oidc_rbac_revocation_and_siem_audit_end_to_end() {
     assert!(actions.contains(&"policy-publish".to_owned()));
     assert!(actions.contains(&"proof-push".to_owned()));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn oidc_server_rejects_overflowing_oversized_and_malformed_content_length() {
+    use pqvcs_hosted_service::appliance::OidcExchangeServer;
+    use std::net::SocketAddr;
+
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-appliance-oidc-cl-{}",
+        hex::encode(random_bytes::<8>())
+    ));
+    let out = bootstrap_appliance(&BootstrapOptions {
+        output_dir: dir.clone(),
+        skip_db: true,
+        ..BootstrapOptions::default()
+    })
+    .expect("bootstrap should succeed");
+
+    let server = OidcExchangeServer::bind(dir.clone(), SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind OIDC server");
+    let handle = server.spawn().expect("spawn OIDC server");
+    let ca_der = fs::read(&out.ca_cert_der).expect("read ca.der");
+
+    let send =
+        |raw: &str| tls13_http_request(handle.addr(), &ca_der, "appliance.ordinality.local", raw);
+
+    // 1. usize::MAX (18446744073709551615) must return 413 without panicking or wrapping.
+    let (status, _) = send(&format!(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        usize::MAX
+    ));
+    assert_eq!(status, 413);
+
+    // 2. Just below usize::MAX (would wrap into 0..pos + 4 in release builds) -> 413.
+    let (status, _) = send(&format!(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        usize::MAX - 10
+    ));
+    assert_eq!(status, 413);
+
+    // 3. Above usize::MAX (all ASCII digits) -> 413.
+    let (status, _) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 999999999999999999999999999999\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 413);
+
+    // 4. Above MAX_HTTP_REQUEST_BYTES (65537) -> 413.
+    let (status, _) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 65537\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 413);
+
+    // 5. Malformed non-numeric Content-Length -> 400.
+    let (status, _) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: abc\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 400);
+
+    // 6. Conflicting duplicate Content-Length headers -> 400.
+    let (status, _) = send(
+        "POST /v1/oidc/exchange HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 2\r\n\
+         Content-Length: 4\r\n\
+         Connection: close\r\n\r\n{}",
+    );
+    assert_eq!(status, 400);
+
+    // 7. Matching duplicate Content-Length: 0 headers on GET /healthz -> 200.
+    let (status, _) = send(
+        "GET /healthz HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Content-Length: 0\r\n\
+         Content-Length: 0\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 200);
+
+    // 8. Server accept loop remains alive and serves subsequent GET /healthz -> 200 OK.
+    let (status, body) = send(
+        "GET /healthz HTTP/1.1\r\n\
+         Host: appliance.ordinality.local\r\n\
+         Connection: close\r\n\r\n",
+    );
+    assert_eq!(status, 200);
+    assert!(body.contains("\"ok\""), "unexpected healthz body: {body}");
+
+    handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }

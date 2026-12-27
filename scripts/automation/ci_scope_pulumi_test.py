@@ -16,6 +16,7 @@ LINUX_GATE_BASE_ENV = {
     "LINUX_PULUMI_RESULT": "skipped",
     "SCOPE_APPLIANCE_CONTAINER": "false",
     "LINUX_APPLIANCE_CONTAINER_RESULT": "skipped",
+    "SCOPE_ACTION_COLD": "false",
     "SCOPE_SENTRY_SIDECAR": "false",
     "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",

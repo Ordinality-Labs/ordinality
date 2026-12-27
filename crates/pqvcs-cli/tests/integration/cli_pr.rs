@@ -218,7 +218,6 @@ exit 1
 
         let tools = TestDir::new_executable("pr-stack-gh-tools");
         let log_file = tools.path().join("gh.log");
-        let counter_file = tools.path().join("counter.txt");
         let gh = write_executable(
             &tools,
             "fake-gh.sh",
@@ -235,9 +234,22 @@ if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
-  n=$(cat "{counter}" 2>/dev/null || echo 10)
-  next=$((n + 1))
-  echo "$next" > "{counter}"
+  head_arg=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--head" ]; then
+      head_arg="$2"
+      shift 2
+      continue
+    fi
+    shift
+  done
+  if [ "$head_arg" = "feat/base" ]; then
+    n=10
+  elif [ "$head_arg" = "feat/top" ]; then
+    n=11
+  else
+    n=12
+  fi
   printf 'https://github.com/acme/widgets/pull/%s\n' "$n"
   exit 0
 fi
@@ -247,8 +259,7 @@ fi
 echo "unexpected gh args: $*" >&2
 exit 1
 "#,
-                log = log_file.display(),
-                counter = counter_file.display()
+                log = log_file.display()
             ),
         );
 
@@ -277,7 +288,8 @@ exit 1
         );
         assert!(dry_json.contains("\"dry_run\":true"), "{dry_json}");
 
-        // 2. Live `--stack` creates bottom PR first (against main), then top PR (against feat/base).
+        // 2. Live `--stack` creates both PRs (base against main, top against feat/base)
+        //    and reports outcomes in deterministic bottom-to-top stack order.
         let live = ord_command(&ord, &["pr", "create", "--stack", "--json"])
             .env("ORD_GH", &gh)
             .output()
@@ -285,18 +297,26 @@ exit 1
         assert!(live.status.success(), "{live:?}");
         let live_json = stdout(&live);
         assert!(live_json.contains("\"action\":\"created\""), "{live_json}");
+        let live_base_pos = live_json.find("\"head_ref\":\"feat/base\"").unwrap();
+        let live_top_pos = live_json.find("\"head_ref\":\"feat/top\"").unwrap();
+        assert!(
+            live_base_pos < live_top_pos,
+            "expected deterministic bottom-to-top JSON order: {live_json}"
+        );
         let log = read_log(&log_file);
         let lines: Vec<&str> = log.lines().filter(|l| l.starts_with("pr create")).collect();
         assert_eq!(lines.len(), 2, "log={log}");
         assert!(
-            lines[0].contains("--head feat/base") && lines[0].contains("--base main"),
-            "first create: {}",
-            lines[0]
+            lines
+                .iter()
+                .any(|l| l.contains("--head feat/base") && l.contains("--base main")),
+            "missing feat/base create in log={log}"
         );
         assert!(
-            lines[1].contains("--head feat/top") && lines[1].contains("--base feat/base"),
-            "second create: {}",
-            lines[1]
+            lines
+                .iter()
+                .any(|l| l.contains("--head feat/top") && l.contains("--base feat/base")),
+            "missing feat/top create in log={log}"
         );
 
         // 3. Re-running `--stack` when PRs already exist retargets drifted base via `gh pr edit`.

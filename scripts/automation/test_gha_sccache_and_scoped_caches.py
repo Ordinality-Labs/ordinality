@@ -466,9 +466,7 @@ cat "{caches_file.as_posix()}"
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
             ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
-            ("linux_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
-            ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
 
@@ -567,6 +565,71 @@ cat "{caches_file.as_posix()}"
             "sccache --show-stats",
         ):
             self.assertNotIn(forbidden, job_body)
+
+    def test_buildkit_gha_caches_are_age_bounded_not_keep_truncated(self) -> None:
+        mod = _load_prune_gha_module()
+        self.assertIn("buildkit-gha", mod.FAMILY_ORDER)
+        self.assertIn("buildkit-gha", mod.AGE_ONLY_FAMILIES)
+        for key in (
+            "buildkit-blob-sha256:abcdef0123456789",
+            "buildkit-index-appliance-container-main",
+            "buildkit-v1-appliance-container",
+        ):
+            self.assertEqual(mod.classify_cache_key(key), ("buildkit-gha", "buildkit-"))
+        self.assertIsNone(mod.classify_cache_key("buildkit-"))
+
+        caches = [
+            {
+                "id": 7001,
+                "ref": "refs/heads/main",
+                "key": "buildkit-blob-sha256:fresh1",
+                "created_at": "2026-12-25T00:00:00Z",
+                "last_accessed_at": "2026-12-26T00:00:00Z",
+                "size_in_bytes": 50_000_000,
+            },
+            {
+                "id": 7002,
+                "ref": "refs/heads/main",
+                "key": "buildkit-blob-sha256:fresh2",
+                "created_at": "2026-12-25T01:00:00Z",
+                "last_accessed_at": "2026-12-26T01:00:00Z",
+                "size_in_bytes": 60_000_000,
+            },
+            {
+                "id": 7003,
+                "ref": "refs/heads/main",
+                "key": "buildkit-blob-sha256:stale",
+                "created_at": "2026-12-18T00:00:00Z",
+                "last_accessed_at": "2026-12-19T00:00:00Z",
+                "size_in_bytes": 40_000_000,
+            },
+            {
+                "id": 7004,
+                "ref": "refs/pull/999/merge",
+                "key": "buildkit-blob-sha256:closed-pr",
+                "created_at": "2026-12-26T00:00:00Z",
+                "last_accessed_at": "2026-12-26T00:00:00Z",
+                "size_in_bytes": 30_000_000,
+            },
+        ]
+        plan = mod.plan_cache_pruning(
+            caches,
+            target_ref="refs/heads/main",
+            keep=1,
+            main_max_age_days=5,
+            pr_states={999: "closed"},
+            now=mod.parse_iso_timestamp("2026-12-26T12:00:00Z"),
+        )
+        self.assertEqual({entry["id"] for entry in plan.kept}, {7001, 7002})
+        self.assertEqual({action.entry["id"] for action in plan.to_delete}, {7003, 7004})
+        self.assertEqual(
+            {action.entry["id"] for action in plan.to_delete if action.family == "buildkit-gha"},
+            {7003},
+        )
+        self.assertEqual(
+            {action.entry["id"] for action in plan.to_delete if action.family == "stale-pr"},
+            {7004},
+        )
 
 
 if __name__ == "__main__":
