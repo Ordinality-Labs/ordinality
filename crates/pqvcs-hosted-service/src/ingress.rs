@@ -13,7 +13,8 @@
 //!   uniform `host-deny-scope` with zero state delta.
 //! - Retries and delayed jobs must re-check admission at their own boundary.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -137,7 +138,7 @@ impl IngressError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct NonceKey {
     peer_identity: String,
     route: String,
@@ -145,11 +146,35 @@ struct NonceKey {
     nonce: [u8; 16],
 }
 
+#[derive(Debug, Default)]
+struct NonceGuardState {
+    entries: HashMap<NonceKey, u64>,
+    expiry: BinaryHeap<Reverse<(u64, NonceKey)>>,
+}
+
+impl NonceGuardState {
+    fn prune_expired(&mut self, now_ms: u64) {
+        while let Some(Reverse((expires_at_ms, _))) = self.expiry.peek() {
+            if *expires_at_ms > now_ms {
+                break;
+            }
+            if let Some(Reverse((exp, key))) = self.expiry.pop()
+                && self
+                    .entries
+                    .get(&key)
+                    .is_some_and(|&stored| stored == exp && stored <= now_ms)
+            {
+                self.entries.remove(&key);
+            }
+        }
+    }
+}
+
 /// Bounded in-memory guard enforcing one-use identity-bound nonce redemption
 /// at the dispatch layer in addition to transport-layer challenge checking.
 #[derive(Debug, Clone)]
 pub struct IdentityBoundNonceGuard {
-    entries: Arc<Mutex<BTreeMap<NonceKey, u64>>>,
+    state: Arc<Mutex<NonceGuardState>>,
     max_entries: usize,
 }
 
@@ -163,7 +188,7 @@ impl IdentityBoundNonceGuard {
     /// Creates a guard with the specified entry cap.
     pub fn new(max_entries: usize) -> Self {
         Self {
-            entries: Arc::new(Mutex::new(BTreeMap::new())),
+            state: Arc::new(Mutex::new(NonceGuardState::default())),
             max_entries: max_entries.min(MAX_INGRESS_NONCES),
         }
     }
@@ -181,30 +206,28 @@ impl IdentityBoundNonceGuard {
         if peer_identity.is_empty() {
             return Err(IngressError::MissingIdentity);
         }
-        let mut map = self
-            .entries
-            .lock()
-            .map_err(|_| IngressError::InternalError)?;
-        map.retain(|_, exp| *exp > now_ms);
         let key = NonceKey {
             peer_identity: peer_identity.to_owned(),
             route: route.to_owned(),
             scope_digest: scope_digest(scope),
             nonce,
         };
-        if map.contains_key(&key) {
+        let mut state = self.state.lock().map_err(|_| IngressError::InternalError)?;
+        state.prune_expired(now_ms);
+        if state.entries.contains_key(&key) {
             return Err(IngressError::NonceReused);
         }
-        if map.len() >= self.max_entries {
+        if state.entries.len() >= self.max_entries {
             return Err(IngressError::NonceCapacityExceeded);
         }
-        map.insert(key, expires_at_ms);
+        state.entries.insert(key.clone(), expires_at_ms);
+        state.expiry.push(Reverse((expires_at_ms, key)));
         Ok(())
     }
 
     /// Number of currently tracked active nonces.
     pub fn active_count(&self) -> usize {
-        self.entries.lock().map(|m| m.len()).unwrap_or(0)
+        self.state.lock().map(|s| s.entries.len()).unwrap_or(0)
     }
 }
 
