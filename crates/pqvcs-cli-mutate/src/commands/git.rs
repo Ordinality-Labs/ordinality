@@ -18,6 +18,7 @@ use crate::repo::{LockMode, Repo};
 use crate::CliError;
 
 mod clone_pull;
+mod pull_stack;
 use clone_pull::validate_git_arg;
 pub use clone_pull::{CloneArgs, PullArgs};
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
