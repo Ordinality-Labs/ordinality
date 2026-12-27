@@ -2,7 +2,9 @@
 //! application with read-only `--check`/`--dry-run`, agent scope enforcement,
 //! `--3way` conflict fallback, `--save`, and `--json`.
 
-pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, hunk, parser};
+#[cfg(test)]
+pub(crate) use pqvcs_cli_engine::commands::apply_core::hunk;
+pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, parser};
 mod plan;
 
 #[cfg(test)]
