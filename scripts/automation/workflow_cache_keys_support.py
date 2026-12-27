@@ -89,14 +89,9 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
 ) -> None:
     check_path = ROOT / ".github" / "workflows" / "check.yml"
     workflow_text = check_path.read_text(encoding="utf-8")
-    expected_restore_step = (
-        "      - name: Restore cargo-nextest cache\n"
-        "        if: runner.environment == 'github-hosted'\n"
-        f"        uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
-        "        with:\n"
-        "          path: ~/.cargo/bin/cargo-nextest*\n"
-        "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
-        "      - name: Check preinstalled cargo-nextest\n"
+    expected_step = (
+        "      - name: Setup CI tools\n"
+        "        uses: ./actions/setup-ci-tools\n"
     )
     for job_name in (
         "linux_secondary", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default",
@@ -110,7 +105,8 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             test_case.assertIsNotNone(match, f"missing job {job_name} in check.yml")
             assert match is not None
             body = match.group(1)
-            test_case.assertIn(expected_restore_step, body)
+            test_case.assertIn(expected_step, body)
+            test_case.assertNotIn("- name: Restore cargo-nextest cache", body)
             test_case.assertNotIn("- name: Cache cargo-nextest", body)
 
 
@@ -128,43 +124,24 @@ def assert_macos_job_caches_cargo_nextest_dual_paths_main_only(
     assert match is not None
     body = match.group(1)
 
-    expected_block = (
-        "      - name: Restore cargo-nextest cache\n"
-        "        id: nextest_cache\n"
-        "        if: runner.environment == 'github-hosted'\n"
-        f"        uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
+    expected_step = (
+        "      - name: Setup CI tools\n"
+        "        uses: ./actions/setup-ci-tools\n"
         "        with:\n"
-        "          path: |\n"
-        "            ~/.cargo/bin/cargo-nextest*\n"
-        "            ~/.install-action/bin/cargo-nextest*\n"
-        "          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152\n"
-        "      - name: Check preinstalled cargo-nextest\n"
-        "        id: preinstalled\n"
-        "        run: |\n"
-        '          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do\n'
-        '            if [[ -x "$candidate_dir/cargo-nextest" ]]; then\n'
-        '              export PATH="$candidate_dir:$PATH"\n'
-        '              echo "$candidate_dir" >> "$GITHUB_PATH"\n'
-        "              break\n"
-        "            fi\n"
-        "          done\n"
-        '          if [[ "$(cargo nextest --version 2>/dev/null)" == "cargo-nextest 0.9.152"* ]]; then\n'
-        '            echo "nextest=true" >> "$GITHUB_OUTPUT"\n'
-        "          fi\n"
-        "      - name: Install cargo-nextest\n"
-        "        if: steps.preinstalled.outputs.nextest != 'true'\n"
-        "        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2\n"
-        "        with:\n"
-        "          tool: nextest@0.9.152\n"
-        "      - name: Save cargo-nextest cache\n"
-        "        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true' && env.GHA_CACHE_RATE_LIMITED != 'true'\n"
-        f"        uses: actions/cache/save@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}\n"
-        "        continue-on-error: true\n"
-        "        with:\n"
-        "          path: |\n"
-        "            ~/.cargo/bin/cargo-nextest*\n"
-        "            ~/.install-action/bin/cargo-nextest*\n"
-        "          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}\n"
+        "          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}\n"
     )
-    test_case.assertIn(expected_block, body)
+    test_case.assertIn(expected_step, body)
+    test_case.assertNotIn("- name: Restore cargo-nextest cache", body)
     test_case.assertNotIn("- name: Cache cargo-nextest", body)
+
+    action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
+    for token in (
+        'default: "false"',
+        f"uses: actions/cache/restore@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
+        f"uses: actions/cache/save@{EXPECTED_ACTIONS_CACHE_SHA} # {EXPECTED_ACTIONS_CACHE_VERSION}",
+        "~/.cargo/bin/cargo-nextest*",
+        "~/.install-action/bin/cargo-nextest*",
+        "tool: nextest@0.9.152",
+        "continue-on-error: true",
+    ):
+        test_case.assertIn(token, action_text)

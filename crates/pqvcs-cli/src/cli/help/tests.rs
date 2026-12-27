@@ -20,12 +20,12 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
         .collect();
 
     assert!(
-        hidden.contains(&"hosted") && !hidden.contains(&"rehearse"),
-        "expected hosted to remain hidden and rehearse to be visible, got hidden={hidden:?}"
+        hidden.is_empty(),
+        "expected no top-level commands to remain hidden, got hidden={hidden:?}"
     );
     assert!(
-        visible.contains(&"rehearse"),
-        "expected rehearse in visible top-level commands, got {visible:?}"
+        visible.contains(&"rehearse") && visible.contains(&"hosted"),
+        "expected rehearse and hosted in visible top-level commands, got {visible:?}"
     );
 
     assert_eq!(
@@ -111,6 +111,92 @@ fn every_visible_top_level_command_appears_in_exactly_one_help_category() {
     assert!(rendered.contains("ord help templates"), "{rendered}");
 }
 
+fn render_help_for_args(args: &[&str]) -> String {
+    let mut cmd = build_cli_command();
+    let err = cmd
+        .try_get_matches_from_mut(args)
+        .expect_err("expected --help to return DisplayHelp error");
+    assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+    err.render().to_string()
+}
+
+#[test]
+fn hosted_and_top_level_help_match_compiled_hosted_client_feature() {
+    let top_help = render_help_for_args(&["ord", "--help"]);
+    let hosted_help = render_help_for_args(&["ord", "hosted", "--help"]);
+    let preview_help = render_help_for_args(&["ord", "hosted", "preview", "--help"]);
+    let enroll_help = render_help_for_args(&["ord", "hosted", "enroll", "--help"]);
+
+    #[cfg(not(feature = "hosted-client"))]
+    {
+        assert!(
+            top_help.contains("no remote server") && top_help.contains("local-only"),
+            "default `ord --help` should describe zero-network default:\n{top_help}"
+        );
+        assert!(
+            hosted_help.contains("offline build")
+                && hosted_help.contains("never contact a remote host")
+                && hosted_help.contains("--features hosted-client"),
+            "default `ord hosted --help` should describe offline build and opt-in feature:\n{hosted_help}"
+        );
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                !hosted_help.contains(sub),
+                "default `ord hosted --help` must not list opt-in subcommand `{sub}`:\n{hosted_help}"
+            );
+        }
+        for (label, text) in [("preview", &preview_help), ("enroll", &enroll_help)] {
+            assert!(
+                !text.contains("--bundle-ca"),
+                "default `ord hosted {label} --help` must hide `--bundle-ca`:\n{text}"
+            );
+            assert!(
+                text.contains("--from-bundle")
+                    && text.contains("local signed enrollment bundle file")
+                    && !text.contains("Path or HTTPS URL"),
+                "default `ord hosted {label} --help` must advertise local `--from-bundle` path:\n{text}"
+            );
+        }
+        assert!(
+            enroll_help.contains("--client-credentials") && enroll_help.contains("hosted-client"),
+            "default `ord hosted enroll --help` must note `hosted-client` on `--client-credentials`:\n{enroll_help}"
+        );
+    }
+
+    #[cfg(feature = "hosted-client")]
+    {
+        assert!(
+            top_help.contains("hosted-client") && !top_help.contains("no remote server"),
+            "hosted-client `ord --help` must note opt-in TLS sync without blanket no-remote-server claim:\n{top_help}"
+        );
+        assert!(
+            !hosted_help.contains("never contact a remote host")
+                && !hosted_help.contains("no remote server"),
+            "hosted-client `ord hosted --help` must omit blanket offline disclaimers:\n{hosted_help}"
+        );
+        for sub in ["login", "policy-pull", "proof-push", "sync-status"] {
+            assert!(
+                hosted_help.contains(sub),
+                "hosted-client `ord hosted --help` must list `{sub}`:\n{hosted_help}"
+            );
+        }
+        for (label, text) in [("preview", &preview_help), ("enroll", &enroll_help)] {
+            assert!(
+                text.contains("--bundle-ca"),
+                "hosted-client `ord hosted {label} --help` must expose `--bundle-ca`:\n{text}"
+            );
+            assert!(
+                text.contains("--from-bundle") && text.contains("Path or HTTPS URL"),
+                "hosted-client `ord hosted {label} --help` must advertise HTTPS `--from-bundle` support:\n{text}"
+            );
+        }
+        assert!(
+            enroll_help.contains("--client-credentials") && enroll_help.contains("hosted-client"),
+            "hosted-client `ord hosted enroll --help` must document `--client-credentials`:\n{enroll_help}"
+        );
+    }
+}
+
 #[test]
 fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
     let mut cmd = build_cli_command();
@@ -134,6 +220,53 @@ fn compact_short_help_fits_within_40_lines_and_lists_core_commands() {
     assert!(!short.contains("  hosted"), "{short}");
     assert!(!short.contains("  rehearse"), "{short}");
     assert!(!short.contains("  bugreport"), "{short}");
+}
+
+#[test]
+fn cached_categorized_help_matches_top_command_registry_and_full_cli() {
+    use super::cached_categorized_help_sections;
+    use crate::cli::dispatch::{build_shallow_top_level_command, TopCommand};
+
+    let (compact, full) = cached_categorized_help_sections();
+    for top in TopCommand::ALL {
+        let name = top.cli_name();
+        if top.is_hidden() {
+            assert!(
+                !full.contains(&format!("  {name} ")),
+                "hidden command `{name}` must not appear in cached full help"
+            );
+            continue;
+        }
+        assert!(
+            full.contains(&format!("  {name} ")) && full.contains(top.about()),
+            "cached full help missing `{name}` or its about text:\n{full}"
+        );
+        for &alias in top.visible_aliases() {
+            assert!(
+                full.contains(alias),
+                "cached full help missing visible alias `{alias}` for `{name}`"
+            );
+        }
+    }
+    for &name in CORE_COMMANDS {
+        assert!(
+            compact.contains(&format!("  {name} ")),
+            "cached compact help missing core command `{name}`:\n{compact}"
+        );
+    }
+
+    let mut full_cmd = build_cli_command();
+    let mut shallow_cmd = build_shallow_top_level_command();
+    assert_eq!(
+        shallow_cmd.render_help().to_string(),
+        full_cmd.render_help().to_string(),
+        "cached shallow short help drifted from build_cli_command()"
+    );
+    assert_eq!(
+        shallow_cmd.render_long_help().to_string(),
+        full_cmd.render_long_help().to_string(),
+        "cached shallow long help drifted from build_cli_command()"
+    );
 }
 
 #[test]
@@ -225,9 +358,11 @@ fn top_level_help_fast_path_honors_color_env_tty_and_run_in_process_parity() {
 
     use pqvcs_cli_core::env::EnvGuard;
 
+    #[cfg(not(windows))]
+    use super::TOP_LEVEL_SHORT_HELP_ANSI;
     use super::{
         resolve_top_level_help, TopLevelHelpStream, TOP_LEVEL_LONG_HELP_ANSI,
-        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_ANSI, TOP_LEVEL_SHORT_HELP_PLAIN,
+        TOP_LEVEL_LONG_HELP_PLAIN, TOP_LEVEL_SHORT_HELP_PLAIN,
     };
 
     let os = |items: &[&str]| -> Vec<OsString> { items.iter().map(OsString::from).collect() };

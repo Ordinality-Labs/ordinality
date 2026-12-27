@@ -346,6 +346,11 @@ class SccacheGhaPruneAndWorkflowContractTest(unittest.TestCase):
         self.assertIsNone(mod.classify_cache_key("sccache-Linux-X64-0.21.0"))
         self.assertIsNone(mod.classify_cache_key("sccache-Windows-X64-0.21.0"))
         self.assertIsNone(mod.classify_cache_key("sccache-macOS-ARM64-0.21.0"))
+        self.assertIsNone(
+            mod.classify_cache_key(
+                "ci-tools-Linux-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3"
+            )
+        )
 
         def entry(cid: int, key: str, ts: str, size: int, *, ref: str = "refs/heads/main", accessed: str | None = None) -> dict[str, object]:
             return {
@@ -447,15 +452,34 @@ cat "{caches_file.as_posix()}"
         self.assertNotIn("READ_ONLY", text)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
+        self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 4)
+        for static_job in ("linux_static", "windows_static"):
+            job_match = re.search(
+                rf"^  {re.escape(static_job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {static_job}")
+            assert job_match is not None
+            job_body = job_match.group(1)
+            self.assertIn('RUSTC_WRAPPER: ""', job_body)
+            for forbidden in (
+                "Restore sccache cache",
+                "Configure sccache",
+                "uses: ./actions/export-gha-cache-env",
+                "run: sccache --show-stats",
+            ):
+                self.assertNotIn(forbidden, job_body, f"{static_job} must not run {forbidden!r}")
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
 
+        tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
         self.assertGreaterEqual(
-            text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),
+            tools_action_text.count("Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue"),
             1,
         )
         self.assertNotIn("& sccache --version", text)
+        self.assertNotIn("& sccache --version", tools_action_text)
 
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
@@ -488,8 +512,12 @@ cat "{caches_file.as_posix()}"
                 "pqvcs-cli-inspect", "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-keystore",
                 "pqvcs-e5-test-adapter", "pqvcs-server-admission",
                 "pqvcs-server-concealment", "pqvcs-server-foundation", "pqvcs-server-governance",
-                "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
-                "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-unrelated",
+                "pqvcs-server-hosted", "pqvcs-server-hosted-lifecycle", "pqvcs-server-hosted-ops",
+                "pqvcs-server-hosted-runtime", "pqvcs-server-identity", "pqvcs-server-ops",
+                "pqvcs-server-ops-core", "pqvcs-server-ops-workflows", "pqvcs-server-proofs",
+                "pqvcs-server-proofs-aux", "pqvcs-server-proofs-change", "pqvcs-server-proofs-core",
+                "pqvcs-server-proofs-custody", "pqvcs-server-proofs-witness",
+                "pqvcs-server-qualification", "pqvcs-unrelated",
             ]
             members_toml = ", ".join(f'"crates/{m}"' for m in members)
             (ws / "Cargo.toml").write_text(
@@ -557,22 +585,52 @@ cat "{caches_file.as_posix()}"
         expected_pairs = [
             ("linux_prototype_browser", "Restore Playwright Chromium browser binaries cache", "Save Playwright Chromium browser binaries cache", "playwright_cache"),
             ("linux_pulumi", "Restore npm cache", "Save npm cache", "npm_cache"),
-            ("linux_static", "Restore cargo-deny cache", "Save cargo-deny cache", "cargo_deny_cache"),
-            ("linux_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("windows_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("macos_build", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("macos_extra_checks", "Restore Homebrew Bash 4+ cache", "Save Homebrew Bash 4+ cache", "homebrew_bash_cache"),
-            ("linux_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
-            ("windows_sentry_sidecar", "Restore cargo-nextest cache", "Save cargo-nextest cache", "nextest_cache"),
             ("linux_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("linux_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_extra_checks", "macos_secondary"):
-            expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
-            expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
+
+        # Verify zero standalone per-tool cache restore/save steps remain in check.yml.
+        for obsolete_step in (
+            "Restore sccache cache",
+            "Save sccache cache",
+            "Restore mold cache",
+            "Save mold cache",
+            "Restore cargo-nextest cache",
+            "Save cargo-nextest cache",
+            "Restore cargo-deny cache",
+            "Save cargo-deny cache",
+        ):
+            self.assertNotIn(obsolete_step, text, f"obsolete inline step {obsolete_step!r} must use ./actions/setup-ci-tools")
+
+        # Verify single-writer save contract for ./actions/setup-ci-tools.
+        writers: set[str] = set()
+        for job_match in re.finditer(
+            r"^  ([A-Za-z0-9_-]+):\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        ):
+            job_name, job_body = job_match.group(1), job_match.group(2)
+            for step_match in re.finditer(
+                r"^      - name: Setup CI tools\n((?:        [^\n]*\n)+)",
+                job_body,
+                flags=re.MULTILINE,
+            ):
+                step_body = step_match.group(1)
+                self.assertIn("uses: ./actions/setup-ci-tools", step_body)
+                if "save:" in step_body:
+                    self.assertIn(f"save: ${{{{ {main_guard} }}}}", step_body)
+                    writers.add(job_name)
+        self.assertEqual(writers, {"linux_build", "windows_build", "macos_build"})
+
+        tools_action_text = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
+        self.assertIn('default: "false"', tools_action_text)
+        self.assertIn(f"uses: actions/cache/restore@{cache_sha}", tools_action_text)
+        self.assertIn(f"uses: actions/cache/save@{cache_sha}", tools_action_text)
+        self.assertIn("inputs.save == 'true'", tools_action_text)
+        self.assertIn("continue-on-error: true", tools_action_text)
 
         for job_name, restore_name, save_name, step_id in expected_pairs:
             with self.subTest(job=job_name, cache_step=save_name):
@@ -610,6 +668,50 @@ cat "{caches_file.as_posix()}"
         for family in ("sentry-sidecar", "cargo-registry-packed", "aws-lc-prefix"):
             self.assertIn(family, mod.FAMILY_ORDER)
             self.assertNotIn(family, mod.AGE_ONLY_FAMILIES)
+
+    def test_macos_clippy_omits_sccache_lifecycle_steps(self) -> None:
+        text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        job_match = re.search(
+            r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(job_match, "missing job macos_clippy")
+        assert job_match is not None
+        job_body = job_match.group(1)
+        for forbidden in (
+            "actions/setup-ci-tools",
+            "Restore sccache cache",
+            "actions/export-gha-cache-env",
+            "scripts/sccache-probe.sh",
+            "sccache --show-stats",
+        ):
+            self.assertNotIn(forbidden, job_body)
+
+    def test_check_workflow_coalesces_main_and_gates_cache_saves_on_429(self) -> None:
+        try:
+            from scripts.automation import test_workflow_concurrency as conc
+        except ModuleNotFoundError:
+            import test_workflow_concurrency as conc
+
+        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        cfg = [c for c in conc.extract_concurrency_configs(check_text) if c.scope == "workflow"][0]
+        base = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.run_id": "101", "github.event.action": None, "github.event.pull_request.draft": None, "github.event.label.name": None}
+        pr = {**base, "github.event_name": "pull_request", "github.ref": "refs/pull/7/merge", "github.event.action": "synchronize", "github.event.pull_request.draft": False}
+        self.assertEqual(conc.eval_group(cfg.group, base), "check-main")
+        self.assertFalse(conc.eval_cancel_in_progress(cfg.cancel_in_progress, base))
+        self.assertEqual(conc.eval_group(cfg.group, pr), "check-refs/pull/7/merge")
+        self.assertTrue(conc.eval_cancel_in_progress(cfg.cancel_in_progress, pr))
+        self.assertEqual(conc.eval_group(cfg.group, {**pr, "github.event.action": "labeled", "github.event.label.name": "hold", "github.run_id": "102"}), "check-102")
+        self.assertEqual(conc.eval_group(cfg.group, {**base, "github.event_name": "workflow_dispatch", "github.run_id": "103"}), "check-103")
+        sccache_lines = [l.strip() for l in check_text.splitlines() if "SCCACHE_GHA_ENABLED:" in l]
+        self.assertEqual(len(sccache_lines), 12)
+        self.assertTrue(all("github.event_name == 'push' && github.ref == 'refs/heads/main'" in l for l in sccache_lines))
+        saves = [m.group(0) for m in re.finditer(r"^      - name: [^\n]+\n(?:        [^\n]*\n)+", check_text, flags=re.MULTILINE) if "uses: actions/cache/save@" in m.group(0)]
+        self.assertGreaterEqual(len(saves), 20)
+        self.assertTrue(all("env.GHA_CACHE_RATE_LIMITED != 'true'" in s for s in saves))
+        setup_ci_tools = (ROOT / "actions" / "setup-ci-tools" / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("env.GHA_CACHE_RATE_LIMITED != 'true'", setup_ci_tools)
 
 
 if __name__ == "__main__":

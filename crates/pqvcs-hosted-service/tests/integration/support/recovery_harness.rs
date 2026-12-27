@@ -9,11 +9,11 @@ use pqvcs_hosted_store::recovery::{
     SealedSnapshot, SignedSafetyFloors, WrappedRecoveryKey,
 };
 use pqvcs_server_error::StorageFailure;
-use pqvcs_server_ops::hosted_incident::{
+use pqvcs_server_hosted_ops::hosted_incident::{
     ChecklistItemStatus, EvidenceState, ForwardRecoveryFacts, IncidentRole, RecoveryApproval,
     RecoveryChecklistItem, RecoveryChecklistStep, RolloutControlFacts,
 };
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_proofs_change::change_proof::sha384;
 
 pub(crate) struct TestKeys {
     pub(crate) active: RefCell<u64>,

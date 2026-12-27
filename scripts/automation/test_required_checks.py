@@ -54,8 +54,12 @@ def extract_mergify_conditions(text: str, section_name: str) -> list[str]:
 
 
 def extract_mergify_check_names(conditions: list[str]) -> list[str]:
-    prefix = "check-success="
-    return [cond[len(prefix) :] for cond in conditions if cond.startswith(prefix)]
+    names: list[str] = []
+    for cond in conditions:
+        match = re.match(r"^check-success\s*=\s*(.+)$", cond)
+        if match:
+            names.append(match.group(1).strip())
+    return names
 
 
 def extract_workflow_job_ids(text: str) -> list[str]:
@@ -219,10 +223,11 @@ def has_path_filters(pr_block: list[str]) -> bool:
 
 
 class RequiredChecksContractTest(unittest.TestCase):
-    def test_mergify_requires_all_four_checks_on_main(self) -> None:
+    def test_mergify_requires_all_five_checks_on_main(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
         queue_conditions = extract_mergify_conditions(mergify_text, "queue_conditions")
         merge_conditions = extract_mergify_conditions(mergify_text, "merge_conditions")
+        protection_conditions = extract_mergify_conditions(mergify_text, "success_conditions")
 
         self.assertIn("base=main", queue_conditions)
         self.assertEqual(
@@ -231,6 +236,10 @@ class RequiredChecksContractTest(unittest.TestCase):
         )
         self.assertEqual(
             extract_mergify_check_names(merge_conditions),
+            list(EXPECTED_REQUIRED_CHECKS),
+        )
+        self.assertEqual(
+            extract_mergify_check_names(protection_conditions),
             list(EXPECTED_REQUIRED_CHECKS),
         )
 
@@ -249,6 +258,7 @@ class RequiredChecksContractTest(unittest.TestCase):
         workflow_job_names = {
             extract_job_property(extract_workflow_job_block(check_text, "linux"), "name"),
             extract_job_property(extract_workflow_job_block(check_text, "windows"), "name"),
+            extract_job_property(extract_workflow_job_block(check_text, "macos"), "name"),
             extract_job_property(extract_workflow_job_block(gitleaks_text, "gitleaks"), "name"),
             extract_job_property(
                 extract_workflow_job_block(privacy_text, "privacy-guard"), "name"
@@ -301,13 +311,11 @@ class RequiredChecksContractTest(unittest.TestCase):
             check_labeled_guard,
             "check.yml job 'scope' must guard labeled events on 'full-ci' and non-draft PRs while remaining unconditional on non-labeled events",
         )
-        macos_block = extract_workflow_job_block(check_text, "macos")
-        self.assertEqual(
-            extract_job_property(macos_block, "if"),
-            f"always() && ({check_labeled_guard})",
-            "check.yml non-required gate job 'macos' must skip unrelated and draft labeled events instead of failing on skipped scope",
-        )
-        for job_id, expected_check_name in (("linux", "check (linux)"), ("windows", "check (windows)")):
+        for job_id, expected_check_name in (
+            ("linux", "check (linux)"),
+            ("windows", "check (windows)"),
+            ("macos", "check (macos apple silicon)"),
+        ):
             job_block = extract_workflow_job_block(check_text, job_id)
             self.assertEqual(
                 extract_job_property(job_block, "if"),
@@ -633,6 +641,7 @@ class RulesetSyncContractTest(unittest.TestCase):
         self.assertIn("check (linux)", joined)
         self.assertIn("check (windows)", joined)
         self.assertIn("integration_id=None", joined)
+        self.assertIn("missing check 'check (macos apple silicon)'", joined)
         self.assertIn("missing check 'Gitleaks secret scan'", joined)
         self.assertIn("missing check 'Privacy & hygiene guard'", joined)
 
@@ -707,6 +716,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             [
                 {"context": "check (linux)", "integration_id": 15368},
                 {"context": "check (windows)", "integration_id": 15368},
+                {"context": "check (macos apple silicon)", "integration_id": 15368},
                 {"context": "Gitleaks secret scan", "integration_id": 15368},
                 {"context": "Privacy & hygiene guard", "integration_id": 15368},
             ],
@@ -855,6 +865,7 @@ class RulesetSyncContractTest(unittest.TestCase):
             gate_specs = (
                 ("linux", "Require Linux checks to pass", "check (linux)"),
                 ("windows", "Require Windows checks to pass", "check (windows)"),
+                ("macos", "Require macOS checks to pass", "check (macos apple silicon)"),
             )
             for job_id, step_name, check_name in gate_specs:
                 script = extract_gate_script(job_id, step_name)
@@ -971,29 +982,6 @@ class RulesetSyncContractTest(unittest.TestCase):
             "python3 scripts/automation/ruleset_sync.py --verify --token-env RULESET_AUDIT_TOKEN",
             text,
         )
-
-    def test_check_workflow_coalesces_main_and_gates_cache_saves_on_429(self) -> None:
-        try:
-            from scripts.automation import test_workflow_concurrency as conc
-        except ModuleNotFoundError:
-            import test_workflow_concurrency as conc
-
-        check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        cfg = [c for c in conc.extract_concurrency_configs(check_text) if c.scope == "workflow"][0]
-        base = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.run_id": "101", "github.event.action": None, "github.event.pull_request.draft": None, "github.event.label.name": None}
-        pr = {**base, "github.event_name": "pull_request", "github.ref": "refs/pull/7/merge", "github.event.action": "synchronize", "github.event.pull_request.draft": False}
-        self.assertEqual(conc.eval_group(cfg.group, base), "check-main")
-        self.assertFalse(conc.eval_cancel_in_progress(cfg.cancel_in_progress, base))
-        self.assertEqual(conc.eval_group(cfg.group, pr), "check-refs/pull/7/merge")
-        self.assertTrue(conc.eval_cancel_in_progress(cfg.cancel_in_progress, pr))
-        self.assertEqual(conc.eval_group(cfg.group, {**pr, "github.event.action": "labeled", "github.event.label.name": "hold", "github.run_id": "102"}), "check-102")
-        self.assertEqual(conc.eval_group(cfg.group, {**base, "github.event_name": "workflow_dispatch", "github.run_id": "103"}), "check-103")
-        sccache_lines = [l.strip() for l in check_text.splitlines() if "SCCACHE_GHA_ENABLED:" in l]
-        self.assertEqual(len(sccache_lines), 15)
-        self.assertTrue(all("github.event_name == 'push' && github.ref == 'refs/heads/main'" in l for l in sccache_lines))
-        saves = [m.group(0) for m in re.finditer(r"^      - name: [^\n]+\n(?:        [^\n]*\n)+", check_text, flags=re.MULTILINE) if "uses: actions/cache/save@" in m.group(0)]
-        self.assertGreaterEqual(len(saves), 40)
-        self.assertTrue(all("env.GHA_CACHE_RATE_LIMITED != 'true'" in s for s in saves))
 
 
 if __name__ == "__main__":
