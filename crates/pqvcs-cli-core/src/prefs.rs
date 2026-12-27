@@ -34,7 +34,7 @@ use agent::{merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_A
 pub use agent::{
     normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
     validate_agent_pref_value, validate_agent_profile_name, AgentDuration, ScopeViolationAction,
-    DEFAULT_AGENT_HOURS, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
 };
 pub use template::ALL_LOG_PLACEHOLDER_NAMES;
 

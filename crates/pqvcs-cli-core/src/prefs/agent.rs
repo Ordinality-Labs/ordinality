@@ -14,7 +14,7 @@ pub const DEFAULT_AGENT_NAME: &str = "agent";
 
 /// Built-in default agent delegation duration in hours when neither `--hours`
 /// nor preferences configure one.
-pub const DEFAULT_AGENT_HOURS: u64 = 8;
+const DEFAULT_AGENT_HOURS: u64 = 8;
 
 /// String form of [`DEFAULT_AGENT_HOURS`].
 pub const DEFAULT_AGENT_HOURS_STR: &str = "8";
@@ -71,7 +71,8 @@ pub struct AgentDuration;
 
 impl AgentDuration {
     /// Built-in default agent delegation TTL (`8h`).
-    pub const DEFAULT_TTL: Duration = Duration::from_secs(8 * 3_600);
+    pub const DEFAULT_TTL: Duration =
+        Duration::from_secs(DEFAULT_AGENT_HOURS.saturating_mul(3_600));
 
     /// Minimum allowed agent delegation TTL / timeout (`1s`).
     pub const MIN: Duration = Duration::from_secs(1);
