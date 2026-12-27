@@ -57,6 +57,15 @@ pub struct CloneArgs {
     /// Create a shallow clone with history truncated to the specified number of commits.
     #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
+    /// Create a partial clone omitting objects matching the Git filter spec (e.g. `blob:none`, `tree:0`).
+    #[arg(long, value_name = "SPEC")]
+    pub filter: Option<String>,
+    /// Initialize a sparse checkout with only root-level files populated initially.
+    #[arg(long)]
+    pub sparse: bool,
+    /// Clone only the history leading to the tip of a single branch.
+    #[arg(long = "single-branch")]
+    pub single_branch: bool,
     /// Initialize and clone submodules recursively.
     #[arg(long)]
     pub recursive: bool,
@@ -71,7 +80,7 @@ pub struct PullArgs {
     /// Create a native merge revision when local and upstream branches have diverged.
     #[arg(long, conflicts_with_all = ["rebase", "ff_only", "stack"])]
     pub merge: bool,
-    /// Refuse to rebase or merge; fail if a fast-forward is not possible.
+    /// Refuse to rebase or merge; fail if a fast-forward is not possible (default).
     #[arg(long, conflicts_with_all = ["rebase", "merge", "stack"])]
     pub ff_only: bool,
     /// Fetch trunk and restack all local branches in the current stack onto trunk.
@@ -92,9 +101,28 @@ pub struct PullArgs {
     pub branch: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullStrategy {
+    FfOnly,
+    Rebase,
+    Merge,
+}
+
+impl PullArgs {
+    fn strategy(&self) -> PullStrategy {
+        if self.rebase {
+            PullStrategy::Rebase
+        } else if self.merge {
+            PullStrategy::Merge
+        } else {
+            PullStrategy::FfOnly
+        }
+    }
+}
+
 pub(super) fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
     if value.is_empty() || value.starts_with('-') {
-        return Err(KernelError::InvalidParams(label).into());
+        return Err(CliError::InvalidUsage(label.to_owned()));
     }
     Ok(())
 }
@@ -108,12 +136,25 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
         .strip_suffix(".git")
         .unwrap_or_else(|| trimmed.rsplit(['/', '\\', ':']).next().unwrap_or(""));
     if segment.is_empty() || segment == "." || segment == ".." {
+        return Err(CliError::InvalidUsage(
+            "could not derive target directory from clone URL; specify a destination directory"
+                .to_owned(),
+        ));
+    }
+    Ok(segment.to_owned())
+}
+
+fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
+    if spec.is_empty()
+        || spec.starts_with('-')
+        || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
+    {
         return Err(KernelError::InvalidParams(
-            "could not derive target directory from clone URL; specify a destination directory",
+            "filter spec must be non-empty, not start with '-', and contain no whitespace",
         )
         .into());
     }
-    Ok(segment.to_owned())
+    Ok(())
 }
 
 pub(super) fn clone_repo(
@@ -130,6 +171,9 @@ pub(super) fn clone_repo(
             branch,
             "branch name must be non-empty and not start with '-'",
         )?;
+    }
+    if let Some(filter) = &args.filter {
+        validate_filter_spec(filter)?;
     }
     let target_dir = match &args.directory {
         Some(dir) => ctx.resolve_external(dir),
@@ -148,6 +192,7 @@ pub(super) fn clone_repo(
     })?;
 
     let depth_str = args.depth.map(|d| d.to_string());
+    let filter_flag = args.filter.as_deref().map(|f| format!("--filter={f}"));
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("clone")];
     if let Some(branch) = &args.branch {
         git_args.push(OsStr::new("--branch"));
@@ -156,6 +201,15 @@ pub(super) fn clone_repo(
     if let Some(depth) = &depth_str {
         git_args.push(OsStr::new("--depth"));
         git_args.push(OsStr::new(depth.as_str()));
+    }
+    if let Some(filter) = &filter_flag {
+        git_args.push(OsStr::new(filter.as_str()));
+    }
+    if args.sparse {
+        git_args.push(OsStr::new("--sparse"));
+    }
+    if args.single_branch {
+        git_args.push(OsStr::new("--single-branch"));
     }
     if args.recursive {
         git_args.push(OsStr::new("--recursive"));
@@ -213,6 +267,9 @@ pub(super) fn clone_repo(
             &target_dir,
             args.branch.as_deref(),
             args.depth,
+            args.filter.as_deref(),
+            args.sparse,
+            args.single_branch,
             args.recursive,
         );
         return super::super::save::write_stdout(ctx, &out);
@@ -304,6 +361,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         git.run_interactive(&fetch_args)?;
     }
 
+    let mut progress = pqvcs_cli_runtime::term::ProgressReporter::new(ctx);
+    progress.phase("importing fetched Git commits...");
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;
     let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
@@ -315,8 +374,10 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         &signer,
         &mut bridge,
     )?;
+    progress.phase("snapshotting working copy...");
     let report =
         crate::wc::scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
+    progress.clear();
     super::super::save::print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
@@ -431,6 +492,9 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                     insert_before: None,
                     interactive: false,
                     base: None,
+                    exec: Vec::new(),
+                    continue_rebase: false,
+                    abort: false,
                     force: args.force,
                     dry_run: false,
                 },
@@ -548,6 +612,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         )));
 
         if needs_checkout {
+            progress.phase("updating working copy...");
             checkout::checkout(
                 &repo,
                 &mut idx,
@@ -560,6 +625,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 source: Box::new(source),
             })?;
         }
+        progress.finish();
         let out = if ctx.is_json() {
             let rev_str = upstream_rev.render();
             json_output::format_pull_json(
@@ -589,7 +655,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             });
     }
 
-    if args.ff_only {
+    let strategy = args.strategy();
+    if strategy == PullStrategy::FfOnly {
         return Err(CliError::Integrate(format!(
             "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
             escape(current_branch.as_bytes()),
@@ -598,6 +665,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     }
 
     // Diverged: release our write lock and delegate to native `ord merge` or `ord rebase`.
+    progress.finish();
     drop(bridge);
     drop(signer);
     drop(idx);
@@ -608,36 +676,43 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     } else {
         ctx.clone()
     };
-    let action = if args.merge {
-        let merge_msg = format!("Merge {} into {}", upstream_ref, current_branch);
-        super::super::merge::merge(
-            &MergeArgs {
-                revisions: vec![upstream_ref.clone()],
-                message: Some(merge_msg),
-                no_ff: false,
-                force: args.force,
-                dry_run: false,
-            },
-            &sub_ctx,
-        )?;
-        "merge"
-    } else {
-        super::super::rebase::rebase(
-            &RebaseArgs {
-                revision: None,
-                source: None,
-                branch: Some(current_branch.clone()),
-                destination: vec![upstream_ref.clone()],
-                insert_after: None,
-                insert_before: None,
-                interactive: false,
-                base: None,
-                force: args.force,
-                dry_run: false,
-            },
-            &sub_ctx,
-        )?;
-        "rebase"
+    let action = match strategy {
+        PullStrategy::Merge => {
+            let merge_msg = format!("Merge {} into {}", upstream_ref, current_branch);
+            super::super::merge::merge(
+                &MergeArgs {
+                    revisions: vec![upstream_ref.clone()],
+                    message: Some(merge_msg),
+                    no_ff: false,
+                    force: args.force,
+                    dry_run: false,
+                },
+                &sub_ctx,
+            )?;
+            "merge"
+        }
+        PullStrategy::Rebase => {
+            super::super::rebase::rebase(
+                &RebaseArgs {
+                    revision: None,
+                    source: None,
+                    branch: Some(current_branch.clone()),
+                    destination: vec![upstream_ref.clone()],
+                    insert_after: None,
+                    insert_before: None,
+                    interactive: false,
+                    base: None,
+                    exec: Vec::new(),
+                    continue_rebase: false,
+                    abort: false,
+                    force: args.force,
+                    dry_run: false,
+                },
+                &sub_ctx,
+            )?;
+            "rebase"
+        }
+        PullStrategy::FfOnly => unreachable!("handled above"),
     };
     if ctx.is_json() {
         let rev_str = upstream_rev.render();
@@ -841,58 +916,62 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 ctx.presentation().style(),
             )?;
             super::super::save::write_stdout(ctx, &out)
-        } else if args.ff_only {
-            Err(CliError::Integrate(format!(
-                "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
-                escape(display_branch.as_bytes()),
-                escape(upstream_ref.as_bytes()),
-            )))
-        } else if args.merge {
-            if ctx.is_json() {
-                let rev_str = upstream_rev.render();
-                let out = json_output::format_pull_json(
-                    json_cmd,
-                    "merge",
-                    true,
-                    &remote,
-                    display_branch,
-                    &upstream_ref,
-                    Some(&rev_str),
-                );
-                return super::super::save::write_stdout(ctx, &out);
-            }
-            super::super::save::write_stdout(
-                ctx,
-                &format!(
-                    "Would fetch from {} and merge {} into {}.\n",
-                    escape(remote.as_bytes()),
-                    escape(upstream_ref.as_bytes()),
-                    escape(display_branch.as_bytes()),
-                ),
-            )
         } else {
-            if ctx.is_json() {
-                let rev_str = upstream_rev.render();
-                let out = json_output::format_pull_json(
-                    json_cmd,
-                    "rebase",
-                    true,
-                    &remote,
-                    display_branch,
-                    &upstream_ref,
-                    Some(&rev_str),
-                );
-                return super::super::save::write_stdout(ctx, &out);
-            }
-            super::super::save::write_stdout(
-                ctx,
-                &format!(
-                    "Would fetch from {} and rebase {} onto {}.\n",
-                    escape(remote.as_bytes()),
+            match args.strategy() {
+                PullStrategy::FfOnly => Err(CliError::Integrate(format!(
+                    "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
                     escape(display_branch.as_bytes()),
                     escape(upstream_ref.as_bytes()),
-                ),
-            )
+                ))),
+                PullStrategy::Merge => {
+                    if ctx.is_json() {
+                        let rev_str = upstream_rev.render();
+                        let out = json_output::format_pull_json(
+                            json_cmd,
+                            "merge",
+                            true,
+                            &remote,
+                            display_branch,
+                            &upstream_ref,
+                            Some(&rev_str),
+                        );
+                        return super::super::save::write_stdout(ctx, &out);
+                    }
+                    super::super::save::write_stdout(
+                        ctx,
+                        &format!(
+                            "Would fetch from {} and merge {} into {}.\n",
+                            escape(remote.as_bytes()),
+                            escape(upstream_ref.as_bytes()),
+                            escape(display_branch.as_bytes()),
+                        ),
+                    )
+                }
+                PullStrategy::Rebase => {
+                    if ctx.is_json() {
+                        let rev_str = upstream_rev.render();
+                        let out = json_output::format_pull_json(
+                            json_cmd,
+                            "rebase",
+                            true,
+                            &remote,
+                            display_branch,
+                            &upstream_ref,
+                            Some(&rev_str),
+                        );
+                        return super::super::save::write_stdout(ctx, &out);
+                    }
+                    super::super::save::write_stdout(
+                        ctx,
+                        &format!(
+                            "Would fetch from {} and rebase {} onto {}.\n",
+                            escape(remote.as_bytes()),
+                            escape(display_branch.as_bytes()),
+                            escape(upstream_ref.as_bytes()),
+                        ),
+                    )
+                }
+            }
         }
     })
 }

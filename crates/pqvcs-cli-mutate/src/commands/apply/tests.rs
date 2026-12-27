@@ -403,6 +403,230 @@ fn render_apply_human_preserves_plain_and_colored_parity_across_modes() {
 }
 
 #[test]
+fn plan_apply_direct_and_three_way_reuse_warm_cached_trees_without_walking_siblings() {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
+    use pqvcs_kernel::KernelError;
+
+    use super::plan::plan_apply;
+    use crate::wc::state::FlatEntries;
+    use crate::wc::tree::{EmptyDirs, TreeCache};
+
+    struct CountingStore<'a> {
+        inner: &'a MemoryStore,
+        reads: RefCell<Vec<ObjectId>>,
+    }
+
+    impl<'a> CountingStore<'a> {
+        fn new(inner: &'a MemoryStore) -> Self {
+            Self {
+                inner,
+                reads: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn read_ids(&self) -> Vec<ObjectId> {
+            self.reads.borrow().clone()
+        }
+    }
+
+    impl ObjectStore for CountingStore<'_> {
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.reads.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+
+        fn put(&self, bytes: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(bytes)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put_tree = |entries: Vec<TreeEntry>| -> ObjectId {
+        let tree = Tree::new(entries).unwrap();
+        store.put(&tree.encode().unwrap()).unwrap()
+    };
+
+    let target_blob = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        b"line1\nline2_ours\nline3\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let target_dir = put_tree(vec![TreeEntry {
+        name: b"doc.txt".to_vec(),
+        kind: EntryKind::File,
+        target: target_blob,
+    }]);
+
+    let mut root_entries = vec![TreeEntry {
+        name: b"target".to_vec(),
+        kind: EntryKind::Directory,
+        target: target_dir,
+    }];
+    let mut sibling_tree_ids = HashSet::new();
+    for i in 0..6u8 {
+        let sib_blob = store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            format!("sibling-{i}\n").as_bytes(),
+            &ChunkerParams::default(),
+        )
+        .unwrap();
+        let nested_dir = put_tree(vec![TreeEntry {
+            name: b"leaf.txt".to_vec(),
+            kind: EntryKind::File,
+            target: sib_blob,
+        }]);
+        let sib_dir = put_tree(vec![TreeEntry {
+            name: b"sub".to_vec(),
+            kind: EntryKind::Directory,
+            target: nested_dir.clone(),
+        }]);
+        sibling_tree_ids.insert(nested_dir);
+        sibling_tree_ids.insert(sib_dir.clone());
+        root_entries.push(TreeEntry {
+            name: format!("sib{i}").into_bytes(),
+            kind: EntryKind::Directory,
+            target: sib_dir,
+        });
+    }
+    let root_tree = put_tree(root_entries);
+
+    let wc_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: root_tree.clone(),
+        description: Vec::new(),
+        time: 0,
+    };
+    let wc_rev = store.put(&wc_change.encode().unwrap()).unwrap();
+    let view = View::new(wc_rev, Vec::new()).unwrap();
+
+    // Warm CachedTrees via flatten_entries (same as snapshot_with_context / run_dry_run).
+    let mut warm_cache = TreeCache::new(&store);
+    let mut flat = FlatEntries::new();
+    warm_cache
+        .flatten_entries(&root_tree, &mut flat, None, EmptyDirs::Keep)
+        .unwrap();
+    let warm_trees = warm_cache.into_cached_trees();
+
+    // 1. Direct apply (exact match on target/doc.txt).
+    let direct_patch = parse_patch(
+        b"\
+--- a/target/doc.txt
++++ b/target/doc.txt
+@@ -1,3 +1,3 @@
+ line1
+-line2_ours
++line2_direct
+ line3
+",
+        1,
+        false,
+    )
+    .unwrap();
+
+    let cold_direct_store = CountingStore::new(&store);
+    let cold_direct = plan_apply(
+        &cold_direct_store,
+        HashAlgorithm::Sha384,
+        &view,
+        &direct_patch,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(
+        cold_direct_store
+            .read_ids()
+            .iter()
+            .any(|id| sibling_tree_ids.contains(id)),
+        "cold direct plan_apply should walk unchanged sibling directories"
+    );
+
+    let warm_direct_store = CountingStore::new(&store);
+    let warm_direct = plan_apply(
+        &warm_direct_store,
+        HashAlgorithm::Sha384,
+        &view,
+        &direct_patch,
+        false,
+        Some(warm_trees.clone()),
+    )
+    .unwrap();
+    assert_eq!(warm_direct.target_tree, cold_direct.target_tree);
+    assert_eq!(warm_direct.conflicts, cold_direct.conflicts);
+    assert!(
+        warm_direct_store
+            .read_ids()
+            .iter()
+            .all(|id| !sibling_tree_ids.contains(id)),
+        "warm direct plan_apply must not read unchanged sibling directories"
+    );
+
+    // 2. 3-way apply (conflicting hunk on target/doc.txt triggers patch_tree x2 + merge_trees_with_cache).
+    let three_way_patch = parse_patch(
+        b"\
+--- a/target/doc.txt
++++ b/target/doc.txt
+@@ -1,3 +1,3 @@
+ line1
+-line2_base
++line2_theirs
+ line3
+",
+        1,
+        false,
+    )
+    .unwrap();
+
+    let cold_3w_store = CountingStore::new(&store);
+    let cold_3w = plan_apply(
+        &cold_3w_store,
+        HashAlgorithm::Sha384,
+        &view,
+        &three_way_patch,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cold_3w.conflicts, vec![b"target/doc.txt".to_vec()]);
+
+    let warm_3w_store = CountingStore::new(&store);
+    let warm_3w = plan_apply(
+        &warm_3w_store,
+        HashAlgorithm::Sha384,
+        &view,
+        &three_way_patch,
+        true,
+        Some(warm_trees),
+    )
+    .unwrap();
+    assert_eq!(warm_3w.target_tree, cold_3w.target_tree);
+    assert_eq!(warm_3w.conflicts, cold_3w.conflicts);
+    assert!(
+        warm_3w_store
+            .read_ids()
+            .iter()
+            .all(|id| !sibling_tree_ids.contains(id)),
+        "warm 3-way plan_apply must not read unchanged sibling directories"
+    );
+}
+
+#[test]
 fn parses_and_applies_crlf_patch_with_stripped_empty_context_line() {
     // Empty context line between `alpha` and `beta` lost its leading space,
     // leaving a raw `\r\n` line inside the hunk.

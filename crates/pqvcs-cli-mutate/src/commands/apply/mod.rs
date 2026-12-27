@@ -219,12 +219,30 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             "apply needs the init operation first",
         ))
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e.into()))?;
-    let view =
-        load_view(repo.store(), &view_id).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let snapshot_tree = bridge
+        .take_snapshot_tree()
+        .filter(|snapshot| snapshot.view_id == view_id);
+    let (view, cached_trees) = match snapshot_tree {
+        Some(snapshot) => (snapshot.view, Some(snapshot.cached_trees)),
+        None => (
+            load_view(repo.store(), &view_id)
+                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?,
+            None,
+        ),
+    };
 
     let hash_alg = repo.config().hash;
     let plan = repo
-        .with_store_batch(|batch| plan_apply(batch, hash_alg, &view, &patches, args.three_way))
+        .with_store_batch(|batch| {
+            plan_apply(
+                batch,
+                hash_alg,
+                &view,
+                &patches,
+                args.three_way,
+                cached_trees,
+            )
+        })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
     let old_tree = plan.current.tree.clone();
@@ -390,12 +408,23 @@ fn apply_dry_run(
             }
         }
         let view = state.effective_view()?;
+        let cached_trees = state
+            .snapshot_tree
+            .as_ref()
+            .filter(|snapshot| {
+                state.simulated_view.as_ref().map_or_else(
+                    || state.idx.current_view() == Some(&snapshot.view_id),
+                    |sim| snapshot.view == *sim,
+                )
+            })
+            .map(|snapshot| snapshot.cached_trees.clone());
         let plan = plan_apply(
             state.overlay,
             state.repo.config().hash,
             &view,
             patches,
             args.three_way,
+            cached_trees,
         )?;
         let mode = if args.check { "check" } else { "dry_run" };
         let output = if ctx.is_json() {

@@ -54,7 +54,15 @@ class CiScopeToolchainContractsMixin:
 
     def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name in ("linux_shard", "linux_refusals", "windows_shard", "windows_pr_core_shard", "macos_shard"):
+        for job_name in (
+            "linux_shard",
+            "linux_refusals",
+            "linux_e5",
+            "windows_shard",
+            "windows_secondary_fault_shard",
+            "windows_pr_core_shard",
+            "macos_shard",
+        ):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -65,11 +73,11 @@ class CiScopeToolchainContractsMixin:
                 assert job_match is not None
                 job_body = job_match.group(1)
                 self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
-                self.assertIn(
-                    'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',
-                    job_body,
-                )
+                self.assertNotIn("actions/cache/restore@", job_body)
+                self.assertIn("- name: Activate bundled cargo-nextest", job_body)
+                self.assertIn("nextest --version", job_body)
                 self.assertNotIn("cargo nextest --version", job_body)
 
     def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
