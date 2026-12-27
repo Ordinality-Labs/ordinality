@@ -712,9 +712,9 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("local-bin-hit=", text)
         self.assertIn("steps.cache_keys.outputs.local-bin-hit != 'true'", text)
         self.assertIn("ord.cache-stamp", text)
-        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         self.assertIn(
-            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
+            "key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
             text,
         )
         for forbidden in (
@@ -808,11 +808,11 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         assert cache_keys_step is not None and cache_keys_step.run is not None
         for token in (
             'bin_name="ord"', 'if [[ "${RUNNER_OS:-}" == "Windows" ]]; then',
-            'bin_name="ord.exe"', 'bin="$target/release-dist/$bin_name"', 'echo "bin-name=$bin_name"',
+            'bin_name="ord.exe"', 'bin="$target/$build_profile/$bin_name"', 'echo "bin-name=$bin_name"',
         ):
             self.assertIn(token, cache_keys_step.run)
 
-        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/release-dist/${{ steps.cache_keys.outputs.bin-name }}"
+        expected_bin_path = "${{ runner.temp }}/ord-verify-proof-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}"
         for step_name in ("Restore pqvcs-cli build cache", "Save pqvcs-cli build cache"):
             step = steps.get(step_name)
             self.assertIsNotNone(step, f"missing step {step_name!r}")
