@@ -3,8 +3,8 @@
 //!
 //! Opens the repository under [`LockMode::Read`] and [`open_index_read_only`],
 //! never takes a persisted working-copy `Snapshot`, and never records an
-//! `Operation`. When any input revset references `@`, unsaved working-copy
-//! edits are scanned into an ephemeral [`ScanOverlayStore`].
+//! `Operation`. When any resolved input revision targets `@`, unsaved
+//! working-copy edits are scanned into an ephemeral [`ScanOverlayStore`].
 
 use std::collections::HashMap;
 
@@ -173,21 +173,9 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     ))?;
     let stored_view =
         View::decode(&repo.store().get(stored_view_id)?).map_err(KernelError::from)?;
+    let stored_wc = repo.workspace_working_copy(&stored_view)?.clone();
 
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let simulated_view = if should_scan_wc(args) {
-        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        if !ctx.is_json() {
-            print_snapshot_warnings(ctx, &scan.report);
-        }
-        scan.changed.map(|(view, _)| view)
-    } else {
-        None
-    };
-
-    let used_simulated = simulated_view.is_some();
-    let effective_view = simulated_view.unwrap_or_else(|| stored_view.clone());
-
     let mut listing = Listing::open_with_store_and_presentation(
         &repo,
         &overlay,
@@ -197,18 +185,64 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     )?;
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let (left_ids, right_ids) = resolve_ranges(
-        &repo,
-        &overlay,
-        &idx,
-        &effective_view,
-        &mut listing,
-        args,
-        &mut changes,
-    )?;
+    let (left_ids, right_ids, effective_view, used_simulated) =
+        if let Some(rev_expr) = &args.revision {
+            let resolved =
+                revset::resolve_with_metadata(&repo, &overlay, &idx, Some(&stored_view), rev_expr)?;
+            let (effective_view, used_simulated, new_id) = if resolved.targets_working_copy {
+                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                if !ctx.is_json() {
+                    print_snapshot_warnings(ctx, &scan.report);
+                }
+                match scan.changed {
+                    Some((view, new_wc_id)) => (view, true, new_wc_id),
+                    None => (stored_view.clone(), false, resolved.id),
+                }
+            } else {
+                (stored_view.clone(), false, resolved.id)
+            };
+            ensure_change_cached(&overlay, &new_id, &mut changes)?;
+            let old_id = changes
+                .get(&new_id)
+                .and_then(|c| c.predecessors.first().cloned())
+                .ok_or(KernelError::InvalidParams(
+                    "revision has no predecessor to compare against",
+                ))?;
+            (vec![old_id], vec![new_id], effective_view, used_simulated)
+        } else {
+            let (mut left_ids, mut right_ids) = resolve_spec_ranges(
+                &repo,
+                &overlay,
+                &idx,
+                &stored_view,
+                &mut listing,
+                &args.specs,
+                &mut changes,
+            )?;
+            let needs_wc_scan = left_ids.iter().any(|id| id == &stored_wc)
+                || right_ids.iter().any(|id| id == &stored_wc);
+            let (effective_view, used_simulated) = if needs_wc_scan {
+                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                if !ctx.is_json() {
+                    print_snapshot_warnings(ctx, &scan.report);
+                }
+                if let Some((view, new_wc_id)) = scan.changed {
+                    for id in left_ids.iter_mut().chain(right_ids.iter_mut()) {
+                        if *id == stored_wc {
+                            *id = new_wc_id.clone();
+                        }
+                    }
+                    (view, true)
+                } else {
+                    (stored_view.clone(), false)
+                }
+            } else {
+                (stored_view.clone(), false)
+            };
+            (left_ids, right_ids, effective_view, used_simulated)
+        };
 
     let effective_wc = repo.workspace_working_copy(&effective_view)?;
-    let stored_wc = repo.workspace_working_copy(&stored_view)?;
     let mut tree_cache = TreeCache::new(&overlay);
     let mut left_revs = Vec::with_capacity(left_ids.len());
     for id in &left_ids {
@@ -219,7 +253,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             &mut tree_cache,
             &mut changes,
             effective_wc,
-            stored_wc,
+            &stored_wc,
             used_simulated,
             id,
             context,
@@ -235,7 +269,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
             &mut tree_cache,
             &mut changes,
             effective_wc,
-            stored_wc,
+            &stored_wc,
             used_simulated,
             id,
             context,
@@ -287,36 +321,17 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
     ctx.print_paged(&out)
 }
 
-fn should_scan_wc(args: &RangeDiffArgs) -> bool {
-    if let Some(rev) = &args.revision {
-        return rev.contains('@');
-    }
-    args.specs.iter().any(|spec| spec.contains('@'))
-}
-
-fn resolve_ranges<S: ObjectStore>(
+fn resolve_spec_ranges<S: ObjectStore>(
     repo: &Repo,
     store: &S,
     idx: &OpIndex,
     view: &View,
     listing: &mut Listing<'_, S>,
-    args: &RangeDiffArgs,
+    specs: &[String],
     changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), CliError> {
-    if let Some(rev_expr) = &args.revision {
-        let new_id = revset::resolve_with(repo, store, idx, Some(view), rev_expr)?;
-        ensure_change_cached(store, &new_id, changes)?;
-        let old_id = changes
-            .get(&new_id)
-            .and_then(|c| c.predecessors.first().cloned())
-            .ok_or(KernelError::InvalidParams(
-                "revision has no predecessor to compare against",
-            ))?;
-        return Ok((vec![old_id], vec![new_id]));
-    }
-
     let wc = repo.workspace_working_copy(view)?;
-    match args.specs.as_slice() {
+    match specs {
         [range1, range2] => {
             let left_set = revset::resolve_set_with_cached(
                 repo,

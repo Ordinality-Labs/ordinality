@@ -11,6 +11,7 @@ mod json;
 mod keys;
 #[cfg(feature = "https-transport")]
 mod oidc_jwks;
+mod output;
 mod revocation;
 mod rfc3161;
 mod sign_plan;

@@ -946,24 +946,32 @@ pub(crate) fn inspect_with_mode(args: &InspectArgs, mode: OutputMode) -> Result<
 
     match mode {
         OutputMode::Human => {
-            outln!("not verified: this only shows what the file says");
-            outln!("  file       {}", args.signature.display());
-            outln!(
+            let mut out = BatchOut::default();
+            out.line(format_args!(
+                "not verified: this only shows what the file says"
+            ));
+            out.line(format_args!("  file       {}", args.signature.display()));
+            out.line(format_args!(
                 "  profile    {} ({})",
                 profile_name(statement.header.profile),
                 escape(statement.header.alg.id())
-            );
-            outln!("  key        {}", hex::encode(s.signer.key_id().as_bytes()));
-            outln!("  digest     {}", s.digest);
-            outln!("  length     {}", s.length);
-            outln!("  statement  {statement_id}");
-            outln!("claims made by the signer (not checked by anyone):");
-            print_claims(&s.claims)?;
-            outln!(
+            ));
+            out.line(format_args!(
+                "  key        {}",
+                hex::encode(s.signer.key_id().as_bytes())
+            ));
+            out.line(format_args!("  digest     {}", s.digest));
+            out.line(format_args!("  length     {}", s.length));
+            out.line(format_args!("  statement  {statement_id}"));
+            out.line(format_args!(
+                "claims made by the signer (not checked by anyone):"
+            ));
+            print_claims(&mut out, &s.claims);
+            out.line(format_args!(
                 "To trust this file, check it with `pqvcs-sign verify <file> --key <Key_ID>`, using a \
                  Key_ID the project publishes, not the one above."
-            );
-            Ok(())
+            ));
+            out.finish()
         }
         OutputMode::Quiet => Ok(()),
         OutputMode::Json => {

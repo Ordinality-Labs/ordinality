@@ -500,3 +500,101 @@ fn multi_frame_group_population_duplicate_promises_and_disjoint_borrowed_overlap
         Err(StoragePerformanceError::MissingDeclaredWriters)
     );
 }
+
+#[test]
+fn multi_fault_timing_and_fact_error_precedence_is_preserved() {
+    // Missing milestone + timing order violation:
+    // standalone validate_success_complete reports MissingTimingMilestone first,
+    // while validate_attempt runs validate_order before milestone presence.
+    let mut mixed_timing = timing();
+    mixed_timing.preseal_dispatch_ns = None;
+    mixed_timing.journal_flush_durable_ns = Some(2);
+    assert_eq!(
+        mixed_timing.validate_success_complete(),
+        Err(StoragePerformanceError::MissingTimingMilestone(
+            "presealDispatch"
+        ))
+    );
+    fn first_success(row: &mut StoragePerformanceRow) -> &mut StorageAttemptRecord {
+        row.attempts
+            .iter_mut()
+            .find(|attempt| attempt.outcome == StorageAttemptOutcome::Success)
+            .expect("success present")
+    }
+
+    let mut row = positive_row();
+    first_success(&mut row).timing = mixed_timing;
+    assert_eq!(
+        check_storage_performance_row(&row),
+        Err(StoragePerformanceError::TimingOrderViolation(
+            "journalFlushDurable"
+        ))
+    );
+
+    // Unequal durable + invalid finality -> InvalidConfiguration("attempt.finality")
+    // before FactBindingMismatch or FinalityFactMismatch.
+    let mut invalid_finality = positive_row();
+    let success = first_success(&mut invalid_finality);
+    let mut bad_finality = success.finality.expect("finality present");
+    bad_finality.serial = 0;
+    bad_finality.payload_digest = digest(99);
+    success.finality = Some(bad_finality);
+    assert_eq!(
+        check_storage_performance_row(&invalid_finality),
+        Err(StoragePerformanceError::InvalidConfiguration(
+            "attempt.finality"
+        ))
+    );
+
+    // Unequal durable + valid finality with mismatched payload -> FactBindingMismatch
+    // before FinalityFactMismatch.
+    let mut mismatched_binding = positive_row();
+    let success = first_success(&mut mismatched_binding);
+    let mut wrong_payload = success.finality.expect("finality present");
+    wrong_payload.payload_digest = digest(99);
+    success.finality = Some(wrong_payload);
+    assert_eq!(
+        check_storage_performance_row(&mismatched_binding),
+        Err(StoragePerformanceError::FactBindingMismatch)
+    );
+
+    // Unequal durable + valid finality with matching payload/group_frames -> FinalityFactMismatch.
+    let mut mismatched_fact = positive_row();
+    let success = first_success(&mut mismatched_fact);
+    let mut different_head = success.finality.expect("finality present");
+    different_head.head_digest = digest(99);
+    success.finality = Some(different_head);
+    assert_eq!(
+        check_storage_performance_row(&mismatched_fact),
+        Err(StoragePerformanceError::FinalityFactMismatch)
+    );
+
+    // durable = None, finality = Some(invalid / wrong_payload / valid):
+    // InvalidConfiguration -> FactBindingMismatch -> FinalityFactMismatch.
+    let mut none_durable = positive_row();
+    first_success(&mut none_durable).durable = None;
+    assert_eq!(
+        check_storage_performance_row(&none_durable),
+        Err(StoragePerformanceError::FinalityFactMismatch)
+    );
+    first_success(&mut none_durable).finality = Some(wrong_payload);
+    assert_eq!(
+        check_storage_performance_row(&none_durable),
+        Err(StoragePerformanceError::FactBindingMismatch)
+    );
+    first_success(&mut none_durable).finality = Some(bad_finality);
+    assert_eq!(
+        check_storage_performance_row(&none_durable),
+        Err(StoragePerformanceError::InvalidConfiguration(
+            "attempt.finality"
+        ))
+    );
+
+    // durable = Some(valid), finality = None on Success -> SuccessFactMismatch.
+    let mut missing_finality = positive_row();
+    first_success(&mut missing_finality).finality = None;
+    assert_eq!(
+        check_storage_performance_row(&missing_finality),
+        Err(StoragePerformanceError::SuccessFactMismatch)
+    );
+}

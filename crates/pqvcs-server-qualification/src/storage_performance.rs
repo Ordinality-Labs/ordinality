@@ -20,6 +20,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+mod retry;
+use self::retry::{record_retry_binding, RetryBindings, RetryCounters};
+
 use crate::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, PassBarOutcome, NH13_SPAN_NAMES,
 };
@@ -464,71 +467,99 @@ pub struct StorageTiming {
 }
 
 impl StorageTiming {
-    fn ordered_pairs() -> [&'static str; 11] {
-        [
-            "eligibility",
-            "presealDispatch",
-            "signerVerifiedReturn",
-            "promiseFileDurable",
-            "promiseDirDurable",
-            "journalFlushDurable",
-            "hwmFileDurable",
-            "hwmDirDurable",
-            "witnessCoverage",
-            "responseSent",
-            "clientSync",
-        ]
-    }
-
-    fn values(&self) -> [Option<u64>; 11] {
-        [
-            self.eligibility_ns,
-            self.preseal_dispatch_ns,
-            self.signer_verified_return_ns,
-            self.promise_file_durable_ns,
-            self.promise_dir_durable_ns,
-            self.journal_flush_durable_ns,
-            self.hwm_file_durable_ns,
-            self.hwm_dir_durable_ns,
-            self.witness_coverage_ns,
-            self.response_sent_ns,
-            self.client_sync_ns,
-        ]
-    }
+    const MILESTONE_NAMES: [&'static str; 11] = [
+        "eligibility",
+        "presealDispatch",
+        "signerVerifiedReturn",
+        "promiseFileDurable",
+        "promiseDirDurable",
+        "journalFlushDurable",
+        "hwmFileDurable",
+        "hwmDirDurable",
+        "witnessCoverage",
+        "responseSent",
+        "clientSync",
+    ];
 
     /// Validates monotonic order for every pair of observations that exists.
     pub fn validate_order(&self) -> Result<(), StoragePerformanceError> {
         let mut max_seen: Option<u64> = None;
-        for (index, (value, name)) in self
-            .values()
-            .into_iter()
-            .zip(Self::ordered_pairs())
-            .enumerate()
-        {
-            let Some(ts) = value else {
-                continue;
+        macro_rules! check_step {
+            ($value:expr, $index:expr) => {
+                if let Some(ts) = $value {
+                    if let Some(prev) = max_seen
+                        && prev > ts
+                    {
+                        return Err(StoragePerformanceError::TimingOrderViolation(
+                            Self::MILESTONE_NAMES[$index],
+                        ));
+                    }
+                    max_seen = Some(ts);
+                }
             };
-            if max_seen > Some(ts) {
-                return Err(StoragePerformanceError::TimingOrderViolation(name));
-            }
-            // Witness coverage is not part of the ordinary monotonic storage
-            // chain: observing a response before it is the semantic FD-02(B)
-            // premature-success violation, not merely a clock-order inversion.
-            if index != 8 {
-                max_seen = Some(ts);
-            }
+            ($value:expr, $index:expr, no_update) => {
+                if let Some(ts) = $value
+                    && let Some(prev) = max_seen
+                    && prev > ts
+                {
+                    return Err(StoragePerformanceError::TimingOrderViolation(
+                        Self::MILESTONE_NAMES[$index],
+                    ));
+                }
+            };
+        }
+        check_step!(self.eligibility_ns, 0);
+        check_step!(self.preseal_dispatch_ns, 1);
+        check_step!(self.signer_verified_return_ns, 2);
+        check_step!(self.promise_file_durable_ns, 3);
+        check_step!(self.promise_dir_durable_ns, 4);
+        check_step!(self.journal_flush_durable_ns, 5);
+        check_step!(self.hwm_file_durable_ns, 6);
+        check_step!(self.hwm_dir_durable_ns, 7);
+        // Witness coverage is not part of the ordinary monotonic storage
+        // chain: observing a response before it is the semantic FD-02(B)
+        // premature-success violation, not merely a clock-order inversion.
+        check_step!(self.witness_coverage_ns, 8, no_update);
+        check_step!(self.response_sent_ns, 9);
+        check_step!(self.client_sync_ns, 10, no_update);
+        Ok(())
+    }
+
+    fn validate_all_milestones_present(&self) -> Result<(), StoragePerformanceError> {
+        macro_rules! require_present {
+            ($value:expr, $index:expr) => {
+                if $value.is_none() {
+                    return Err(StoragePerformanceError::MissingTimingMilestone(
+                        Self::MILESTONE_NAMES[$index],
+                    ));
+                }
+            };
+        }
+        require_present!(self.eligibility_ns, 0);
+        require_present!(self.preseal_dispatch_ns, 1);
+        require_present!(self.signer_verified_return_ns, 2);
+        require_present!(self.promise_file_durable_ns, 3);
+        require_present!(self.promise_dir_durable_ns, 4);
+        require_present!(self.journal_flush_durable_ns, 5);
+        require_present!(self.hwm_file_durable_ns, 6);
+        require_present!(self.hwm_dir_durable_ns, 7);
+        require_present!(self.witness_coverage_ns, 8);
+        require_present!(self.response_sent_ns, 9);
+        require_present!(self.client_sync_ns, 10);
+        Ok(())
+    }
+
+    fn validate_success_after_order(&self) -> Result<(), StoragePerformanceError> {
+        self.validate_all_milestones_present()?;
+        if self.witness_coverage_ns > self.response_sent_ns {
+            return Err(StoragePerformanceError::PrematureSuccess);
         }
         Ok(())
     }
 
     /// Requires the complete successful-land milestone chain.
     pub fn validate_success_complete(&self) -> Result<(), StoragePerformanceError> {
-        let names = Self::ordered_pairs();
-        for (name, value) in names.iter().zip(self.values()) {
-            if value.is_none() {
-                return Err(StoragePerformanceError::MissingTimingMilestone(name));
-            }
-        }
+        self.validate_all_milestones_present()?;
         self.validate_order()?;
         if self.witness_coverage_ns > self.response_sent_ns {
             return Err(StoragePerformanceError::PrematureSuccess);
@@ -911,35 +942,51 @@ fn validate_attempt(
             ));
         }
     }
-    attempt
-        .durable
-        .as_ref()
-        .map_or(Ok(()), |fact| fact.validate("attempt.durable"))?;
-    attempt
-        .finality
-        .as_ref()
-        .map_or(Ok(()), |fact| fact.validate("attempt.finality"))?;
-    for fact in [attempt.durable, attempt.finality].into_iter().flatten() {
-        if fact.payload_digest != attempt.payload_digest || fact.group_frames != row.group_frames {
-            return Err(StoragePerformanceError::FactBindingMismatch);
+    match (&attempt.durable, &attempt.finality) {
+        (Some(durable), Some(finality)) => {
+            durable.validate("attempt.durable")?;
+            if durable.same_fact_as(finality) {
+                if durable.payload_digest != attempt.payload_digest
+                    || durable.group_frames != row.group_frames
+                {
+                    return Err(StoragePerformanceError::FactBindingMismatch);
+                }
+            } else {
+                finality.validate("attempt.finality")?;
+                if durable.payload_digest != attempt.payload_digest
+                    || durable.group_frames != row.group_frames
+                    || finality.payload_digest != attempt.payload_digest
+                    || finality.group_frames != row.group_frames
+                {
+                    return Err(StoragePerformanceError::FactBindingMismatch);
+                }
+                return Err(StoragePerformanceError::FinalityFactMismatch);
+            }
         }
-    }
-    if let (Some(durable), Some(finality)) = (&attempt.durable, &attempt.finality)
-        && !durable.same_fact_as(finality)
-    {
-        return Err(StoragePerformanceError::FinalityFactMismatch);
-    }
-    if attempt.durable.is_none() && attempt.finality.is_some() {
-        return Err(StoragePerformanceError::FinalityFactMismatch);
+        (Some(durable), None) => {
+            durable.validate("attempt.durable")?;
+            if durable.payload_digest != attempt.payload_digest
+                || durable.group_frames != row.group_frames
+            {
+                return Err(StoragePerformanceError::FactBindingMismatch);
+            }
+        }
+        (None, Some(finality)) => {
+            finality.validate("attempt.finality")?;
+            if finality.payload_digest != attempt.payload_digest
+                || finality.group_frames != row.group_frames
+            {
+                return Err(StoragePerformanceError::FactBindingMismatch);
+            }
+            return Err(StoragePerformanceError::FinalityFactMismatch);
+        }
+        (None, None) => {}
     }
     attempt.timing.validate_order()?;
     match attempt.outcome {
         StorageAttemptOutcome::Success => {
-            attempt.timing.validate_success_complete()?;
-            let (Some(durable), Some(finality)) = (&attempt.durable, &attempt.finality) else {
-                return Err(StoragePerformanceError::SuccessFactMismatch);
-            };
-            if !durable.same_fact_as(finality) {
+            attempt.timing.validate_success_after_order()?;
+            if attempt.durable.is_none() || attempt.finality.is_none() {
                 return Err(StoragePerformanceError::SuccessFactMismatch);
             }
         }
@@ -959,14 +1006,6 @@ fn validate_attempt(
         return Err(StoragePerformanceError::WitnessTailMismatch);
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BindingFacts {
-    payload: [u8; 48],
-    durable_fact: Option<StorageDurableFact>,
-    success_fact: Option<StorageDurableFact>,
-    definitive_seen: bool,
 }
 
 #[derive(Debug)]
@@ -1005,93 +1044,6 @@ struct StorageGroupEntry {
     promises: GroupPromises,
     hwm_digest: [u8; 48],
     head_digest: [u8; 48],
-}
-
-#[derive(Debug, Default)]
-struct RetryCounters {
-    exact_retries: u64,
-    converged_exact_retries: u64,
-    conflicting_refusals: u64,
-}
-
-fn record_retry_binding(
-    bindings: &mut BTreeMap<StorageAttemptKey, BindingFacts>,
-    attempt: &StorageAttemptRecord,
-    counters: &mut RetryCounters,
-) -> Result<(), StoragePerformanceError> {
-    let Some(binding) = bindings.get_mut(&attempt.key) else {
-        bindings.insert(
-            attempt.key,
-            BindingFacts {
-                payload: attempt.payload_digest,
-                durable_fact: attempt.durable,
-                success_fact: if attempt.outcome == StorageAttemptOutcome::Success {
-                    attempt.finality
-                } else {
-                    None
-                },
-                definitive_seen: attempt.outcome.definitive(),
-            },
-        );
-        return Ok(());
-    };
-
-    if binding.payload != attempt.payload_digest {
-        if attempt.durable.is_some() || attempt.finality.is_some() {
-            return Err(StoragePerformanceError::ConflictingTokenAccepted);
-        }
-        if attempt.outcome != StorageAttemptOutcome::TokenConflict {
-            return Err(StoragePerformanceError::ConflictingTokenNotRejected);
-        }
-        counters.conflicting_refusals = counters.conflicting_refusals.saturating_add(1);
-        return Ok(());
-    }
-
-    counters.exact_retries = counters.exact_retries.saturating_add(1);
-    if let (Some(existing), Some(observed)) = (binding.durable_fact, attempt.durable)
-        && existing != observed
-    {
-        return Err(StoragePerformanceError::RetryDivergence);
-    }
-    if binding.durable_fact.is_none() && attempt.durable.is_some() {
-        binding.durable_fact = attempt.durable;
-    }
-    match attempt.outcome {
-        StorageAttemptOutcome::Success => {
-            let fact = attempt
-                .finality
-                .ok_or(StoragePerformanceError::SuccessFactMismatch)?;
-            if let Some(existing) = binding.success_fact {
-                if existing != fact {
-                    return Err(StoragePerformanceError::RetryDivergence);
-                }
-                counters.converged_exact_retries =
-                    counters.converged_exact_retries.saturating_add(1);
-            } else if binding
-                .durable_fact
-                .is_some_and(|existing| existing != fact)
-                || binding.definitive_seen
-            {
-                return Err(StoragePerformanceError::RetryDivergence);
-            } else {
-                binding.success_fact = Some(fact);
-                binding.definitive_seen = true;
-                counters.converged_exact_retries =
-                    counters.converged_exact_retries.saturating_add(1);
-            }
-        }
-        StorageAttemptOutcome::TokenConflict | StorageAttemptOutcome::Refused => {
-            if binding.success_fact.is_some() {
-                return Err(StoragePerformanceError::RetryDivergence);
-            }
-            binding.definitive_seen = true;
-        }
-        StorageAttemptOutcome::Timeout
-        | StorageAttemptOutcome::TransportFailure
-        | StorageAttemptOutcome::WitnessCensored
-        | StorageAttemptOutcome::Pending => {}
-    }
-    Ok(())
 }
 
 fn validate_retry_evidence(
@@ -1291,7 +1243,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
     let mut groups: BTreeMap<StorageGroupKey, StorageGroupEntry> = BTreeMap::new();
     let mut group_hwm_conflict = false;
 
-    let mut bindings: BTreeMap<StorageAttemptKey, BindingFacts> = BTreeMap::new();
+    let mut bindings = RetryBindings::with_capacity(row.attempts.len());
     let mut retry_counters = RetryCounters::default();
     let mut retry_and_serial_error: Option<StoragePerformanceError> = None;
 
@@ -1328,7 +1280,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
             timeout_count = timeout_count.saturating_add(1);
         }
 
-        if let Some(fact) = attempt.durable.or(attempt.finality) {
+        if let Some(fact) = attempt.durable.as_ref().or(attempt.finality.as_ref()) {
             match groups.entry((fact.repository, fact.serial)) {
                 Entry::Vacant(vacant) => {
                     vacant.insert(StorageGroupEntry {
