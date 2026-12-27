@@ -1,5 +1,6 @@
 //! Core CLI command and configuration integration tests for `pqvcs-cli`.
 
+mod cli_auto_pack_counter;
 mod cli_case_insensitive_read;
 mod cli_config_discovery;
 mod cli_context_and_config;
@@ -9,6 +10,7 @@ mod cli_doctor_gc;
 mod cli_doctor_keystore;
 mod cli_doctor_local_metadata;
 mod cli_doctor_lock;
+mod cli_doctor_oplog_integrity;
 mod cli_dsl_diagnostics;
 mod cli_ergonomics;
 mod cli_file;
@@ -42,6 +44,7 @@ mod cli_tag;
 mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;
+mod cli_workspace_isolation;
 mod cli_workspace_mutations;
 mod common_tests;
 mod golden_wc_state;

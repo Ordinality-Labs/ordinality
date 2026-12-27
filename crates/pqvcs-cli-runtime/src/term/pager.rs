@@ -203,7 +203,9 @@ pub(super) fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
 /// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
 /// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
 pub(super) fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let mut command = crate::executable::command_for(OsStr::new(program), None);
+    let Ok(mut command) = crate::executable::command_for_script(OsStr::new(program), None) else {
+        return Ok(false);
+    };
     command.args(args).stdin(Stdio::piped());
 
     let Ok(mut child) = command.spawn() else {
