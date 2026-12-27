@@ -485,3 +485,109 @@ class GitHooksTestBase(unittest.TestCase):
         shutil.copy2(ROOT / "scripts" / "guard_git.py", self.repo / "scripts" / "guard_git.py")
         shutil.copy2(ROOT / "scripts" / "privacy-guard.py", self.repo / "scripts" / "privacy-guard.py")
         shutil.copy2(ROOT / "scripts" / "privacy_guard.py", self.repo / "scripts" / "privacy_guard.py")
+
+
+STANDALONE_PACKAGE_ADD_PATHS = (
+    "sidecars/sentry-telemetry",
+    "infra/pulumi/package.json",
+    "infra/pulumi/index.ts",
+    "infra/pulumi/policy/package.json",
+    "infra/pulumi/policy/index.ts",
+)
+
+
+def setup_standalone_packages(repo: Path, *, include_workspace: bool = False, include_check_sh: bool = False) -> None:
+    write_text(
+        repo / "sidecars" / "sentry-telemetry" / "Cargo.toml",
+        '[package]\nname = "ord-sentry-sidecar"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n',
+    )
+    write_text(repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() {}\n")
+    for rel_dir in ("infra/pulumi", "infra/pulumi/policy"):
+        write_text(
+            repo / rel_dir / "package.json",
+            '{\n  "name": "test-pulumi",\n  "scripts": {"build": "tsc", "typecheck": "tsc --noEmit"}\n}\n',
+        )
+        write_text(repo / rel_dir / "index.ts", "export const ok = true;\n")
+        write_text(repo / rel_dir / "node_modules" / ".keep", "")
+    add_paths = list(STANDALONE_PACKAGE_ADD_PATHS)
+    if include_workspace:
+        write_text(repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n\n[workspace.package]\nedition = "2021"\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
+        write_text(repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
+        add_paths.extend(["Cargo.toml", "crates/pqvcs-cli"])
+    if include_check_sh:
+        write_executable(
+            repo / "scripts" / "check.sh",
+            '#!/usr/bin/env bash\nprintf \'sh:%s\\n\' "$*" >> "$HOOK_TEST_CHECK_LOG"\n',
+        )
+        add_paths.append("scripts/check.sh")
+    git(repo, "add", *add_paths)
+    git(repo, "commit", "-m", "add standalone packages")
+
+
+def write_npm_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "npm",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into npm\\n' >&2\n"
+        "  exit 97\n"
+        "fi\n"
+        'printf \'%s|%s\\n\' "$PWD" "$*" >> "$HOOK_TEST_NPM_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_NPM_SCRIPT:-}" ] && [ "${1:-}" = "run" ] && [ "${2:-}" = "$HOOK_TEST_FAIL_NPM_SCRIPT" ]; then\n'
+        '  printf \'simulated npm failure: %s\\n\' "$2" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def write_sidecar_cargo_stub(bin_dir: Path) -> None:
+    write_executable(
+        bin_dir / "cargo",
+        "#!/bin/sh\n"
+        'if [ -n "${GIT_DIR:-}" ] || [ -n "${GIT_WORK_TREE:-}" ] || [ -n "${GIT_INDEX_FILE:-}" ]; then\n'
+        "  printf 'git environment leaked into cargo\\n' >&2\n"
+        "  exit 98\n"
+        "fi\n"
+        'printf \'%s\\n\' "$*" >> "$HOOK_TEST_CARGO_LOG"\n'
+        'if [ -n "${HOOK_TEST_FAIL_CARGO_SUBCMD:-}" ] && [ "${1:-}" = "$HOOK_TEST_FAIL_CARGO_SUBCMD" ]; then\n'
+        '  printf \'simulated cargo failure: %s\\n\' "$1" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "${1:-}" = "build" ]; then\n'
+        '  case " $* " in\n'
+        "    *' pqvcs-build-firewall '*)\n"
+        '      _tdir="${CARGO_TARGET_DIR:-target}/debug"\n'
+        '      mkdir -p "$_tdir"\n'
+        '      printf \'#!/bin/sh\\nprintf "firewall %%s\\\\n" "$*" >> "$HOOK_TEST_CARGO_LOG"\\nexit 0\\n\' > "$_tdir/pqvcs-build-firewall"\n'
+        '      chmod 755 "$_tdir/pqvcs-build-firewall"\n'
+        '      cp "$_tdir/pqvcs-build-firewall" "$_tdir/pqvcs-build-firewall.exe" 2>/dev/null || true\n'
+        "      ;;\n"
+        "  esac\n"
+        "fi\n"
+        "exit 0\n",
+    )
+
+
+def make_standalone_minimal_path(tmp_root: Path, name: str, *, include_npm: bool = False, include_cargo: bool = False) -> Path:
+    bin_dir = tmp_root / name
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("git", "bash", "sh", "tr", "cat", "uname", "sort", "rm", "mktemp"):
+        found = shutil.which(tool)
+        if found:
+            link_tool(found, bin_dir / tool)
+    write_executable(bin_dir / "python3", f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n')
+    if include_npm:
+        write_npm_stub(bin_dir)
+    if include_cargo:
+        write_sidecar_cargo_stub(bin_dir)
+        write_executable(bin_dir / "cargo-deny", "#!/bin/sh\nexit 0\n")
+    return bin_dir
+
+
+def with_hook_git_env(env: dict[str, str], repo: Path) -> dict[str, str]:
+    env["GIT_DIR"] = str(repo / ".git")
+    env["GIT_WORK_TREE"] = str(repo)
+    env["GIT_INDEX_FILE"] = str(repo / ".git" / "index")
+    return env

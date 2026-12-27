@@ -8,14 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 try:
     from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
     from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
-    from scripts.automation.githooks_standalone_packages_test import (
-        PreCommitStandalonePackagesHooksMixin,
-    )
     from scripts.automation.githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -25,15 +23,19 @@ try:
         cargo_stub_script,
         git,
         link_tool,
+        make_standalone_minimal_path,
+        setup_standalone_packages,
         shell_path,
+        with_hook_git_env,
         write_executable,
+        write_npm_stub,
+        write_sidecar_cargo_stub,
         write_text,
     )
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPreCommitHooksMixin
     from githooks_rustfmt_test import RustfmtPreCommitHooksMixin
-    from githooks_standalone_packages_test import PreCommitStandalonePackagesHooksMixin
     from githooks_test_support import (
         GitHooksTestBase,
         NOREPLY_EMAIL,
@@ -43,15 +45,19 @@ except ModuleNotFoundError:
         cargo_stub_script,
         git,
         link_tool,
+        make_standalone_minimal_path,
+        setup_standalone_packages,
         shell_path,
+        with_hook_git_env,
         write_executable,
+        write_npm_stub,
+        write_sidecar_cargo_stub,
         write_text,
     )
 
 
 class PreCommitHooksTest(
     PreCommitBinaryReplayHooksMixin,
-    PreCommitStandalonePackagesHooksMixin,
     ParallelPreCommitHooksMixin,
     RustfmtPreCommitHooksMixin,
     GitHooksTestBase,
@@ -754,6 +760,162 @@ class PreCommitHooksTest(
             ["--edition 2021 --check --config skip_children=true crates/sample/src/lib.rs"],
         )
         self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+
+    def test_pre_commit_sentry_sidecar_only_runs_fmt_and_clippy_without_workspace_checks(self):
+        self.init_hook_repo()
+        setup_standalone_packages(self.repo)
+        write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 1; }\n")
+        git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs")
+
+        bin_dir = self.make_cargo_stubs()
+        write_sidecar_cargo_stub(bin_dir)
+        write_npm_stub(bin_dir)
+        cargo_log = self.tmp_root / "sidecar_pre_commit_cargo.log"
+        npm_log = self.tmp_root / "sidecar_pre_commit_npm.log"
+        env = with_hook_git_env(self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log), self.repo)
+
+        passed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("Sentry sidecar cargo fmt --check", passed.stdout)
+        self.assertIn("Sentry sidecar cargo clippy", passed.stdout)
+        self.assertNotIn("rustfmt --check (staged .rs)", passed.stdout)
+        self.assertFalse(npm_log.exists())
+        self.assertEqual(
+            cargo_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check",
+                "clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings",
+            ],
+        )
+
+        cargo_log.unlink()
+        failed_fmt = self.run_hook(".githooks/pre-commit", dict(env, HOOK_TEST_FAIL_CARGO_SUBCMD="fmt"))
+        self.assertNotEqual(failed_fmt.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: Sentry sidecar cargo fmt --check", failed_fmt.stderr)
+        self.assertEqual(len(cargo_log.read_text(encoding="utf-8").splitlines()), 1)
+
+        cargo_log.unlink()
+        failed_clippy = self.run_hook(".githooks/pre-commit", dict(env, HOOK_TEST_FAIL_CARGO_SUBCMD="clippy"))
+        self.assertNotEqual(failed_clippy.returncode, 0)
+        self.assertIn("FAILED [pre-commit]: Sentry sidecar cargo clippy", failed_clippy.stderr)
+
+    def test_pre_commit_pulumi_only_scopes_packages_and_handles_missing_deps(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        setup_standalone_packages(self.repo)
+        bin_dir = self.make_cargo_stubs()
+        write_npm_stub(bin_dir)
+        cargo_log = self.tmp_root / "pulumi_pre_commit_cargo.log"
+        npm_log = self.tmp_root / "pulumi_pre_commit_npm.log"
+        env = with_hook_git_env(self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log), self.repo)
+
+        # 1. Root Pulumi file only -> checks only infra/pulumi and skips Cargo.
+        write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const ok = 2;\n")
+        git(self.repo, "add", "infra/pulumi/index.ts")
+        res_root = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_root.returncode, 0, res_root.stdout + res_root.stderr)
+        self.assertIn("Pulumi typecheck (infra/pulumi)", res_root.stdout)
+        self.assertIn("Pulumi build (infra/pulumi)", res_root.stdout)
+        self.assertNotIn("infra/pulumi/policy", res_root.stdout)
+        self.assertFalse(cargo_log.exists())
+        npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(npm_lines), 2, npm_lines)
+        self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/infra/pulumi|run typecheck"), npm_lines)
+        self.assertTrue(npm_lines[1].replace("\\", "/").endswith("/infra/pulumi|run build"), npm_lines)
+
+        # 2. Typecheck and build failures exit non-zero.
+        for script_name, expected_step in (
+            ("typecheck", "Pulumi typecheck (infra/pulumi)"),
+            ("build", "Pulumi build (infra/pulumi)"),
+        ):
+            with self.subTest(failing_script=script_name):
+                res_fail = self.run_hook(".githooks/pre-commit", dict(env, HOOK_TEST_FAIL_NPM_SCRIPT=script_name))
+                self.assertNotEqual(res_fail.returncode, 0)
+                self.assertIn(f"FAILED [pre-commit]: {expected_step}", res_fail.stderr)
+
+        # 3. Policy Pulumi file only -> checks only infra/pulumi/policy.
+        git(self.repo, "reset", "HEAD", "infra/pulumi/index.ts")
+        npm_log.unlink()
+        write_text(self.repo / "infra" / "pulumi" / "policy" / "index.ts", "export const ok = 3;\n")
+        git(self.repo, "add", "infra/pulumi/policy/index.ts")
+        res_policy = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_policy.returncode, 0, res_policy.stdout + res_policy.stderr)
+        self.assertIn("Pulumi typecheck (infra/pulumi/policy)", res_policy.stdout)
+        self.assertIn("Pulumi build (infra/pulumi/policy)", res_policy.stdout)
+        npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(npm_lines), 2, npm_lines)
+        self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/infra/pulumi/policy|run typecheck"), npm_lines)
+        self.assertTrue(npm_lines[1].replace("\\", "/").endswith("/infra/pulumi/policy|run build"), npm_lines)
+
+        # 4. Missing node_modules fails closed with npm ci instructions without invoking npm.
+        shutil.rmtree(self.repo / "infra" / "pulumi" / "policy" / "node_modules")
+        npm_log.unlink()
+        res_missing_nm = self.run_hook(".githooks/pre-commit", env)
+        self.assertNotEqual(res_missing_nm.returncode, 0)
+        self.assertIn("infra/pulumi/policy/node_modules is missing", res_missing_nm.stderr)
+        self.assertIn("npm ci", res_missing_nm.stderr)
+        self.assertFalse(npm_log.exists())
+
+        # 5. Missing npm on PATH fails closed with actionable npm ci message.
+        write_text(self.repo / "infra" / "pulumi" / "policy" / "node_modules" / ".keep", "")
+        no_npm_bin = make_standalone_minimal_path(self.tmp_root, "pre_commit_no_npm", include_npm=False)
+        env_no_npm = dict(os.environ, PATH=str(no_npm_bin))
+        if os.name == "nt":
+            env_no_npm["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        res_no_npm = self.run_hook(".githooks/pre-commit", env_no_npm)
+        self.assertNotEqual(res_no_npm.returncode, 0)
+        self.assertIn("npm is required for Pulumi TypeScript checks", res_no_npm.stderr)
+        self.assertIn("npm ci", res_no_npm.stderr)
+
+    def test_pre_commit_mixed_core_only_and_fail_open_standalone_packages(self):
+        self.init_hook_repo(real_m8_lab=True)
+        setup_standalone_packages(self.repo, include_workspace=True)
+        bin_dir = self.make_cargo_stubs()
+        write_sidecar_cargo_stub(bin_dir)
+        write_npm_stub(bin_dir)
+        cargo_log = self.tmp_root / "mixed_pre_commit_cargo.log"
+        npm_log = self.tmp_root / "mixed_pre_commit_npm.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log, HOOK_TEST_NPM_LOG=npm_log)
+
+        # 1. Core crate only skips both Sentry sidecar and Pulumi checks.
+        write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() { let _ = 1; }\n")
+        git(self.repo, "add", "crates/pqvcs-cli/src/main.rs")
+        res_core = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_core.returncode, 0, res_core.stdout + res_core.stderr)
+        self.assertFalse(npm_log.exists())
+        cargo_text = cargo_log.read_text(encoding="utf-8")
+        self.assertNotIn("sidecars/sentry-telemetry/Cargo.toml", cargo_text)
+        self.assertIn("clippy --locked -p pqvcs-cli", cargo_text)
+
+        # 2. Mixed commit runs Pulumi, Sentry sidecar, and core crate checks.
+        cargo_log.unlink()
+        write_text(self.repo / "sidecars" / "sentry-telemetry" / "src" / "main.rs", "fn main() { let _ = 2; }\n")
+        write_text(self.repo / "infra" / "pulumi" / "index.ts", "export const mixed = true;\n")
+        git(self.repo, "add", "sidecars/sentry-telemetry/src/main.rs", "infra/pulumi/index.ts")
+        res_mixed = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res_mixed.returncode, 0, res_mixed.stdout + res_mixed.stderr)
+        cargo_text = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check", cargo_text)
+        self.assertIn("clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings", cargo_text)
+        self.assertIn("clippy --locked -p pqvcs-cli", cargo_text)
+        npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(npm_lines), 2, npm_lines)
+        self.assertTrue(npm_lines[0].replace("\\", "/").endswith("/infra/pulumi|run typecheck"))
+
+        # 3. Fail-open (ci-scope failure) runs sidecar and BOTH Pulumi packages.
+        cargo_log.unlink()
+        npm_log.unlink()
+        orig_scope = (self.repo / "scripts" / "ci-scope.sh").read_text(encoding="utf-8")
+        write_executable(self.repo / "scripts" / "ci-scope.sh", "#!/usr/bin/env bash\nexit 1\n")
+        res_fail_open = self.run_hook(".githooks/pre-commit", env)
+        write_executable(self.repo / "scripts" / "ci-scope.sh", orig_scope)
+        self.assertEqual(res_fail_open.returncode, 0, res_fail_open.stdout + res_fail_open.stderr)
+        cargo_text = cargo_log.read_text(encoding="utf-8")
+        self.assertIn("fmt --manifest-path sidecars/sentry-telemetry/Cargo.toml -- --check", cargo_text)
+        self.assertIn("clippy --locked --manifest-path sidecars/sentry-telemetry/Cargo.toml --all-targets -- -D warnings", cargo_text)
+        npm_lines = npm_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(npm_lines), 4, npm_lines)
+        self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi|run typecheck") for line in npm_lines))
+        self.assertTrue(any(line.replace("\\", "/").endswith("/infra/pulumi/policy|run build") for line in npm_lines))
 
 
 if __name__ == "__main__":
