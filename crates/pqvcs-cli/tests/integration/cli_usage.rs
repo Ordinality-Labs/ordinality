@@ -450,8 +450,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        46,
-        "expected 46 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        45,
+        "expected 45 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
@@ -460,6 +460,10 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
     assert!(
         !listed_commands.contains(&"rehearse"),
         "expected `rehearse` to be hidden from default Commands: list:\n{commands_section}"
+    );
+    assert!(
+        !listed_commands.contains(&"shelve"),
+        "expected deprecated `shelve` to be hidden from default Commands: list:\n{commands_section}"
     );
     for expected in [
         "clone",
@@ -474,7 +478,6 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "squash",
         "split",
         "abandon",
-        "shelve",
         "bisect",
         "redo",
         "apply",

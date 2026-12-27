@@ -280,7 +280,7 @@ impl TopCommand {
     }
 
     pub(super) fn is_hidden(self) -> bool {
-        matches!(self, Self::Hosted | Self::Rehearse)
+        matches!(self, Self::Hosted | Self::Rehearse | Self::Shelve)
     }
 
     pub(super) fn is_group(self) -> bool {
@@ -345,7 +345,7 @@ impl TopCommand {
                 .long_about(None)
                 .visible_alias("checkout"),
             Self::Stash => cmd
-                .about("Stash, list, pop, or drop uncommitted working-copy edits")
+                .about("Stash, list, show, apply, pop, or drop uncommitted working-copy edits")
                 .long_about(None),
             Self::Describe => cmd
                 .about("Update the description of a revision")
@@ -375,7 +375,7 @@ impl TopCommand {
                 .about("Take files back from another revision")
                 .long_about(None),
             Self::Shelve => cmd
-                .about("Park and reapply uncommitted working-copy edits as named local shelves")
+                .about("Deprecated alias for `ord stash`")
                 .long_about(None),
             Self::Apply => cmd
                 .about("Apply unified diff patches to the working copy")

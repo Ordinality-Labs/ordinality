@@ -29,7 +29,6 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "stash",
             "tag",
             "restore",
-            "shelve",
             "apply",
             "undo",
             "redo",

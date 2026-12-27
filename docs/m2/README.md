@@ -400,20 +400,9 @@ ord restore --from <Change_ID prefix> <path>
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
 
-### `ord shelve <push | list | show | apply | pop | drop>`
+### `ord shelve` (deprecated alias)
 
-Parks and reapplies uncommitted working-copy edits as named local shelves under `.ord/shelves/<name>.json` without creating a saved revision or running `pre-save` hooks.
-
-Subcommands:
-
-- `ord shelve push <name> [-m <message>] [--force] [--dry-run | -n] [--json] [<path>...]`: snapshots uncommitted edits into `.ord/shelves/<name>.json` (`pqvcs/shelf/v1`) and restores the shelved paths (or whole tree) to `@-`.
-- `ord shelve list [--json]`: lists active local shelves with names, timestamps, and messages in deterministic order.
-- `ord shelve show <name> [--stat] [-U <N>] [--json]`: displays the diff between the shelf's `base_tree` and `shelf_tree`.
-- `ord shelve apply <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf onto the working copy using 3-way merge while keeping the shelf manifest. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
-- `ord shelve pop <name> [--force] [--dry-run | -n] [--json]`: reapplies the shelf using 3-way merge and deletes `.ord/shelves/<name>.json` only when the merge is conflict-free; if conflicts occur, the shelf manifest is preserved for recovery.
-- `ord shelve drop <name> [--force] [--dry-run | -n] [--json]`: removes the local shelf manifest so subsequent `ord gc` runs can reclaim unreferenced shelf objects.
-
-Active shelves are local-only (never synced or exported to Git) and are treated as reachability roots by `ord gc`. Mutating `ord shelve` operations refuse to run during an active Git operation unless `--force` is passed.
+`ord shelve` is a hidden deprecated alias for `ord stash`. Invocations print a deprecation notice to stderr and route directly to `ord stash` so all parked edits live in the signed `.ord/oplog` store covered by `ord undo` and `ord verify`. Pre-existing `.ord/shelves/<name>.json` manifests remain protected by `ord gc` and can be listed, shown, applied, popped, or dropped through `ord stash`.
 
 ### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
 
@@ -936,16 +925,20 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord stash <push | pop | list | drop>`
+### `ord stash <push | list | show | apply | pop | drop>`
 
-Temporarily shelves uncommitted working-copy edits as signed, undoable operations in `.ord/oplog`.
+Parks and reapplies uncommitted working-copy edits as signed, undoable `Change` objects in `.ord/oplog` (covered by `ord undo` and `ord verify`), without creating a saved revision or running `pre-save` hooks. Selectors accept stack indices (`0`, `stash@{0}`), optional stash names (`--name`), or operation ID hex prefixes.
 
 Subcommands:
 
-- `ord stash push [-m <message> | --message <message>] [-f | --force]`: snapshots the working copy, stores the edits as a stashed change, and resets the working copy to its clean parent tree. Records a signed `stash_push` operation.
-- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...). Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes`.
-- `ord stash pop [<stash>] [-f | --force] [-n | --dry-run]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and marks the stash popped. Records a signed `stash_pop` operation. Pass `-n` / `--dry-run` to preview without mutating.
-- `ord stash drop [<stash>]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
+- `ord stash push [--name <name>] [-m <message> | --message <message>] [--force] [-n | --dry-run] [--json] [<path>...]`: snapshots uncommitted edits (or only the requested `<path>...`) as a signed stashed change, restores the stashed paths in the working copy to `@-`, and records a signed `stash_push` operation.
+- `ord stash [list] [--json]`: opens the repository with a shared read lock and lists active stashes newest-first (`stash@{0}`, ...) along with any legacy `.ord/shelves/<name>.json` entries. Bare `ord stash` defaults to `list`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`) with `data.stashes` (and `data.legacy_shelves` when legacy manifests exist).
+- `ord stash show [<stash>] [--stat] [-U <N> | --context <N>] [--json]`: displays the diff (or `--stat` summary) between the stash's base tree and stashed tree (defaults to `stash@{0}`).
+- `ord stash apply [<stash>] [--force] [-n | --dry-run] [--json]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy while keeping the stash active. Overlapping edits are recorded as `EntryKind::Conflict` entries resolvable via `ord resolve`.
+- `ord stash pop [<stash>] [--force] [-n | --dry-run] [--json]`: three-way merges the stashed change (default `stash@{0}`) onto the current working copy and records a signed `stash_pop` operation to drop it only when the merge is conflict-free. If conflicts occur, the stash is preserved so you can resolve conflicts and drop it later.
+- `ord stash drop [<stash>] [--force] [-n | --dry-run] [--json]`: marks a stashed change dropped without applying it (default `stash@{0}`). Records a signed `stash_drop` operation reversible with `ord undo`.
+
+All mutating `ord stash` operations are workspace-aware and refuse to run during an active Git operation unless `--force` is passed. Legacy `.ord/shelves/<name>.json` manifests remain protected by `ord gc` and can be inspected, applied, popped, or dropped by name via `ord stash`. The legacy `ord shelve` command is retained as a hidden deprecated alias for `ord stash`.
 
 ### `ord tag <list | set | delete>`
 

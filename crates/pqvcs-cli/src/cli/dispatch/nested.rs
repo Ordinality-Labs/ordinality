@@ -57,6 +57,7 @@ use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
 };
+use pqvcs_cli_mutate::commands::stash::{StashApplyArgs, StashShowArgs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::cli) enum NestedChild {
@@ -146,8 +147,10 @@ pub(in crate::cli) enum NestedChild {
     BranchSet,
     BranchDelete,
     StashPush,
-    StashPop,
     StashList,
+    StashShow,
+    StashApply,
+    StashPop,
     StashDrop,
 }
 
@@ -240,8 +243,10 @@ impl NestedChild {
             (TopCommand::Branch, "set") => Some(Self::BranchSet),
             (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Stash, "push") => Some(Self::StashPush),
-            (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "list") => Some(Self::StashList),
+            (TopCommand::Stash, "show") => Some(Self::StashShow),
+            (TopCommand::Stash, "apply") => Some(Self::StashApply),
+            (TopCommand::Stash, "pop") => Some(Self::StashPop),
             (TopCommand::Stash, "drop") => Some(Self::StashDrop),
             _ => None,
         }
@@ -341,8 +346,10 @@ impl NestedChild {
             Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
             Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::StashPush => StashPushArgs::augment_args(ClapCommand::new("push")),
-            Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashList => StashListArgs::augment_args(ClapCommand::new("list")),
+            Self::StashShow => StashShowArgs::augment_args(ClapCommand::new("show")),
+            Self::StashApply => StashApplyArgs::augment_args(ClapCommand::new("apply")),
+            Self::StashPop => StashPopArgs::augment_args(ClapCommand::new("pop")),
             Self::StashDrop => StashDropArgs::augment_args(ClapCommand::new("drop")),
         }
     }
@@ -585,13 +592,23 @@ impl NestedChild {
                     matches,
                 )?)),
             }),
-            Self::StashPop => Command::Stash(StashArgs {
-                subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
-            }),
             Self::StashList => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::List(StashListArgs::from_arg_matches(
                     matches,
                 )?)),
+            }),
+            Self::StashShow => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Show(StashShowArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashApply => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Apply(StashApplyArgs::from_arg_matches(
+                    matches,
+                )?)),
+            }),
+            Self::StashPop => Command::Stash(StashArgs {
+                subcommand: Some(StashCommand::Pop(StashPopArgs::from_arg_matches(matches)?)),
             }),
             Self::StashDrop => Command::Stash(StashArgs {
                 subcommand: Some(StashCommand::Drop(StashDropArgs::from_arg_matches(

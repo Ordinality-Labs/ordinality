@@ -242,7 +242,7 @@ enum Command {
     /// Switch the working copy onto a branch or revision.
     #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
-    /// Stash, list, pop, or drop uncommitted working-copy edits.
+    /// Stash, list, show, apply, pop, or drop uncommitted working-copy edits.
     Stash(StashArgs),
     /// Update the description of a revision.
     Describe(DescribeArgs),
@@ -262,8 +262,8 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
-    /// Park and reapply uncommitted working-copy edits as named local shelves.
-    #[command(subcommand)]
+    /// Deprecated alias for `ord stash`.
+    #[command(subcommand, hide = true)]
     Shelve(ShelveCommand),
     /// Apply unified diff patches to the working copy.
     Apply(ApplyArgs),
@@ -368,12 +368,12 @@ fn command_name(command: &Command) -> &'static str {
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
         Command::Shelve(cmd) => match cmd {
-            ShelveCommand::Push(_) => "shelve push",
-            ShelveCommand::List(_) => "shelve list",
-            ShelveCommand::Show(_) => "shelve show",
-            ShelveCommand::Apply(_) => "shelve apply",
-            ShelveCommand::Pop(_) => "shelve pop",
-            ShelveCommand::Drop(_) => "shelve drop",
+            ShelveCommand::Push(_) => "stash push",
+            ShelveCommand::List(_) => "stash list",
+            ShelveCommand::Show(_) => "stash show",
+            ShelveCommand::Apply(_) => "stash apply",
+            ShelveCommand::Pop(_) => "stash pop",
+            ShelveCommand::Drop(_) => "stash drop",
         },
         Command::Apply(_) => "apply",
         Command::Undo(_) => "undo",
@@ -465,6 +465,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Stash(args) => match &args.subcommand {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
+            Some(StashCommand::Show(_)) => "stash show",
+            Some(StashCommand::Apply(_)) => "stash apply",
             Some(StashCommand::Pop(_)) => "stash pop",
             Some(StashCommand::Drop(_)) => "stash drop",
         },
@@ -516,7 +518,6 @@ fn supports_json(command: &Command) -> bool {
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)

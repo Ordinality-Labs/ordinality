@@ -66,10 +66,11 @@ class CliDocsCoverageTests(unittest.TestCase):
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
 
-        self.assertEqual(len(visible_surface), 46)
-        self.assertEqual(hidden_commands, {"hosted", "rehearse"})
+        self.assertEqual(len(visible_surface), 45)
+        self.assertEqual(hidden_commands, {"hosted", "rehearse", "shelve"})
         self.assertNotIn("hosted", visible_surface)
         self.assertNotIn("rehearse", visible_surface)
+        self.assertNotIn("shelve", visible_surface)
         for cmd in (
             "diff",
             "show",
@@ -81,7 +82,6 @@ class CliDocsCoverageTests(unittest.TestCase):
             "squash",
             "split",
             "abandon",
-            "shelve",
             "redo",
             "apply",
             "gc",
@@ -96,10 +96,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             visible_surface["branch"], ["list", "create", "set", "delete"]
         )
         self.assertEqual(
-            visible_surface["stash"], ["push", "pop", "list", "drop"]
-        )
-        self.assertEqual(
-            visible_surface["shelve"],
+            visible_surface["stash"],
             ["push", "list", "show", "apply", "pop", "drop"],
         )
         self.assertEqual(
