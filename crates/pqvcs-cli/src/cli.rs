@@ -201,9 +201,11 @@ fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
 /// coding-agent attribution, and offline proof verification.
 ///
 /// Early developer preview: runs locally with no remote server or daemon,
-/// contacting the network only for `ord git fetch`, `ord git push`, and
-/// `ord rehearse --github`. Every change is recorded as a signed operation,
-/// and `ord undo` takes it back.
+/// contacting the network only for `ord clone`, `ord pull`, `ord pr`, `ord git`
+/// remote commands (`clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`),
+/// `ord rehearse` subcommands with `--github` or `--forge` (plus `--remote` and
+/// `--repo`), and opt-in `--features hosted-client` sync. Every change is
+/// recorded as a signed operation, and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -299,9 +301,14 @@ enum Command {
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
+    /// Manage enrollment pins, signed policies, and sync gates (offline by default; opt-in `--features hosted-client` adds TLS sync).
     ///
-    /// These subcommands manage local pins and policy state and never contact a remote host.
+    /// Default builds keep all `ord hosted` subcommands strictly offline on local
+    /// pins, policies, and transfer gates without contacting a remote host.
+    /// Building with `--features hosted-client` opts into TLS appliance sync
+    /// (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle`
+    /// fetches; `disable-sync` and `enable-sync` always remain offline local
+    /// transfer gate controls.
     #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
