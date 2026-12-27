@@ -77,6 +77,8 @@ fn print_warning(message: &str) {
 #[doc(hidden)]
 pub mod fast_files;
 mod head;
+#[doc(hidden)]
+pub mod ref_state_cache;
 mod stale;
 use fast_files::{
     copy_state, fast_files_state_with_mapping, load_cached_sync_point_with_bridge,
@@ -84,9 +86,10 @@ use fast_files::{
 };
 #[doc(hidden)]
 pub use stale::has_pending_import_with_mapping;
+use stale::{changed_values, same_state, same_state_for_sync, sync_head_commit};
 pub use stale::{
-    has_pending_import, stale_git_warning_with_mapping, warn_if_git_stale,
-    warn_if_git_stale_with_bridge, warn_if_git_stale_with_mapping,
+    has_pending_import, stale_git_warning, stale_git_warning_with_bridge,
+    stale_git_warning_with_mapping,
 };
 
 #[doc(hidden)]
@@ -129,8 +132,6 @@ fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitI
 fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
-
-use stale::{same_state, same_state_for_sync, sync_head_commit};
 
 fn import_limit() -> usize {
     pqvcs_cli_core::env::var(IMPORT_LIMIT_ENV)
@@ -604,42 +605,6 @@ fn latest_revisions(
         latest.insert(change.id, revision.clone());
     }
     Ok(latest)
-}
-
-fn state_values(state: &GitState) -> Vec<GitId> {
-    let mut values: Vec<GitId> = state.refs.values().cloned().collect();
-    if let Some(head) = state.head_commit().cloned() {
-        values.push(head);
-    }
-    values.sort();
-    values.dedup();
-    values
-}
-
-fn changed_values(ws_name: &[u8], state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> {
-    let Some(sync) = sync else {
-        return state_values(state);
-    };
-    let old_refs = sync_refs(sync);
-    let mut names: HashSet<&[u8]> = state.refs.keys().map(Vec::as_slice).collect();
-    names.extend(old_refs.keys().map(Vec::as_slice));
-    let mut values = Vec::new();
-    for name in names {
-        if state.refs.get(name) != old_refs.get(name)
-            && let Some(id) = state.refs.get(name)
-        {
-            values.push(id.clone());
-        }
-    }
-    let ws_sync_head = sync.head_for_workspace(ws_name);
-    let old_head = ws_sync_head.and_then(|head| head_commit(head, &old_refs));
-    let new_head = state.head_commit().cloned();
-    if ws_sync_head != Some(&state.head) || new_head != old_head {
-        values.extend(new_head);
-    }
-    values.sort();
-    values.dedup();
-    values
 }
 
 fn revision_for_git(
@@ -1385,6 +1350,15 @@ fn import_impl(
         ) {
             FastFilesRead::State(state) => {
                 if effective_sync.is_some_and(|sync| same_state(repo, &state, sync)) {
+                    if publish.is_none() {
+                        ref_state_cache::refresh_if_needed(
+                            repo,
+                            idx,
+                            &git_dirs.git_dir,
+                            &git_dirs.common_dir,
+                            bridge.object_format,
+                        );
+                    }
                     if let Some(ctx) = ctx.as_deref_mut() {
                         set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
                         ctx.set_git_state(state.clone());
@@ -1453,6 +1427,15 @@ fn import_impl(
     if let Some(sync) = effective_sync
         && same_state_for_sync(repo, idx, mapping.as_ref(), &state, sync, baseline, true)?
     {
+        if baseline.is_none() && publish.is_none() {
+            ref_state_cache::refresh_if_needed(
+                repo,
+                idx,
+                git.git_dir(),
+                git.common_dir(),
+                cfg.object_format,
+            );
+        }
         if let Some(ctx) = ctx.as_deref_mut() {
             set_mapping_or_sync_point(ctx, idx, mapping, cached_sync);
             ctx.set_git(git);
@@ -1545,6 +1528,15 @@ fn import_impl(
     }
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
+    }
+    if baseline.is_none() && publish.is_none() {
+        ref_state_cache::refresh_after_write(
+            repo,
+            idx,
+            git.git_dir(),
+            git.common_dir(),
+            cfg.object_format,
+        );
     }
     if let Some(ctx) = ctx {
         ctx.invalidate_mapping();
