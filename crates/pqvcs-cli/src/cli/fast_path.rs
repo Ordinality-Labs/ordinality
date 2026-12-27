@@ -5,15 +5,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::{finish_exit_code, load_ui_preferences};
+use pqvcs_cli_core::helpers;
+use pqvcs_cli_runtime::term::UiPreferences;
+
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::{OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, Verbosity};
 use crate::CliError;
-use pqvcs_cli_core::helpers;
-use pqvcs_cli_runtime::term::UiPreferences;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
@@ -494,13 +494,18 @@ pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
         presentation.verbose("running command: version");
         let ctx = RunContext::without_directory(presentation);
         let result = version::version(&VersionArgs {}, &ctx);
-        return ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx));
+        return ExitCode::from(super::finish_exit_code(
+            result,
+            fast.json_command(),
+            false,
+            &ctx,
+        ));
     }
     let is_json = fast.is_json();
     let ui_prefs = if is_json {
         UiPreferences::default()
     } else {
-        load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
+        super::load_ui_preferences(None, &fast.change_dir, fast.repository.as_deref())
     };
     let presentation = Presentation::resolve_with_prefs(
         fast.color,
@@ -523,5 +528,10 @@ pub(super) fn execute_fast_path_binary(fast: &FastPath) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    ExitCode::from(finish_exit_code(result, fast.json_command(), false, &ctx))
+    ExitCode::from(super::finish_exit_code(
+        result,
+        fast.json_command(),
+        false,
+        &ctx,
+    ))
 }

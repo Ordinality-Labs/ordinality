@@ -39,6 +39,9 @@ pub(super) fn render_status_text(status: &StatusReport, style: Style) -> String 
     let rev_unique = shortest_unique_prefixes(visible_revs, MIN_UNIQUE_PREFIX);
 
     let mut out = String::new();
+    if let Some(bisect) = &status.bisect {
+        super::bisect::render_bisect_banner(&mut out, bisect, style);
+    }
     let wc_u = change_unique
         .get(&status.working_copy)
         .copied()

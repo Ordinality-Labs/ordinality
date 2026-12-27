@@ -250,6 +250,27 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+pub(super) fn take_symlink_metadata_log_state() -> Option<Vec<std::path::PathBuf>> {
+    SYMLINK_METADATA_LOG.with(|log| log.borrow_mut().take())
+}
+
+#[cfg(test)]
+pub(super) fn set_symlink_metadata_log_state(state: Option<Vec<std::path::PathBuf>>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        *log.borrow_mut() = state;
+    });
+}
+
+#[cfg(test)]
+pub(super) fn append_symlink_metadata_log(paths: Vec<std::path::PathBuf>) {
+    SYMLINK_METADATA_LOG.with(|log| {
+        if let Some(existing) = log.borrow_mut().as_mut() {
+            existing.extend(paths);
+        }
+    });
+}
+
 pub(super) fn symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
     #[cfg(test)]
     SYMLINK_METADATA_LOG.with(|log| {
@@ -684,6 +705,7 @@ fn scan_revision_with_rules_options(
         cached_wc_state,
         check_portability,
         retain_snapshot_tree,
+        None,
     )?;
     batch.finish()?;
     Ok(scan)
@@ -749,6 +771,7 @@ pub fn scan_revision_with_store_scoped(
         None,
         true,
         false,
+        None,
     )
 }
 
@@ -804,6 +827,33 @@ pub fn scan_revision_with_store_and_rules_options(
         cached_wc_state,
         true,
         retain_snapshot_tree,
+        None,
+    )
+}
+
+/// Read-only working-copy scan comparing the files on disk against an explicit
+/// `base_tree` (for example `BisectState.checked_out_tree` during an active
+/// bisect) without trusting the on-disk `.ord/wc-state` stat cache.
+pub fn scan_revision_with_store_against_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    base_tree: &ObjectId,
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        &[],
+        &[],
+        &[],
+        scan_store,
+        None,
+        git_rules,
+        Some(WcState::default()),
+        true,
+        false,
+        Some(base_tree),
     )
 }
 
@@ -827,6 +877,7 @@ pub fn scan_revision_with_store_for_status(
         None,
         false,
         true,
+        None,
     )
 }
 
