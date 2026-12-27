@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex};
 
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -192,39 +192,65 @@ pub fn store_owned_chunks_serial(
     batcher.finish()
 }
 
-type WindowSlice<'a> = Vec<(usize, &'a [u8], u64)>;
-type WorkerResults = Vec<(usize, Result<ObjectId, KernelError>)>;
+type SliceChunk<'a> = (&'a [u8], u64);
+type OwnedChunk = (Vec<u8>, u64);
+type HashedSliceResult<'a> = Result<(ObjectId, &'a [u8], u64), KernelError>;
 
-struct WindowJob<'a> {
-    items: WindowSlice<'a>,
-    next: AtomicUsize,
-    first_err_idx: AtomicUsize,
+/// Peeks up to `available.max(1)` slice chunks from `iter` before spawning
+/// worker threads, clamping `worker_count` to the actual chunk count on EOF.
+#[doc(hidden)]
+pub fn peek_slice_chunks<'a, I>(
+    iter: &mut I,
+    available: usize,
+) -> Result<(Vec<SliceChunk<'a>>, usize), KernelError>
+where
+    I: Iterator<Item = Result<SliceChunk<'a>, KernelError>>,
+{
+    let limit = available.max(1);
+    let mut peeked = Vec::with_capacity(limit);
+    for item in iter.by_ref().take(limit) {
+        peeked.push(item?);
+    }
+    let worker_count = peeked.len().min(available);
+    Ok((peeked, worker_count))
 }
 
-struct DispatchState<'a> {
-    generation: usize,
-    job: Option<Arc<WindowJob<'a>>>,
-    closed: bool,
-}
+/// Peeks up to `available.max(2)` owned chunks from `iter` while keeping total
+/// peeked bytes within `MAX_BATCH_BYTES`, clamping `worker_count` to the
+/// peeked chunk count and reporting whether EOF was reached during the peek.
+#[doc(hidden)]
+pub fn peek_owned_chunks<I>(
+    iter: &mut I,
+    available: usize,
+    max_chunk_bytes: u64,
+) -> Result<(Vec<OwnedChunk>, usize, bool), KernelError>
+where
+    I: Iterator<Item = Result<OwnedChunk, KernelError>>,
+{
+    let limit = available.max(2);
+    let mut peeked = Vec::with_capacity(limit);
+    let mut peeked_bytes: u64 = 0;
+    let mut hit_eof = false;
 
-enum WorkerMsg {
-    Done(WorkerResults),
-    Panicked,
-}
-
-/// Notifies the coordinator if a worker thread unwinds due to a panic so the
-/// coordinator never deadlocks waiting for its completion message.
-struct PanicGuard {
-    done_tx: mpsc::Sender<WorkerMsg>,
-    armed: bool,
-}
-
-impl Drop for PanicGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = self.done_tx.send(WorkerMsg::Panicked);
+    while peeked.len() < limit {
+        if !peeked.is_empty() && peeked_bytes.saturating_add(max_chunk_bytes) > MAX_BATCH_BYTES {
+            break;
+        }
+        match iter.next() {
+            Some(item) => {
+                let (data, len) = item?;
+                peeked_bytes = peeked_bytes.saturating_add(len);
+                peeked.push((data, len));
+            }
+            None => {
+                hit_eof = true;
+                break;
+            }
         }
     }
+
+    let worker_count = peeked.len().min(available);
+    Ok((peeked, worker_count, hit_eof))
 }
 
 /// Sets `cancel` if a worker thread unwinds via panic so the calling thread stops
@@ -242,61 +268,13 @@ impl Drop for PanicCancelGuard<'_> {
     }
 }
 
-/// Collects the next bounded window of `(global_idx, content, len)` slices on
-/// the calling thread, capped at `MAX_BATCH_CHUNKS` and `MAX_BATCH_BYTES`.
-fn next_window<'a, I>(
-    chunks_iter: &mut I,
-    next_global_idx: &mut usize,
-    pending_item: &mut Option<(&'a [u8], u64)>,
-) -> (WindowSlice<'a>, Option<KernelError>)
-where
-    I: Iterator<Item = Result<(&'a [u8], u64), KernelError>>,
-{
-    let mut window = Vec::with_capacity(MAX_BATCH_CHUNKS);
-    let mut window_bytes: u64 = 0;
-
-    loop {
-        if window.len() >= MAX_BATCH_CHUNKS {
-            break;
-        }
-        let (content, len) = if let Some(item) = pending_item.take() {
-            item
-        } else {
-            let Some(chunk_res) = chunks_iter.next() else {
-                break;
-            };
-            match chunk_res {
-                Ok(item) => item,
-                Err(err) => return (window, Some(err)),
-            }
-        };
-
-        if !window.is_empty() && window_bytes.saturating_add(len) > MAX_BATCH_BYTES {
-            *pending_item = Some((content, len));
-            break;
-        }
-
-        let idx = *next_global_idx;
-        match idx.checked_add(1) {
-            Some(next) => *next_global_idx = next,
-            None => {
-                return (
-                    window,
-                    Some(KernelError::InvalidParams("too many chunks in file")),
-                );
-            }
-        }
-
-        window.push((idx, content, len));
-        window_bytes = window_bytes.saturating_add(len);
-    }
-
-    (window, None)
-}
-
-/// Slices bounded chunk windows on the calling thread, hashes each window in
-/// parallel across one scoped worker set using lock-free `AtomicUsize` index
-/// claiming, and deduplicates/flushes results to `store` on the calling thread.
+/// Overlaps chunk slicing on the calling thread with parallel chunk hashing in
+/// one worker scope and flushes contiguous bounded windows to `store` on the
+/// calling thread.
+///
+/// Keeping both `chunks_iter` and `PreparedWindowBatcher` on the calling thread
+/// preserves support for `!Sync` stores while letting FastCDC cutting, worker
+/// SHA-384 hashing, and store staging overlap across bounded in-flight chunks.
 #[doc(hidden)]
 pub fn run_pipelined_chunks<'a, I, F>(
     store: &dyn ObjectStore,
@@ -310,71 +288,58 @@ where
     F: Fn(usize, &'a [u8]) -> Result<ObjectId, KernelError> + Sync,
 {
     let worker_count = worker_count.max(1);
-    let dispatch = (
-        Mutex::new(DispatchState::<'a> {
-            generation: 0,
-            job: None,
-            closed: false,
-        }),
-        Condvar::new(),
-    );
-    let (done_tx, done_rx) = mpsc::channel::<WorkerMsg>();
+    let max_in_flight = worker_count.saturating_mul(2).max(4);
+    let (work_tx, work_rx) = mpsc::sync_channel::<(usize, &'a [u8], u64)>(max_in_flight);
+    let (result_tx, result_rx) =
+        mpsc::sync_channel::<(usize, HashedSliceResult<'a>)>(max_in_flight);
+    let work_rx = Arc::new(Mutex::new(work_rx));
+    let cancel = AtomicBool::new(false);
+    let first_err_idx = AtomicUsize::new(usize::MAX);
 
     let mut batcher = PreparedWindowBatcher::new(store, alg);
-    let mut next_global_idx: usize = 0;
-    let mut pending_item: Option<(&'a [u8], u64)> = None;
-    let mut fatal_err: Option<KernelError> = None;
+    let mut pending: BTreeMap<usize, HashedSliceResult<'a>> = BTreeMap::new();
+    let mut next_index: usize = 0;
+    let mut consumer_err: Option<KernelError> = None;
 
     let panicked = std::thread::scope(|scope| {
         let mut worker_handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            let worker_dispatch = &dispatch;
-            let worker_tx = done_tx.clone();
+            let worker_rx = Arc::clone(&work_rx);
+            let worker_tx = result_tx.clone();
+            let worker_cancel = &cancel;
+            let worker_first_err = &first_err_idx;
             let hash_ref = &hash_fn;
             worker_handles.push(scope.spawn(move || {
-                let mut guard = PanicGuard {
-                    done_tx: worker_tx,
+                let mut guard = PanicCancelGuard {
+                    cancel: worker_cancel,
                     armed: true,
                 };
-                let mut seen_gen: usize = 0;
                 loop {
-                    let job = {
-                        let (lock, cvar) = worker_dispatch;
-                        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                        while !state.closed && state.generation == seen_gen {
-                            state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
-                        }
-                        if state.closed {
-                            break;
-                        }
-                        seen_gen = state.generation;
-                        match state.job.as_ref() {
-                            Some(job) => Arc::clone(job),
-                            None => continue,
-                        }
-                    };
-
-                    let mut local = Vec::new();
-                    loop {
-                        let limit = job.first_err_idx.load(Ordering::Relaxed);
-                        let local_idx = job.next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(global_idx, content, _)) = job.items.get(local_idx) else {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let item = {
+                        let Ok(rx) = worker_rx.lock() else {
                             break;
                         };
-                        if global_idx >= limit {
-                            break;
-                        }
-                        match hash_ref(global_idx, content) {
-                            Ok(id) => local.push((local_idx, Ok(id))),
-                            Err(err) => {
-                                job.first_err_idx.fetch_min(global_idx, Ordering::Relaxed);
-                                local.push((local_idx, Err(err)));
-                                break;
-                            }
-                        }
+                        rx.recv()
+                    };
+                    let Ok((idx, content, len)) = item else {
+                        break;
+                    };
+                    if worker_cancel.load(Ordering::Relaxed)
+                        || idx >= worker_first_err.load(Ordering::Relaxed)
+                    {
+                        break;
                     }
-
-                    if guard.done_tx.send(WorkerMsg::Done(local)).is_err() {
+                    let res = match hash_ref(idx, content) {
+                        Ok(id) => Ok((id, content, len)),
+                        Err(err) => {
+                            worker_first_err.fetch_min(idx, Ordering::Relaxed);
+                            Err(err)
+                        }
+                    };
+                    if worker_tx.send((idx, res)).is_err() {
                         break;
                     }
                 }
@@ -382,124 +347,171 @@ where
             }));
         }
 
-        // Drop the calling thread's sender clone so channel closure is observable.
-        drop(done_tx);
+        // Drop the calling thread's clones so closing channels never deadlocks.
+        drop(work_rx);
+        drop(result_tx);
 
-        let mut worker_panicked = false;
-        let mut generation: usize = 0;
+        let mut in_flight: usize = 0;
+        let mut idx: usize = 0;
+        let mut work_tx = Some(work_tx);
 
-        loop {
-            let (window, iter_err) =
-                next_window(&mut chunks_iter, &mut next_global_idx, &mut pending_item);
-            if window.is_empty() {
-                if let Some(err) = iter_err {
-                    fatal_err = Some(err);
-                }
-                break;
-            }
-
-            let window_len = window.len();
-            let job = Arc::new(WindowJob {
-                items: window,
-                next: AtomicUsize::new(0),
-                first_err_idx: AtomicUsize::new(usize::MAX),
-            });
-
-            generation = generation.saturating_add(1);
-            {
-                let (lock, cvar) = &dispatch;
-                let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                state.job = Some(Arc::clone(&job));
-                state.generation = generation;
-                cvar.notify_all();
-            }
-
-            let mut slots: Vec<Option<ObjectId>> = (0..window_len).map(|_| None).collect();
-            let mut first_err: Option<(usize, KernelError)> = None;
-
-            for _ in 0..worker_count {
-                match done_rx.recv() {
-                    Ok(WorkerMsg::Done(local)) => {
-                        for (local_idx, res) in local {
-                            match res {
-                                Ok(id) => {
-                                    if let Some(slot) = slots.get_mut(local_idx) {
-                                        *slot = Some(id);
-                                    }
-                                }
-                                Err(err) => {
-                                    if first_err.as_ref().is_none_or(|(best, _)| local_idx < *best)
-                                    {
-                                        first_err = Some((local_idx, err));
-                                    }
-                                }
-                            }
+        let drain_ready = |pending: &mut BTreeMap<usize, HashedSliceResult<'a>>,
+                           next_index: &mut usize,
+                           batcher: &mut PreparedWindowBatcher<'_>,
+                           consumer_err: &mut Option<KernelError>|
+         -> bool {
+            while let Some(item_res) = pending.remove(next_index) {
+                *next_index = next_index.saturating_add(1);
+                match item_res {
+                    Ok((id, content, len)) => {
+                        if let Err(err) = batcher.push(id, content, len) {
+                            *consumer_err = Some(err);
+                            cancel.store(true, Ordering::Relaxed);
+                            return false;
                         }
                     }
-                    Ok(WorkerMsg::Panicked) | Err(_) => {
-                        job.first_err_idx.store(0, Ordering::Relaxed);
-                        worker_panicked = true;
-                        break;
+                    Err(err) => {
+                        *consumer_err = Some(err);
+                        cancel.store(true, Ordering::Relaxed);
+                        return false;
                     }
                 }
             }
+            true
+        };
 
-            if worker_panicked {
+        'produce: loop {
+            // Drain ready worker results before pulling the next chunk.
+            loop {
+                match result_rx.try_recv() {
+                    Ok((res_idx, res)) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        pending.insert(res_idx, res);
+                        if !drain_ready(
+                            &mut pending,
+                            &mut next_index,
+                            &mut batcher,
+                            &mut consumer_err,
+                        ) {
+                            break 'produce;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => break 'produce,
+                }
+            }
+
+            if cancel.load(Ordering::Relaxed) || idx >= first_err_idx.load(Ordering::Relaxed) {
                 break;
             }
 
-            if let Some((_, err)) = first_err {
-                fatal_err = Some(err);
-                break;
-            }
-
-            for ((_, content, len), slot) in job.items.iter().zip(slots) {
-                let Some(id) = slot else {
-                    fatal_err = Some(KernelError::Io(io::Error::other(
-                        "missing parallel worker output",
-                    )));
-                    break;
-                };
-                if let Err(err) = batcher.push(id, content, *len) {
-                    fatal_err = Some(err);
+            // Block for at least one result when in-flight reaches the bound.
+            if in_flight >= max_in_flight {
+                match result_rx.recv() {
+                    Ok((res_idx, res)) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        pending.insert(res_idx, res);
+                        if !drain_ready(
+                            &mut pending,
+                            &mut next_index,
+                            &mut batcher,
+                            &mut consumer_err,
+                        ) {
+                            break 'produce;
+                        }
+                    }
+                    Err(_) => break 'produce,
+                }
+                if cancel.load(Ordering::Relaxed) || idx >= first_err_idx.load(Ordering::Relaxed) {
                     break;
                 }
             }
 
-            if fatal_err.is_some() {
+            let Some(chunk_res) = chunks_iter.next() else {
                 break;
+            };
+            match chunk_res {
+                Ok((content, len)) => {
+                    let Some(tx) = work_tx.as_ref() else {
+                        break;
+                    };
+                    if tx.send((idx, content, len)).is_err() {
+                        break;
+                    }
+                    in_flight = in_flight.saturating_add(1);
+                }
+                Err(err) => {
+                    first_err_idx.fetch_min(idx, Ordering::Relaxed);
+                    pending.insert(idx, Err(err));
+                    break;
+                }
             }
-
-            if let Some(err) = iter_err {
-                fatal_err = Some(err);
-                break;
+            match idx.checked_add(1) {
+                Some(next) => idx = next,
+                None => {
+                    first_err_idx.fetch_min(idx, Ordering::Relaxed);
+                    pending.insert(
+                        idx,
+                        Err(KernelError::InvalidParams("too many chunks in file")),
+                    );
+                    break;
+                }
             }
         }
 
-        // Signal all workers to exit and drop receiver before joining so no worker can block.
+        // Close work_tx so workers finish queued items and exit.
+        drop(work_tx.take());
+
+        // Drain any already-pending items and wait for remaining in-flight outputs.
+        if consumer_err.is_none()
+            && !cancel.load(Ordering::Relaxed)
+            && drain_ready(
+                &mut pending,
+                &mut next_index,
+                &mut batcher,
+                &mut consumer_err,
+            )
         {
-            let (lock, cvar) = &dispatch;
-            let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            state.closed = true;
-            state.job = None;
-            cvar.notify_all();
+            while let Ok((res_idx, res)) = result_rx.recv() {
+                in_flight = in_flight.saturating_sub(1);
+                pending.insert(res_idx, res);
+                if !drain_ready(
+                    &mut pending,
+                    &mut next_index,
+                    &mut batcher,
+                    &mut consumer_err,
+                ) {
+                    break;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
         }
-        drop(done_rx);
 
+        // Drop receiver before joining so any blocked worker wakes immediately.
+        drop(result_rx);
+
+        let mut any_panic = false;
         for handle in worker_handles {
             if handle.join().is_err() {
-                worker_panicked = true;
+                any_panic = true;
             }
         }
-        worker_panicked
+        any_panic
     });
 
-    if let Some(err) = fatal_err {
+    if let Some(err) = consumer_err {
         return Err(err);
     }
     if panicked {
         return Err(KernelError::Io(io::Error::other(
             "parallel worker thread panicked",
+        )));
+    }
+    if !pending.is_empty() {
+        return Err(KernelError::Io(io::Error::other(
+            "missing parallel worker output",
         )));
     }
     batcher.finish()

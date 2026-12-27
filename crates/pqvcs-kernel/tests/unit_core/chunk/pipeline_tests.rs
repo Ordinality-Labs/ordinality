@@ -3,7 +3,8 @@ use super::{filler, MIB};
 use pqvcs_kernel::chunk::cdc::{CdcConfig, ReaderCdc};
 use pqvcs_kernel::chunk::map_reader_chunk;
 use pqvcs_kernel::chunk::pipeline::{
-    prepare_encoded_chunk, run_pipelined_owned_chunks, store_owned_chunks_serial,
+    peek_owned_chunks, peek_slice_chunks, prepare_encoded_chunk, run_pipelined_owned_chunks,
+    store_owned_chunks_serial,
 };
 use pqvcs_kernel::object::{chunk_header, CHUNK_HEADER_LEN};
 use pqvcs_kernel::store::MemoryStore;
@@ -666,4 +667,244 @@ fn reader_cdc_cursor_compaction_pre_prefixed_and_max_size_16mib() {
         s_reader.get(&id_reader).unwrap(),
         s_slice.get(&id_slice).unwrap()
     );
+}
+
+#[test]
+fn run_pipelined_chunks_preserves_order_and_deduplicates_across_windows() {
+    use std::cell::Cell;
+
+    struct CountingStore {
+        inner: MemoryStore,
+        put_prepared_objects: Cell<usize>,
+        put_prepared_batches: Cell<usize>,
+    }
+
+    impl ObjectStore for CountingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            self.put_prepared_batches
+                .set(self.put_prepared_batches.get() + 1);
+            self.put_prepared_objects
+                .set(self.put_prepared_objects.get() + objects.len());
+            self.inner.put_prepared_batch(objects)
+        }
+    }
+
+    // 80 chunks (> MAX_BATCH_CHUNKS = 64) with intentional intra-window duplicates.
+    let mut payloads: Vec<Vec<u8>> = (0..80usize)
+        .map(|i| format!("ordered-chunk-{i:03}").into_bytes())
+        .collect();
+    // Duplicate indices 10..15 to match index 0 within the first window.
+    let dup_payload = payloads[0].clone();
+    for slot in &mut payloads[10..15] {
+        *slot = dup_payload.clone();
+    }
+
+    let expected: Vec<(ObjectId, u64)> = payloads
+        .iter()
+        .map(|p| {
+            (
+                hash_chunk(HashAlgorithm::Sha384, p).unwrap(),
+                p.len() as u64,
+            )
+        })
+        .collect();
+
+    let store = CountingStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        put_prepared_objects: Cell::new(0),
+        put_prepared_batches: Cell::new(0),
+    };
+    let iter = payloads.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+
+    // Delay lower indices within each small group so workers finish out of order.
+    let actual = run_pipelined_chunks(&store, HashAlgorithm::Sha384, iter, 4, |idx, content| {
+        if idx % 7 == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        hash_chunk(HashAlgorithm::Sha384, content)
+    })
+    .unwrap();
+
+    assert_eq!(
+        actual, expected,
+        "pipelined chunks must preserve exact order"
+    );
+    assert_eq!(
+        store.put_prepared_objects.get(),
+        75,
+        "5 intra-window duplicates must be deduplicated before encoding/storing"
+    );
+    assert!(
+        store.put_prepared_batches.get() >= 2,
+        "75 unique chunks must flush across at least two MAX_BATCH_CHUNKS windows"
+    );
+}
+
+#[test]
+fn run_pipelined_chunks_worker_error_beats_later_iterator_error_and_panic_cancels() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let payloads: Vec<Vec<u8>> = (0..16usize)
+        .map(|i| format!("slice-iter-err-{i}").into_bytes())
+        .collect();
+    let iter_with_err = payloads.iter().enumerate().map(|(i, p)| {
+        if i == 10 {
+            return Err(KernelError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "iterator error at 10",
+            )));
+        }
+        Ok((p.as_slice(), p.len() as u64))
+    });
+
+    let err = run_pipelined_chunks(
+        &store,
+        HashAlgorithm::Sha384,
+        iter_with_err,
+        4,
+        |idx, content| {
+            if idx == 4 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
+                return Err(KernelError::NotFound(id));
+            }
+            hash_chunk(HashAlgorithm::Sha384, content)
+        },
+    )
+    .unwrap_err();
+    let expected4 = ObjectId::of_encoded(HashAlgorithm::Sha384, &4usize.to_be_bytes());
+    assert!(
+        matches!(err, KernelError::NotFound(ref id) if *id == expected4),
+        "expected delayed worker error at index 4 to beat iterator error at index 10, got {err:?}"
+    );
+
+    // Panic cancellation must wake blocked/active workers without deadlocking.
+    let panic_payloads: Vec<Vec<u8>> = (0..64usize)
+        .map(|i| format!("slice-panic-cancel-{i}").into_bytes())
+        .collect();
+    let panic_iter = panic_payloads
+        .iter()
+        .map(|p| Ok((p.as_slice(), p.len() as u64)));
+    let panic_err = run_pipelined_chunks(&store, HashAlgorithm::Sha384, panic_iter, 4, |idx, c| {
+        if idx == 3 {
+            panic!("synthetic slice worker panic");
+        }
+        hash_chunk(HashAlgorithm::Sha384, c)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(panic_err, KernelError::Io(_)),
+        "expected Io error on worker panic, got {panic_err:?}"
+    );
+}
+
+#[test]
+fn worker_count_is_capped_for_small_multi_chunk_files_and_respects_batch_bytes() {
+    // 1. Slice peeking caps worker_count to exact chunk count for 2..=8 chunks.
+    for n in 2..=8usize {
+        let payloads: Vec<Vec<u8>> = (0..n).map(|i| vec![i as u8; 64 << 10]).collect();
+        let mut iter = payloads.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+        let (peeked, worker_count) = peek_slice_chunks(&mut iter, 16).unwrap();
+        assert_eq!(peeked.len(), n);
+        assert_eq!(
+            worker_count, n,
+            "2..=8 chunk slice file must cap workers to {n}"
+        );
+        assert!(
+            iter.next().is_none(),
+            "EOF should be reached during peek for {n} chunks"
+        );
+    }
+
+    // More chunks than available caps at available and leaves the rest in the iterator.
+    let many: Vec<Vec<u8>> = (0..20usize).map(|i| vec![i as u8; 1024]).collect();
+    let mut many_iter = many.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+    let (peeked, worker_count) = peek_slice_chunks(&mut many_iter, 16).unwrap();
+    assert_eq!(peeked.len(), 16);
+    assert_eq!(worker_count, 16);
+    assert_eq!(many_iter.count(), 4);
+
+    // Single chunk or available <= 1 yields worker_count <= 1 (serial fallback).
+    let mut single_iter = std::iter::once(Ok((many[0].as_slice(), many[0].len() as u64)));
+    let (single_peeked, single_workers) = peek_slice_chunks(&mut single_iter, 16).unwrap();
+    assert_eq!(single_peeked.len(), 1);
+    assert_eq!(single_workers, 1);
+
+    let mut avail1_iter = many.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+    let (avail1_peeked, avail1_workers) = peek_slice_chunks(&mut avail1_iter, 1).unwrap();
+    assert_eq!(avail1_peeked.len(), 1);
+    assert_eq!(avail1_workers, 1);
+
+    // 2. Owned peeking caps worker_count to exact chunk count for 2..=8 chunks.
+    for n in 2..=8usize {
+        let mut iter = (0..n).map(|i| Ok((vec![i as u8; 64 << 10], (64 << 10) as u64)));
+        let (peeked, worker_count, hit_eof) = peek_owned_chunks(&mut iter, 16, 1 << 20).unwrap();
+        assert_eq!(peeked.len(), n);
+        assert_eq!(
+            worker_count, n,
+            "2..=8 chunk reader file must cap workers to {n}"
+        );
+        assert!(hit_eof);
+    }
+
+    // Owned peeking respects MAX_BATCH_BYTES (32 MiB) when max_chunk_bytes is 16 MiB.
+    let big_chunk_len: u64 = 16 << 20;
+    let mut big_iter = (0..6usize).map(|_| Ok((vec![0u8; 64], big_chunk_len)));
+    let (big_peeked, big_workers, big_eof) =
+        peek_owned_chunks(&mut big_iter, 16, big_chunk_len).unwrap();
+    assert_eq!(
+        big_peeked.len(),
+        2,
+        "must stop at 2 * 16 MiB = 32 MiB MAX_BATCH_BYTES"
+    );
+    assert_eq!(big_workers, 2);
+    assert!(!big_eof);
+    assert_eq!(big_iter.count(), 4);
+
+    // Owned peeking with available == 1 yields worker_count == 1 (serial fallback).
+    let mut owned_avail1 = (0..5usize).map(|i| Ok((vec![i as u8; 1024], 1024u64)));
+    let (oa1_peeked, oa1_workers, oa1_eof) =
+        peek_owned_chunks(&mut owned_avail1, 1, 1 << 20).unwrap();
+    assert_eq!(oa1_peeked.len(), 2);
+    assert_eq!(oa1_workers, 1);
+    assert!(!oa1_eof);
+
+    // 3. End-to-end store_file and store_file_reader parity on 2-chunk to 8-chunk files.
+    let params = ChunkerParams::default();
+    for file_mib in [1usize, 2] {
+        let data = filler(file_mib * MIB + 128 * 1024);
+        let slice_store = MemoryStore::new(HashAlgorithm::Sha384);
+        let reader_store = MemoryStore::new(HashAlgorithm::Sha384);
+
+        let slice_id = store_file(&slice_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+        let (reader_id, reader_len) = store_file_reader(
+            &reader_store,
+            HashAlgorithm::Sha384,
+            io::Cursor::new(&data),
+            &params,
+        )
+        .unwrap();
+
+        assert_eq!(reader_id, slice_id);
+        assert_eq!(reader_len, data.len() as u64);
+        let manifest = manifest_of(&slice_store, &slice_id);
+        assert!(
+            (2..=12).contains(&manifest.chunks.len()),
+            "expected small multi-chunk file, got {} chunks",
+            manifest.chunks.len()
+        );
+        assert_eq!(read_file(&slice_store, &slice_id).unwrap(), data);
+        assert_eq!(read_file(&reader_store, &reader_id).unwrap(), data);
+    }
 }

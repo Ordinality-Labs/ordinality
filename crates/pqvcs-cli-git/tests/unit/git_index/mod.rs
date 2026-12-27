@@ -290,6 +290,7 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 }
 
 mod dirc_codec;
+mod dirc_prune;
 mod part_1;
 mod part_2;
 #[cfg(unix)]
