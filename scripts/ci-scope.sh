@@ -64,7 +64,7 @@ set_fail_closed_scope_defaults() {
     static_scripts=true; conformance_static=true; docs_static=true; prototype_browser=true; binary_replay=true
     deps=true; actions=true; action_pins=true; automation=true; m8_lab=true; cache_pruning=true
     sign_action=true; verify_proof_action=true; action_cold=true
-    sentry_sidecar=true; pulumi=true; appliance_container=true
+    sentry_sidecar=true; ord_tui=true; vscode_extension=true; pulumi=true; appliance_container=true
     tier=high-risk-core
     affected_crates=""
 }
@@ -85,7 +85,7 @@ classify_paths() {
     static_scripts=false; conformance_static=false; docs_static=false; prototype_browser=false; binary_replay=false
     deps=false; actions=false; action_pins=false; automation=false; m8_lab=false; cache_pruning=false
     sign_action=false; verify_proof_action=false; action_cold=false
-    sentry_sidecar=false; pulumi=false; appliance_container=false
+    sentry_sidecar=false; ord_tui=false; vscode_extension=false; pulumi=false; appliance_container=false
     tier=docs
     while IFS= read -r path; do
         path="${path%$'\r'}"
@@ -243,12 +243,10 @@ classify_paths() {
         case "$path" in
             actions/*|scripts/fetch-release-binary.sh|Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|.github/workflows/check.yml) action_cold=true ;;
         esac
-        case "$path" in
-            sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;;
-        esac
-        case "$path" in
-            infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;;
-        esac
+        case "$path" in sidecars/sentry-telemetry/*|rust-toolchain.toml|.github/workflows/check.yml) sentry_sidecar=true ;; esac
+        case "$path" in sidecars/ord-tui/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true ;; esac
+        case "$path" in editors/vscode/*|crates/pqvcs-cli/*|rust-toolchain.toml|.github/workflows/check.yml) vscode_extension=true ;; esac
+        case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
         case "$path" in
             deploy/appliance/*|.dockerignore|rust-toolchain.toml|Cargo.lock|.github/workflows/check.yml|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;;
         esac
@@ -369,8 +367,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nvscode_extension=%s\npulumi=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$vscode_extension" "$pulumi" "$appliance_container" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -384,13 +382,9 @@ is_valid_oid() {
 reset_forced_scope_flags() {
     force_rust=false; force_linux_rust=false; force_windows_rust=false; force_macos_rust=false
     force_static_scripts=false; force_conformance_static=false; force_docs_static=false
-    force_prototype_browser=false; force_actions=false
-    force_automation=false; force_m8_lab=false
-    force_cache_pruning=false; force_sign_action=false
-    force_verify_proof_action=false; force_action_cold=false
-    force_sentry_sidecar=false
-    force_pulumi=false
-    force_appliance_container=false
+    force_prototype_browser=false; force_actions=false; force_automation=false; force_m8_lab=false
+    force_cache_pruning=false; force_sign_action=false; force_verify_proof_action=false; force_action_cold=false
+    force_sentry_sidecar=false; force_ord_tui=false; force_vscode_extension=false; force_pulumi=false; force_appliance_container=false
     force_fault=false; force_no_default=false; force_e5=false; force_doctest=false
     saw_linux_leaf_failure=false; saw_linux_gate_failure=false
     saw_windows_leaf_failure=false; saw_windows_gate_failure=false
@@ -527,6 +521,8 @@ map_failed_job_to_flags() {
             saw_linux_leaf_failure=true
             saw_mapped_leaf_failure=true
             ;;
+        "check (linux ord-tui)"|linux_ord_tui) force_ord_tui=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
+        "check (linux vscode extension)"|linux_vscode_extension) force_vscode_extension=true; saw_linux_leaf_failure=true; saw_mapped_leaf_failure=true ;;
         "check (linux)"|linux)
             saw_linux_gate_failure=true
             ;;
@@ -859,7 +855,8 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         classify_paths "$changed"
         for _flag in rust linux_rust windows_rust macos_rust static_scripts conformance_static \
             docs_static prototype_browser actions automation m8_lab cache_pruning \
-            sign_action verify_proof_action action_cold sentry_sidecar pulumi appliance_container; do
+            sign_action verify_proof_action action_cold sentry_sidecar ord_tui vscode_extension \
+            pulumi appliance_container; do
             _force_var="force_${_flag}"
             [[ "${!_force_var}" == true ]] && printf -v "$_flag" '%s' true
         done
@@ -957,9 +954,9 @@ if [[ "${EVENT_NAME:-}" == "push" && "${REF_NAME:-}" == "main" && -n "$resolved_
 fi
 
 if [[ "$mode" == "check" ]]; then
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 doctest=$doctest linux_secondary_lanes=$linux_secondary_lanes macos_secondary_lanes=$macos_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust macos_specific=$macos_specific rust_workspace=$rust_workspace static_scripts=$static_scripts conformance_static=$conformance_static docs_static=$docs_static prototype_browser=$prototype_browser binary_replay=$binary_replay actions=$actions automation=$automation m8_lab=$m8_lab cache_pruning=$cache_pruning sign_action=$sign_action verify_proof_action=$verify_proof_action action_cold=$action_cold sentry_sidecar=$sentry_sidecar ord_tui=$ord_tui vscode_extension=$vscode_extension pulumi=$pulumi appliance_container=$appliance_container tier=$tier affected_crates=$affected_crates"
 fi
 cat <<EOF >> "$GITHUB_OUTPUT"
 rust=$gha_rust
@@ -981,6 +978,8 @@ sign_action=$sign_action
 verify_proof_action=$verify_proof_action
 action_cold=$action_cold
 sentry_sidecar=$sentry_sidecar
+ord_tui=$ord_tui
+vscode_extension=$vscode_extension
 pulumi=$pulumi
 appliance_container=$appliance_container
 tier=$tier
