@@ -216,7 +216,7 @@ pub fn is_index_temp_name(name: &str) -> bool {
 /// holding the repository write lock; no other Ordinality command can be in
 /// the middle of an index update for this repository. Returns whether anything
 /// was removed.
-pub(super) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
+pub(crate) fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
     let mut recovered = false;
     let lock = lock_path(git_dir);
     if is_owned_index_lock(&lock)? {
