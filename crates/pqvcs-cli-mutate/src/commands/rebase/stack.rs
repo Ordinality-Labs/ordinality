@@ -108,8 +108,10 @@ fn compute_stack_rebase(
                 )?;
             }
 
+            let mut changes: HashMap<ObjectId, Change> = HashMap::new();
             replay_set(
                 &mut cache,
+                &mut changes,
                 hash_alg,
                 &order,
                 &roots,

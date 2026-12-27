@@ -95,19 +95,73 @@ impl<'a> Ctx<'a> {
             return Ok(Disk::Absent);
         };
         #[cfg(windows)]
-        if with_content && allow_settled {
+        if with_content {
             if self.is_alias(path)? {
                 return Ok(Disk::Alias);
             }
-            if let Some(disk) = Self::try_settled_prepass_windows(
-                self.repo,
-                &self.old,
-                self.observed_ns,
-                &mut self.prepass_files,
-                &abs,
-                path,
-            )? {
-                return Ok(disk);
+            match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs) {
+                Ok(Some((mut file, info))) => {
+                    if allow_settled
+                        && let Some(disk) = Self::try_settled_prepass_windows(
+                            self.repo,
+                            &self.old,
+                            self.observed_ns,
+                            &mut self.prepass_files,
+                            &info,
+                            path,
+                        )?
+                    {
+                        return Ok(disk);
+                    }
+                    let stat = Stat {
+                        kind: 1,
+                        len: info.size,
+                        mtime: info.mtime_ns,
+                        readonly: info.is_readonly(),
+                    };
+                    let fp = FileFingerprint::from_windows_info(&info);
+                    let cap = usize::try_from(info.size)
+                        .unwrap_or(0)
+                        .min(MAX_PREALLOC_FILE_BYTES);
+                    let mut buf = Vec::with_capacity(cap);
+                    note_file_read();
+                    let content = match file.read_to_end(&mut buf) {
+                        Ok(_) => Some(store_file(
+                            store,
+                            self.repo.config().hash,
+                            &buf,
+                            &self.params,
+                        )?),
+                        Err(_) => {
+                            Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
+                        }
+                    };
+                    let disk = Disk::File {
+                        stat,
+                        content,
+                        exec: false,
+                    };
+                    if matches!(
+                        disk,
+                        Disk::File {
+                            content: Some(_),
+                            ..
+                        }
+                    ) {
+                        let observed_ns = self.observed_ns;
+                        self.prepass_files.insert(
+                            path.to_vec(),
+                            PrepassFile {
+                                fingerprint: fp,
+                                observed_ns,
+                                disk: disk.clone(),
+                            },
+                        );
+                    }
+                    return Ok(disk);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
+                Ok(None) | Err(_) => {}
             }
         }
         let m = match fs::symlink_metadata(&abs) {
@@ -115,8 +169,12 @@ impl<'a> Ctx<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
             Err(e) => return Err(CliError::io(abs.as_path(), e)),
         };
-        #[cfg(not(unix))]
+        #[cfg(all(not(unix), not(windows)))]
         if self.is_alias(path)? {
+            return Ok(Disk::Alias);
+        }
+        #[cfg(windows)]
+        if !with_content && self.is_alias(path)? {
             return Ok(Disk::Alias);
         }
         let stat = Stat::of(&m);
@@ -134,58 +192,6 @@ impl<'a> Ctx<'a> {
         } else if ft.is_dir() {
             Disk::Dir(stat)
         } else if ft.is_file() {
-            #[cfg(windows)]
-            if with_content
-                && let Ok(Some((mut file, info))) =
-                    pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs)
-            {
-                let stat = Stat {
-                    kind: 1,
-                    len: info.size,
-                    mtime: info.mtime_ns,
-                    readonly: info.is_readonly(),
-                };
-                let fp = FileFingerprint::from_windows_info(&info);
-                let cap = usize::try_from(info.size)
-                    .unwrap_or(0)
-                    .min(MAX_PREALLOC_FILE_BYTES);
-                let mut buf = Vec::with_capacity(cap);
-                note_file_read();
-                let content = match file.read_to_end(&mut buf) {
-                    Ok(_) => Some(store_file(
-                        store,
-                        self.repo.config().hash,
-                        &buf,
-                        &self.params,
-                    )?),
-                    Err(_) => {
-                        Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
-                    }
-                };
-                let disk = Disk::File {
-                    stat,
-                    content,
-                    exec: false,
-                };
-                if matches!(
-                    disk,
-                    Disk::File {
-                        content: Some(_),
-                        ..
-                    }
-                ) {
-                    let observed_ns = self.observed_ns;
-                    self.prepass_files.insert(
-                        path.to_vec(),
-                        PrepassFile {
-                            fingerprint: fp,
-                            observed_ns,
-                            disk: disk.clone(),
-                        },
-                    );
-                }
-                return Ok(disk);
-            }
             Disk::File {
                 stat,
                 content: if with_content {
