@@ -418,42 +418,33 @@
 
           const actions = document.createElement('div');
           actions.className = 'hunk-actions';
-
+          if (hunk.status === 'modified' && global.OrdHunkSelection) {
+            actions.appendChild(global.OrdHunkSelection.createHunkSelectControl(hunk, ws.selectedFile, rev, ws.fileOrder, announceStatus));
+          }
           const revertBtn = document.createElement('button');
           revertBtn.type = 'button';
           revertBtn.className = 'btn-hunk btn-hunk-revert';
-          if (idx === 0) {
-            revertBtn.id = 'btn-revert-hunk';
-          }
+          if (idx === 0) revertBtn.id = 'btn-revert-hunk';
           revertBtn.dataset.hunkAction = 'revert';
           revertBtn.textContent = hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk';
-
           revertBtn.addEventListener('click', function () {
             if (hunk.status === 'reverted') {
               hunk.status = 'modified';
+              hunk.selected = true;
               recomputeFileStatusFromHunks(entry);
               renderFileTree();
               renderDiffPane();
-              setCommandOutput(
-                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
-                0,
-                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
-              );
+              setCommandOutput('Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, 'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
             } else {
               hunk.status = 'reverted';
+              hunk.selected = false;
               recomputeFileStatusFromHunks(entry);
               renderFileTree();
               renderDiffPane();
-              setCommandOutput(
-                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
-                0,
-                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
-              );
+              setCommandOutput('Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, 'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
             }
           });
-
           actions.appendChild(revertBtn);
-
           header.appendChild(headerLeft);
           header.appendChild(actions);
           hunkBlock.appendChild(header);
@@ -489,6 +480,9 @@
           hunkBlock.appendChild(linesWrap);
           diffContainer.appendChild(hunkBlock);
         });
+        if (global.OrdHunkSelection) {
+          global.OrdHunkSelection.updatePatchBarSummary(rev, ws.fileOrder);
+        }
       },
       {
         resolveFallback: function (container, snapshot) {
@@ -957,6 +951,12 @@
       return;
     }
 
+    const patchMatch = cleaned.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
+    if (patchMatch && global.OrdHunkSelection) {
+      const patchRes = global.OrdHunkSelection.executePatchCommand(patchMatch[1], { rev: rev, fileOrder: ws.fileOrder });
+      setCommandOutput(patchRes.output, patchRes.exitCode, patchRes.announcement);
+      return;
+    }
     if (cleaned === 'ord save' || cleaned.indexOf('ord save ') === 0) {
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
@@ -1137,7 +1137,6 @@
   if (repoSelector) {
     repoSelector.addEventListener('change', function () { setRepo(repoSelector.value); });
   }
-
   if (paletteForm) {
     paletteForm.addEventListener('submit', function (e) {
       e.preventDefault();
@@ -1146,13 +1145,16 @@
       } else executeCommand(paletteInput.value);
     });
   }
-
   verbButtons.forEach(function (btn) {
     btn.addEventListener('click', function () {
       executeCommand(btn.dataset.ordCmd || '');
     });
   });
-
+  document.querySelectorAll('.btn-patch-cmd').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      executeCommand(btn.dataset.patchCmd || '');
+    });
+  });
   if (scrubber) {
     scrubber.addEventListener('input', function (e) {
       selectRevision(parseInt(e.target.value, 10));
@@ -1161,14 +1163,12 @@
       selectRevision(parseInt(e.target.value, 10));
     });
   }
-
   // Initial render
   renderDagAndScrubber();
   renderFileTree();
   renderDiffPane();
   setActiveVerbButton('ord status');
   setCommandOutput(formatStatusJson(), 0, false);
-
   global.OrdWorkingCopy = {
     getState: function () {
       const ws = getActiveWorkspace();

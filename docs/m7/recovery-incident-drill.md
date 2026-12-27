@@ -48,7 +48,7 @@ pending row before declared loss; the actual recorded gap is zero.
 ## Incident rehearsal
 
 `m7inc_m7_3_3_disclosure_operator_compromise_and_fork_rehearsal` in
-`crates/pqvcs-server-ops/tests/unit/hosted_incident` exercises the incident
+`crates/pqvcs-server-ops/tests/unit/hosted_incident/part_1.rs` exercises the incident
 reducer as one drill chain:
 
 - disclosure alarm: SEV1 routing, scoped mutation/unsafe-read freeze,
@@ -71,7 +71,7 @@ addresses.
 
 ```text
 cargo nextest run --locked -p pqvcs-hosted-service --test lifecycle
-cargo nextest run --locked -p pqvcs-server-core -E 'test(m7inc)'
+cargo nextest run --locked -p pqvcs-server-ops -E 'test(m7inc)'
 cargo nextest run --locked -p pqvcs-cli -E 'test(independent_verifier_accepts_copied_bundle_in_another_process_and_directory)'
 ```
 

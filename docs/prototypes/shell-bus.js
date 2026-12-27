@@ -86,17 +86,27 @@
       rehearsalSelectedPair: pairKeys[0] || '',
       rehearsalLastCmd: '$ ord rehearse pairs --base ' + data.rehearsal.base + ' --json',
       rehearsalLastJson: '',
+      rehearsalJsonExpanded: false,
+      revealedFields: {},
       agentStatusFilter: 'all',
       selectedAgentRun: data.agentGuardrails.runs[0] ? data.agentGuardrails.runs[0].prefix : '',
       agentPaneMode: 'diff',
+      agentScopeFilter: '',
       selectedAgentProfile: data.agentGuardrails.activeProfile || 'default',
       selectedOpLogId: data.opDiffEvolog.operations[0] ? data.opDiffEvolog.operations[0].op_id : '',
       selectedOpDiffRange: diffKeys[0] || '',
+      opDiffReversed: false,
+      opDiffBranchFilter: '',
       selectedEvologRev: '@',
+      evologWcFilter: '',
+      focusedEvologRev: '',
       selectedBlameFile: blameKeys[0] || '',
+      selectedBlameRev: '',
+      blameSignerFilter: '',
       selectedProvenanceRevset: provKeys[0] || 'main..@',
       selectedHostedPreset: 'strict-evidence',
-      selectedHostedRelease: nextRelease ? nextRelease.id : ''
+      selectedHostedRelease: nextRelease ? nextRelease.id : '',
+      hostedDisabledItems: { grants: {}, transfers: {}, evidence: {} }
     };
   }
 
