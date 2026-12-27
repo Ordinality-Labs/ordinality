@@ -71,11 +71,12 @@ paths = ['''^crates/pqvcs-server-core/src/m8_cutover\.rs$''']
 regexes = ['''^ERR_M8_PRIVATE_KEY_RETENTION$''']
 
 [[rules.allowlists]]
-description = "Allowlist historical domain tag test fixture in commits 97b7474a and deb13a14"
+description = "Allowlist historical domain tag test fixture in commits 97b7474a, deb13a14, and 99487d6c"
 condition = "AND"
 commits = [
   "97b7474a48e04be76aca9150059ff9abb99c588d",
   "deb13a142b1042033dddb043103b5cdb0cee1127",
+  "99487d6ca1f3324380aefa2e1fd1b47793e181d8",
 ]
 paths = ['''^docs/m4/test_python_reader\.py$''']
 regexes = ['''^logkeycert/v1$''']
