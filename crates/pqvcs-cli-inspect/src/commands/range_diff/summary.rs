@@ -1,11 +1,11 @@
 //! Reusable in-memory range-diff summary helpers for cross-command
 //! orchestration (such as `ord pr check --compare` / `--predecessors`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{ChangeId, View};
+use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -63,6 +63,7 @@ fn summarize_ordered_ranges(
     repo: &Repo,
     idx: &OpIndex,
     ctx: &RunContext,
+    changes: &mut HashMap<ObjectId, Change>,
     left_ids: &[ObjectId],
     right_ids: &[ObjectId],
 ) -> Result<RangeDiffSummary, CliError> {
@@ -88,6 +89,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
+            changes,
             stored_wc,
             stored_wc,
             false,
@@ -102,6 +104,7 @@ fn summarize_ordered_ranges(
             idx,
             &mut listing,
             &mut tree_cache,
+            changes,
             stored_wc,
             stored_wc,
             false,
@@ -185,25 +188,42 @@ pub fn summarize_compare(
         |r| warn_unreadable_key(r, ctx),
         ctx.presentation(),
     )?;
-    let left_set = revset::resolve_set_with(
+    let mut changes = HashMap::new();
+    let left_set = revset::resolve_set_with_cached(
         repo,
         &overlay,
         idx,
         Some(&stored_view),
         old_revset,
         &mut listing,
+        &mut changes,
     )?;
-    let right_set = revset::resolve_set_with(
+    let right_set = revset::resolve_set_with_cached(
         repo,
         &overlay,
         idx,
         Some(&stored_view),
         new_revset,
         &mut listing,
+        &mut changes,
     )?;
-    let left_ordered = order_oldest_first(&overlay, idx, Some(stored_wc), &left_set)?;
-    let right_ordered = order_oldest_first(&overlay, idx, Some(stored_wc), &right_set)?;
-    summarize_ordered_ranges(repo, idx, ctx, &left_ordered, &right_ordered)
+    let left_ordered = order_oldest_first(
+        &overlay,
+        idx,
+        Some(stored_wc),
+        &left_set,
+        None,
+        &mut changes,
+    )?;
+    let right_ordered = order_oldest_first(
+        &overlay,
+        idx,
+        Some(stored_wc),
+        &right_set,
+        None,
+        &mut changes,
+    )?;
+    summarize_ordered_ranges(repo, idx, ctx, &mut changes, &left_ordered, &right_ordered)
 }
 
 /// Compares revisions in `revisions` against their first predecessors in
@@ -224,12 +244,23 @@ pub fn summarize_predecessors(
     let stored_view =
         View::decode(&repo.store().get(stored_view_id)?).map_err(KernelError::from)?;
     let stored_wc = repo.workspace_working_copy(&stored_view)?;
-    let ordered = order_oldest_first(repo.store(), idx, Some(stored_wc), revisions)?;
+    let mut changes = HashMap::new();
+    let ordered = order_oldest_first(
+        repo.store(),
+        idx,
+        Some(stored_wc),
+        revisions,
+        None,
+        &mut changes,
+    )?;
 
     let mut left_ids = Vec::new();
     let mut right_ids = Vec::new();
     for id in &ordered {
-        let change = load_change(repo.store(), id)?;
+        let change = match changes.get(id) {
+            Some(cached) => cached.clone(),
+            None => load_change(repo.store(), id)?,
+        };
         if let Some(pred) = change.predecessors.first() {
             left_ids.push(pred.clone());
             right_ids.push(id.clone());
@@ -239,6 +270,11 @@ pub fn summarize_predecessors(
         return Ok(None);
     }
     Ok(Some(summarize_ordered_ranges(
-        repo, idx, ctx, &left_ids, &right_ids,
+        repo,
+        idx,
+        ctx,
+        &mut changes,
+        &left_ids,
+        &right_ids,
     )?))
 }
