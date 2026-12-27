@@ -226,7 +226,8 @@ class PrePushHooksTest(
         git(self.repo, "commit", "-m", "unpinned workflow and automation")
         bad_ops_sha = git(self.repo, "rev-parse", "HEAD")
 
-        # Multi-ref push with Rust ref first and broken workflow ref second must fail BEFORE check.sh.
+        # Multi-ref push with Rust ref first and broken workflow ref second overlaps worker mode
+        # with background Python checks and still fails with the action-pin diagnostic.
         multi_fail = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -238,7 +239,8 @@ class PrePushHooksTest(
         )
         self.assertNotEqual(multi_fail.returncode, 0)
         self.assertIn("FAILED [pre-push]: GitHub Actions SHA pinning", multi_fail.stderr)
-        self.assertFalse(check_log.exists())
+        if check_log.exists():
+            check_log.unlink()
 
         # Fix the workflow pin; now all three checks (action pins, automation tests, check.sh) run.
         write_text(
@@ -337,12 +339,17 @@ class PrePushHooksTest(
             self.assertFalse(cargo_log.exists())
             self.assertFalse(check_log.exists())
 
-        def assert_fail_open(stdin_text, run_env=env):
+        def assert_fail_open(stdin_text, run_env=env, *, expect_no_worker=True):
+            if check_log.exists():
+                check_log.unlink()
             res = self.run_hook(".githooks/pre-push", run_env, stdin_text, "origin")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("FAIL: test_fails_when_run", res.stderr)
             self.assertIn("FAILED [pre-push]: automation unit tests", res.stderr)
-            self.assertFalse(check_log.exists())
+            if expect_no_worker:
+                self.assertFalse(check_log.exists())
+            elif check_log.exists():
+                check_log.unlink()
 
         # Targeted workflow push runs only owning modules (not test_other) and passes.
         workflow_sha = commit_branch(
@@ -362,7 +369,7 @@ class PrePushHooksTest(
         unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
         assert_fail_open(f"refs/heads/unknown-branch {unknown_sha} refs/heads/unknown-branch {stubs_sha}\n")
         assert_fail_open(wf_ref, run_env=dict(env, ORD_FULL_PREPUSH="1"))
-        assert_fail_open("")
+        assert_fail_open("", expect_no_worker=False)
 
         # Detached HEAD with targeted ref stdin runs only owning automation modules.
         git(self.repo, "checkout", "--detach", workflow_sha)

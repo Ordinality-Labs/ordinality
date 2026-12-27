@@ -31,6 +31,13 @@ from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 
+if __name__ == "__main__" and "--cli-only" in sys.argv[1:] and "--exec-ord-bin" not in sys.argv[1:]:
+    try:
+        from prototype_cli_coverage import run_cli_only_audit as _fast_run_cli_only_audit  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from docs.prototypes.prototype_cli_coverage import run_cli_only_audit as _fast_run_cli_only_audit
+    raise SystemExit(_fast_run_cli_only_audit(PROTOTYPE_DIR, emit_json="--json" in sys.argv[1:]))
+
 if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
     try:
         from prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors  # type: ignore[import-not-found]
@@ -63,6 +70,7 @@ try:
     from docs.prototypes.prototype_cli_coverage import (
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
         audit_cli_family_prototype_coverage,
+        run_cli_only_audit,
     )
     from docs.prototypes.prototype_content_audit import (
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -80,6 +88,7 @@ except ModuleNotFoundError:
     from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
         CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
         audit_cli_family_prototype_coverage,
+        run_cli_only_audit,
     )
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
@@ -904,29 +913,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Audit 1280px Ordinality HTML prototypes for decorative clutter, legacy naming, and core workflow coverage."
     )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit the JSON audit report for the core workflow prototype suite.",
-    )
-    parser.add_argument(
-        "--readme-anchors-only",
-        action="store_true",
-        help="Audit only prototype README.md fragment anchors (fast path for README.md edits).",
-    )
-    parser.add_argument(
-        "--exec-ord-bin",
-        type=Path,
-        default=None,
-        help="Optional path to a compiled `ord` binary for live execution of TryIt.html sequences and installer invocations.",
-    )
-    parser.add_argument(
-        "paths",
-        nargs="*",
-        type=Path,
-        help="HTML files or directories to audit (defaults to docs/prototypes/).",
-    )
+    parser.add_argument("--json", action="store_true", help="Emit the JSON audit report for the core workflow prototype suite.")
+    parser.add_argument("--readme-anchors-only", action="store_true", help="Audit only prototype README.md fragment anchors (fast path for README.md edits).")
+    parser.add_argument("--cli-only", action="store_true", help="Audit only prototype `ord` CLI commands and CLI-family coverage (fast path for CLI edits).")
+    parser.add_argument("--exec-ord-bin", type=Path, default=None, help="Optional path to a compiled `ord` binary for live execution of TryIt.html sequences and installer invocations.")
+    parser.add_argument("paths", nargs="*", type=Path, help="HTML files or directories to audit (defaults to docs/prototypes/).")
     args = parser.parse_args(argv)
+
+    if args.cli_only:
+        return run_cli_only_audit(
+            PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=args.exec_ord_bin, emit_json=args.json
+        )
 
     if args.readme_anchors_only:
         report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
