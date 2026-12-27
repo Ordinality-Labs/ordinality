@@ -116,7 +116,17 @@ fn prepare_skips_untouched_sibling_directories() {
         inner: f.repo.store(),
         gets: std::cell::RefCell::new(Vec::new()),
     };
-    let prepared = prepare(&f.repo, &counting, &f.idx, &args, None, &[], &[], false).unwrap();
+    let prepared = prepare(
+        &f.repo,
+        &counting,
+        &f.idx,
+        &args,
+        None,
+        &[],
+        &[],
+        crate::wc::portable::NameFolding::default(),
+    )
+    .unwrap();
     assert_eq!(prepared.plans.len(), 1);
     assert_eq!(prepared.plans[0].path, b"touched/item.txt");
     assert_eq!(prepared.plans[0].action, Action::Revert);
