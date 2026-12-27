@@ -926,7 +926,7 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 /// Indices of names that lose a case or Unicode-normalization clash in a
 /// single directory: each group of names with one [`NameFolding::key`]
 /// keeps its first name in byte order, and the others are returned.
-fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
+pub(crate) fn clash_losers(names: &[&[u8]], folding: NameFolding) -> BTreeSet<usize> {
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -2067,17 +2067,11 @@ impl<'a> Ctx<'a> {
             }
             #[cfg(windows)]
             {
-                abs_path(self.root(), path).map_or((0, 0, None), |a| {
-                    if let Ok(Some(info)) =
-                        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&a)
-                    {
-                        (info.size, info.mtime_ns, Some(info.wc_fingerprint()))
-                    } else {
-                        fs::symlink_metadata(a)
-                            .ok()
-                            .map_or((0, 0, None), |m| (m.len(), mtime_ns(&m), None))
-                    }
-                })
+                abs_path(self.root(), path)
+                    .and_then(|a| {
+                        pqvcs_cli_core::windows_file_info::record_metadata_for_path(&a).ok()
+                    })
+                    .unwrap_or((0, 0, None))
             }
             #[cfg(not(any(unix, windows)))]
             {
