@@ -36,10 +36,11 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
 # allowlisted to share a serialized group (`cancel-in-progress: false`) so
-# deployments, security scans, and drift audits queue cleanly without aborting
-# in-progress runs.
+# CI cache warming, deployments, security scans, and drift audits queue cleanly
+# without aborting in-progress runs.
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
+        "check.yml",
         "pages.yml",
         "codeql.yml",
         "ruleset-drift.yml",
@@ -533,6 +534,37 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
                 self.assertNotEqual(eval_group(config.group, unrelated_labeled), sync_group)
                 self.assertEqual(eval_group(config.group, draft_target_labeled), f"{prefix}-4004")
                 self.assertNotEqual(eval_group(config.group, draft_target_labeled), sync_group)
+
+    def test_check_workflow_serializes_main_pushes_and_prune_target_caches(self) -> None:
+        text = (WORKFLOWS_DIR / "check.yml").read_text(encoding="utf-8")
+        configs = extract_concurrency_configs(text)
+        wf_configs = [c for c in configs if c.scope == "workflow"]
+        self.assertEqual(len(wf_configs), 1)
+        wf_cfg = wf_configs[0]
+
+        push_a = {
+            "github.event_name": "push",
+            "github.ref": "refs/heads/main",
+            "github.run_id": "5001",
+            "github.event.action": None,
+            "github.event.pull_request.draft": None,
+            "github.event.label.name": None,
+        }
+        push_b = {**push_a, "github.run_id": "5002"}
+        dispatch = {**push_a, "github.event_name": "workflow_dispatch", "github.run_id": "5003"}
+
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, push_a))
+        self.assertEqual(eval_group(wf_cfg.group, push_a), "check-push-refs/heads/main")
+        self.assertEqual(eval_group(wf_cfg.group, push_b), "check-push-refs/heads/main")
+        self.assertFalse(eval_cancel_in_progress(wf_cfg.cancel_in_progress, dispatch))
+        self.assertEqual(eval_group(wf_cfg.group, dispatch), "check-5003")
+
+        prune_configs = [c for c in configs if c.scope == "job:prune_target_caches"]
+        self.assertEqual(len(prune_configs), 1)
+        prune_cfg = prune_configs[0]
+        self.assertFalse(eval_cancel_in_progress(prune_cfg.cancel_in_progress, push_a))
+        self.assertEqual(eval_group(prune_cfg.group, push_a), "prune-target-caches-refs/heads/main")
+        self.assertEqual(eval_group(prune_cfg.group, push_b), "prune-target-caches-refs/heads/main")
 
     def test_codeql_serializes_non_pr_events_by_ref_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"

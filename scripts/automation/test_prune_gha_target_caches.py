@@ -39,6 +39,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         fail_ids: set[int] | None = None,
         pr_states: dict[int, str] | None = None,
         pulls_list_response: tuple[int, str, str] | None = None,
+        git_ref_response: tuple[int, str, str] | None = None,
     ) -> tuple[dict[str, object], Path]:
         deleted_log = self.tmp_root / "deleted.log"
         deleted_log.write_text("", encoding="utf-8")
@@ -48,6 +49,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
             "fail_ids": {str(i) for i in (fail_ids or set())},
             "pr_states": {str(k): v for k, v in (pr_states or {}).items()},
             "pulls_list_response": pulls_list_response,
+            "git_ref_response": git_ref_response,
             "calls": [],
             "deleted_log": deleted_log,
         }
@@ -60,6 +62,7 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
         fail_ids: set[str] = stub_cfg["fail_ids"]  # type: ignore[assignment]
         pr_states: dict[str, str] = stub_cfg["pr_states"]  # type: ignore[assignment]
         pulls_list_response: tuple[int, str, str] | None = stub_cfg.get("pulls_list_response")  # type: ignore[assignment]
+        git_ref_response: tuple[int, str, str] | None = stub_cfg.get("git_ref_response")  # type: ignore[assignment]
         calls: list[list[str]] = stub_cfg["calls"]  # type: ignore[assignment]
         deleted_log: Path = stub_cfg["deleted_log"]  # type: ignore[assignment]
         log_lock = threading.Lock()
@@ -68,6 +71,11 @@ class PruneGhaTargetCachesTest(unittest.TestCase):
             with log_lock:
                 calls.append(list(cmd))
             gh_args = cmd[1:]
+            if any("/git/ref/" in a for a in gh_args):
+                if git_ref_response is not None:
+                    rc, out, err = git_ref_response
+                    return subprocess.CompletedProcess(cmd, rc, out, err)
+                return subprocess.CompletedProcess(cmd, 0, "0" * 40 + "\n", "")
             if "--method" in gh_args and "DELETE" in gh_args:
                 endpoint = gh_args[-1]
                 cache_id = endpoint.rsplit("/", 1)[-1]
@@ -261,64 +269,15 @@ cat "{caches_file.as_posix()}"
 
         caches = [
             # Legacy 3-hash entries on Linux build (pre-migration)
-            {
-                "id": 701,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
-                "created_at": "2026-12-19T04:16:00Z",
-                "last_accessed_at": "2026-12-19T04:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
-            {
-                "id": 702,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
-                "created_at": "2026-12-19T05:16:00Z",
-                "last_accessed_at": "2026-12-19T05:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
+            self._cache_entry(701, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_1}", "2026-12-19T04:16:00Z", "2026-12-19T04:16:00Z", 150_000_000),
+            self._cache_entry(702, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{src_hash_2}", "2026-12-19T05:16:00Z", "2026-12-19T05:16:00Z", 150_000_000),
             # New 4-hash script-versioned entries on the same Linux build lane
-            {
-                "id": 703,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
-                "created_at": "2026-12-19T06:16:00Z",
-                "last_accessed_at": "2026-12-19T06:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
-            {
-                "id": 704,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v2}-{src_hash_3}",
-                "created_at": "2026-12-19T07:16:00Z",
-                "last_accessed_at": "2026-12-19T07:16:00Z",
-                "size_in_bytes": 150_000_000,
-            },
+            self._cache_entry(703, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}", "2026-12-19T06:16:00Z", "2026-12-19T06:16:00Z", 150_000_000),
+            self._cache_entry(704, "refs/heads/main", f"rust-target-build-Linux-X64-{tc_hash}-{lock_hash}-{script_hash_v2}-{src_hash_3}", "2026-12-19T07:16:00Z", "2026-12-19T07:16:00Z", 150_000_000),
             # Windows NoDefaultTests: 2 legacy + 1 script-versioned -> keep newest 2 (802, 803), delete 801
-            {
-                "id": 801,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_1}",
-                "created_at": "2026-12-19T04:16:00Z",
-                "last_accessed_at": "2026-12-19T04:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 802,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_2}",
-                "created_at": "2026-12-19T05:16:00Z",
-                "last_accessed_at": "2026-12-19T05:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
-            {
-                "id": 803,
-                "ref": "refs/heads/main",
-                "key": f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}",
-                "created_at": "2026-12-19T06:16:00Z",
-                "last_accessed_at": "2026-12-19T06:16:00Z",
-                "size_in_bytes": 120_000_000,
-            },
+            self._cache_entry(801, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_1}", "2026-12-19T04:16:00Z", "2026-12-19T04:16:00Z", 120_000_000),
+            self._cache_entry(802, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{src_hash_2}", "2026-12-19T05:16:00Z", "2026-12-19T05:16:00Z", 120_000_000),
+            self._cache_entry(803, "refs/heads/main", f"rust-target-NoDefaultTests-Windows-X64-{tc_hash}-{lock_hash}-{script_hash_v1}-{src_hash_2}", "2026-12-19T06:16:00Z", "2026-12-19T06:16:00Z", 120_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches)
@@ -986,6 +945,43 @@ cat "{caches_file.as_posix()}"
         capped = self.run_script(cfg, "--pr-max-mib", "5", "--now", now_iso)
         self.assertEqual(capped.returncode, 0, capped.stdout + capped.stderr)
         self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9201", "9202", "9211", "9212"})
+
+    def test_expected_head_guard_skips_stale_runs_and_fails_closed_on_api_error(self) -> None:
+        head_old = "a" * 40
+        head_new = "b" * 40
+        caches = [
+            self._cache_entry(9301, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-old", "2026-12-27T01:00:00Z", "2026-12-27T01:00:00Z", 50_000_000),
+            self._cache_entry(9302, "refs/heads/main", "rust-target-static-Linux-X64-tc1-lock1-new", "2026-12-27T02:00:00Z", "2026-12-27T02:00:00Z", 50_000_000),
+        ]
+
+        # Stale head: skips listing and all deletions, exits 0.
+        stale_cfg, stale_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new + "\n", ""))
+        stale_proc = self.run_script(stale_cfg, "--ref", "refs/heads/main", "--keep", "1", "--expected-head", head_old, "--now", "2026-12-27T12:00:00Z")
+        self.assertEqual(stale_proc.returncode, 0, stale_proc.stdout + stale_proc.stderr)
+        self.assertIn(f"skipping pruning because refs/heads/main is at {head_new} (expected {head_old})", stale_proc.stdout)
+        self.assertEqual(stale_deleted.read_text(encoding="utf-8").strip(), "")
+        stale_calls: list[list[str]] = stale_cfg["calls"]  # type: ignore[assignment]
+        self.assertEqual(len(stale_calls), 1)
+        self.assertIn("repos/danielrwhitaker/ordinality/git/ref/heads/main", stale_calls[0])
+
+        # Matching head (case-insensitive): proceeds with pruning.
+        ok_cfg, ok_deleted = self.make_gh_stub(caches, git_ref_response=(0, head_new.upper() + "\n", ""))
+        ok_proc = self.run_script(ok_cfg, "--ref", "refs/heads/main", "--keep", "1", "--expected-head", head_new, "--now", "2026-12-27T12:00:00Z")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertEqual(ok_deleted.read_text(encoding="utf-8").strip(), "9301")
+
+        # API error or malformed SHA fails closed with exit 1 and zero deletions.
+        for bad_resp in ((1, "", "gh: Internal Server Error (HTTP 500)\n"), (0, "not-a-sha\n", "")):
+            err_cfg, err_deleted = self.make_gh_stub(caches, git_ref_response=bad_resp)
+            err_proc = self.run_script(err_cfg, "--ref", "refs/heads/main", "--expected-head", head_new)
+            self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
+            self.assertEqual(err_deleted.read_text(encoding="utf-8").strip(), "")
+
+        # Invalid CLI arguments exit 2 without calling gh.
+        val_cfg, _ = self.make_gh_stub(caches)
+        self.assertEqual(self.run_script(val_cfg, "--expected-head", "not-a-sha").returncode, 2)
+        self.assertEqual(self.run_script(val_cfg, "--ref", "", "--expected-head", head_new).returncode, 2)
+        self.assertEqual(val_cfg["calls"], [])
 
 
 if __name__ == "__main__":

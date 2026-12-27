@@ -34,7 +34,7 @@ Pinned tool and toolchain caches (`ord-verify-proof-toolchain-*`,
 on `refs/heads/main` are never modified.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 2560] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 4] [--dry-run]
 """
 
 from __future__ import annotations
@@ -72,6 +72,7 @@ AWS_LC_PREFIX_KEY_RE = re.compile(
 )
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Cache families that store many distinct compilation-unit entries under one prefix
 # and must be expired by inactivity age rather than `--keep N`.
@@ -474,6 +475,40 @@ def _gh_bin() -> str:
     return shutil.which("gh") or "gh"
 
 
+def _git_ref_api_path(ref: str) -> str:
+    if ref.startswith("refs/"):
+        return ref[len("refs/") :]
+    if ref.startswith(("heads/", "tags/")):
+        return ref
+    return f"heads/{ref}"
+
+
+def get_ref_head_sha(repo: str, ref: str) -> str:
+    """Query GitHub API for the current commit SHA at `ref`."""
+    git_ref = _git_ref_api_path(ref)
+    proc = subprocess.run(
+        [
+            _gh_bin(),
+            "api",
+            f"repos/{repo}/git/ref/{git_ref}",
+            "--jq",
+            ".object.sha",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or proc.stdout.strip()
+        raise RuntimeError(f"failed to resolve head SHA for {ref} in {repo}: {err}")
+    sha = proc.stdout.strip().lower()
+    if not COMMIT_SHA_RE.fullmatch(sha):
+        raise RuntimeError(
+            f"unexpected head SHA for {ref} in {repo}: {proc.stdout.strip()!r}"
+        )
+    return sha
+
+
 def list_caches(repo: str) -> list[dict[str, Any]]:
     proc = subprocess.run(
         [
@@ -629,6 +664,14 @@ def main(argv: list[str]) -> int:
         help="Git ref whose managed caches should be pruned (default: refs/heads/main).",
     )
     parser.add_argument(
+        "--expected-head",
+        default="",
+        help=(
+            "Optional 40-char commit SHA expected at --ref; if the remote ref head "
+            "differs, skip destructive pruning and exit 0."
+        ),
+    )
+    parser.add_argument(
         "--keep",
         type=int,
         default=1,
@@ -712,6 +755,32 @@ def main(argv: list[str]) -> int:
         if now_dt is None:
             print(f"prune-gha-target-caches: error: invalid --now timestamp: {args.now}", file=sys.stderr)
             return 2
+
+    expected_head = args.expected_head.strip().lower()
+    if expected_head:
+        if not args.ref:
+            print(
+                "prune-gha-target-caches: error: --expected-head requires --ref.",
+                file=sys.stderr,
+            )
+            return 2
+        if not COMMIT_SHA_RE.fullmatch(expected_head):
+            print(
+                f"prune-gha-target-caches: error: invalid --expected-head SHA: {args.expected_head}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            current_head = get_ref_head_sha(args.repo, args.ref)
+        except RuntimeError as exc:
+            print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
+            return 1
+        if current_head != expected_head:
+            print(
+                f"prune-gha-target-caches: skipping pruning because {args.ref} "
+                f"is at {current_head} (expected {expected_head})."
+            )
+            return 0
 
     try:
         caches = list_caches(args.repo)
