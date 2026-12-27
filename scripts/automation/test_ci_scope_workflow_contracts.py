@@ -35,12 +35,11 @@ class CiScopeWorkflowContractsTest(
 ):
     def test_classify_stdin_cache_pruning_scope(self) -> None:
         trigger_paths = (
-            ".github/workflows/check.yml",
-            "scripts/check.ps1",
-            "scripts/check.sh",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
             "scripts/prune-gha-target-caches.py",
+            "scripts/prune_gha_target_caches.py",
         )
         for path in trigger_paths:
             with self.subTest(trigger_path=path):
@@ -48,6 +47,9 @@ class CiScopeWorkflowContractsTest(
                 self.assertEqual(out["cache_pruning"], "true")
 
         non_trigger_paths = (
+            ".github/workflows/check.yml",
+            "scripts/check.ps1",
+            "scripts/check.sh",
             "crates/pqvcs-kernel/src/lib.rs",
             "crates/pqvcs-cli/src/main.rs",
             "docs/architecture.md",
@@ -313,9 +315,9 @@ class CiScopeWorkflowContractsTest(
             ("cargo_config", ".cargo/config.toml", False, True, True, False),
             ("deny_toml", "deny.toml", False, True, True, False),
             ("supply_chain", "supply-chain/approved-graph.toml", False, True, True, False),
-            ("check_sh", "scripts/check.sh", False, True, False, True),
-            ("check_ps1", "scripts/check.ps1", False, False, True, True),
-            ("check_workflow", ".github/workflows/check.yml", True, True, True, True),
+            ("check_sh", "scripts/check.sh", False, True, False, False),
+            ("check_ps1", "scripts/check.ps1", False, False, True, False),
+            ("check_workflow", ".github/workflows/check.yml", True, True, True, False),
             ("sidecar_other", "sidecars/other/src/main.rs", False, True, True, False),
             ("sidecar_other_manifest", "sidecars/other/Cargo.toml", False, True, True, False),
             ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
