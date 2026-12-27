@@ -12,18 +12,13 @@ use crate::object::{chunk_header, CHUNK_HEADER_LEN};
 
 use super::ChunkerParams;
 
-/// Soft cap on automatic 4x multi-`max_size` buffer sizing so 8–16 MiB
-/// `max_size` configurations stay at 2x `max_size` instead of 32–64 MiB.
-const MAX_AUTO_MULTI_BUFFER: usize = 16 << 20;
+/// Initial cursor buffer capacity before geometric growth up to `target_len`.
+const INITIAL_CDC_BUFFER_LEN: usize = 64 << 10;
 
-/// Returns the cursor buffer capacity for `max_size`: 4x up to 16 MiB,
-/// and at least 2x `max_size` so compaction is amortized across cuts.
+/// Returns the target cursor buffer capacity for `max_size`: 2x `max_size` so
+/// compaction stays amortized across cuts without a 16 MiB footprint.
 fn cdc_buffer_len(max_size: usize) -> usize {
-    let min_buf = max_size.saturating_mul(2).max(max_size);
-    max_size
-        .saturating_mul(4)
-        .min(MAX_AUTO_MULTI_BUFFER)
-        .max(min_buf)
+    max_size.saturating_mul(2).max(max_size)
 }
 
 /// Computes `(value as f64).log2().round() as u32` with pure integer arithmetic
@@ -190,6 +185,7 @@ impl Iterator for SliceCdc<'_> {
 #[allow(missing_debug_implementations)]
 pub struct ReaderCdc<R: io::Read> {
     buffer: Vec<u8>,
+    target_len: usize,
     pos: usize,
     end: usize,
     source: R,
@@ -211,14 +207,18 @@ impl<R: io::Read> ReaderCdc<R> {
     ) -> Self {
         let end = prefix.len();
         let target_len = cdc_buffer_len(config.max_size).max(min_buffer_len).max(end);
+        let initial_len = target_len.min(INITIAL_CDC_BUFFER_LEN).max(end);
         let buffer = if prefix.is_empty() {
-            vec![0_u8; target_len]
+            vec![0_u8; initial_len]
         } else {
-            prefix.resize(target_len, 0);
+            if prefix.len() < initial_len {
+                prefix.resize(initial_len, 0);
+            }
             prefix
         };
         Self {
             buffer,
+            target_len,
             pos: 0,
             end,
             source,
@@ -233,6 +233,22 @@ impl<R: io::Read> ReaderCdc<R> {
 
     pub(super) fn buffered_slice(&self) -> &[u8] {
         self.buffer.get(self.pos..self.end).unwrap_or_default()
+    }
+
+    fn grow_buffer(&mut self) -> bool {
+        let current = self.buffer.len();
+        if current >= self.target_len {
+            return false;
+        }
+        let next = current
+            .saturating_mul(2)
+            .max(INITIAL_CDC_BUFFER_LEN)
+            .min(self.target_len);
+        if next <= current {
+            return false;
+        }
+        self.buffer.resize(next, 0);
+        true
     }
 
     fn compact(&mut self) {
@@ -254,7 +270,7 @@ impl<R: io::Read> ReaderCdc<R> {
             if self.end >= self.buffer.len() {
                 if self.pos > 0 {
                     self.compact();
-                } else {
+                } else if !self.grow_buffer() {
                     break;
                 }
             }
@@ -276,10 +292,25 @@ impl<R: io::Read> ReaderCdc<R> {
             return Ok(());
         }
         let free_tail = self.buffer.len().saturating_sub(self.end);
-        if self.pos > 0 && free_tail < self.config.max_size {
+        if self.pos > 0 && free_tail < self.config.max_size && self.buffer.len() >= self.target_len
+        {
             self.compact();
         }
-        while !self.eof && self.end < self.buffer.len() {
+        while !self.eof {
+            if self.end >= self.buffer.len() {
+                if self.buffered_len() >= self.config.max_size {
+                    break;
+                }
+                if self.pos > 0 && self.buffer.len() >= self.target_len {
+                    self.compact();
+                } else if !self.grow_buffer() {
+                    if self.pos > 0 {
+                        self.compact();
+                    } else {
+                        break;
+                    }
+                }
+            }
             let Some(dst) = self.buffer.get_mut(self.end..) else {
                 break;
             };
@@ -293,7 +324,7 @@ impl<R: io::Read> ReaderCdc<R> {
         Ok(())
     }
 
-    pub(super) fn next_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
+    pub(super) fn next_chunk_slice(&mut self) -> io::Result<Option<&[u8]>> {
         self.fill_buffer()?;
         if self.buffered_len() == 0 {
             return Ok(None);
@@ -308,17 +339,34 @@ impl<R: io::Read> ReaderCdc<R> {
             .checked_add(count)
             .filter(|&e| e <= self.end)
             .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
-        let chunk_slice = self
-            .buffer
-            .get(self.pos..chunk_end)
-            .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))?;
-        let header = chunk_header(count)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-        let mut encoded = Vec::with_capacity(CHUNK_HEADER_LEN.saturating_add(count));
-        encoded.extend_from_slice(&header);
-        encoded.extend_from_slice(chunk_slice);
+        let start = self.pos;
         self.pos = chunk_end;
-        Ok(Some(encoded))
+        self.buffer
+            .get(start..chunk_end)
+            .ok_or_else(|| io::Error::other("fastcdc cut exceeded buffered length"))
+            .map(Some)
+    }
+
+    pub(super) fn next_chunk_into(&mut self, mut buf: Vec<u8>) -> io::Result<Option<Vec<u8>>> {
+        let Some(chunk_slice) = self.next_chunk_slice()? else {
+            return Ok(None);
+        };
+        let header = chunk_header(chunk_slice.len())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+        let needed = CHUNK_HEADER_LEN.saturating_add(chunk_slice.len());
+        buf.clear();
+        if buf.capacity() == 0 {
+            buf.reserve_exact(needed);
+        } else {
+            buf.reserve(needed);
+        }
+        buf.extend_from_slice(&header);
+        buf.extend_from_slice(chunk_slice);
+        Ok(Some(buf))
+    }
+
+    pub(super) fn next_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
+        self.next_chunk_into(Vec::new())
     }
 }
 

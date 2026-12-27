@@ -20,7 +20,7 @@ use pqvcs_cli_git::git::index::{
     capture_staged_once_in_session, reset_to_head_in_session, IndexSession,
 };
 #[cfg(unix)]
-use pqvcs_cli_git::git::objects::CatFile;
+use pqvcs_cli_git::git::objects::{parse_tree, CatFile};
 
 fn init_scratch_format(name: &str, format: ObjectFormat) -> Option<Scratch> {
     let scratch = Scratch::new(name);
@@ -383,17 +383,47 @@ fn reset_empty_target_runs_in_process_without_git_spawns() {
 }
 
 #[cfg(unix)]
+fn assert_tree_hierarchy_readable(git: &Git, root: &GitId) -> usize {
+    let mut reader = CatFile::start_without_replacements(git).unwrap();
+    let mut stack = vec![root.clone()];
+    let mut trees_read = 0usize;
+    while let Some(tree_id) = stack.pop() {
+        let (kind, body) = reader
+            .read(&tree_id)
+            .unwrap()
+            .expect("staged tree object must be present in Git object store");
+        assert_eq!(kind, GitObjectType::Tree);
+        trees_read += 1;
+        for entry in parse_tree(tree_id.format(), &body).unwrap() {
+            if entry.mode == 0o040000 {
+                stack.push(entry.id);
+            }
+        }
+    }
+    trees_read
+}
+
+#[cfg(unix)]
 #[test]
 fn rescue_falls_back_to_write_tree_so_staged_tree_exists_in_git_odb() {
     let Some(scratch) = init_scratch("dirc-rescue-odb") else {
         return;
     };
     commit_path_bytes(&scratch, "a.txt", b"base\n");
+    let base_commit = head_id(&scratch);
     let base_tree = head_tree(&scratch);
 
-    // Stage an index-only edit without committing or running git write-tree.
+    // Stage root, nested, and submodule gitlink (0o160000) index edits without
+    // committing or running git write-tree.
     fs::write(scratch.work.join("a.txt"), b"staged-only\n").unwrap();
-    git_ok(&scratch, &["add", "a.txt"]);
+    fs::create_dir_all(scratch.work.join("nested/sub")).unwrap();
+    fs::write(scratch.work.join("nested/sub/b.txt"), b"nested-staged\n").unwrap();
+    git_ok(&scratch, &["add", "a.txt", "nested/sub/b.txt"]);
+    let cacheinfo = format!("160000,{},submod", hex::encode(base_commit.bytes()));
+    git_ok(
+        &scratch,
+        &["update-index", "--add", "--cacheinfo", &cacheinfo],
+    );
 
     let log = scratch.root.join("rescue-spawns.log");
     let Some((_bin_dir, shim)) = logging_git(&log) else {
@@ -413,15 +443,163 @@ fn rescue_falls_back_to_write_tree_so_staged_tree_exists_in_git_odb() {
     };
     let spawns = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        spawns.contains("write-tree"),
-        "rescue must fall back to git write-tree so ensure_rescue can read the tree: {spawns}"
+        spawns.trim().is_empty(),
+        "DIRC v2/v3 rescue must write staged trees in process without spawning git: {spawns}"
     );
-    let mut reader = CatFile::start_without_replacements(&git).unwrap();
-    let (kind, _) = reader
-        .read(&captured.staged)
-        .unwrap()
-        .expect("staged tree must be present in Git object store");
-    assert_eq!(kind, GitObjectType::Tree);
+    let trees_read = assert_tree_hierarchy_readable(&git, &captured.staged);
+    assert_eq!(
+        trees_read, 3,
+        "root, nested, and nested/sub must all be in ODB"
+    );
+    assert_eq!(
+        captured.staged,
+        write_tree(&scratch),
+        "in-process staged tree OID must match git write-tree"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rescue_empty_index_writes_empty_tree_in_process() {
+    let Some(scratch) = init_scratch("dirc-rescue-empty") else {
+        return;
+    };
+    commit_path_bytes(&scratch, "dir/a.txt", b"base\n");
+    let base_tree = head_tree(&scratch);
+
+    git_ok(&scratch, &["rm", "-r", "--quiet", "dir"]);
+
+    let log = scratch.root.join("rescue-empty-spawns.log");
+    let Some((_bin_dir, shim)) = logging_git(&log) else {
+        return;
+    };
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &scratch.home);
+    env.set("ORD_GIT", &shim);
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let _ = fs::remove_file(&log);
+
+    let captured = match capture_staged_with(&git, Some(&base_tree), None, &FAST).unwrap() {
+        CaptureOutcome::Rescue(captured) => captured,
+        other => panic!("expected rescue for emptied index, got {other:?}"),
+    };
+    let spawns = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        spawns.trim().is_empty(),
+        "empty-index rescue must write empty tree in process without spawning git: {spawns}"
+    );
+    assert_eq!(captured.staged, empty_tree(ObjectFormat::Sha1));
+    assert_eq!(assert_tree_hierarchy_readable(&git, &captured.staged), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn rescue_linked_worktree_writes_trees_to_common_objects_in_process() {
+    let Some(scratch) = init_scratch("dirc-rescue-worktree") else {
+        return;
+    };
+    commit_path_bytes(&scratch, "a.txt", b"base\n");
+    let base_tree = head_tree(&scratch);
+
+    let linked_work = scratch.root.join("linked-wt");
+    git_ok(
+        &scratch,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "wt-branch",
+            linked_work.to_str().unwrap(),
+        ],
+    );
+    fs::create_dir_all(linked_work.join("wt/sub")).unwrap();
+    fs::write(linked_work.join("wt/sub/file.txt"), b"worktree-staged\n").unwrap();
+    let mut add = Command::new("git");
+    add.current_dir(&linked_work)
+        .args(["add", "wt/sub/file.txt"]);
+    isolate(&mut add, &scratch);
+    let add_out = add.output().unwrap();
+    assert!(add_out.status.success(), "{add_out:?}");
+
+    let log = scratch.root.join("rescue-wt-spawns.log");
+    let Some((_bin_dir, shim)) = logging_git(&log) else {
+        return;
+    };
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &scratch.home);
+    env.set("ORD_GIT", &shim);
+    let git = Git::find(&linked_work).expect("linked worktree git");
+    assert_ne!(
+        git.git_dir(),
+        git.common_dir(),
+        "linked worktree must have distinct git_dir and common_dir"
+    );
+    let _ = fs::remove_file(&log);
+
+    let captured = match capture_staged_with(&git, Some(&base_tree), None, &FAST).unwrap() {
+        CaptureOutcome::Rescue(captured) => captured,
+        other => panic!("expected rescue in linked worktree, got {other:?}"),
+    };
+    let spawns = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        spawns.trim().is_empty(),
+        "linked worktree rescue must write staged trees in process without spawning git: {spawns}"
+    );
+    assert_eq!(assert_tree_hierarchy_readable(&git, &captured.staged), 3);
+
+    let hex_id = hex::encode(captured.staged.bytes());
+    let loose_path = git
+        .common_dir()
+        .join("objects")
+        .join(&hex_id[..2])
+        .join(&hex_id[2..]);
+    assert!(
+        loose_path.exists(),
+        "staged root tree must be written under common_dir/objects: {}",
+        loose_path.display()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rescue_sha256_writes_staged_trees_in_process() {
+    let Some(scratch) = init_scratch_format("dirc-rescue-sha256", ObjectFormat::Sha256) else {
+        return;
+    };
+    commit_path_bytes(&scratch, "a.txt", b"base\n");
+    let base_tree = head_tree(&scratch);
+
+    fs::create_dir_all(scratch.work.join("deep/dir")).unwrap();
+    fs::write(scratch.work.join("deep/dir/c.txt"), b"sha256-staged\n").unwrap();
+    git_ok(&scratch, &["add", "deep/dir/c.txt"]);
+
+    let log = scratch.root.join("rescue-sha256-spawns.log");
+    let Some((_bin_dir, shim)) = logging_git(&log) else {
+        return;
+    };
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, &scratch.home);
+    env.set("ORD_GIT", &shim);
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let _ = fs::remove_file(&log);
+
+    let captured = match capture_staged_with(&git, Some(&base_tree), None, &FAST).unwrap() {
+        CaptureOutcome::Rescue(captured) => captured,
+        other => panic!("expected rescue in sha256 repo, got {other:?}"),
+    };
+    let spawns = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        spawns.trim().is_empty(),
+        "SHA-256 rescue must write staged trees in process without spawning git: {spawns}"
+    );
+    assert_eq!(captured.staged.format(), ObjectFormat::Sha256);
+    assert_eq!(assert_tree_hierarchy_readable(&git, &captured.staged), 3);
+    assert_eq!(captured.staged, write_tree(&scratch));
 }
 
 #[cfg(unix)]
