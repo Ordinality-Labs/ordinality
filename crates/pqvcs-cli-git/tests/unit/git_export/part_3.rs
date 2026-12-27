@@ -58,6 +58,7 @@ fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let view: View = load(
         &scratch.fixture.repo,
@@ -122,6 +123,7 @@ fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() 
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let mut resolved = HashMap::new();
     resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));

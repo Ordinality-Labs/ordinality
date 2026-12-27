@@ -16,7 +16,7 @@ use super::super::convert::{self, AttributeScratch, FilterState};
 use super::super::mapping::Mapping;
 use super::super::objects::{CatFile, LooseWriter};
 use super::super::refs::{self, GitState};
-use super::{load_from, plan_refs, planned, ExportReport, Exporter, Objects};
+use super::{load_from, plan_refs, planned, ExportReport, ExportStatHints, Exporter, Objects};
 use crate::bridge_context::DesiredHead;
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -61,6 +61,7 @@ pub(crate) fn export_with_config_and_head(
             head_commit: None,
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats: None,
         });
     };
     let batch = repo.store().batch();
@@ -110,6 +111,7 @@ pub(crate) fn stage_export_with_batch(
         head_commit: None,
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats: None,
     };
     let active_wc = repo.workspace_working_copy(view)?;
     let wc: Change = load_from(batch, active_wc)?;
@@ -151,6 +153,7 @@ pub(crate) fn stage_export_with_batch(
         written: HashMap::new(),
         commits: Vec::new(),
         warnings: Vec::new(),
+        verified_stats_by_commit: HashMap::new(),
     };
     for revision in wc
         .parents
@@ -184,6 +187,14 @@ pub(crate) fn stage_export_with_batch(
         .warnings
         .extend(std::mem::take(&mut exporter.warnings));
     report.commits = std::mem::take(&mut exporter.commits);
+    if let Some(head_commit) = &report.head_commit
+        && let Some(entries) = exporter.verified_stats_by_commit.remove(head_commit)
+    {
+        report.verified_stats = Some(ExportStatHints {
+            commit: head_commit.clone(),
+            entries,
+        });
+    }
     Ok((report, exporter.objects.writer, exporter.objects.reader))
 }
 

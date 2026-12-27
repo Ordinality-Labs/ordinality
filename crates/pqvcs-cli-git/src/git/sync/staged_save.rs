@@ -126,6 +126,7 @@ pub(super) fn export_once(
                 head_commit: None,
                 commits: Vec::new(),
                 warnings: Vec::new(),
+                verified_stats: None,
             },
             None,
             None,
@@ -371,6 +372,7 @@ pub(super) fn export_once(
         &mut marker,
         Some(&marks),
         defer_barrier,
+        report.verified_stats.as_ref(),
         reader,
     )?;
     let actual_state = if apply_outcome == ApplyRefsOutcome::Atomic
@@ -538,6 +540,7 @@ impl StagedSaveExport {
             &mut self.marker,
             Some(&self.marks),
             self.defer_barrier,
+            self.report.verified_stats.as_ref(),
             self.reader.take(),
         )?;
         let ws_name = repo.workspace_name().as_bytes();

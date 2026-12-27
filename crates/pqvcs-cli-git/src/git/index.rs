@@ -25,6 +25,7 @@ use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 
 use super::binary::Git;
 use super::config::GitConfig;
+use super::export::VerifiedExportStat;
 use super::objects::CatFile;
 use super::sync::fault;
 use pqvcs_cli_core::repo::{flush_dir, Repo};
@@ -273,6 +274,7 @@ pub fn reset_to_head_in_session(
         None,
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -286,6 +288,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
     captured: &CapturedIndex,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    export_hints: Option<&std::collections::HashMap<Vec<u8>, VerifiedExportStat>>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
@@ -298,6 +301,7 @@ pub(crate) fn reset_to_head_in_session_with_barrier(
         Some(&captured.staged),
         target_tree,
         defer_barrier,
+        export_hints,
         cat_file,
     )
 }
@@ -325,6 +329,7 @@ pub fn retry_pending_reset_in_session(
         Some(&captured.staged),
         target_tree,
         false,
+        None,
         cat_file,
     )
 }
@@ -550,6 +555,7 @@ fn reset_with_session(
     prior_tree: Option<&GitId>,
     target_tree: Option<&GitId>,
     defer_barrier: bool,
+    export_hints: Option<&std::collections::HashMap<Vec<u8>, VerifiedExportStat>>,
     cat_file: &mut Option<CatFile>,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
@@ -576,7 +582,7 @@ fn reset_with_session(
             let write_time = SystemTime::now()
                 .checked_sub(Duration::from_millis(50))
                 .unwrap_or(SystemTime::UNIX_EPOCH);
-            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time) {
+            match refresh::refresh_dirc_entries(git, cfg, &mut entries, write_time, export_hints) {
                 refresh::TargetedRefresh::Unchanged | refresh::TargetedRefresh::Updated => {
                     dirc::serialize_dirc_with_checksum(cfg.object_format, &entries)
                 }

@@ -753,6 +753,7 @@ fn refresh_dirc_entries_updates_in_memory_and_falls_back_on_broken_filter() {
         &make_cfg(AutoCrlf::False),
         &mut entries,
         SystemTime::now() + Duration::from_secs(5),
+        None,
     );
     assert_eq!(outcome, TargetedRefresh::Updated);
 
@@ -793,6 +794,7 @@ fn refresh_dirc_entries_updates_in_memory_and_falls_back_on_broken_filter() {
         &make_cfg(AutoCrlf::False),
         &mut entries,
         SystemTime::now() + Duration::from_secs(5),
+        None,
     );
     assert_eq!(fallback, TargetedRefresh::FallbackToGit);
     assert!(

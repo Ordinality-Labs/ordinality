@@ -36,7 +36,10 @@ use pqvcs_cli_core::CliError;
 
 mod types;
 
+use types::{below, join, mode, DeferredEntry, LeafOutcome, PendingClean};
 pub use types::{ExportReport, ExportedCommit};
+#[doc(hidden)]
+pub use types::{ExportStatHints, VerifiedExportStat};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -129,6 +132,8 @@ pub struct Exporter<'a, S: SignerProvider + ?Sized> {
     pub commits: Vec<ExportedCommit>,
     #[doc(hidden)]
     pub warnings: Vec<String>,
+    #[doc(hidden)]
+    pub verified_stats_by_commit: HashMap<GitId, HashMap<Vec<u8>, VerifiedExportStat>>,
 }
 
 impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
@@ -284,6 +289,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             .record_export(&change.tree, current_snapshot.clone());
         self.filter_state.record_import(&tree, current_snapshot);
         let kept = trees.kept;
+        let verified_stats = trees.verified_stats;
         for path in trees.omitted_conflicts {
             self.warnings.push(format!(
                 "omitted unmaterializable conflict at {} in revision {} during Git export; resolve the conflict in Ordinality and run 'ord git sync'",
@@ -339,6 +345,10 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             record,
             revision: revision.clone(),
         });
+        if !verified_stats.is_empty() {
+            self.verified_stats_by_commit
+                .insert(git.clone(), verified_stats);
+        }
         Ok(git)
     }
 
@@ -547,30 +557,6 @@ pub struct ParentDir {
     git: GitId,
 }
 
-struct PendingClean {
-    path: Vec<u8>,
-    bytes: Vec<u8>,
-}
-
-enum DeferredEntry {
-    Ready(GitTreeEntry),
-    PendingClean {
-        mode: u64,
-        name: Vec<u8>,
-        clean_index: usize,
-    },
-    PendingDir {
-        name: Vec<u8>,
-        tree_index: usize,
-    },
-}
-
-enum LeafOutcome {
-    Omit,
-    Ready(GitId),
-    PendingClean(usize),
-}
-
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct TreeBuilder<'a, 'repo> {
@@ -587,6 +573,7 @@ pub struct TreeBuilder<'a, 'repo> {
     omitted_conflicts: Vec<Vec<u8>>,
     pending_clean: Vec<PendingClean>,
     pending_trees: Vec<Vec<DeferredEntry>>,
+    verified_stats: HashMap<Vec<u8>, VerifiedExportStat>,
 }
 
 impl<'a, 'repo> TreeBuilder<'a, 'repo> {
@@ -616,6 +603,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             omitted_conflicts: Vec::new(),
             pending_clean: Vec::new(),
             pending_trees: Vec::new(),
+            verified_stats: HashMap::new(),
         }
     }
 
@@ -927,19 +915,32 @@ impl TreeBuilder<'_, '_> {
     }
 
     fn finish_pending_trees(&mut self) -> BuildResult<GitId> {
-        let items: Vec<(&[u8], &[u8])> = self
-            .pending_clean
+        let pending_clean = std::mem::take(&mut self.pending_clean);
+        let items: Vec<(&[u8], &[u8])> = pending_clean
             .iter()
             .map(|item| (item.path.as_slice(), item.bytes.as_slice()))
             .collect();
-        let cleaned_ids = convert::clean_batch_with_git(
+        let cleaned = convert::clean_batch_with_git_verified(
             self.objects.git,
             self.scratch,
             self.attrs,
             self.objects.cfg.object_format,
             &items,
         )?;
-        self.pending_clean.clear();
+        let mut cleaned_ids = Vec::with_capacity(cleaned.len());
+        for (item, (id, verified_stat)) in pending_clean.into_iter().zip(cleaned) {
+            if let Some(stat) = verified_stat {
+                self.verified_stats.insert(
+                    item.path,
+                    VerifiedExportStat {
+                        mode: item.mode,
+                        oid: id.clone(),
+                        stat,
+                    },
+                );
+            }
+            cleaned_ids.push(id);
+        }
         let pending_trees = std::mem::take(&mut self.pending_trees);
         let mut resolved_trees: Vec<GitId> = Vec::with_capacity(pending_trees.len());
         for deferred_entries in pending_trees {
@@ -1041,8 +1042,11 @@ impl TreeBuilder<'_, '_> {
                     Cleaned::Bytes(bytes) => bytes,
                     Cleaned::AskGit => {
                         let clean_index = self.pending_clean.len();
+                        let entry_mode = u32::try_from(mode(entry.kind))
+                            .map_err(|_| CliError::GitData("invalid file mode"))?;
                         self.pending_clean.push(PendingClean {
                             path: path.to_vec(),
+                            mode: entry_mode,
                             bytes,
                         });
                         return Ok(LeafOutcome::PendingClean(clean_index));
@@ -1093,32 +1097,6 @@ fn parent_dir(ord: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<Par
             .map(|entry| entry.target.clone()),
         git: git.id.clone(),
     })
-}
-
-fn below<'a>(foreign: &'a [ForeignEntry], prefix: &[u8]) -> &'a [ForeignEntry] {
-    let start = foreign.partition_point(|entry| entry.path.as_slice() < prefix);
-    let tail = foreign.get(start..).unwrap_or_default();
-    let len = tail.partition_point(|entry| entry.path.starts_with(prefix));
-    tail.get(..len).unwrap_or_default()
-}
-
-fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut out = path.to_vec();
-    if !out.is_empty() {
-        out.push(b'/');
-    }
-    out.extend_from_slice(name);
-    out
-}
-
-fn mode(kind: EntryKind) -> u64 {
-    match kind {
-        EntryKind::File | EntryKind::Conflict => 0o100644,
-        EntryKind::Executable => 0o100755,
-        EntryKind::Symlink => 0o120000,
-        EntryKind::Directory => 0o040000,
-        EntryKind::Submodule => 0o160000,
-    }
 }
 
 #[doc(hidden)]

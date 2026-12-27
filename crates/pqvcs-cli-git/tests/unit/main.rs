@@ -12,6 +12,7 @@ mod git_export;
 mod git_import;
 mod git_index;
 mod git_index_refresh;
+mod git_index_refresh_hints;
 mod git_lfs;
 mod git_mapping;
 mod git_objects;

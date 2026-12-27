@@ -65,6 +65,7 @@ fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
             written: HashMap::new(),
             commits: Vec::new(),
             warnings: Vec::new(),
+            verified_stats_by_commit: HashMap::new(),
         };
         exporter.resolve(&rev3, &wc).unwrap();
         assert_eq!(exporter.commits.len(), 3);

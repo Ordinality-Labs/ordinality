@@ -20,6 +20,7 @@ use super::{
 use super::{record_clean_scratch_write, record_clean_with_git_call};
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
+use crate::git::index::dirc::StatFields;
 use crate::git::MAX_ATTRIBUTES_FILE_BYTES;
 use pqvcs_cli_core::CliError;
 
@@ -127,19 +128,24 @@ pub fn work_tree_matches_attributes<'a>(
     true
 }
 
-/// Checks whether `work_tree/<path>` is a regular file whose bytes equal `bytes`.
-fn work_tree_file_matches_bytes(work_tree: &Path, path: &[u8], bytes: &[u8]) -> bool {
-    let Ok(rel) = os_path(path) else {
-        return false;
-    };
+/// Checks whether `work_tree/<path>` is a regular file whose bytes equal `bytes`,
+/// returning its working-tree [`StatFields`] when matched.
+fn work_tree_file_matches_bytes(
+    work_tree: &Path,
+    path: &[u8],
+    bytes: &[u8],
+) -> Option<Option<StatFields>> {
+    let rel = os_path(path).ok()?;
     let target = work_tree.join(rel);
-    let Ok(meta) = fs::symlink_metadata(&target) else {
-        return false;
-    };
+    let meta = fs::symlink_metadata(&target).ok()?;
     if !meta.file_type().is_file() || meta.len() != bytes.len() as u64 {
-        return false;
+        return None;
     }
-    fs::read(&target).is_ok_and(|actual| actual.as_slice() == bytes)
+    let actual = fs::read(&target).ok()?;
+    if actual.as_slice() != bytes {
+        return None;
+    }
+    Some(StatFields::from_metadata(&meta))
 }
 
 /// Isolated per-worker scratch directory under `.ord/git/attributes/w<id>-<seq>/`,
@@ -250,6 +256,17 @@ pub fn clean_batch_with_git(
     items: &[(&[u8], &[u8])],
 ) -> Result<Vec<GitId>, CliError> {
     clean_batch_with_git_impl(git, scratch, attrs, format, items, None)
+        .map(|pairs| pairs.into_iter().map(|(id, _)| id).collect())
+}
+
+pub(crate) fn clean_batch_with_git_verified(
+    git: &Git,
+    scratch: &mut AttributeScratch,
+    attrs: &Attributes,
+    format: ObjectFormat,
+    items: &[(&[u8], &[u8])],
+) -> Result<Vec<(GitId, Option<StatFields>)>, CliError> {
+    clean_batch_with_git_impl(git, scratch, attrs, format, items, None)
 }
 
 #[doc(hidden)]
@@ -262,6 +279,7 @@ pub fn clean_batch_with_git_with_budget(
     worker_budget: usize,
 ) -> Result<Vec<GitId>, CliError> {
     clean_batch_with_git_impl(git, scratch, attrs, format, items, Some(worker_budget))
+        .map(|pairs| pairs.into_iter().map(|(id, _)| id).collect())
 }
 
 fn clean_batch_with_git_impl(
@@ -271,17 +289,23 @@ fn clean_batch_with_git_impl(
     format: ObjectFormat,
     items: &[(&[u8], &[u8])],
     worker_budget_override: Option<usize>,
-) -> Result<Vec<GitId>, CliError> {
+) -> Result<Vec<(GitId, Option<StatFields>)>, CliError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
     if let &[(path, bytes)] = items {
-        return Ok(vec![clean_with_git(
-            git, scratch, attrs, format, path, bytes,
-        )?]);
+        let verified_stat =
+            if work_tree_matches_attributes(git.work_tree(), attrs, std::iter::once(path)) {
+                work_tree_file_matches_bytes(git.work_tree(), path, bytes).flatten()
+            } else {
+                None
+            };
+        let id = clean_with_git(git, scratch, attrs, format, path, bytes)?;
+        return Ok(vec![(id, verified_stat)]);
     }
 
     let mut results: Vec<Option<GitId>> = vec![None; items.len()];
+    let mut verified_stats: Vec<Option<StatFields>> = vec![None; items.len()];
     let mut safe_indices = Vec::new();
     let mut fallback_indices = Vec::new();
     for (index, &(path, _)) in items.iter().enumerate() {
@@ -292,19 +316,39 @@ fn clean_batch_with_git_impl(
         }
     }
 
-    let direct_clean = !safe_indices.is_empty()
+    let direct_clean = if !safe_indices.is_empty()
         && work_tree_matches_attributes(
             git.work_tree(),
             attrs,
             safe_indices
                 .iter()
                 .filter_map(|&idx| items.get(idx).map(|&(p, _)| p)),
-        )
-        && safe_indices.iter().all(|&idx| {
-            items
-                .get(idx)
-                .is_some_and(|&(p, b)| work_tree_file_matches_bytes(git.work_tree(), p, b))
-        });
+        ) {
+        let mut all_match = true;
+        for &idx in &safe_indices {
+            let Some(&(p, b)) = items.get(idx) else {
+                all_match = false;
+                break;
+            };
+            match work_tree_file_matches_bytes(git.work_tree(), p, b) {
+                Some(stat) => {
+                    if let Some(slot) = verified_stats.get_mut(idx) {
+                        *slot = stat;
+                    }
+                }
+                None => {
+                    all_match = false;
+                    break;
+                }
+            }
+        }
+        if !all_match {
+            verified_stats.fill(None);
+        }
+        all_match
+    } else {
+        false
+    };
 
     if !safe_indices.is_empty() {
         let worker_count = match worker_budget_override {
@@ -593,7 +637,11 @@ fn clean_batch_with_git_impl(
 
     results
         .into_iter()
-        .map(|id| id.ok_or(CliError::GitData("missing cleaned object ID")))
+        .zip(verified_stats)
+        .map(|(id, stat)| {
+            let id = id.ok_or(CliError::GitData("missing cleaned object ID"))?;
+            Ok((id, if direct_clean { stat } else { None }))
+        })
         .collect()
 }
 
