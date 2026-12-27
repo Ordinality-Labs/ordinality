@@ -31,6 +31,7 @@ REPAIR_PACKAGE_SCHEMA = HERE / "schemas" / "repair-package-v1.schema.json"
 PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "pairs_types.rs"
 PLAN_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "plan_types.rs"
 PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli-rehearse" / "src" / "rehearse" / "paths.rs"
+CONFLICT_RS = REPO_ROOT / "crates" / "pqvcs-cli-core" / "src" / "wc" / "conflict.rs"
 
 
 def inventory(candidates: list[dict], total: int | None = None) -> dict:
@@ -623,15 +624,23 @@ def resolve_side(role: str = "add", label: str = "ours", kind: str = "file") -> 
     }
 
 
-def resolve_conflict(with_preview: bool = False) -> dict:
+def resolve_conflict(
+    with_preview: bool = False,
+    *,
+    kind: str = "text",
+    hunk_count: int | None = 1,
+    sides: list[dict] | None = None,
+) -> dict:
     entry = {
         "path": "notes.txt",
-        "kind": "text",
+        "kind": kind,
         "origin": "merge",
         "multi_sided": False,
         "modified_on_disk": False,
-        "hunk_count": 1,
-        "sides": [
+        "hunk_count": hunk_count,
+        "sides": sides
+        if sides is not None
+        else [
             resolve_side("base", "base", "file"),
             resolve_side("add", "ours", "file"),
             resolve_side("add", "theirs", "file"),
@@ -719,8 +728,73 @@ class ResolveSchema(unittest.TestCase):
             with self.subTest(mode=name):
                 self.assertEqual(self.errors(doc), [])
 
+    def test_all_conflict_kinds_pass_in_list_and_show(self) -> None:
+        rev = "sha384:" + "a" * 96
+        kind_cases = (
+            ("text", 1, None),
+            ("binary", None, None),
+            (
+                "symlink",
+                None,
+                [
+                    resolve_side("add", "ours", "symlink"),
+                    resolve_side("base", "base", "file"),
+                    resolve_side("add", "theirs", "file"),
+                ],
+            ),
+            ("directory", None, None),
+            ("absent", None, None),
+        )
+        for kind, hunk_count, sides in kind_cases:
+            for mode, with_preview in (("list", False), ("show", True)):
+                with self.subTest(kind=kind, mode=mode):
+                    doc = resolve_envelope(
+                        {
+                            "schema": "pqvcs/resolve/v1",
+                            "mode": mode,
+                            "revision": rev,
+                            "is_working_copy": True,
+                            "conflicts": [
+                                resolve_conflict(
+                                    with_preview=with_preview,
+                                    kind=kind,
+                                    hunk_count=hunk_count,
+                                    sides=sides,
+                                )
+                            ],
+                        }
+                    )
+                    self.assertEqual(self.errors(doc), [])
+
+    def test_schema_conflict_kinds_match_rust_labels(self) -> None:
+        source = CONFLICT_RS.read_text(encoding="utf-8")
+        block = re.search(r"impl ConflictKind \{.*?\n\}", source, re.DOTALL)
+        self.assertIsNotNone(block, "impl ConflictKind block not found in conflict.rs")
+        labels = re.findall(r'Self::\w+ => "([a-z-]+)"', block.group(0))
+        self.assertTrue(labels, "no ConflictKind::as_str labels found")
+        defs = self.schema["$defs"]
+        list_kinds = defs["conflict_entry"]["properties"]["kind"]["enum"]
+        show_kinds = defs["conflict_show_entry"]["properties"]["kind"]["enum"]
+        self.assertEqual(sorted(labels), sorted(list_kinds))
+        self.assertEqual(sorted(labels), sorted(show_kinds))
+
     def test_invalid_enums_and_extra_fields_are_refused(self) -> None:
         rev = "sha384:" + "a" * 96
+        for mode, with_preview in (("list", False), ("show", True)):
+            with self.subTest(bad_kind_mode=mode):
+                bad_kind = resolve_envelope(
+                    {
+                        "schema": "pqvcs/resolve/v1",
+                        "mode": mode,
+                        "revision": rev,
+                        "is_working_copy": True,
+                        "conflicts": [
+                            resolve_conflict(with_preview=with_preview, kind="fifo")
+                        ],
+                    }
+                )
+                self.assertTrue(self.errors(bad_kind))
+
         bad_origin = resolve_envelope(
             {
                 "schema": "pqvcs/resolve/v1",
