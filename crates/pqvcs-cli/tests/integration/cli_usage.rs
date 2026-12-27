@@ -450,8 +450,8 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
 
     assert_eq!(
         listed_commands.len(),
-        46,
-        "expected 46 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
+        47,
+        "expected 47 visible commands in `ord --help` Commands: list, got {listed_commands:?}"
     );
     assert!(
         !listed_commands.contains(&"hosted"),
@@ -472,6 +472,7 @@ fn top_level_help_hides_preview_commands_while_keeping_them_invocable() {
         "stash",
         "describe",
         "squash",
+        "absorb",
         "split",
         "abandon",
         "shelve",

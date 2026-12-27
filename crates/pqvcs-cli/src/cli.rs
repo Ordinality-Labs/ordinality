@@ -34,6 +34,7 @@ use alias::scan_leading_for_alias;
 use fast_path::{match_fast_path, run_fast_path, FastPathCommand};
 
 use crate::commands::abandon::{self, AbandonArgs};
+use crate::commands::absorb::{self, AbsorbArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bisect::{self, BisectCommand};
@@ -248,6 +249,8 @@ enum Command {
     Describe(DescribeArgs),
     /// Fold changes from one revision into another.
     Squash(SquashArgs),
+    /// Conservatively fold unambiguous hunks into their originating ancestor revisions.
+    Absorb(AbsorbArgs),
     /// Partition a revision into two sequential revisions by path.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
@@ -360,6 +363,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Save(_) => "save",
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
+        Command::Absorb(_) => "absorb",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
@@ -623,6 +627,7 @@ fn run_with_sinks(
         Command::Stash(a) => stash::stash(a, &ctx),
         Command::Describe(a) => describe::describe(a, &ctx),
         Command::Squash(a) => squash::squash(a, &ctx),
+        Command::Absorb(a) => absorb::absorb(a, &ctx),
         Command::Split(a) => split::split(a, &ctx),
         Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
@@ -675,6 +680,7 @@ fn command_label(command: &Command) -> &'static str {
         Command::Save(_) => "save",
         Command::Describe(_) => "describe",
         Command::Squash(_) => "squash",
+        Command::Absorb(_) => "absorb",
         Command::Split(_) => "split",
         Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
