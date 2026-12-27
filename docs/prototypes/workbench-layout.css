@@ -90,6 +90,76 @@ main[tabindex="-1"]:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* ── Desktop Unified Header Grid & Root Scale for Mobile Drawer Support ── */
+
+html {
+  font-size: 16px;
+}
+
+body {
+  font-size: 0.8125rem;
+}
+
+.topbar.unified-header,
+.unified-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+
+.unified-header .header-row-1,
+.mobile-nav-drawer {
+  display: contents;
+}
+
+.unified-header .header-row-1-left {
+  grid-column: 1;
+  grid-row: 1;
+  min-height: 44px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mobile-nav-drawer-tools {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.repo-selector-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.unified-header .header-row-1-right {
+  grid-column: 3;
+  grid-row: 1;
+  min-height: 44px;
+  padding: 6px 16px 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.mobile-nav-toggle {
+  display: none;
+}
+
+.unified-header .header-row-2 {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
 /* ── Tablet & Narrow Desktop Breakpoint (<= 960px) ────────────────────── */
 
 @media (max-width: 960px) {
@@ -154,6 +224,178 @@ main[tabindex="-1"]:focus-visible {
     flex: 1 1 100%;
     max-width: 100%;
     min-width: 0;
+  }
+
+  /* Compact single-row mobile header with collapsible navigation drawer */
+  .topbar.unified-header,
+  .unified-header {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    min-height: 48px;
+  }
+
+  .unified-header .header-row-1 {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 12px;
+    border-bottom: none;
+  }
+
+  .unified-header .header-row-1-left,
+  .unified-header .header-row-1-right {
+    padding: 0;
+    min-height: 0;
+    border-bottom: none;
+    flex-wrap: nowrap;
+  }
+
+  .unified-header .header-row-1-right {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .unified-header .header-row-1-right .icon-btn {
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+  }
+
+  .unified-header .mobile-nav-toggle {
+    display: inline-flex;
+  }
+
+  .mobile-nav-drawer {
+    display: none;
+    width: 100%;
+    padding: 12px;
+    gap: 12px;
+    border-top: 1px solid var(--border);
+    background: var(--panel);
+  }
+
+  .mobile-nav-drawer.is-open {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mobile-nav-drawer-tools {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+    min-height: 0;
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .repo-selector-wrap {
+    width: 100%;
+    gap: 0;
+  }
+
+  .repo-selector-wrap .divider-v {
+    display: none;
+  }
+
+  .mobile-nav-drawer .repo-selector {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 36px;
+  }
+
+  .mobile-nav-drawer .command-palette {
+    width: 100%;
+    flex: 0 0 auto;
+  }
+
+  .mobile-nav-drawer .command-palette-wrap {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .mobile-nav-drawer .command-input {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    height: 36px;
+  }
+
+  .mobile-nav-drawer .command-run-btn {
+    height: 36px;
+    flex-shrink: 0;
+  }
+
+  .mobile-nav-drawer .header-row-2 {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    min-height: 0;
+    padding: 10px 0 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .unified-header .primary-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    width: 100%;
+  }
+
+  .unified-header .nav-tab {
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-start;
+    padding: 6px 8px;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .unified-header .nav-tab[aria-current="page"] {
+    background: var(--surface-low);
+  }
+
+  .unified-header .more-views-menu {
+    grid-column: 1 / -1;
+    display: block;
+    width: 100%;
+  }
+
+  .unified-header .more-views-summary {
+    width: 100%;
+    padding: 6px 8px;
+  }
+
+  .unified-header .more-views-popover {
+    position: static;
+    min-width: 0;
+    width: 100%;
+    margin-top: 4px;
+  }
+
+  .mobile-nav-drawer .header-doc-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .mobile-nav-drawer .header-doc-links a {
+    padding: 4px 0;
   }
 
   /* Technique C31: Collapse flex split-pane workbenches into vertical column */
@@ -294,6 +536,21 @@ main[tabindex="-1"]:focus-visible {
   .top-bar {
     padding: 8px 10px;
     gap: 8px;
+  }
+
+  .topbar.unified-header,
+  .unified-header {
+    padding: 0;
+    gap: 0;
+  }
+
+  .mobile-nav-drawer .command-palette-wrap {
+    flex-wrap: nowrap;
+  }
+
+  .mobile-nav-drawer .command-input {
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .divider-v {

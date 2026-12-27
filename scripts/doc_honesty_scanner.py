@@ -13,6 +13,8 @@ from html.parser import HTMLParser
 import re
 from pathlib import Path
 
+from scripts import doc_honesty_appliance as _appliance
+
 REPO = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOC_FILES = tuple(
@@ -831,6 +833,8 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
                 )
 
+        violations.extend(_appliance.check_hosted_markdown_block(rel_path, block, joined))
+
         # 5. Check bidirectional macOS CI / platform honesty.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
             for clause in CLAUSE_SPLIT_RE.split(joined):
@@ -909,6 +913,7 @@ def scan_repository(repo_root: Path) -> list[str]:
     for rel in iter_rust_cli_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
         violations.extend(scan_rust_cli_doc_comments(rel.as_posix(), content))
+    violations.extend(_appliance.scan_appliance_and_hosted(repo_root))
     return violations
 
 
