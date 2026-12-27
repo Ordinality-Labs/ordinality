@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    verify_artifact, verify_artifact_concurrent, ArtifactDigest, ArtifactVerifier,
-    ArtifactVerifyScratch, SignatureFile, VerifiedArtifact, VerifyOptions,
+    decode_signature_file_for_verify, verify_artifact, verify_artifact_concurrent, ArtifactDigest,
+    ArtifactVerifier, ArtifactVerifyScratch, DecodedSigner, SignatureFile, VerifiedArtifact,
+    VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::{Canonical, Decoder};
@@ -465,6 +466,18 @@ fn available_parallelism() -> usize {
         .unwrap_or(1)
 }
 
+/// Extracts the signer `KeyId` embedded in `.pqsig` bytes so single-file OIDC
+/// verification can speculatively overlap artifact checks before attestation
+/// verification finishes. Returns `None` if decoding fails so the fallback path
+/// preserves exact `Malformed` / file-open error precedence.
+fn provisional_signer_key_id(sig: &[u8]) -> Option<KeyId> {
+    let decoded = decode_signature_file_for_verify(sig, None).ok()?;
+    match decoded.signer {
+        DecodedSigner::Decoded(pk) => Some(pk.key_id()),
+        DecodedSigner::Cached { key_id, .. } => Some(key_id),
+    }
+}
+
 fn verify_artifact_file(
     input: &Path,
     sig: &[u8],
@@ -526,15 +539,28 @@ fn verify_one_with_parallelism(
         let tlog = tlog_res?;
         let v = artifact_res?;
         (None, tlog, v)
-    } else if ctx.oidc_mode && has_tlog_anchor && can_overlap {
-        let (oidc_res, tlog_res) = std::thread::scope(|scope| {
-            let tlog_handle = scope.spawn(|| verify_tlog_for_sig(&sig_path, &sig, ctx, args));
+    } else if ctx.oidc_mode && can_overlap {
+        let sig_bytes = sig.as_slice();
+        let provisional_key_id = provisional_signer_key_id(sig_bytes);
+        let (oidc_res, tlog_res, artifact_res) = std::thread::scope(|scope| {
+            let artifact_handle = provisional_key_id.map(|pk_id| {
+                scope.spawn(move || verify_artifact_file(input, sig_bytes, &[pk_id], args, true))
+            });
+            let tlog_handle = has_tlog_anchor
+                .then(|| scope.spawn(|| verify_tlog_for_sig(&sig_path, sig_bytes, ctx, args)));
             let oidc_res = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap);
-            let tlog_res = match tlog_handle.join() {
+            let tlog_res = match tlog_handle {
+                Some(handle) => match handle.join() {
+                    Ok(res) => res,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                },
+                None => verify_tlog_for_sig(&sig_path, sig_bytes, ctx, args),
+            };
+            let artifact_res = artifact_handle.map(|handle| match handle.join() {
                 Ok(res) => res,
                 Err(payload) => std::panic::resume_unwind(payload),
-            };
-            (oidc_res, tlog_res)
+            });
+            (oidc_res, tlog_res, artifact_res)
         });
         let attested = oidc_res?;
         let tlog = tlog_res?;
@@ -543,7 +569,12 @@ fn verify_one_with_parallelism(
             Some(p) => p,
             None => &ctx.pins,
         };
-        let v = verify_artifact_file(input, &sig, effective_pins, args, true)?;
+        let v = match (provisional_key_id, artifact_res) {
+            (Some(pk_id), Some(res)) if attested.as_ref().is_some_and(|a| a.key_id == pk_id) => {
+                res?
+            }
+            _ => verify_artifact_file(input, sig_bytes, effective_pins, args, false)?,
+        };
         (attested, tlog, v)
     } else {
         let attested = verify_oidc_for_sig(&sig_path, ctx, args, false, can_overlap)?;
