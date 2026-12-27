@@ -38,6 +38,7 @@ use crate::temp_name;
 
 mod journal;
 mod records;
+mod summary;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
@@ -353,16 +354,6 @@ pub(crate) fn journal_path_for(base_file: &Path) -> PathBuf {
 }
 
 impl WcState {
-    /// Summary flag: the bound `base_tree` contains opaque empty-directory markers.
-    pub const FLAG_HAS_EMPTY_DIRS: u64 = 1 << 0;
-    /// Summary flag: the bound `base_tree` contains submodule entries.
-    pub const FLAG_HAS_SUBMODULES: u64 = 1 << 1;
-    /// Summary flag: the bound `base_tree` contains conflict entries.
-    pub const FLAG_HAS_CONFLICTS: u64 = 1 << 2;
-    /// Bitmask of all defined summary flags.
-    pub const KNOWN_SUMMARY_FLAGS: u64 =
-        Self::FLAG_HAS_EMPTY_DIRS | Self::FLAG_HAS_SUBMODULES | Self::FLAG_HAS_CONFLICTS;
-
     /// An empty cache taken at `written_ms`.
     pub fn new(written_ms: u64) -> Self {
         Self {
@@ -383,54 +374,6 @@ impl WcState {
             summary_flags: 0,
             journal_meta: None,
         }
-    }
-
-    /// Whether the bound `base_tree` has opaque empty-directory markers.
-    pub fn has_empty_dirs(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_EMPTY_DIRS != 0
-    }
-
-    /// Whether the bound `base_tree` has submodule entries.
-    pub fn has_submodules(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_SUBMODULES != 0
-    }
-
-    /// Whether the bound `base_tree` has conflict entries.
-    pub fn has_conflicts(&self) -> bool {
-        self.summary_flags & Self::FLAG_HAS_CONFLICTS != 0
-    }
-
-    /// Binds (or clears) `base_tree` and its `summary_flags`.
-    pub fn set_base_tree(&mut self, base_tree: Option<ObjectId>, summary_flags: u64) {
-        match base_tree {
-            Some(tree) => {
-                self.base_tree = Some(tree);
-                self.summary_flags = summary_flags & Self::KNOWN_SUMMARY_FLAGS;
-            }
-            None => {
-                self.base_tree = None;
-                self.summary_flags = 0;
-            }
-        }
-    }
-
-    /// Computes summary flags from `self.records` combined with `has_empty_dirs`.
-    pub fn summary_flags_from_records(&self, has_empty_dirs: bool) -> u64 {
-        let mut flags = if has_empty_dirs {
-            Self::FLAG_HAS_EMPTY_DIRS
-        } else {
-            0
-        };
-        for rec in self.records.values() {
-            if let Some((kind, _)) = rec.state.entry_ref() {
-                match kind {
-                    EntryKind::Submodule => flags |= Self::FLAG_HAS_SUBMODULES,
-                    EntryKind::Conflict => flags |= Self::FLAG_HAS_CONFLICTS,
-                    _ => {}
-                }
-            }
-        }
-        flags
     }
 
     /// Whether `self.records` is synchronized with `tree` and can materialize

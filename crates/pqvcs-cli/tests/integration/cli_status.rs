@@ -775,3 +775,55 @@ fn status_no_snapshot_colocated_git_writes_zero_files() {
         "--no-snapshot must not write under .git/ in colocated mode"
     );
 }
+
+#[test]
+fn clean_status_populates_and_refreshes_extended_summary_flags() {
+    let ord = OrdHarness::new("status-clean-summary-flags");
+    init(&ord);
+    fs::write(ord.work().join("alpha.txt"), b"alpha\n").unwrap();
+    let out = ord.run_in_process(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    save_fixture(&ord);
+
+    // Warm clean status populates FLAG_EXTENDED_SUMMARY on disk.
+    let out = ord.run_in_process(["status"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let clean_text = text(&out.stdout);
+    assert!(clean_text.contains("changes: none"), "{clean_text}");
+
+    let repo = open_repo(&ord, LockMode::Read);
+    let state = WcState::load(&repo).unwrap();
+    assert!(state.has_extended_summary());
+    assert!(!state.has_conflicts());
+    assert!(!state.has_submodules());
+    assert!(!state.has_unmaterialized());
+    assert!(!state.has_pending());
+    assert!(!state.may_have_portability_warnings(repo.root()));
+
+    // Downgrade .ord/wc-state to legacy summary_flags (without FLAG_EXTENDED_SUMMARY).
+    let mut legacy = state.clone();
+    let base = legacy.base_tree.clone();
+    legacy.set_base_tree(base, 0);
+    legacy.save(&repo).unwrap();
+    drop(repo);
+
+    // --no-snapshot falls back cleanly without mutating .ord/wc-state.
+    let ro_out = ord.run_in_process(["status", "--no-snapshot"]);
+    assert_eq!(ro_out.status.code(), Some(0), "{}", text(&ro_out.stderr));
+    assert_eq!(text(&ro_out.stdout), clean_text);
+    let repo = open_repo(&ord, LockMode::Read);
+    assert!(!WcState::load(&repo).unwrap().has_extended_summary());
+    drop(repo);
+
+    // Normal `ord status` refreshes FLAG_EXTENDED_SUMMARY on disk.
+    let refresh_out = ord.run_in_process(["status"]);
+    assert_eq!(
+        refresh_out.status.code(),
+        Some(0),
+        "{}",
+        text(&refresh_out.stderr)
+    );
+    assert_eq!(text(&refresh_out.stdout), clean_text);
+    let repo = open_repo(&ord, LockMode::Read);
+    assert!(WcState::load(&repo).unwrap().has_extended_summary());
+}

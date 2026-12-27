@@ -361,3 +361,115 @@ fn status_read_only_reuses_snapshot_tree_and_wc_state_on_clean_and_dirty_repos()
         render_status_json(&cold_dirty),
     );
 }
+
+#[test]
+fn clean_status_defers_flat_entries_and_matches_legacy_fallback() {
+    use pqvcs_cli_core::wc::state::{PathState, WcRecord};
+
+    let mut f = fixture();
+    init(&mut f);
+    let key_store = pqvcs_keystore::KeyStore::file(
+        std::env::temp_dir().join(format!("ord-status-lazy-keys-{}", std::process::id())),
+    );
+    let verified = crate::keys::ensure_key_store_outside_repo(f.repo.root(), &key_store).unwrap();
+
+    std::fs::create_dir_all(f.repo.root().join("src")).unwrap();
+    std::fs::write(f.repo.root().join("src/lib.rs"), b"pub fn ok() {}\n").unwrap();
+    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &verified, &[]).unwrap();
+
+    // Verify resolve_status_snapshot does not eagerly materialize FlatEntries
+    // when SnapshotTreeState is absent (cached clean path).
+    let state = WcState::load(&f.repo).unwrap();
+    assert!(
+        state.has_extended_summary(),
+        "scan must populate FLAG_EXTENDED_SUMMARY on wc-state"
+    );
+    assert!(!state.has_conflicts());
+    assert!(!state.has_submodules());
+    assert!(!state.has_unmaterialized());
+    assert!(!state.has_pending());
+    assert!(!state.may_have_portability_warnings(f.repo.root()));
+
+    let mut bridge = BridgeContext::default();
+    bridge.set_wc_state(state.clone());
+    let resolved =
+        snapshot::resolve_status_snapshot(&f.repo, f.repo.store(), &f.idx, None, None, &mut bridge)
+            .unwrap();
+    assert!(
+        !resolved.current_entries.is_materialized(),
+        "resolve_status_snapshot must defer FlatEntries materialization"
+    );
+
+    // Clean status with extended summary flags matches legacy fallback (without
+    // FLAG_EXTENDED_SUMMARY) byte-for-byte.
+    let report = scan::SnapshotReport::default();
+    let mut fast_bridge = BridgeContext::default();
+    fast_bridge.set_wc_state(state.clone());
+    let fast_status =
+        collect_status(&f.repo, &f.idx, &report, &mut fast_bridge, Vec::new()).unwrap();
+
+    let mut legacy_state = state.clone();
+    let base = legacy_state.base_tree.clone();
+    legacy_state.set_base_tree(base, 0);
+    assert!(!legacy_state.has_extended_summary());
+    let mut legacy_bridge = BridgeContext::default();
+    legacy_bridge.set_wc_state(legacy_state);
+    let legacy_status =
+        collect_status(&f.repo, &f.idx, &report, &mut legacy_bridge, Vec::new()).unwrap();
+
+    assert_eq!(
+        status_render::render_status_text(&fast_status, Style::plain()),
+        status_render::render_status_text(&legacy_status, Style::plain()),
+    );
+    assert_eq!(
+        render_status_json(&fast_status),
+        render_status_json(&legacy_status),
+    );
+
+    // Legacy wc-state without FLAG_EXTENDED_SUMMARY still detects unmaterialized
+    // and pending records via fallback scans.
+    let mut legacy_flagged = state;
+    let base = legacy_flagged.base_tree.clone();
+    let sample_entry = legacy_flagged
+        .records
+        .iter()
+        .next()
+        .and_then(|(_, r)| r.state.entry_ref())
+        .map(|(kind, target)| Entry {
+            kind,
+            target: target.clone(),
+        })
+        .unwrap();
+    legacy_flagged.records.insert(
+        b"unmat.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: sample_entry.clone(),
+                reason: b"not UTF-8".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    legacy_flagged.records.insert(
+        b"pending.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: None,
+                disk: sample_entry.target,
+                reason: b"in use".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    legacy_flagged.set_base_tree(base, 0);
+    let mut fallback_bridge = BridgeContext::default();
+    fallback_bridge.set_wc_state(legacy_flagged);
+    let fallback_status =
+        collect_status(&f.repo, &f.idx, &report, &mut fallback_bridge, Vec::new()).unwrap();
+    assert_eq!(fallback_status.unmaterialized.len(), 1);
+    assert_eq!(fallback_status.pending.len(), 1);
+}

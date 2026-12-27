@@ -6,16 +6,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
 use clap::Args;
-use pqvcs_cli_core::wc::portable::portability_warnings;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::git::remotes::{observe_all_upstreams, BranchUpstream};
-use pqvcs_cli_git::{git::lfs, BridgeContextGitExt};
+use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, MultiConflict, View};
+use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
+#[cfg(test)]
 use pqvcs_kernel::KernelError;
 
 use super::bisect::BisectState;
@@ -27,13 +27,12 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{self, GitState};
-use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{index, MAX_EXPORT_MARKER_BYTES};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
-use crate::wc::conflict;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::state::{Entry, PathState, WcState};
+use crate::wc::state::{Entry, FlatEntries, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
@@ -316,8 +315,9 @@ fn collect_status_with_store_and_view(
     let snapshot::ResolvedStatusSnapshot {
         view,
         change,
+        effective_tree,
         mut cache,
-        current_entries,
+        mut current_entries,
     } = snapshot::resolve_status_snapshot(
         repo,
         store,
@@ -334,12 +334,6 @@ fn collect_status_with_store_and_view(
         None => (None, None),
     };
     let git = observe_git(repo, idx, bridge)?;
-    let mut lazy_attrs = match &git {
-        Some(GitObservation::Active { config, .. }) => {
-            Some(LazyStatusAttributes::new(repo, &current_entries, config))
-        }
-        _ => None,
-    };
     let loaded_state;
     let state = match bridge.wc_state() {
         Some(state) => state,
@@ -348,85 +342,59 @@ fn collect_status_with_store_and_view(
             &loaded_state
         }
     };
-    let changes = if let Some(active) = bisect.as_ref() {
-        let on_disk_tree = bisect_tree_override.unwrap_or(&change.tree);
-        if on_disk_tree == &active.checked_out_tree {
-            Vec::new()
-        } else {
-            let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
-            changed_paths_from_diff(&mut cache, diff, lazy_attrs.as_mut())?
-        }
+    let (changes, lfs_missing) = if let Some(GitObservation::Active { config, .. }) = &git {
+        let entries = current_entries.get(&mut cache, state)?;
+        let mut lazy_attrs = LazyStatusAttributes::new(repo, entries, config);
+        let changes = collect_changes(
+            &mut cache,
+            bisect.as_ref(),
+            bisect_tree_override,
+            &change.tree,
+            parent_tree_id.as_ref(),
+            Some(&mut lazy_attrs),
+            Some(entries),
+        )?;
+        let lfs_missing = collect::collect_lfs_missing(repo, store, entries, &mut lazy_attrs)?;
+        (changes, lfs_missing)
     } else {
-        match parent_tree_id.as_ref() {
-            Some(parent_id) if parent_id == &change.tree => Vec::new(),
-            Some(parent_id) => {
-                let diff = cache.diff_trees(parent_id, &change.tree)?;
-                changed_paths_from_diff(&mut cache, diff, lazy_attrs.as_mut())?
-            }
-            None => current_entries
-                .keys()
-                .map(|path| PathChange {
-                    path: path.to_vec(),
-                    kind: PathChangeKind::Added,
-                })
-                .collect(),
-        }
+        let entries = if bisect.is_none() && parent_tree_id.is_none() {
+            Some(current_entries.get(&mut cache, state)?)
+        } else {
+            None
+        };
+        let changes = collect_changes(
+            &mut cache,
+            bisect.as_ref(),
+            bisect_tree_override,
+            &change.tree,
+            parent_tree_id.as_ref(),
+            None,
+            entries,
+        )?;
+        (changes, Vec::new())
     };
-    let mut conflicts = Vec::new();
-    for (path, entry) in current_entries
-        .iter()
-        .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-    {
-        let conflict =
-            MultiConflict::decode_any(&store.get(&entry.target)?).map_err(KernelError::from)?;
-        let summary = conflict::summarize_multi(store, &conflict)?;
-        let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
-        conflicts.push(ConflictItem {
-            path: path.to_vec(),
-            kind: summary.kind.as_str(),
-            origin: conflict::origin_label(summary.origin),
-            is_multi_sided: summary.is_multi_sided(),
-            sides_count: summary.adds.len(),
-            bases_count: summary.bases.len(),
-            current_label,
-            base_label,
-            other_label,
-            current_kind: summary.current.kind_name,
-            base_kind: summary.after.kind_name,
-            other_kind: summary.before.kind_name,
-        });
-    }
-    let tree_paths: Vec<&[u8]> = current_entries.keys().collect();
-    let portability = portability_warnings(repo.root(), &tree_paths)
-        .into_iter()
-        .map(|(path, problem)| PortabilityItem {
-            path: path.to_vec(),
-            reason: problem.reason(),
-        })
-        .collect();
+    let state_matches_tree = state.base_tree.as_ref() == Some(&effective_tree);
+    let conflicts = if state_matches_tree && !state.has_conflicts() {
+        Vec::new()
+    } else {
+        collect::collect_conflicts(store, current_entries.get(&mut cache, state)?)?
+    };
+    let portability = if state_matches_tree && !state.may_have_portability_warnings(repo.root()) {
+        Vec::new()
+    } else {
+        collect::collect_portability(repo.root(), current_entries.get(&mut cache, state)?)
+    };
     let rescues = snapshot::rescue_items(repo, store, idx, &mut cache)?;
-    let unmaterialized = state
-        .records
-        .iter()
-        .filter_map(|(path, record)| match &record.state {
-            PathState::Unmaterialized { reason, .. } => Some(PathReason {
-                path: path.to_vec(),
-                reason: reason.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
-    let pending = state
-        .records
-        .iter()
-        .filter_map(|(path, record)| match &record.state {
-            PathState::Pending { reason, .. } => Some(PathReason {
-                path: path.to_vec(),
-                reason: reason.clone(),
-            }),
-            _ => None,
-        })
-        .collect();
+    let unmaterialized = if state_matches_tree && !state.has_unmaterialized() {
+        Vec::new()
+    } else {
+        collect::collect_unmaterialized(state)
+    };
+    let pending = if state_matches_tree && !state.has_pending() {
+        Vec::new()
+    } else {
+        collect::collect_pending(state)
+    };
     let too_large = report
         .too_large
         .iter()
@@ -435,40 +403,10 @@ fn collect_status_with_store_and_view(
             bytes: *bytes,
         })
         .collect();
-    let submodules = submodule::report(store, repo.root(), current_entries.iter())?
-        .into_iter()
-        .filter(|state| {
-            !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
-        })
-        .map(|state| SubmoduleItem {
-            description: state.describe(),
-            path: state.path,
-        })
-        .collect();
-    let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, config)) = lazy.get(store)? {
-            if attrs.has_lfs_filter() {
-                let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
-                    .map(|d| d.common_dir)
-                    .unwrap_or_else(|_| repo.root().join(".git"));
-                let storage_dir =
-                    lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
-                lfs::missing_objects_in(store, &storage_dir, current_entries.iter(), attrs)?
-                    .into_iter()
-                    .map(|item| LfsMissingItem {
-                        oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
-                        size: item.pointer.size,
-                        path: item.path,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        }
-    } else {
+    let submodules = if state_matches_tree && !state.has_submodules() {
         Vec::new()
+    } else {
+        collect::collect_submodules(store, repo.root(), current_entries.get(&mut cache, state)?)?
     };
 
     let working_copy = change.id.render();
@@ -511,7 +449,46 @@ fn collect_status_with_store_and_view(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn collect_changes(
+    cache: &mut TreeCache<'_>,
+    bisect: Option<&bisect::BisectStatus>,
+    bisect_tree_override: Option<&ObjectId>,
+    change_tree: &ObjectId,
+    parent_tree_id: Option<&ObjectId>,
+    lazy_attrs: Option<&mut LazyStatusAttributes<'_>>,
+    current_entries: Option<&FlatEntries>,
+) -> Result<Vec<PathChange>, CliError> {
+    if let Some(active) = bisect {
+        let on_disk_tree = bisect_tree_override.unwrap_or(change_tree);
+        if on_disk_tree == &active.checked_out_tree {
+            return Ok(Vec::new());
+        }
+        let diff = cache.diff_trees(&active.checked_out_tree, on_disk_tree)?;
+        return changed_paths_from_diff(cache, diff, lazy_attrs);
+    }
+    match parent_tree_id {
+        Some(parent_id) if parent_id == change_tree => Ok(Vec::new()),
+        Some(parent_id) => {
+            let diff = cache.diff_trees(parent_id, change_tree)?;
+            changed_paths_from_diff(cache, diff, lazy_attrs)
+        }
+        None => Ok(current_entries
+            .map(|entries| {
+                entries
+                    .keys()
+                    .map(|path| PathChange {
+                        path: path.to_vec(),
+                        kind: PathChangeKind::Added,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()),
+    }
+}
+
 mod attributes;
+mod collect;
 #[cfg(test)]
 use self::attributes::status_attributes;
 use self::attributes::LazyStatusAttributes;
