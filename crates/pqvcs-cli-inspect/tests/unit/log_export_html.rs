@@ -22,6 +22,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             change_prefix: "kkkkkkkk".to_owned(),
             rev_prefix: "aaaaaaaaaaaa".to_owned(),
             description: escape(b"merge parallel agent runs"),
+            signer: "you 1234567890ab".to_owned(),
+            timestamp: "2025-06-15T12:00:00Z".to_owned(),
             branches: vec![escape(b"main")],
             tags: vec![escape(b"v2.0")],
             remotes: vec![escape(b"origin/main")],
@@ -35,6 +37,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             change_prefix: "jjjjjjjj".to_owned(),
             rev_prefix: "bbbbbbbbbbbb".to_owned(),
             description: escape(b"agent A step 2"),
+            signer: "agent aabbccdd local:agent-a".to_owned(),
+            timestamp: "2025-06-15T11:55:00Z".to_owned(),
             branches: vec![],
             tags: vec![],
             remotes: vec![],
@@ -48,6 +52,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             change_prefix: "mmmmmmmm".to_owned(),
             rev_prefix: "cccccccccccc".to_owned(),
             description: escape(b"agent B conflict"),
+            signer: "agent 11223344 local:agent-b".to_owned(),
+            timestamp: "2025-06-15T11:50:00Z".to_owned(),
             branches: vec![escape(b"agent-b")],
             tags: vec![],
             remotes: vec![],
@@ -61,6 +67,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             change_prefix: "llllllll".to_owned(),
             rev_prefix: "dddddddddddd".to_owned(),
             description: escape(b"agent A step 1"),
+            signer: "agent aabbccdd local:agent-a".to_owned(),
+            timestamp: "2025-06-15T11:45:00Z".to_owned(),
             branches: vec![],
             tags: vec![],
             remotes: vec![],
@@ -74,6 +82,8 @@ fn rich_nodes() -> Vec<ExportNode> {
             change_prefix: "nnnnnnnn".to_owned(),
             rev_prefix: "eeeeeeeeeeee".to_owned(),
             description: String::new(),
+            signer: "you 1234567890ab".to_owned(),
+            timestamp: "2025-06-15T11:00:00Z".to_owned(),
             branches: vec![],
             tags: vec![escape(b"v1.0")],
             remotes: vec![],
@@ -107,11 +117,30 @@ fn html_renders_svg_clusters_edges_controls_and_is_deterministic() {
     assert!(html1.contains("Agent run 11223344 (1 rev)"));
     assert!(html1.contains("class=\"dag-edge\""));
     assert!(html1.contains("id=\"run-filter\""));
+    assert!(html1.contains("id=\"match-count\""));
+    assert!(html1.contains("5 / 5 shown"));
     assert!(html1.contains("id=\"zoom-in\""));
+    assert!(html1.contains("id=\"theme-toggle\""));
     assert!(html1.contains("id=\"detail-panel\""));
     assert!(html1.contains("[main]"));
     assert!(html1.contains("[tag:v2.0]"));
     assert!(html1.contains("[origin/main]"));
+
+    // Provenance metadata is serialized in embedded JSON payload.
+    assert!(html1.contains("\"signer\":\"you 1234567890ab\""));
+    assert!(html1.contains("\"signer\":\"agent aabbccdd local:agent-a\""));
+    assert!(html1.contains("\"timestamp\":\"2025-06-15T12:00:00Z\""));
+
+    // Interactive controls, copy fallback, centering, and dark theme styles.
+    assert!(html1.contains("prefers-color-scheme: dark"));
+    assert!(html1.contains(":root[data-theme=\"dark\"]"));
+    assert!(html1.contains("class=\"node-card\""));
+    assert!(!html1.contains("fill=\"#ffffff\" stroke=\""));
+    assert!(html1.contains("function centerNode("));
+    assert!(html1.contains("navigator.clipboard"));
+    assert!(html1.contains("execCommand('copy')"));
+    assert!(html1.contains("Copy Change ID"));
+    assert!(html1.contains("Copy Revision"));
 
     // Zero external scripts, stylesheets, or font URLs.
     assert!(!html1.contains("<script src="));
@@ -128,6 +157,8 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
         change_prefix: "kkkkkkkk".to_owned(),
         rev_prefix: "ffffffffffff".to_owned(),
         description: escape(payload),
+        signer: escape(b"you (</script><svg onload=alert(1)>&\"') 1234567890ab"),
+        timestamp: "2025-06-15T12:00:00Z".to_owned(),
         branches: vec![escape(b"br\"<script>&'")],
         tags: vec![escape(b"tag</script>&")],
         remotes: vec![escape(b"origin/<img&>")],
@@ -141,10 +172,12 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
     assert_eq!(html.matches("</script>").count(), 2, "{html}");
     // No unescaped adversarial HTML tags.
     assert!(!html.contains("<img "), "{html}");
+    assert!(!html.contains("<svg onload="), "{html}");
     assert!(!html.contains("<b>bold</b>"), "{html}");
     // Escaped forms must be present in SVG/HTML and JSON blocks.
     assert!(html.contains("&lt;/script&gt;"), "{html}");
     assert!(html.contains("\\u003c/script\\u003e"), "{html}");
+    assert!(html.contains("\\u003csvg onload=alert(1)\\u003e"), "{html}");
     assert!(html.contains("&quot;"), "{html}");
     assert!(html.contains("&amp;"), "{html}");
 }

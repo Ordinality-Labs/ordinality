@@ -1,4 +1,8 @@
-use pqvcs_cli_inspect::commands::gc::{parse_discarded_sidecar_ms, split_child_refs};
+use std::sync::Arc;
+
+use pqvcs_cli_inspect::commands::gc::{
+    extract_children_with_context, parse_discarded_sidecar_ms, WalkContext,
+};
 use pqvcs_kernel::hash::ObjectId;
 
 #[test]
@@ -37,11 +41,13 @@ fn split_child_refs_separates_chunks_and_preserves_view_tags_and_multi_conflict(
         vec![(b"v1.0".to_vec(), tag.clone())],
     )
     .unwrap();
-    let (children, chunks) = split_child_refs(InspectedObject::View(view).child_refs());
+    let ctx = WalkContext::root((5, u64::MAX));
+    let (children, chunks) = extract_children_with_context(&InspectedObject::View(view), &ctx);
+    let child_ids: Vec<ObjectId> = children.into_iter().map(|(id, _)| id).collect();
     assert!(chunks.is_empty());
-    assert!(children.contains(&wc));
-    assert!(children.contains(&branch));
-    assert!(children.contains(&tag));
+    assert!(child_ids.contains(&wc));
+    assert!(child_ids.contains(&branch));
+    assert!(child_ids.contains(&tag));
 
     let base = id(b"base");
     let add1 = id(b"add1");
@@ -54,11 +60,17 @@ fn split_child_refs_separates_chunks_and_preserves_view_tags_and_multi_conflict(
             ConflictSide::entry(EntryKind::File, add2.clone()),
         ],
     };
-    let (children, chunks) = split_child_refs(InspectedObject::MultiConflict(mc).child_refs());
+    let conflict_ctx = WalkContext::with_path(Arc::from(b"dir/file.txt".as_slice()), (5, 1));
+    let (children, chunks) =
+        extract_children_with_context(&InspectedObject::MultiConflict(mc), &conflict_ctx);
     assert!(chunks.is_empty());
-    assert!(children.contains(&base));
-    assert!(children.contains(&add1));
-    assert!(children.contains(&add2));
+    assert!(children
+        .iter()
+        .all(|(_, c)| c.path.as_deref() == Some(b"dir/file.txt".as_slice())));
+    let child_ids: Vec<ObjectId> = children.into_iter().map(|(id, _)| id).collect();
+    assert!(child_ids.contains(&base));
+    assert!(child_ids.contains(&add1));
+    assert!(child_ids.contains(&add2));
 
     let chunk1 = id(b"chunk1");
     let chunk2 = id(b"chunk2");
@@ -73,7 +85,8 @@ fn split_child_refs_separates_chunks_and_preserves_view_tags_and_multi_conflict(
         total_length: 30,
         chunks: vec![(chunk1.clone(), 10), (chunk2.clone(), 20)],
     };
-    let (children, chunks) = split_child_refs(InspectedObject::FileManifest(manifest).child_refs());
+    let (children, chunks) =
+        extract_children_with_context(&InspectedObject::FileManifest(manifest), &conflict_ctx);
     assert!(children.is_empty());
     assert_eq!(chunks, vec![chunk1, chunk2]);
 }
