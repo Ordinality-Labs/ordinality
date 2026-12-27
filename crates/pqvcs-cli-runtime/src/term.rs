@@ -797,6 +797,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Highlighted match span in search results (bold red).
+    pub fn search_match(self, text: &str) -> String {
+        self.paint("1;31", text)
+    }
+
     /// Styles an already-escaped signer string according to its role prefix.
     pub fn signer(self, text: &str) -> String {
         if !self.enabled {
@@ -929,6 +934,18 @@ pub(crate) fn print_paged_with_cmd(
 /// non-empty single-line pager command with balanced quotes.
 pub fn validate_pager_command(value: &str) -> Result<(), CliError> {
     pager::validate_pager_command_impl(value)
+}
+
+mod units;
+
+/// Formats a byte count using compact binary IEC units (`B`, `KiB`, `MiB`, `GiB`).
+pub fn format_bytes(bytes: u64) -> String {
+    units::format_bytes(bytes)
+}
+
+/// Formats a millisecond duration into compact human-readable units (`ms`, `s`, `m`, `h`, `d`).
+pub fn format_duration_ms(ms: u64) -> String {
+    units::format_duration_ms(ms)
 }
 
 #[cfg(test)]
