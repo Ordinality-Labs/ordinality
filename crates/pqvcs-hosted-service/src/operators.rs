@@ -176,7 +176,7 @@ impl From<WitnessQuorumV2Error> for OperatorExchangeError {
 }
 
 fn hex16(bytes: [u8; 16]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(bytes)
 }
 
 fn child_path(base: &StoragePath, segment: &str) -> Result<StoragePath, OperatorExchangeError> {
