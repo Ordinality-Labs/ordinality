@@ -551,11 +551,12 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope",
                     "test_ci_scope_workflow_contracts",
                     "test_required_checks",
+                    "test_setup_rust_build_env",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
                 ],
             ),
-            ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
+            ([".github/workflows/nightly.yml"], ["test_setup_rust_build_env", "test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (
                 ["scripts/ci-scope.sh"],

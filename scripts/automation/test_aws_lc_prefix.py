@@ -340,6 +340,25 @@ class AwsLcPrefixTest(unittest.TestCase):
 
     def test_check_yml_wires_aws_lc_prefix_cache_across_linux_and_windows_jobs(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
+        setup_action = (ROOT / "actions" / "setup-rust-build-env" / "action.yml").read_text(encoding="utf-8")
+        for expected in (
+            "- name: Compute AWS-LC prefix cache key",
+            "- name: Restore AWS-LC static prefix cache",
+            "- name: Activate AWS-LC static prefix",
+            "scripts/aws-lc-prefix.py cache-key",
+            "scripts/aws-lc-prefix.py verify",
+            "path: ~/.cache/aws-lc-prefix",
+            "steps.aws_lc_key.outputs.key",
+        ):
+            self.assertIn(expected, setup_action)
+
+        shared_env_jobs = {
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "linux_sign_action",
+            "linux_verify_proof_action",
+        }
         restore_jobs = (
             "linux_build",
             "linux_static",
@@ -364,13 +383,17 @@ class AwsLcPrefixTest(unittest.TestCase):
                 self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
                 assert match is not None
                 body = match.group(1)
-                self.assertIn("- name: Compute AWS-LC prefix cache key", body)
-                self.assertIn("- name: Restore AWS-LC static prefix cache", body)
-                self.assertIn("- name: Activate AWS-LC static prefix", body)
-                self.assertIn("scripts/aws-lc-prefix.py cache-key", body)
-                self.assertIn("scripts/aws-lc-prefix.py verify", body)
-                self.assertIn("path: ~/.cache/aws-lc-prefix", body)
-                self.assertIn("key: ${{ steps.aws_lc_key.outputs.key }}", body)
+                if job_name in shared_env_jobs:
+                    self.assertIn("uses: ./actions/setup-rust-build-env", body)
+                    self.assertNotIn('enable-aws-lc-prefix: "false"', body)
+                else:
+                    self.assertIn("- name: Compute AWS-LC prefix cache key", body)
+                    self.assertIn("- name: Restore AWS-LC static prefix cache", body)
+                    self.assertIn("- name: Activate AWS-LC static prefix", body)
+                    self.assertIn("scripts/aws-lc-prefix.py cache-key", body)
+                    self.assertIn("scripts/aws-lc-prefix.py verify", body)
+                    self.assertIn("path: ~/.cache/aws-lc-prefix", body)
+                    self.assertIn("key: ${{ steps.aws_lc_key.outputs.key }}", body)
                 if job_name in save_jobs:
                     self.assertIn("- name: Extract AWS-LC static prefix", body)
                     self.assertIn("- name: Save AWS-LC static prefix cache", body)

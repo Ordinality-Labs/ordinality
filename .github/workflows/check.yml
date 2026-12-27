@@ -341,118 +341,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
         with:
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+          save-toolchain: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -590,14 +483,14 @@ jobs:
           fi
           echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
       - name: Extract AWS-LC static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build_env.outputs.aws-lc-valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save AWS-LC static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build_env.outputs.aws-lc-valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.build_env.outputs.aws-lc-key }}
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true' && steps.prune_target_cache.outputs.should_save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -605,7 +498,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -623,121 +516,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
+      - name: Setup Rust build environment
+        id: build_env
         if: needs.scope.outputs.linux_rust == 'true'
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./actions/setup-rust-build-env
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        if: needs.scope.outputs.linux_rust == 'true'
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
-      - name: Cache Cargo registry and tools
-        if: needs.scope.outputs.linux_rust == 'true'
-        uses: ./actions/cargo-registry-cache
-        with:
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Configure mold
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+          save-registry: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
         if: needs.scope.outputs.linux_rust == 'true' && runner.environment == 'github-hosted'
@@ -826,7 +610,7 @@ jobs:
           path: ~/.cargo/advisory-dbs
           key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -849,116 +633,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -1029,7 +706,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -1211,116 +888,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
       - name: Prepare golden test key and sample fixtures
         id: prepare
         shell: bash
@@ -1371,6 +941,7 @@ jobs:
           upload: none
           cache: "true"
           build-from-source: "true"
+          cargo-profile: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
       - name: Verify action outputs, keygen, and signatures
         shell: bash
         env:
@@ -1379,6 +950,7 @@ jobs:
           SIGNATURES: ${{ steps.sign.outputs.signatures }}
           DIGESTS: ${{ steps.sign.outputs.digests }}
           FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
         run: |
           set -euo pipefail
           if [[ -z "$EXPECTED_KEY_ID" || "$ACTUAL_KEY_ID" != "$EXPECTED_KEY_ID" ]]; then
@@ -1405,9 +977,9 @@ jobs:
             exit 1
           fi
 
-          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release-dist/pqvcs-sign"
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/${CARGO_PROFILE}/pqvcs-sign"
           if [[ ! -x "$pqvcs_sign_bin" ]]; then
-            echo "Expected release-dist pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            echo "Expected ${CARGO_PROFILE} pqvcs-sign binary at $pqvcs_sign_bin" >&2
             exit 1
           fi
 
@@ -1437,16 +1009,30 @@ jobs:
           rm -f "$keygen_file"
           keygen_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
           if [[ "$keygen_key" != pqvcs-secret-key-v1:* || ! "$keygen_id" =~ ^[0-9a-f]{96}$ ]]; then
-            echo "Failed to verify pqvcs-sign keygen with release-dist binary." >&2
+            echo "Failed to verify pqvcs-sign keygen with ${CARGO_PROFILE} binary." >&2
             exit 1
           fi
+      - name: Restore target cache
+        id: target_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target
+          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Restore source mtimes from target cache
+        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Test pqvcs-sign (--features https-transport)
         shell: bash
         run: |
           set -euo pipefail
           cargo test --locked -p pqvcs-sign --features https-transport --lib --test integration
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -1611,130 +1197,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore mold cache
-        id: mold_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: mold-${{ runner.os }}-${{ runner.arch }}-3.0.0
-      - name: Check preinstalled mold
-        id: preinstalled_mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [[ -x "$HOME/.install-action/bin/mold" ]]; then
-            export PATH="$HOME/.install-action/bin:$PATH"
-            echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
-          fi
-          if [[ "$(mold --version 2>/dev/null)" == "mold 3.0.0"* ]]; then
-            echo "mold=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install mold
-        if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: mold@3.0.0
-      - name: Save mold cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.mold_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.install-action/bin/mold
-            ~/.install-action/bin/ld.mold
-          key: ${{ steps.mold_cache.outputs.cache-primary-key }}
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Configure mold
-        if: runner.environment == 'github-hosted'
-        run: |
-          if mold_path="$(command -v mold 2>/dev/null)"; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-            echo "using linker: $mold_path"
-          else
-            echo "mold unavailable; using the default linker"
-          fi
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
-      - name: Restore target cache
-        id: target_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target
-          key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Restore source mtimes from target cache
-        if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
-        run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
       - name: Prepare bootstrap placeholder for source-build
         id: bootstrap
         shell: bash
@@ -1753,14 +1218,16 @@ jobs:
           files: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap.ocp
           trust-anchors: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-signers
           build-from-source: "true"
+          cargo-profile: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
       - name: Prepare sample valid and refused proof bundles
         id: prepare
         shell: bash
         env:
           FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${CARGO_PROFILE}/ord"
           if [[ ! -x "$ord_bin" ]]; then
             echo "Source-build bootstrap did not produce $ord_bin" >&2
             exit 1
@@ -1798,6 +1265,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
           trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
           build-from-source: "true"
+          cargo-profile: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
         continue-on-error: true
@@ -1806,6 +1274,7 @@ jobs:
           files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
           trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
           build-from-source: "true"
+          cargo-profile: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
       - name: Verify accepted and refused action outcomes
         shell: bash
         env:
@@ -1837,9 +1306,10 @@ jobs:
         shell: bash
         env:
           FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'release' || 'release-dist' }}
         run: |
           set -euo pipefail
-          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/release-dist/ord"
+          ord_bin="$RUNNER_TEMP/ord-verify-proof-target/${CARGO_PROFILE}/ord"
           special_dir="${FIXTURE_DIR}/special"
           mkdir -p "$special_dir"
           accepted_name=$'-n_ok%25:a,b|c`d`\n::warning::accepted-injected.ocp'
@@ -1954,7 +1424,7 @@ jobs:
           assert by_file[refused_path]["status"] == "refused" and by_file[refused_path]["exit_code"] == 1
           PY
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -4835,77 +4305,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
         with:
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-        with:
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+          save-toolchain: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-registry: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          enable-mold: "false"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -5209,14 +4615,14 @@ jobs:
           fi
           python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Extract AWS-LC static prefix
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build_env.outputs.aws-lc-valid != 'true'
         run: python3 scripts/aws-lc-prefix.py extract --prefix ~/.cache/aws-lc-prefix --target-dir target --os "${{ runner.os }}" --arch "${{ runner.arch }}" --build
       - name: Save AWS-LC static prefix cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid != 'true'
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build_env.outputs.aws-lc-valid != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
+          key: ${{ steps.build_env.outputs.aws-lc-key }}
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -5224,7 +4630,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -5255,73 +4661,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+          enable-mold: "false"
       - name: Restore target cache
         id: target_cache
         if: runner.environment == 'github-hosted'
@@ -5370,7 +4714,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 
@@ -5393,73 +4737,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
-      - name: Restore sccache cache
-        id: sccache_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
         with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: sccache-${{ runner.os }}-${{ runner.arch }}-0.21.0
-      - name: Check preinstalled sccache
-        id: preinstalled_sccache
-        if: runner.environment == 'github-hosted'
-        run: |
-          for candidate_dir in "$HOME/.cargo/bin" "$HOME/.install-action/bin"; do
-            if [[ -x "$candidate_dir/sccache" ]]; then
-              export PATH="$candidate_dir:$PATH"
-              echo "$candidate_dir" >> "$GITHUB_PATH"
-              break
-            fi
-          done
-          if [[ "$(sccache --version 2>/dev/null)" == "sccache 0.21.0"* ]]; then
-            echo "sccache=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install sccache
-        if: runner.environment == 'github-hosted' && steps.preinstalled_sccache.outputs.sccache != 'true'
-        continue-on-error: true
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: sccache@0.21.0
-      - name: Save sccache cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sccache_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: |
-            ~/.cargo/bin/sccache*
-            ~/.install-action/bin/sccache*
-          key: ${{ steps.sccache_cache.outputs.cache-primary-key }}
-      - name: Export GitHub Actions cache env
-        if: runner.environment == 'github-hosted'
-        continue-on-error: true
-        uses: ./actions/export-gha-cache-env
-      - name: Configure sccache
-        id: sccache
-        env:
-          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
-          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
-        run: scripts/sccache-probe.sh
-      - name: Compute AWS-LC prefix cache key
-        id: aws_lc_key
-        if: runner.environment == 'github-hosted'
-        run: python3 scripts/aws-lc-prefix.py cache-key --os "${{ runner.os }}" --arch "${{ runner.arch }}" --github-output "$GITHUB_OUTPUT"
-      - name: Restore AWS-LC static prefix cache
-        id: aws_lc_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/aws-lc-prefix
-          key: ${{ steps.aws_lc_key.outputs.key }}
-      - name: Activate AWS-LC static prefix
-        id: aws_lc_prefix
-        if: runner.environment == 'github-hosted' && steps.aws_lc_cache.outputs.cache-hit == 'true'
-        run: python3 scripts/aws-lc-prefix.py verify --prefix ~/.cache/aws-lc-prefix --os "${{ runner.os }}" --arch "${{ runner.arch }}" --allow-missing --github-env "$GITHUB_ENV" --github-output "$GITHUB_OUTPUT"
+          enable-mold: "false"
       - name: Compute lane target cache hash
         id: lane_cache_key
         if: runner.environment == 'github-hosted'
@@ -5544,7 +4826,7 @@ jobs:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
       - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
         continue-on-error: true
         run: sccache --show-stats
 

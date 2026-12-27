@@ -52,7 +52,8 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | `build-from-source` | `false` | `true` compiles `ord` from this repository's source with the pinned Rust `1.100.1` toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
 | `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
 | `token` | `${{ github.token }}` | GitHub token used when verifying build provenance attestations via `gh`. |
-| `cache` | `true` | `true` caches the compiled `ord` `release-dist` binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: "true"` or after a prebuilt download fallback via `--allow-fallback`). |
+| `cache` | `true` | `true` caches the compiled `ord` binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: "true"` or after a prebuilt download fallback via `--allow-fallback`). |
+| `cargo-profile` | `release-dist` | Cargo build profile used when building `ord` from source (`release-dist` or `release`). Defaults to `release-dist`. |
 
 ## Outputs
 

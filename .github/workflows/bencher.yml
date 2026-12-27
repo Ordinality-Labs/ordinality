@@ -10,6 +10,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.cargo/**'
+      - 'actions/setup-rust-build-env/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
@@ -25,6 +26,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.cargo/**'
+      - 'actions/setup-rust-build-env/**'
       - 'actions/setup-rust-toolchain/**'
       - 'actions/cargo-registry-cache/**'
       - 'scripts/prune-target-cache.py'
@@ -47,14 +49,15 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && ((github.event.action == 'labeled' && github.event.label.name == 'run-bench') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'run-bench'))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        uses: ./actions/cargo-registry-cache
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
       - name: Restore target cache
         id: target_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -117,6 +120,10 @@ jobs:
         with:
           path: target
           key: ${{ steps.target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
       - name: Publish to Bencher (when BENCHER_API_TOKEN is configured)
         env:
           BENCHER_API_TOKEN: ${{ secrets.BENCHER_API_TOKEN }}

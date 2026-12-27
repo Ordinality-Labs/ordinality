@@ -718,7 +718,11 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
 
         for macos_runner_body in (macos_build_body, macos_clippy_body, macos_secondary_body, macos_shard_body):
             self.assertIn("runs-on: macos-15", macos_runner_body)
-            self.assertNotIn("mold", macos_runner_body)
+            self.assertNotIn("fuse-ld=mold", macos_runner_body)
+            self.assertNotIn("tool: mold@", macos_runner_body)
+        for macos_build_env_body in (macos_build_body, macos_clippy_body, macos_secondary_body):
+            self.assertIn("uses: ./actions/setup-rust-build-env", macos_build_env_body)
+            self.assertIn('enable-mold: "false"', macos_build_env_body)
 
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true' || needs.scope.outputs.macos_specific == 'true')",

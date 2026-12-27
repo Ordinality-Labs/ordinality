@@ -64,6 +64,7 @@ If your repository has immutable releases turned on, assets can't be added after
 | `build-from-source` | `false` | `true` compiles `pqvcs-sign` from this repository's source with the pinned Rust `1.100.1` toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
 | `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
 | `cache` | `false` | Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: "true"` or source-build fallback via `--allow-fallback` when no prebuilt binary is used). Leave `false` (default) for clean uncached builds; set `true` only on trusted runners where reusing cached build outputs is acceptable. |
+| `cargo-profile` | `release-dist` | Cargo build profile used when building `pqvcs-sign` from source (`release-dist` or `release`). Defaults to `release-dist`. |
 | `timestamp-url` | empty | Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations. |
 | `binary-version` | empty | Optional pinned release tag for downloading a SHA-384 verified prebuilt `pqvcs-sign` binary instead of building from source. |
 | `binary-sha384` | empty | Optional expected 96-hex SHA-384 digest for the prebuilt `pqvcs-sign` binary (otherwise looked up in `actions/sign/prebuilt-checksums.txt`). |

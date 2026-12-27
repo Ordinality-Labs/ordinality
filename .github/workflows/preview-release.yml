@@ -94,10 +94,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore Cargo registry cache
-        uses: ./actions/cargo-registry-cache
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
+        with:
+          enable-mold: "false"
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
         run: |
@@ -140,6 +141,10 @@ jobs:
           path: dist-linux/*.tar.gz
           retention-days: 1
           if-no-files-found: error
+      - name: sccache stats
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   build_macos:
     name: build preview binaries (macos aarch64)
@@ -153,10 +158,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore Cargo registry cache
-        uses: ./actions/cargo-registry-cache
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
+        with:
+          enable-mold: "false"
       - name: Build ord and pqvcs-sign (release-dist)
         shell: bash
         run: |
@@ -186,6 +192,10 @@ jobs:
           path: dist-macos/*.tar.gz
           retention-days: 1
           if-no-files-found: error
+      - name: sccache stats
+        if: always() && steps.build_env.outputs.sccache-enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
 
   build_windows:
     name: build reproducible preview binaries (windows x86_64, env ${{ matrix.env }})
@@ -231,10 +241,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore Cargo registry cache
-        uses: ./actions/cargo-registry-cache
+      - name: Setup Rust build environment
+        id: build_env
+        uses: ./actions/setup-rust-build-env
+        with:
+          enable-mold: "false"
+          enable-sccache: "false"
+          enable-aws-lc-prefix: "false"
       - name: Record deterministic release-dist build
         shell: pwsh
         run: |

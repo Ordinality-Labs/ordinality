@@ -206,22 +206,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             linux_static_body,
         )
         rust_guarded_steps = (
-            "Setup pinned Rust toolchain",
-            "Restore sccache cache",
-            "Check preinstalled sccache",
-            "Install sccache",
-            "Save sccache cache",
-            "Export GitHub Actions cache env",
-            "Configure sccache",
-            "Restore mold cache",
-            "Check preinstalled mold",
-            "Install mold",
-            "Save mold cache",
-            "Cache Cargo registry and tools",
-            "Configure mold",
-            "Compute AWS-LC prefix cache key",
-            "Restore AWS-LC static prefix cache",
-            "Activate AWS-LC static prefix",
+            "Setup Rust build environment",
             "Restore target cache",
             "Restore source mtimes from target cache",
             "Prepare target cache pruning",
@@ -522,14 +507,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("runs-on: ubuntu-latest", sign_lines)
         self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sign_action == 'true'", sign_lines)
         self.assertNotIn("contents: write", sign_body)
-        self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
+        self.assertIn("uses: ./actions/setup-rust-build-env", sign_lines)
         self.assertIn("uses: ./actions/sign", sign_lines)
         self.assertIn("upload: none", sign_lines)
         self.assertIn('echo "::add-mask::$key"', sign_body)
         self.assertIn("crates/pqvcs-kernel/vectors/onramp/secret-key-rfc-composite.txt", sign_body)
         self.assertIn('"$pqvcs_sign_bin" keygen --profile default --out "$keygen_file"', sign_body)
         self.assertNotIn("cargo run", sign_body)
-        self.assertNotIn("rust-target-build-", sign_body)
+        self.assertIn("rust-target-build-", sign_body)
         self.assertNotIn("sign-action-cold-fixtures", sign_body)
 
         cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_sign_action_cold")
@@ -557,8 +542,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("runs-on: ubuntu-latest", verify_lines)
         self.assertIn("if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_proof_action == 'true'", verify_lines)
         self.assertNotIn("contents: write", verify_body)
-        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
+        self.assertIn("uses: ./actions/setup-rust-build-env", verify_lines)
         self.assertIn("uses: ./actions/verify-proof", verify_lines)
+        self.assertNotIn("rust-target-build-", verify_body)
         self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
         self.assertIn("pqvcs/proof-refusal/v1", verify_body)
         self.assertNotIn("verify-proof-action-cold-fixtures", verify_body)

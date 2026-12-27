@@ -72,6 +72,9 @@ inputs:
   cache:
     description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`, applied whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`). Defaults to false for clean uncached builds."
     default: "false"
+  cargo-profile:
+    description: "Cargo build profile used when building `pqvcs-sign` from source (`release-dist` or `release`). Defaults to `release-dist`."
+    default: "release-dist"
   timestamp-url:
     description: Optional RFC 3161 TSA URL for binding a timestamp token to OIDC attestations.
     default: ""
@@ -115,6 +118,7 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_CARGO_PROFILE: ${{ inputs.cargo-profile }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
@@ -172,9 +176,16 @@ runs:
       id: cache_keys
       if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
+      env:
+        INPUT_CARGO_PROFILE: ${{ inputs.cargo-profile }}
       run: |
         set -euo pipefail
         unset PQVCS_SIGNING_KEY INPUT_KEY ACTIONS_ID_TOKEN_REQUEST_TOKEN
+        cargo_profile="${INPUT_CARGO_PROFILE:-release-dist}"
+        case "$cargo_profile" in
+          release-dist | release) ;;
+          *) echo "::error::cargo-profile must be release-dist or release, not '$cargo_profile'" >&2; exit 1 ;;
+        esac
         action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
         toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
         cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
@@ -193,17 +204,18 @@ runs:
             | awk '{print $1}'
         )"
         target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin="$target/release-dist/pqvcs-sign"
+        bin="$target/${cargo_profile}/pqvcs-sign"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
-        stamp_file="$target/release-dist/pqvcs-sign.cache-stamp"
-        build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
+        stamp_file="$target/${cargo_profile}/pqvcs-sign.cache-stamp"
+        build_stamp="${cargo_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
           local_bin_hit="true"
         fi
         {
+          echo "cargo-profile=$cargo_profile"
           echo "toolchain-hash=$toolchain_hash"
           echo "cargo-lock-hash=$cargo_lock_hash"
           echo "source-hash=$source_hash"
@@ -221,26 +233,32 @@ runs:
           ~/.cargo/registry/cache
           ~/.cargo/git/db
           ${{ runner.temp }}/pqvcs-sign-target
-        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.cargo-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
         restore-keys: |
-          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
+          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.cargo-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
     - name: Build pqvcs-sign (from source)
       id: build
       if: steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true'
       shell: bash
       env:
+        INPUT_CARGO_PROFILE: ${{ inputs.cargo-profile }}
         LOCAL_BIN_HIT: ${{ steps.cache_keys.outputs.local-bin-hit }}
         BUILD_STAMP: ${{ steps.cache_keys.outputs.build-stamp }}
         BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
+        cargo_profile="${INPUT_CARGO_PROFILE:-release-dist}"
+        case "$cargo_profile" in
+          release-dist | release) ;;
+          *) echo "::error::cargo-profile must be release-dist or release, not '$cargo_profile'" >&2; exit 1 ;;
+        esac
         target="$RUNNER_TEMP/pqvcs-sign-target"
-        bin="$target/release-dist/pqvcs-sign"
+        bin="$target/${cargo_profile}/pqvcs-sign"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
-        stamp_file="$target/release-dist/pqvcs-sign.cache-stamp"
+        stamp_file="$target/${cargo_profile}/pqvcs-sign.cache-stamp"
         if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
           echo "Reusing local pqvcs-sign binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -261,7 +279,7 @@ runs:
         # No signing key or OIDC bearer token in the build's environment, even if
         # the caller put one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-          cargo build --profile release-dist --locked -p pqvcs-sign --target-dir "$target"
+          cargo build --profile "$cargo_profile" --locked -p pqvcs-sign --target-dir "$target"
         if [[ ! -x "$bin" && -x "${bin}.exe" ]]; then
           bin="${bin}.exe"
         fi
@@ -271,7 +289,14 @@ runs:
         echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
     - name: Save pqvcs-sign build cache (opt-in)
-      if: inputs.cache == 'true' && steps.prebuilt.outputs.prebuilt-hit != 'true' && steps.preview_prebuilt.outputs.used-binary != 'true' && steps.download.outputs.used-binary != 'true' && steps.cache_keys.outputs.local-bin-hit != 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      if: >-
+        inputs.cache == 'true' &&
+        steps.prebuilt.outputs.prebuilt-hit != 'true' &&
+        steps.preview_prebuilt.outputs.used-binary != 'true' &&
+        steps.download.outputs.used-binary != 'true' &&
+        steps.cache_keys.outputs.local-bin-hit != 'true' &&
+        steps.build_cache.outputs.cache-hit != 'true' &&
+        (github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
@@ -296,6 +321,7 @@ runs:
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_CARGO_PROFILE: ${{ inputs.cargo-profile }}
         INPUT_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}

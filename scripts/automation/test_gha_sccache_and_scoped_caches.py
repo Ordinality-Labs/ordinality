@@ -314,19 +314,26 @@ cat "{caches_file.as_posix()}"
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        export_count = text.count("uses: ./actions/export-gha-cache-env")
-        self.assertGreaterEqual(export_count, 9)
-        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), export_count)
-        self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), export_count)
+        setup_action = (ROOT / "actions" / "setup-rust-build-env" / "action.yml").read_text(encoding="utf-8")
+        direct_export_count = text.count("uses: ./actions/export-gha-cache-env")
+        shared_env_count = text.count("uses: ./actions/setup-rust-build-env")
+        total_sccache_jobs = direct_export_count + shared_env_count
+        self.assertEqual(shared_env_count, 8)
+        self.assertGreaterEqual(total_sccache_jobs, 14)
+        self.assertEqual(text.count("SCCACHE_GHA_ENABLED:"), direct_export_count)
+        self.assertEqual(text.count("SCCACHE_GHA_RW_MODE:"), direct_export_count)
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_FROM:"), 0)
         self.assertEqual(text.count("SCCACHE_GHA_CACHE_TO:"), 0)
         expected_rw_expr = (
             "SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && "
             "((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}"
         )
-        self.assertEqual(text.count(expected_rw_expr), export_count)
+        self.assertEqual(text.count(expected_rw_expr), direct_export_count)
+        self.assertEqual(setup_action.count("uses: ./actions/export-gha-cache-env"), 1)
+        self.assertEqual(setup_action.count("SCCACHE_GHA_ENABLED:"), 2)
+        self.assertEqual(setup_action.count(expected_rw_expr), 2)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
-        self.assertEqual(text.count("run: sccache --show-stats"), export_count)
+        self.assertEqual(text.count("run: sccache --show-stats"), total_sccache_jobs)
         self.assertEqual(text.count('RUSTC_WRAPPER: ""'), 2)
         self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --lane-cache-hash"), 5)
         self.assertEqual(text.count("steps.lane_cache_key.outputs.source_hash"), 5)
@@ -448,10 +455,36 @@ cat "{caches_file.as_posix()}"
             ("windows_sentry_sidecar", "Restore sidecar Cargo registry cache", "Save sidecar Cargo registry cache", "sidecar_registry_cache"),
             ("windows_sentry_sidecar", "Restore sidecar target cache", "Save sidecar target cache", "sidecar_target_cache"),
         ]
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_verify_proof_action", "windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build", "macos_build", "macos_clippy", "macos_secondary"):
+        for job in ("windows_build", "windows_static", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default", "windows_pr_core_build"):
             expected_pairs.append((job, "Restore sccache cache", "Save sccache cache", "sccache_cache"))
-        for job in ("linux_build", "linux_static", "linux_secondary", "linux_sign_action", "linux_verify_proof_action"):
-            expected_pairs.append((job, "Restore mold cache", "Save mold cache", "mold_cache"))
+
+        # Verify shared setup-rust-build-env action gates sccache and mold cache saves to main.
+        setup_action_text = (ROOT / "actions" / "setup-rust-build-env" / "action.yml").read_text(encoding="utf-8")
+        for restore_name, save_name, step_id in (
+            ("Restore sccache cache", "Save sccache cache", "sccache_cache"),
+            ("Restore mold cache", "Save mold cache", "mold_cache"),
+        ):
+            with self.subTest(action="setup-rust-build-env", cache_step=save_name):
+                restore_match = re.search(
+                    rf"^    - name: {re.escape(restore_name)}\n((?:      [^\n]*\n)+)",
+                    setup_action_text,
+                    flags=re.MULTILINE,
+                )
+                save_match = re.search(
+                    rf"^    - name: {re.escape(save_name)}\n((?:      [^\n]*\n)+)",
+                    setup_action_text,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(restore_match, f"setup-rust-build-env missing {restore_name}")
+                self.assertIsNotNone(save_match, f"setup-rust-build-env missing {save_name}")
+                assert restore_match is not None and save_match is not None
+                self.assertIn(f"id: {step_id}", restore_match.group(1))
+                self.assertIn(f"uses: actions/cache/restore@{cache_sha}", restore_match.group(1))
+                save_body = save_match.group(1)
+                self.assertIn(f"uses: actions/cache/save@{cache_sha}", save_body)
+                self.assertIn(main_guard, save_body)
+                self.assertIn(f"steps.{step_id}.outputs.cache-hit != 'true'", save_body)
+                self.assertIn("continue-on-error: true", save_body)
 
         for job_name, restore_name, save_name, step_id in expected_pairs:
             with self.subTest(job=job_name, cache_step=save_name):
