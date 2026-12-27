@@ -73,7 +73,11 @@ pub struct GlobalArgs {
 /// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline
 /// OIDC JWKS verification, optional transparency log inclusion proofs
 /// (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS
-/// or CNSA 2.0 certification claims.
+/// or CNSA 2.0 certification claims. Default and prebuilt binaries are
+/// offline-only for HTTPS; online HTTPS workflows (`PQVCS_KMS_ENDPOINT`, online
+/// OIDC JWKS discovery, and `--tlog-url`) require rebuilding with
+/// `--features https-transport` (for offline OIDC verification, pass
+/// `--oidc-jwks` or `--offline`).
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
@@ -82,7 +86,7 @@ pub struct GlobalArgs {
 )]
 #[doc(hidden)]
 pub struct Cli {
-    /// Print the version, the build kind and the composite algorithm ID.
+    /// Print the version, the build kind, the composite algorithm ID, and HTTPS transport status.
     #[arg(short = 'V', long)]
     pub version: bool,
     /// Global output and color flags.

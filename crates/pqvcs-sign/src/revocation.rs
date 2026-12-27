@@ -63,7 +63,7 @@ pub struct KeyRevokeArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have.
@@ -92,7 +92,7 @@ pub struct KeyRotateArgs {
     /// Key URI for an external signer bridge or Unix-only keychain (`keychain://...`, `pkcs11:...`, `kms://...`).
     #[arg(long = "key-uri", value_name = "URI")]
     pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`).
+    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
     #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Profile for the new replacement key (defaults to the existing key's profile).

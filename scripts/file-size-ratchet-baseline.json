@@ -161,7 +161,7 @@
     "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs": 1061,
     "crates/pqvcs-server-sim/tests/integration/at09_at15_atc19_fenced_sealed_install.rs": 2226,
     "crates/pqvcs-server-sim/tests/integration/at09_group_hwm.rs": 1249,
-    "crates/pqvcs-server-sim/tests/integration/at15_floor_custody.rs": 1698,
+    "crates/pqvcs-server-sim/tests/integration/at15_floor_custody.rs": 1688,
     "crates/pqvcs-server-sim/tests/integration/at18_proof_serving.rs": 1375,
     "crates/pqvcs-server-sim/tests/integration/atc03_physical_disposal.rs": 1501,
     "crates/pqvcs-server-sim/tests/integration/m6_archive.rs": 2003,

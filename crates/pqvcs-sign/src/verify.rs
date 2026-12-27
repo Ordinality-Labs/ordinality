@@ -72,10 +72,10 @@ pub struct VerifyArgs {
         required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer"]
     )]
     pub key_files: Vec<PathBuf>,
-    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions).
+    /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
-    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
+    /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
     #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
@@ -84,10 +84,10 @@ pub struct VerifyArgs {
     /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
     #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
-    /// Disable online HTTPS OIDC discovery; require explicit --oidc-jwks or cached JWKS.
+    /// Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit --oidc-jwks or cached JWKS.
     #[arg(long)]
     pub offline: bool,
-    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE).
+    /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE; requires `--features https-transport`).
     #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Explicit transparency log proof file (requires --tlog-key or --tlog-root; default: <FILE>.pqsig.tlog.json when pinned; one input only).
