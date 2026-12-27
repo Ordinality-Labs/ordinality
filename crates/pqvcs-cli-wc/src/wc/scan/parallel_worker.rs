@@ -7,6 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind};
 
@@ -203,7 +204,7 @@ pub(super) fn walk_dir_task(
     {
         let file = abs.join(".gitignore");
         match symlink_metadata(&file).and_then(|m| {
-            if m.is_file() {
+            if classify_metadata(&m) == FsEntryKind::RealFile {
                 fs::read(&file).map(Some)
             } else {
                 Ok(None)
@@ -369,6 +370,7 @@ fn process_ancestor_dir(
     if input.is_skipped(&path) {
         return;
     }
+    #[cfg(unix)]
     if let Some(ft) = cached_ft {
         if ft.is_dir() && !ft.is_symlink() {
             if input.is_watched(&path) {
@@ -388,6 +390,8 @@ fn process_ancestor_dir(
         }
         return;
     }
+    #[cfg(not(unix))]
+    let _ = cached_ft;
     let meta = match cached_meta {
         Some(m) => m,
         None => match symlink_metadata(&abs) {
@@ -402,8 +406,7 @@ fn process_ancestor_dir(
             }
         },
     };
-    let ft = meta.file_type();
-    if ft.is_dir() && !ft.is_symlink() {
+    if classify_metadata(&meta) == FsEntryKind::RealDir {
         if input.is_watched(&path) {
             events.push(WalkEvent::MarkSeen(path.clone()));
         }
@@ -483,8 +486,8 @@ fn process_entry(
     if input.is_skipped(&path) {
         return;
     }
-    let mut prechecked = None;
-    if let Some(ft) = cached_ft {
+    #[cfg(unix)]
+    let prechecked = if let Some(ft) = cached_ft {
         if ft.is_dir() && !ft.is_symlink() {
             if input.is_watched(&path) {
                 events.push(WalkEvent::MarkSeen(path.clone()));
@@ -518,9 +521,18 @@ fn process_entry(
             {
                 return;
             }
-            prechecked = Some((old_idx, old_entry, rec_idx, old_rec));
+            Some((old_idx, old_entry, rec_idx, old_rec))
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let prechecked = {
+        let _ = cached_ft;
+        None
+    };
     let meta = match cached_meta {
         Some(m) => m,
         None => match symlink_metadata(&abs) {
@@ -538,8 +550,8 @@ fn process_entry(
     if input.is_watched(&path) {
         events.push(WalkEvent::MarkSeen(path.clone()));
     }
-    let ft = meta.file_type();
-    if ft.is_dir() && !ft.is_symlink() {
+    let kind = classify_metadata_at(&abs, &meta);
+    if kind == FsEntryKind::RealDir {
         process_entry_dir(
             abs,
             path,
@@ -580,17 +592,17 @@ fn process_entry(
     ) {
         return;
     }
-    if ft.is_symlink() {
-        classify_symlink(
+    match kind {
+        FsEntryKind::Symlink => classify_symlink(
             abs, path, meta, old_idx, old_entry, rec_idx, old_rec, input, events,
-        );
-    } else if ft.is_file() {
-        classify_file(
+        ),
+        FsEntryKind::RealFile => classify_file(
             abs, path, meta, old_idx, old_entry, rec_idx, old_rec, input, events,
-        );
-    } else {
-        events.push(WalkEvent::Kept(path.clone()));
-        events.push(WalkEvent::Warning(Warning::OtherKind { path }));
+        ),
+        FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
+            events.push(WalkEvent::Kept(path.clone()));
+            events.push(WalkEvent::Warning(Warning::OtherKind { path }));
+        }
     }
 }
 

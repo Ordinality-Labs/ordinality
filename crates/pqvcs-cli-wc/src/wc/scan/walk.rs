@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, FsEntryKind};
 use pqvcs_kernel::chunk::{
     read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
 };
@@ -93,7 +94,7 @@ impl<'a> Scan<'a> {
         {
             let file = abs.join(".gitignore");
             match symlink_metadata(&file).and_then(|m| {
-                if m.is_file() {
+                if classify_metadata(&m) == FsEntryKind::RealFile {
                     fs::read(&file).map(Some)
                 } else {
                     Ok(None)
@@ -195,6 +196,7 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
+        #[cfg(unix)]
         if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
@@ -202,6 +204,8 @@ impl<'a> Scan<'a> {
             }
             return Ok(());
         }
+        #[cfg(not(unix))]
+        let _ = cached_ft;
         let meta = match cached_meta {
             Some(m) => m,
             None => match symlink_metadata(abs) {
@@ -214,8 +218,7 @@ impl<'a> Scan<'a> {
                 }
             },
         };
-        let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
+        if classify_metadata(&meta) == FsEntryKind::RealDir {
             self.mark_seen(&path);
             return self.entry_dir(abs, path, basename_start, ignored, false);
         }
@@ -288,8 +291,8 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
-        let mut prechecked = None;
-        if let Some(ft) = cached_ft {
+        #[cfg(unix)]
+        let prechecked = if let Some(ft) = cached_ft {
             if ft.is_dir() && !ft.is_symlink() {
                 self.mark_seen(&path);
                 return self.entry_dir(abs, path, basename_start, ignored, true);
@@ -316,9 +319,18 @@ impl<'a> Scan<'a> {
                 {
                     return Ok(());
                 }
-                prechecked = Some((old_entry, old_rec));
+                Some((old_entry, old_rec))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let prechecked = {
+            let _ = cached_ft;
+            None
+        };
         let meta = match cached_meta {
             Some(m) => m,
             None => match symlink_metadata(abs) {
@@ -332,8 +344,8 @@ impl<'a> Scan<'a> {
             },
         };
         self.mark_seen(&path);
-        let ft = meta.file_type();
-        if ft.is_dir() && !ft.is_symlink() {
+        let kind = classify_metadata_at(abs, &meta);
+        if kind == FsEntryKind::RealDir {
             return self.entry_dir(abs, path, basename_start, ignored, true);
         }
         let (old_entry, old_rec) = match prechecked {
@@ -371,16 +383,17 @@ impl<'a> Scan<'a> {
         ) {
             return Ok(());
         }
-        if ft.is_symlink() {
-            self.symlink(abs, path, &meta, old_rec)
-        } else if ft.is_file() {
-            self.file(abs, path, &meta, old_entry, old_rec)
-        } else {
-            // A socket, device or FIFO: nothing to read, so the previous
-            // entry stays rather than reading as deleted.
-            self.kept.push(path.clone());
-            self.warn(Warning::OtherKind { path });
-            Ok(())
+        match kind {
+            FsEntryKind::Symlink => self.symlink(abs, path, &meta, old_rec),
+            FsEntryKind::RealFile => self.file(abs, path, &meta, old_entry, old_rec),
+            FsEntryKind::RealDir | FsEntryKind::ReparsePoint | FsEntryKind::Other => {
+                // A socket, device, FIFO, or Windows reparse point (such as an
+                // NTFS junction): nothing to read, so the previous entry stays
+                // rather than reading as deleted.
+                self.kept.push(path.clone());
+                self.warn(Warning::OtherKind { path });
+                Ok(())
+            }
         }
     }
 
