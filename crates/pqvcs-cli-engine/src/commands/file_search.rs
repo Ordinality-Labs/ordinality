@@ -4,6 +4,8 @@
 //! engine with no backtracking (immune to ReDoS), compiled with strict
 //! state-count bounds.
 
+use std::ops::Range;
+
 use crate::error::CliError;
 
 /// Maximum number of NFA states allowed for a compiled regex pattern.
@@ -79,6 +81,32 @@ impl PatternMatcher {
         }
     }
 
+    /// Returns non-overlapping byte spans in `line` (without its trailing
+    /// newline) that match this pattern.
+    ///
+    /// Every returned span lies on UTF-8 chunk boundaries of `line` (never
+    /// splitting a valid multi-byte UTF-8 sequence) and is strictly non-empty
+    /// (`start < end`), so zero-length matches such as `^` or `a*` never loop
+    /// or produce empty highlight wrappers.
+    pub fn find_matches(&self, line: &[u8]) -> Vec<Range<usize>> {
+        match self {
+            Self::Fixed {
+                needle,
+                ignore_case,
+            } => {
+                if needle.is_empty() {
+                    return Vec::new();
+                }
+                if *ignore_case {
+                    find_fixed_ignore_case(line, needle)
+                } else {
+                    find_non_overlapping(line, needle)
+                }
+            }
+            Self::Regex(nfa) => nfa.find_matches(line),
+        }
+    }
+
     /// Counts non-overlapping occurrences of a fixed-string pattern in
     /// `haystack`. Returns `0` for empty needles or regex patterns.
     pub fn count_literal_occurrences(&self, haystack: &[u8]) -> usize {
@@ -130,6 +158,120 @@ fn count_non_overlapping(haystack: &[u8], needle: &[u8]) -> usize {
         pos = pos.saturating_add(offset).saturating_add(nlen);
     }
     count
+}
+
+fn find_non_overlapping(haystack: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+    let nlen = needle.len();
+    if nlen == 0 || nlen > haystack.len() {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    let mut pos = 0usize;
+    while let Some(remaining) = haystack.get(pos..) {
+        if remaining.len() < nlen {
+            break;
+        }
+        let Some(offset) = remaining.windows(nlen).position(|w| w == needle) else {
+            break;
+        };
+        let start = pos.saturating_add(offset);
+        let end = start.saturating_add(nlen);
+        spans.push(start..end);
+        pos = end;
+    }
+    spans
+}
+
+fn find_fixed_ignore_case(line: &[u8], needle: &[u8]) -> Vec<Range<usize>> {
+    let nlen = needle.len();
+    if nlen == 0 || line.is_empty() {
+        return Vec::new();
+    }
+    let mut folded = Vec::with_capacity(line.len());
+    let mut orig_starts = Vec::with_capacity(line.len());
+    let mut orig_ends = Vec::with_capacity(line.len());
+    let mut utf8_buf = [0u8; 4];
+    let mut byte_pos = 0usize;
+
+    for chunk in line.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            let start = byte_pos;
+            let end = start.saturating_add(ch.len_utf8());
+            for lc in ch.to_lowercase() {
+                let encoded = lc.encode_utf8(&mut utf8_buf).as_bytes();
+                for &b in encoded {
+                    folded.push(b);
+                    orig_starts.push(start);
+                    orig_ends.push(end);
+                }
+            }
+            byte_pos = end;
+        }
+        let replacement = '\u{FFFD}'.encode_utf8(&mut utf8_buf).as_bytes();
+        for _ in chunk.invalid() {
+            let start = byte_pos;
+            let end = start.saturating_add(1);
+            for &b in replacement {
+                folded.push(b);
+                orig_starts.push(start);
+                orig_ends.push(end);
+            }
+            byte_pos = end;
+        }
+    }
+
+    if nlen > folded.len() {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    let mut pos = 0usize;
+    let mut last_orig_end = 0usize;
+    while let Some(remaining) = folded.get(pos..) {
+        if remaining.len() < nlen {
+            break;
+        }
+        let Some(offset) = remaining.windows(nlen).position(|w| w == needle) else {
+            break;
+        };
+        let f_start = pos.saturating_add(offset);
+        let f_end = f_start.saturating_add(nlen);
+        let Some(f_last) = f_end.checked_sub(1) else {
+            break;
+        };
+        if let (Some(&o_start), Some(&o_end)) = (orig_starts.get(f_start), orig_ends.get(f_last))
+            && o_start >= last_orig_end
+            && o_start < o_end
+        {
+            spans.push(o_start..o_end);
+            last_orig_end = o_end;
+        }
+        pos = f_end;
+    }
+    spans
+}
+
+/// Decodes `line` into characters alongside their exact starting byte offsets
+/// in `line` (with a trailing sentinel `line.len()`). Invalid UTF-8 bytes each
+/// decode to `U+FFFD` occupying their single original byte so returned spans
+/// never split valid multi-byte UTF-8 sequences.
+fn decode_line_units(line: &[u8]) -> (Vec<char>, Vec<usize>) {
+    let mut chars = Vec::with_capacity(line.len());
+    let mut byte_offsets = Vec::with_capacity(line.len().saturating_add(1));
+    let mut byte_pos = 0usize;
+    for chunk in line.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            chars.push(ch);
+            byte_offsets.push(byte_pos);
+            byte_pos = byte_pos.saturating_add(ch.len_utf8());
+        }
+        for _ in chunk.invalid() {
+            chars.push('\u{FFFD}');
+            byte_offsets.push(byte_pos);
+            byte_pos = byte_pos.saturating_add(1);
+        }
+    }
+    byte_offsets.push(byte_pos);
+    (chars, byte_offsets)
 }
 
 /// One NFA instruction.
@@ -745,6 +887,181 @@ impl Nfa {
         false
     }
 
+    fn find_matches(&self, line: &[u8]) -> Vec<Range<usize>> {
+        let (chars, byte_offsets) = decode_line_units(line);
+        let mut spans = Vec::new();
+        let mut search_from = 0usize;
+        while search_from <= chars.len() {
+            let Some((start_c, end_c)) = self.find_next_match(&chars, search_from) else {
+                break;
+            };
+            if start_c < end_c {
+                if let (Some(&b_start), Some(&b_end)) =
+                    (byte_offsets.get(start_c), byte_offsets.get(end_c))
+                    && b_start < b_end
+                {
+                    spans.push(b_start..b_end);
+                }
+                search_from = end_c;
+            } else {
+                if end_c >= chars.len() {
+                    break;
+                }
+                search_from = end_c.saturating_add(1);
+            }
+        }
+        spans
+    }
+
+    /// Finds the leftmost-longest match starting at or after `search_from`
+    /// using linear-time Thompson NFA simulation.
+    fn find_next_match(&self, chars: &[char], search_from: usize) -> Option<(usize, usize)> {
+        let state_count = self.insts.len();
+        let mut current: Vec<(usize, usize)> = Vec::new();
+        let mut next: Vec<(usize, usize)> = Vec::new();
+        let mut seen = vec![0u64; state_count];
+        let mut generation = 1u64;
+        let mut best_match: Option<(usize, usize)> = None;
+
+        for pos in search_from..=chars.len() {
+            let prev_is_word = pos
+                .checked_sub(1)
+                .and_then(|i| chars.get(i))
+                .is_some_and(|&c| is_word_char(c));
+            let curr_is_word = chars.get(pos).is_some_and(|&c| is_word_char(c));
+            let pos_ctx = PosContext {
+                at_start: pos == 0,
+                at_end: pos == chars.len(),
+                at_word_boundary: prev_is_word != curr_is_word,
+            };
+            generation = generation.wrapping_add(1);
+            if generation == 0 {
+                seen.fill(0);
+                generation = 1;
+            }
+
+            let mut seeds: Vec<(usize, usize)> =
+                Vec::with_capacity(current.len().saturating_add(1));
+            for &(state, start_pos) in &current {
+                if best_match.is_none_or(|(ms, _)| start_pos <= ms) {
+                    seeds.push((state, start_pos));
+                }
+            }
+            if best_match.is_none() {
+                seeds.push((self.start, pos));
+            }
+            if seeds.is_empty() {
+                break;
+            }
+            // Visit smaller start positions first so the first arrival at any
+            // NFA state in this generation carries the minimum start position.
+            seeds.sort_unstable_by_key(|&(_, start_pos)| start_pos);
+            current.clear();
+
+            for (seed_state, seed_start) in seeds {
+                if best_match.is_some_and(|(ms, _)| seed_start > ms) {
+                    break;
+                }
+                self.epsilon_closure_from(
+                    seed_state,
+                    seed_start,
+                    pos_ctx,
+                    pos,
+                    &mut current,
+                    &mut seen,
+                    generation,
+                    &mut best_match,
+                );
+            }
+
+            if best_match.is_some() && current.is_empty() {
+                break;
+            }
+
+            let Some(&ch) = chars.get(pos) else {
+                break;
+            };
+
+            next.clear();
+            for &(state, start_pos) in &current {
+                if best_match.is_some_and(|(ms, _)| start_pos > ms) {
+                    continue;
+                }
+                if let Some(Inst::Char { pred, next: target }) = self.insts.get(state)
+                    && pred.matches(ch)
+                {
+                    next.push((*target, start_pos));
+                }
+            }
+            std::mem::swap(&mut current, &mut next);
+        }
+
+        best_match
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn epsilon_closure_from(
+        &self,
+        seed_state: usize,
+        seed_start: usize,
+        pos_ctx: PosContext,
+        pos: usize,
+        out: &mut Vec<(usize, usize)>,
+        seen: &mut [u64],
+        generation: u64,
+        best_match: &mut Option<(usize, usize)>,
+    ) {
+        let mut stack = vec![seed_state];
+        while let Some(state) = stack.pop() {
+            let Some(mark) = seen.get_mut(state) else {
+                continue;
+            };
+            if *mark == generation {
+                continue;
+            }
+            *mark = generation;
+            match self.insts.get(state) {
+                Some(Inst::Match) => {
+                    let replace = match *best_match {
+                        None => true,
+                        Some((prev_start, prev_end)) => {
+                            seed_start < prev_start || (seed_start == prev_start && pos > prev_end)
+                        }
+                    };
+                    if replace {
+                        *best_match = Some((seed_start, pos));
+                    }
+                }
+                Some(Inst::Split { a, b }) => {
+                    stack.push(*b);
+                    stack.push(*a);
+                }
+                Some(Inst::StartOfLine { next }) => {
+                    if pos_ctx.at_start {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::EndOfLine { next }) => {
+                    if pos_ctx.at_end {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::WordBoundary { next }) => {
+                    if pos_ctx.at_word_boundary {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::NotWordBoundary { next }) => {
+                    if !pos_ctx.at_word_boundary {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::Char { .. }) => out.push((state, seed_start)),
+                None => {}
+            }
+        }
+    }
+
     fn epsilon_closure(
         &self,
         seeds: &[usize],
@@ -916,5 +1233,64 @@ mod tests {
 
         let re = PatternMatcher::compile("a+", false, false).unwrap();
         assert_eq!(re.count_literal_occurrences(b"aaa"), 0);
+    }
+
+    #[test]
+    fn find_matches_fixed_strings_case_sensitive_and_insensitive() {
+        let m = PatternMatcher::compile("aa", true, false).unwrap();
+        assert_eq!(m.find_matches(b"baaaabaa"), vec![1..3, 3..5, 6..8]);
+        assert!(m.find_matches(b"aba").is_empty());
+
+        let ci = PatternMatcher::compile("café", true, true).unwrap();
+        let line = "pre CAFÉ mid Café end".as_bytes();
+        let spans = ci.find_matches(line);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&line[spans[0].clone()], "CAFÉ".as_bytes());
+        assert_eq!(&line[spans[1].clone()], "Café".as_bytes());
+
+        // Invalid UTF-8 bytes preserve original byte offsets.
+        let inv = b"\xffFOO\xfeFoo";
+        let ci_ascii = PatternMatcher::compile("foo", true, true).unwrap();
+        let inv_spans = ci_ascii.find_matches(inv);
+        assert_eq!(inv_spans, vec![1..4, 5..8]);
+
+        // Empty fixed string returns no highlight spans.
+        let empty = PatternMatcher::compile("", true, false).unwrap();
+        assert!(empty.is_match(b"hello"));
+        assert!(empty.find_matches(b"hello").is_empty());
+    }
+
+    #[test]
+    fn find_matches_regex_spans_utf8_boundaries_and_zero_length() {
+        let m = PatternMatcher::compile(r"(foo|bar)\d+", false, false).unwrap();
+        let line = b"xx foo12 and bar345 yy";
+        assert_eq!(m.find_matches(line), vec![3..8, 13..19]);
+
+        // Leftmost-longest on alternation.
+        let alt = PatternMatcher::compile(r"a|ab", false, false).unwrap();
+        assert_eq!(alt.find_matches(b"ab a"), vec![0..2, 3..4]);
+
+        // Word boundary across multiple hits on one line.
+        let wb = PatternMatcher::compile(r"\bmain\b", false, false).unwrap();
+        assert_eq!(wb.find_matches(b"main domain main"), vec![0..4, 12..16]);
+
+        // Multi-byte UTF-8 and case-insensitive regex.
+        let utf8 = PatternMatcher::compile(r"café", false, true).unwrap();
+        let utf8_line = "→ CAFÉ ← café".as_bytes();
+        let spans = utf8.find_matches(utf8_line);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&utf8_line[spans[0].clone()], "CAFÉ".as_bytes());
+        assert_eq!(&utf8_line[spans[1].clone()], "café".as_bytes());
+
+        // Zero-length matches terminate without emitting empty spans.
+        let anchor = PatternMatcher::compile("^", false, false).unwrap();
+        assert!(anchor.is_match(b"hello"));
+        assert!(anchor.find_matches(b"hello").is_empty());
+
+        let star = PatternMatcher::compile("a*", false, false).unwrap();
+        assert!(star.is_match(b"bbb"));
+        assert!(star.find_matches(b"bbb").is_empty());
+        assert_eq!(star.find_matches(b"baab"), vec![1..3]);
+        assert!(star.find_matches(b"").is_empty());
     }
 }

@@ -14,9 +14,10 @@
 //!   binary blobs cleanly.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -101,6 +102,13 @@ pub struct FileListArgs {
 
 /// Arguments of `ord file search`.
 #[derive(Debug, Args)]
+#[command(arg(
+    clap::Arg::new("change_dir")
+        .long("ord-internal-shadow-change-dir")
+        .hide(true)
+        .action(clap::ArgAction::Append)
+        .value_parser(clap::value_parser!(PathBuf))
+))]
 pub struct FileSearchArgs {
     /// Revision to search (default `@`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
@@ -111,6 +119,29 @@ pub struct FileSearchArgs {
     /// Perform case-insensitive matching.
     #[arg(short = 'i', long = "ignore-case")]
     pub ignore_case: bool,
+    /// Print `N` lines of leading and trailing context around each match.
+    #[arg(short = 'C', long = "context", value_name = "N")]
+    pub context: Option<usize>,
+    /// Print `N` lines of trailing context after each match (overrides `-C`).
+    #[arg(short = 'A', long = "after-context", value_name = "N")]
+    pub after_context: Option<usize>,
+    /// Print `N` lines of leading context before each match (overrides `-C`).
+    #[arg(short = 'B', long = "before-context", value_name = "N")]
+    pub before_context: Option<usize>,
+    /// Print only the paths of files with at least one matching line.
+    #[arg(
+        short = 'l',
+        long = "files-with-matches",
+        conflicts_with_all = ["count", "context", "before_context", "after_context"]
+    )]
+    pub files_with_matches: bool,
+    /// Print only the matching line count for each matching file.
+    #[arg(
+        short = 'c',
+        long = "count",
+        conflicts_with_all = ["files_with_matches", "context", "before_context", "after_context"]
+    )]
+    pub count: bool,
     /// Regular expression (or literal string with `-F`) to search for.
     pub pattern: String,
     /// Optional path prefixes to restrict the search.
@@ -465,19 +496,45 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print(&out, ctx);
     }
 
+    let style = ctx.presentation().style();
     let mut out = String::new();
     for (path, entry) in matched_entries {
+        let escaped = escape(path);
         if entry.kind == EntryKind::Conflict {
-            let _ = writeln!(out, "{} (conflicted)", escape(path));
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.conflict(&escaped),
+                style.conflict("(conflicted)")
+            );
         } else {
-            let _ = writeln!(out, "{}", escape(path));
+            let styled_path = match entry.kind {
+                EntryKind::Executable => style.added(&escaped),
+                EntryKind::Symlink => style.branch_badge(&escaped),
+                _ => style.path(&escaped),
+            };
+            let _ = writeln!(out, "{styled_path}");
         }
     }
-    print(&out, ctx)
+    print_paged(&out, ctx)
 }
 
 /// Searches tracked text files in a revision tree for a pattern.
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if ctx.is_json() {
+        if args.context.is_some() || args.before_context.is_some() || args.after_context.is_some() {
+            return Err(KernelError::InvalidParams(
+                "--json cannot be combined with context flags (-C, -A, -B)",
+            )
+            .into());
+        }
+        if args.files_with_matches || args.count {
+            return Err(KernelError::InvalidParams(
+                "--json cannot be combined with -l/--files-with-matches or -c/--count",
+            )
+            .into());
+        }
+    }
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = ctx.open_repo(LockMode::Read)?;
     let filters = normalize_path_filters(
@@ -552,8 +609,14 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let style = ctx.presentation().style();
+    let before_ctx = args.before_context.or(args.context).unwrap_or(0);
+    let after_ctx = args.after_context.or(args.context).unwrap_or(0);
+    let has_context = before_ctx > 0 || after_ctx > 0;
+    let group_sep = style.dim("--");
     let mut out = String::new();
     let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
+    let mut emitted_any_group = false;
+
     for (path, entry) in &entries {
         if !matches_any_filter(path, &resolved_filters) {
             continue;
@@ -566,15 +629,94 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             continue;
         }
         let styled_path = style.path(&escape(path));
-        search_file_streaming(repo.store(), &entry.target, &matcher, |line_no, line| {
-            let _ = writeln!(
-                out,
-                "{}:{}:{}",
-                styled_path,
-                style.line_number(&line_no.to_string()),
-                escape(line)
-            );
-        })?;
+        if args.files_with_matches {
+            let mut matched = false;
+            stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
+                if matcher.is_match(line) {
+                    matched = true;
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })?;
+            if matched {
+                let _ = writeln!(out, "{styled_path}");
+            }
+        } else if args.count {
+            let mut match_count = 0usize;
+            stream_text_lines(repo.store(), &entry.target, |_line_no, line| {
+                if matcher.is_match(line) {
+                    match_count = match_count.saturating_add(1);
+                }
+                ControlFlow::Continue(())
+            })?;
+            if match_count > 0 {
+                let _ = writeln!(
+                    out,
+                    "{}:{}",
+                    styled_path,
+                    style.line_number(&match_count.to_string())
+                );
+            }
+        } else {
+            let mut before_buf: VecDeque<(usize, Vec<u8>)> =
+                VecDeque::with_capacity(before_ctx.min(1024));
+            let mut after_remaining = 0usize;
+            let mut last_emitted_line: Option<usize> = None;
+
+            stream_text_lines(repo.store(), &entry.target, |line_no, line| {
+                if matcher.is_match(line) {
+                    let first_block_line = before_buf.front().map_or(line_no, |(n, _)| *n);
+                    let need_sep = if has_context {
+                        match last_emitted_line {
+                            Some(last) => first_block_line > last.saturating_add(1),
+                            None => emitted_any_group,
+                        }
+                    } else {
+                        false
+                    };
+                    if need_sep {
+                        let _ = writeln!(out, "{group_sep}");
+                    }
+                    while let Some((ctx_no, ctx_line)) = before_buf.pop_front() {
+                        let _ = writeln!(
+                            out,
+                            "{}-{}-{}",
+                            styled_path,
+                            style.line_number(&ctx_no.to_string()),
+                            escape(&ctx_line)
+                        );
+                        last_emitted_line = Some(ctx_no);
+                    }
+                    let _ = writeln!(
+                        out,
+                        "{}:{}:{}",
+                        styled_path,
+                        style.line_number(&line_no.to_string()),
+                        highlight_search_line(line, &matcher, style)
+                    );
+                    last_emitted_line = Some(line_no);
+                    emitted_any_group = true;
+                    after_remaining = after_ctx;
+                } else if after_remaining > 0 {
+                    let _ = writeln!(
+                        out,
+                        "{}-{}-{}",
+                        styled_path,
+                        style.line_number(&line_no.to_string()),
+                        escape(line)
+                    );
+                    last_emitted_line = Some(line_no);
+                    after_remaining = after_remaining.saturating_sub(1);
+                } else if before_ctx > 0 {
+                    if before_buf.len() == before_ctx {
+                        before_buf.pop_front();
+                    }
+                    before_buf.push_back((line_no, line.to_vec()));
+                }
+                ControlFlow::Continue(())
+            })?;
+        }
     }
 
     for path in &skipped_conflicted {
@@ -585,6 +727,43 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
     print_paged(&out, ctx)
+}
+
+/// Escapes `line` and wraps each non-overlapping match span with
+/// [`Style::search_match`]. Every untrusted slice passes through [`escape`]
+/// before ANSI SGR wrapping so `strip_ansi(colored) == escape(line)` always
+/// holds.
+fn highlight_search_line(line: &[u8], matcher: &PatternMatcher, style: Style) -> String {
+    if !style.is_enabled() {
+        return escape(line);
+    }
+    let spans = matcher.find_matches(line);
+    if spans.is_empty() {
+        return escape(line);
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for span in spans {
+        if span.start < cursor || span.start >= span.end || span.end > line.len() {
+            continue;
+        }
+        if let Some(before) = line.get(cursor..span.start)
+            && !before.is_empty()
+        {
+            out.push_str(&escape(before));
+        }
+        if let Some(matched) = line.get(span.start..span.end) {
+            let escaped = escape(matched);
+            out.push_str(&style.search_match(&escaped));
+        }
+        cursor = span.end;
+    }
+    if let Some(tail) = line.get(cursor..)
+        && !tail.is_empty()
+    {
+        out.push_str(&escape(tail));
+    }
+    out
 }
 
 struct RevisionMeta {
@@ -721,6 +900,24 @@ fn search_file_streaming(
     matcher: &PatternMatcher,
     mut on_match: impl FnMut(usize, &[u8]),
 ) -> Result<(), CliError> {
+    stream_text_lines(store, target, |line_no, line| {
+        if matcher.is_match(line) {
+            on_match(line_no, line);
+        }
+        ControlFlow::Continue(())
+    })
+}
+
+/// Streams a tracked text file chunk-by-chunk, skipping binary files after
+/// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes and invoking
+/// `on_line` for each line (with identical splitting semantics to
+/// [`split_lines`]). Returning [`ControlFlow::Break`] stops reading remaining
+/// chunks immediately.
+fn stream_text_lines(
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    mut on_line: impl FnMut(usize, &[u8]) -> ControlFlow<()>,
+) -> Result<(), CliError> {
     let mut reader = open_file(store, target)?;
     let Some(first) = reader.next_chunk()? else {
         return Ok(());
@@ -733,7 +930,9 @@ fn search_file_streaming(
         if is_binary_content(first) {
             return Ok(());
         }
-        feed_search_chunk(first, matcher, &mut line_buf, &mut line_no, &mut on_match);
+        if feed_text_chunk(first, &mut line_buf, &mut line_no, &mut on_line).is_break() {
+            return Ok(());
+        }
     } else {
         let mut prefix = first.to_vec();
         while prefix.len() < BINARY_SNIFF_LEN {
@@ -745,30 +944,31 @@ fn search_file_streaming(
         if is_binary_content(&prefix) {
             return Ok(());
         }
-        feed_search_chunk(&prefix, matcher, &mut line_buf, &mut line_no, &mut on_match);
+        if feed_text_chunk(&prefix, &mut line_buf, &mut line_no, &mut on_line).is_break() {
+            return Ok(());
+        }
     }
 
     while let Some(chunk) = reader.next_chunk()? {
-        feed_search_chunk(chunk, matcher, &mut line_buf, &mut line_no, &mut on_match);
+        if feed_text_chunk(chunk, &mut line_buf, &mut line_no, &mut on_line).is_break() {
+            return Ok(());
+        }
     }
 
     if !line_buf.is_empty() {
         let line = line_buf.strip_suffix(b"\r").unwrap_or(&line_buf);
         line_no = line_no.saturating_add(1);
-        if matcher.is_match(line) {
-            on_match(line_no, line);
-        }
+        let _ = on_line(line_no, line);
     }
     Ok(())
 }
 
-fn feed_search_chunk(
+fn feed_text_chunk(
     chunk: &[u8],
-    matcher: &PatternMatcher,
     line_buf: &mut Vec<u8>,
     line_no: &mut usize,
-    on_match: &mut impl FnMut(usize, &[u8]),
-) {
+    on_line: &mut impl FnMut(usize, &[u8]) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let mut rest = chunk;
     while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
         let (head, after_nl) = match rest.split_at_checked(pos) {
@@ -776,24 +976,25 @@ fn feed_search_chunk(
             None => break,
         };
         *line_no = line_no.saturating_add(1);
-        if line_buf.is_empty() {
+        let flow = if line_buf.is_empty() {
             let line = head.strip_suffix(b"\r").unwrap_or(head);
-            if matcher.is_match(line) {
-                on_match(*line_no, line);
-            }
+            on_line(*line_no, line)
         } else {
             line_buf.extend_from_slice(head);
             let line = line_buf.strip_suffix(b"\r").unwrap_or(line_buf);
-            if matcher.is_match(line) {
-                on_match(*line_no, line);
-            }
+            let flow = on_line(*line_no, line);
             line_buf.clear();
+            flow
+        };
+        if flow.is_break() {
+            return ControlFlow::Break(());
         }
         rest = after_nl;
     }
     if !rest.is_empty() {
         line_buf.extend_from_slice(rest);
     }
+    ControlFlow::Continue(())
 }
 
 fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
