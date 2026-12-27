@@ -32,12 +32,6 @@ path = "tests/integration/sim_kernel.rs"
 name = "sim_recovery"
 path = "tests/integration/sim_recovery.rs"
 
-[[bin]]
-name = "real_os_sim_helper"
-path = "src/bin/real_os_sim_helper.rs"
-test = false
-bench = false
-
 [dependencies]
 pqvcs-server-admission.workspace = true
 pqvcs-server-concealment.workspace = true
@@ -48,6 +42,7 @@ pqvcs-server-hosted.workspace = true
 pqvcs-server-identity.workspace = true
 pqvcs-server-ops.workspace = true
 pqvcs-server-proofs.workspace = true
+pqvcs-server-sim-helper.workspace = true
 pqvcs-wire.workspace = true
 
 [dev-dependencies]

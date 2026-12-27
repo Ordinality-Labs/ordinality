@@ -1,0 +1,29 @@
+[package]
+name = "pqvcs-server-sim-helper"
+description = "Dev-only real-OS filesystem adapter and helper binary for pqvcs-server-sim recovery tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[bin]]
+name = "real_os_sim_helper"
+path = "src/bin/real_os_sim_helper.rs"
+test = false
+bench = false
+
+[dependencies]
+pqvcs-server-admission.workspace = true
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+pqvcs-server-governance.workspace = true
+pqvcs-server-hosted-types.workspace = true
+pqvcs-server-ops-core.workspace = true
+
+[lints]
+workspace = true
