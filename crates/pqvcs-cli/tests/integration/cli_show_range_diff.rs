@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::history::{Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind};
 use pqvcs_kernel::record::op_type;
 
@@ -33,25 +34,6 @@ fn snapshot_dir_bytes(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     }
     let mut out = BTreeMap::new();
     walk(dir, dir, &mut out);
-    out
-}
-
-/// Strips ANSI CSI SGR sequences (`\x1b[...m`).
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
     out
 }
 
@@ -600,4 +582,186 @@ fn builtin_command_alias_protection_blocks_show_and_range_diff() {
 
     let alias_rd = ord.run(["config", "set", "alias.range-diff", "diff"]);
     assert_ne!(alias_rd.status.code(), Some(0));
+}
+
+#[test]
+fn show_resolves_before_scanning_with_scoped_paths_renames_copies_and_aliases() {
+    let ord = OrdHarness::new("show-resolve-before-scan");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let base_body = b"line one\nline two\nline three\nline four\nline five\n";
+    let keep_body = b"keep alpha\nkeep beta\nkeep gamma\n";
+    fs::write(ord.work().join("orig.txt"), base_body).unwrap();
+    fs::write(ord.work().join("keep.txt"), keep_body).unwrap();
+    fs::write(ord.work().join("other.txt"), b"other base\n").unwrap();
+    let save = ord.run(["save", "-m", "base commit"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Configure revset aliases targeting `@` and `@-`.
+    let set_cur = ord.run(["config", "set", "--local", "revset-alias.cur", "@"]);
+    assert_eq!(set_cur.status.code(), Some(0), "{}", stderr(&set_cur));
+    let set_prev = ord.run(["config", "set", "--local", "revset-alias.prev", "@-"]);
+    assert_eq!(set_prev.status.code(), Some(0), "{}", stderr(&set_prev));
+
+    // Unsaved working-copy edits: rename orig.txt -> moved.txt, copy keep.txt -> cloned.txt,
+    // and modify other.txt.
+    fs::remove_file(ord.work().join("orig.txt")).unwrap();
+    fs::write(
+        ord.work().join("moved.txt"),
+        b"line one\nline TWO\nline three\nline four\nline five\n",
+    )
+    .unwrap();
+    fs::write(ord.work().join("cloned.txt"), keep_body).unwrap();
+    fs::write(ord.work().join("other.txt"), b"other edited\n").unwrap();
+
+    let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
+
+    // Historical `@-` and alias `prev` show the saved commit without working-copy edits.
+    let show_prev = ord.run(["--color=never", "show", "@-"]);
+    assert_eq!(show_prev.status.code(), Some(0), "{}", stderr(&show_prev));
+    let prev_text = stdout(&show_prev);
+    assert!(prev_text.contains("base commit"), "{prev_text}");
+    assert!(!prev_text.contains("other edited"), "{prev_text}");
+
+    let show_prev_alias = ord.run(["--color=never", "show", "prev"]);
+    assert_eq!(
+        show_prev_alias.status.code(),
+        Some(0),
+        "{}",
+        stderr(&show_prev_alias)
+    );
+    assert_eq!(stdout(&show_prev_alias), prev_text);
+
+    // Revset alias `cur` targeting `@` scans unsaved working-copy edits even without `@` in argv.
+    let show_cur = ord.run(["--color=never", "show", "cur"]);
+    assert_eq!(show_cur.status.code(), Some(0), "{}", stderr(&show_cur));
+    let cur_text = stdout(&show_cur);
+    assert!(cur_text.contains("+other edited"), "{cur_text}");
+    assert!(cur_text.contains("moved.txt"), "{cur_text}");
+    assert!(cur_text.contains("cloned.txt"), "{cur_text}");
+
+    // Path-scoped `ord show @ other.txt` (without `-M`/`-c`) reflects only other.txt.
+    let show_scoped = ord.run(["--color=never", "show", "@", "other.txt"]);
+    assert_eq!(
+        show_scoped.status.code(),
+        Some(0),
+        "{}",
+        stderr(&show_scoped)
+    );
+    let scoped_text = stdout(&show_scoped);
+    assert!(scoped_text.contains("+other edited"), "{scoped_text}");
+    assert!(!scoped_text.contains("moved.txt"), "{scoped_text}");
+    assert!(!scoped_text.contains("cloned.txt"), "{scoped_text}");
+
+    // With `-M`, path-filtered `ord show -M -- @ orig.txt moved.txt` detects the rename while
+    // excluding `other.txt`.
+    let show_rename = ord.run([
+        "--color=never",
+        "show",
+        "-M",
+        "--",
+        "@",
+        "orig.txt",
+        "moved.txt",
+    ]);
+    assert_eq!(
+        show_rename.status.code(),
+        Some(0),
+        "{}",
+        stderr(&show_rename)
+    );
+    let rename_text = stdout(&show_rename);
+    assert!(
+        rename_text.contains("rename from orig.txt"),
+        "{rename_text}"
+    );
+    assert!(rename_text.contains("rename to moved.txt"), "{rename_text}");
+    assert!(!rename_text.contains("other.txt"), "{rename_text}");
+
+    // With `-c`, path-filtered `ord show -c -- @ cloned.txt` still detects copies from `keep.txt`.
+    let show_copy = ord.run(["--color=never", "show", "-c", "--", "@", "cloned.txt"]);
+    assert_eq!(show_copy.status.code(), Some(0), "{}", stderr(&show_copy));
+    let copy_text = stdout(&show_copy);
+    assert!(copy_text.contains("copy from keep.txt"), "{copy_text}");
+    assert!(copy_text.contains("copy to cloned.txt"), "{copy_text}");
+    assert!(!copy_text.contains("other.txt"), "{copy_text}");
+
+    let ord_after = snapshot_dir_bytes(&ord.work().join(".ord"));
+    assert_eq!(
+        ord_before, ord_after,
+        ".ord/ must not be mutated by ord show"
+    );
+}
+
+#[test]
+fn range_diff_resolves_before_scanning_for_historical_ranges_wc_and_aliases() {
+    let ord = OrdHarness::new("range-diff-resolve-before-scan");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("a.txt"), b"c1\n").unwrap();
+    let s1 = ord.run(["save", "-m", "commit 1"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    fs::write(ord.work().join("a.txt"), b"c2\n").unwrap();
+    let s2 = ord.run(["save", "-m", "commit 2"]);
+    assert_eq!(s2.status.code(), Some(0), "{}", stderr(&s2));
+
+    fs::write(ord.work().join("a.txt"), b"c3\n").unwrap();
+    let s3 = ord.run(["save", "-m", "commit 3"]);
+    assert_eq!(s3.status.code(), Some(0), "{}", stderr(&s3));
+
+    let set_cur = ord.run(["config", "set", "--local", "revset-alias.cur", "@"]);
+    assert_eq!(set_cur.status.code(), Some(0), "{}", stderr(&set_cur));
+
+    // Unsaved working-copy edit on `@` (which has no earlier persisted predecessor).
+    fs::write(ord.work().join("a.txt"), b"c3\nunsaved edit\n").unwrap();
+
+    let ord_before = snapshot_dir_bytes(&ord.work().join(".ord"));
+
+    // `-r @` scans before reading `predecessors.first()`, comparing against persisted `@`.
+    let rd_wc = ord.run(["--color=never", "range-diff", "-r", "@"]);
+    assert_eq!(rd_wc.status.code(), Some(0), "{}", stderr(&rd_wc));
+    let rd_wc_text = stdout(&rd_wc);
+    assert!(rd_wc_text.contains(" ! "), "{rd_wc_text}");
+    assert!(rd_wc_text.contains("++unsaved edit"), "{rd_wc_text}");
+
+    // `-r cur` (revset alias targeting `@`) also scans and matches `-r @`.
+    let rd_alias = ord.run(["--color=never", "range-diff", "-r", "cur"]);
+    assert_eq!(rd_alias.status.code(), Some(0), "{}", stderr(&rd_alias));
+    assert!(
+        stdout(&rd_alias).contains("++unsaved edit"),
+        "{}",
+        stdout(&rd_alias)
+    );
+
+    // Historical `@`-relative ranges skip the working copy and compare commit 2 vs commit 3.
+    let rd_hist = ord.run(["--color=never", "range-diff", "@---..@--", "@--..@-"]);
+    assert_eq!(rd_hist.status.code(), Some(0), "{}", stderr(&rd_hist));
+    let rd_hist_text = stdout(&rd_hist);
+    assert!(rd_hist_text.contains("commit 2"), "{rd_hist_text}");
+    assert!(rd_hist_text.contains("commit 3"), "{rd_hist_text}");
+    assert!(!rd_hist_text.contains("unsaved edit"), "{rd_hist_text}");
+
+    // Two-range form including `@` reflects unsaved edits (`--stat` shows `M a.txt  +1 -0`).
+    let rd_two = ord.run(["--color=never", "range-diff", "--stat", "@--..@-", "@-..@"]);
+    assert_eq!(rd_two.status.code(), Some(0), "{}", stderr(&rd_two));
+    let rd_two_text = stdout(&rd_two);
+    assert!(rd_two_text.contains("commit 3"), "{rd_two_text}");
+    assert!(rd_two_text.contains("M a.txt  +1 -0"), "{rd_two_text}");
+
+    // Three-arg form `<BASE> <REV1> <REV2>` including `@` reflects unsaved edits.
+    let rd_three = ord.run(["--color=never", "range-diff", "--stat", "@--", "@-", "@"]);
+    assert_eq!(rd_three.status.code(), Some(0), "{}", stderr(&rd_three));
+    let rd_three_text = stdout(&rd_three);
+    assert!(rd_three_text.contains("commit 3"), "{rd_three_text}");
+    assert!(rd_three_text.contains(" > "), "{rd_three_text}");
+    assert!(rd_three_text.contains("M a.txt  +1 -0"), "{rd_three_text}");
+
+    let ord_after = snapshot_dir_bytes(&ord.work().join(".ord"));
+    assert_eq!(
+        ord_before, ord_after,
+        ".ord/ must not be mutated by ord range-diff"
+    );
 }
