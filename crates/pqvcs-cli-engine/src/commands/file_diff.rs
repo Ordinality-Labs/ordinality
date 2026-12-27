@@ -9,7 +9,7 @@
 pub mod hunk_select;
 mod hunks;
 
-pub use hunks::diff_text_hunks;
+pub(crate) use hunks::diff_text_hunks;
 
 use std::fmt::Write as _;
 
