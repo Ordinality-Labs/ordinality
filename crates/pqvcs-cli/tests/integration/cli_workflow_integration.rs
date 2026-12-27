@@ -22,6 +22,7 @@ mod cli_resolve_symlink;
 mod cli_restore;
 mod cli_shelve;
 mod cli_show_range_diff;
+mod cli_switch_dirty;
 mod m9_schema;
 mod undo_revision;
 mod undo_run;
