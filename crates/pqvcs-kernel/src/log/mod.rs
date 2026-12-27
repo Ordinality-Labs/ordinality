@@ -27,6 +27,7 @@ pub mod envelope;
 pub mod file;
 #[doc(hidden)]
 pub mod frames;
+mod frames_append;
 mod frames_resume;
 #[doc(hidden)]
 pub mod memory;
@@ -43,6 +44,8 @@ pub(crate) use frames::combine_prefix_crc;
 pub use frames::{OpenReport, ReadReport};
 pub use memory::MemoryLogStorage;
 pub use oplog::{DecodedOpLogEntry, DecodedOpLogPrefix, OpLogFile, OpLogPrefix, MAX_OP_RECORD};
+
+use std::sync::Arc;
 
 use crate::crypto::{SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag};
@@ -136,6 +139,17 @@ impl Canonical for StoredEntry {
     }
 }
 
+/// Concurrent reader for committed log entries.
+///
+/// Implementations allow callers such as [`ConcurrentActionLog`] to read
+/// already-committed entries without blocking on an exclusive storage writer
+/// lock during durable flushes.
+pub trait LogReader: Send + Sync {
+    /// The committed entry at `index`. [`KernelError::InvalidParams`] if
+    /// `index` is not yet committed.
+    fn get(&self, index: u64) -> Result<StoredEntry, KernelError>;
+}
+
 /// Append-only storage for log entries.
 ///
 /// Entries are numbered from 0 in the order they were appended. There is no
@@ -169,6 +183,15 @@ pub trait LogStorage {
 
     /// Every entry in order. After an error the iterator ends.
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_>;
+
+    /// Optional concurrent reader handle for committed entries.
+    ///
+    /// When `Some`, [`ConcurrentActionLog`] routes committed entry reads
+    /// through the returned handle instead of acquiring its exclusive storage
+    /// mutex. Defaults to `None`.
+    fn concurrent_reader(&self) -> Option<Arc<dyn LogReader>> {
+        None
+    }
 }
 
 /// The error for an entry index outside the log.

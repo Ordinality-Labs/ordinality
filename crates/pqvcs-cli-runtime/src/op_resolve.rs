@@ -1,15 +1,13 @@
 //! Shared `Op_ID` selector resolution for `ord undo --op`, `ord op show`,
 //! and `ord op diff`.
 
-use pqvcs_kernel::KernelError;
-
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
 
 /// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
 /// digits, optionally after the Repository's hash name and a colon.
 pub fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
-    let unknown = || CliError::Kernel(KernelError::InvalidParams("unknown operation"));
+    let unknown = || CliError::UnknownOperation(prefix.to_owned());
     let digits = match prefix.split_once(':') {
         Some((name, digits)) => {
             let matches = idx
@@ -37,9 +35,20 @@ pub fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
     match matches.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(unknown()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous operation",
-        ))),
+        _ => {
+            let candidates = matches
+                .iter()
+                .take(5)
+                .map(|op| {
+                    let short: String = hex::encode(op.op_id.digest()).chars().take(12).collect();
+                    format!("{}:{short}", op.op_id.alg().name())
+                })
+                .collect();
+            Err(CliError::AmbiguousOperation {
+                prefix: prefix.to_owned(),
+                candidates,
+            })
+        }
     }
 }
 
@@ -51,9 +60,32 @@ pub fn resolve_op_or_latest(idx: &OpIndex, spec: &str) -> Result<IndexedOp, CliE
             .ops()
             .last()
             .cloned()
-            .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                "unknown operation",
-            )));
+            .ok_or_else(|| CliError::UnknownOperation(spec.to_owned()));
     }
     resolve_op(idx, spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_op_returns_unknown_operation_for_bad_or_missing_prefix() {
+        let f = crate::ops::test_support::fixture();
+        let err = resolve_op(&f.idx, "deadbeef").unwrap_err();
+        assert!(
+            matches!(err, CliError::UnknownOperation(ref s) if s == "deadbeef"),
+            "expected UnknownOperation, got {err:?}"
+        );
+        assert_eq!(err.stable_kind(), "unknown_operation");
+
+        let short = resolve_op(&f.idx, "abc").unwrap_err();
+        assert!(matches!(short, CliError::UnknownOperation(ref s) if s == "abc"));
+
+        let bad_alg = resolve_op(&f.idx, "md5:deadbeef").unwrap_err();
+        assert!(matches!(
+            bad_alg,
+            CliError::UnknownOperation(ref s) if s == "md5:deadbeef"
+        ));
+    }
 }
