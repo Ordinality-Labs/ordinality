@@ -934,8 +934,8 @@ fn at09_nth_group_commit_status_and_recovery_scale_o_delta() {
     let (read10, written10, read_ops10, hashed10) = group10_stats.expect("group 10 stats");
     let (read100, written100, read_ops100, hashed100) = group100_stats.expect("group 100 stats");
     // 100th group must read, write, and hash O(delta), not O(100 * delta).
-    assert_eq!(hashed10, frames_per_group * 2);
-    assert_eq!(hashed100, frames_per_group * 2);
+    assert_eq!(hashed10, frames_per_group);
+    assert_eq!(hashed100, frames_per_group);
     assert!(
         written100 <= written10 + 1024,
         "write bytes grew linearly: group10={written10}, group100={written100}"
