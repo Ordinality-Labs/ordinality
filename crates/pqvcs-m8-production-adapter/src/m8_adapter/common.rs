@@ -3,7 +3,7 @@ use std::env;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::tls::{
@@ -415,8 +415,8 @@ impl TlsClientCacheKey {
 }
 
 fn tls_client_cache() -> &'static Mutex<BTreeMap<TlsClientCacheKey, TlsClient>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<TlsClientCacheKey, TlsClient>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+    static CACHE: Mutex<BTreeMap<TlsClientCacheKey, TlsClient>> = Mutex::new(BTreeMap::new());
+    &CACHE
 }
 
 pub(crate) fn tls_client(

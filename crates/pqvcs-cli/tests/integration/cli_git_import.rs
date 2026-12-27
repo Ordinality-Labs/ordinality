@@ -3,7 +3,7 @@
 mod tests {
     use std::fs;
     use std::process::Output;
-    use std::sync::OnceLock;
+    use std::sync::LazyLock;
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
@@ -178,39 +178,37 @@ mod tests {
         );
     }
 
-    static CONFLICTING_REBASE: OnceLock<RepoTemplate> = OnceLock::new();
+    static CONFLICTING_REBASE: LazyLock<RepoTemplate> = LazyLock::new(|| {
+        RepoTemplate::sharing_keys("git-rebase-template", shared_keys(), |ord| {
+            init_git(ord, "false");
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            save(ord, "conflict.txt", "base\n", "base");
+
+            let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
+            assert!(checkout.status.success(), "{checkout:?}");
+            fs::write(ord.work().join("conflict.txt"), "topic\n").unwrap();
+            let add = git(ord, ["add", "conflict.txt"]);
+            assert!(add.status.success(), "{add:?}");
+            let commit = git(ord, ["commit", "-q", "-m", "topic edit"]);
+            assert!(commit.status.success(), "{commit:?}");
+            let checkout = git(ord, ["checkout", "-q", "main"]);
+            assert!(checkout.status.success(), "{checkout:?}");
+            fs::write(ord.work().join("conflict.txt"), "main\n").unwrap();
+            let add = git(ord, ["add", "conflict.txt"]);
+            assert!(add.status.success(), "{add:?}");
+            let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
+            assert!(commit.status.success(), "{commit:?}");
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+            let checkout = git(ord, ["checkout", "-q", "topic"]);
+            assert!(checkout.status.success(), "{checkout:?}");
+            let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
+            assert!(!rebase.status.success(), "rebase should stop: {rebase:?}");
+            assert!(ord.work().join(".git/rebase-merge").is_dir());
+        })
+    });
 
     fn conflicting_interactive_rebase(name: &str) -> OrdHarness {
-        CONFLICTING_REBASE
-            .get_or_init(|| {
-                RepoTemplate::sharing_keys("git-rebase-template", shared_keys(), |ord| {
-                    init_git(ord, "false");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-                    save(ord, "conflict.txt", "base\n", "base");
-
-                    let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
-                    assert!(checkout.status.success(), "{checkout:?}");
-                    fs::write(ord.work().join("conflict.txt"), "topic\n").unwrap();
-                    let add = git(ord, ["add", "conflict.txt"]);
-                    assert!(add.status.success(), "{add:?}");
-                    let commit = git(ord, ["commit", "-q", "-m", "topic edit"]);
-                    assert!(commit.status.success(), "{commit:?}");
-                    let checkout = git(ord, ["checkout", "-q", "main"]);
-                    assert!(checkout.status.success(), "{checkout:?}");
-                    fs::write(ord.work().join("conflict.txt"), "main\n").unwrap();
-                    let add = git(ord, ["add", "conflict.txt"]);
-                    assert!(add.status.success(), "{add:?}");
-                    let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
-                    assert!(commit.status.success(), "{commit:?}");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-                    let checkout = git(ord, ["checkout", "-q", "topic"]);
-                    assert!(checkout.status.success(), "{checkout:?}");
-                    let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
-                    assert!(!rebase.status.success(), "rebase should stop: {rebase:?}");
-                    assert!(ord.work().join(".git/rebase-merge").is_dir());
-                })
-            })
-            .instantiate(name)
+        CONFLICTING_REBASE.instantiate(name)
     }
 
     #[test]

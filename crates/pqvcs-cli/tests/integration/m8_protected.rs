@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::m8_evidence::{self, BuildOptions, SubstituteOptions};
 use aws_lc_rs::digest;
@@ -174,8 +174,7 @@ fn pinned_ord_binary() -> (&'static Path, &'static str) {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
 
-    static SHIM: OnceLock<(TestDir, PathBuf, String)> = OnceLock::new();
-    let (_, path, pin) = SHIM.get_or_init(|| {
+    static SHIM: LazyLock<(TestDir, PathBuf, String)> = LazyLock::new(|| {
         let dir = TestDir::new_executable("m8-replay-ord-shim");
         let shim_path = dir.path().join("ord");
         let ord = binary();
@@ -195,19 +194,20 @@ fn pinned_ord_binary() -> (&'static Path, &'static str) {
         let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
         (dir, shim_path, pin)
     });
+    let (_, path, pin) = &*SHIM;
     (path.as_path(), pin.as_str())
 }
 
 #[cfg(not(unix))]
 fn pinned_ord_binary() -> (&'static Path, &'static str) {
-    static ORD_SHA384_PIN: OnceLock<(PathBuf, String)> = OnceLock::new();
-    let (path, pin) = ORD_SHA384_PIN.get_or_init(|| {
+    static ORD_SHA384_PIN: LazyLock<(PathBuf, String)> = LazyLock::new(|| {
         let ord = binary();
         let ord_bytes = fs::read(&ord).unwrap();
         let ord_digest = digest::digest(&digest::SHA384, &ord_bytes);
         let pin = format!("sha384:{}", hex::encode(ord_digest.as_ref()));
         (ord, pin)
     });
+    let (path, pin) = &*ORD_SHA384_PIN;
     (path.as_path(), pin.as_str())
 }
 

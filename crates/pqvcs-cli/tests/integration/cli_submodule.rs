@@ -7,7 +7,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
-    use std::sync::OnceLock;
+    use std::sync::LazyLock;
 
     use pqvcs_cli_test_support::git::{colocated_repo, ok, ord_command, RepoTemplate};
     use pqvcs_cli_test_support::git::{git, git_executable, init_git, isolate_git};
@@ -25,40 +25,40 @@ mod tests {
         stdout(&out).trim().to_owned()
     }
 
-    static SUPER_WITH_SUBMODULE: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+    static SUPER_WITH_SUBMODULE: LazyLock<(RepoTemplate, String)> = LazyLock::new(|| {
+        let mut first = String::new();
+        let template = RepoTemplate::sharing_keys("submodule-template", shared_keys(), |ord| {
+            let source = ord.dir().join("subsrc");
+            fs::create_dir_all(&source).unwrap();
+            git_in(ord, &source, &["init", "--quiet", "-b", "main"]);
+            fs::write(source.join("f.txt"), b"sub\n").unwrap();
+            git_in(ord, &source, &["add", "f.txt"]);
+            git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
+            first = git_in(ord, &source, &["rev-parse", "HEAD"]);
+
+            init_git(ord, "true");
+            fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
+            let url = source.to_string_lossy().into_owned();
+            git_in(
+                ord,
+                &ord.work(),
+                &["submodule", "add", "--quiet", &url, "libs/sub"],
+            );
+            git_in(ord, &ord.work(), &["add", "-A"]);
+            git_in(
+                ord,
+                &ord.work(),
+                &["commit", "--quiet", "-m", "add submodule"],
+            );
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+        });
+        (template, first)
+    });
 
     /// A Git repository with one submodule at `libs/sub`, committed, with
     /// Ord initialised on top. Returns the harness and the submodule's first commit.
     fn super_with_submodule(name: &str) -> (OrdHarness, String) {
-        let (template, first) = SUPER_WITH_SUBMODULE.get_or_init(|| {
-            let mut first = String::new();
-            let template = RepoTemplate::sharing_keys("submodule-template", shared_keys(), |ord| {
-                let source = ord.dir().join("subsrc");
-                fs::create_dir_all(&source).unwrap();
-                git_in(ord, &source, &["init", "--quiet", "-b", "main"]);
-                fs::write(source.join("f.txt"), b"sub\n").unwrap();
-                git_in(ord, &source, &["add", "f.txt"]);
-                git_in(ord, &source, &["commit", "--quiet", "-m", "sub one"]);
-                first = git_in(ord, &source, &["rev-parse", "HEAD"]);
-
-                init_git(ord, "true");
-                fs::write(ord.work().join("top.txt"), b"top\n").unwrap();
-                let url = source.to_string_lossy().into_owned();
-                git_in(
-                    ord,
-                    &ord.work(),
-                    &["submodule", "add", "--quiet", &url, "libs/sub"],
-                );
-                git_in(ord, &ord.work(), &["add", "-A"]);
-                git_in(
-                    ord,
-                    &ord.work(),
-                    &["commit", "--quiet", "-m", "add submodule"],
-                );
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-            });
-            (template, first)
-        });
+        let (template, first) = &*SUPER_WITH_SUBMODULE;
         (template.instantiate(name), first.clone())
     }
 

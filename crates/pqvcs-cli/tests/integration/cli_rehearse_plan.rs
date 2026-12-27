@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::process::Output;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use crate::m9_schema::assert_valid_against_schema;
 use pqvcs_cli_test_support::git::{git_ok, ord_command};
@@ -41,21 +41,21 @@ fn lines(count: usize, edits: &[(usize, &str)]) -> Vec<u8> {
     text.into_bytes()
 }
 
-static PLAN_BASE_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+static PLAN_BASE_REPO: LazyLock<(RepoTemplate, String)> = LazyLock::new(|| {
+    let mut base = String::new();
+    let template = RepoTemplate::sharing_keys("m9-plan-template", shared_keys(), |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+        fs::write(ord.work().join("a.txt"), lines(12, &[])).unwrap();
+        fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+        save_message_in_process(ord, "base", false);
+        base = git_text(ord, &["rev-parse", "HEAD"]);
+    });
+    (template, base)
+});
 
 fn base_repo(name: &str) -> (OrdHarness, String) {
-    let (template, base) = PLAN_BASE_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-plan-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(12, &[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-        });
-        (template, base)
-    });
+    let (template, base) = &*PLAN_BASE_REPO;
     (template.instantiate(name), base.clone())
 }
 

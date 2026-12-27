@@ -24,7 +24,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 
 use super::keys::SigAlgorithm;
@@ -298,13 +298,13 @@ impl VerifyWorkerPool {
     /// Returns the process-global bounded persistent verification worker pool,
     /// sized to the host's available CPU parallelism.
     pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<VerifyWorkerPool> = OnceLock::new();
-        GLOBAL.get_or_init(|| {
+        static GLOBAL: LazyLock<VerifyWorkerPool> = LazyLock::new(|| {
             let cpus = thread::available_parallelism()
                 .map(std::num::NonZeroUsize::get)
                 .unwrap_or(1);
-            Self::new(cpus)
-        })
+            VerifyWorkerPool::new(cpus)
+        });
+        &GLOBAL
     }
 
     /// Creates a bounded persistent worker pool with up to `max_workers`

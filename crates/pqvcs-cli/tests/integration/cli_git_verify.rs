@@ -2,7 +2,7 @@
 
 mod tests {
     use std::fs;
-    use std::sync::OnceLock;
+    use std::sync::LazyLock;
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
@@ -18,28 +18,23 @@ mod tests {
     };
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
 
-    static MIXED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
+    static MIXED_GIT_HISTORY: LazyLock<RepoTemplate> = LazyLock::new(|| {
+        RepoTemplate::sharing_keys("git-verify-mixed-template", shared_keys(), |ord| {
+            init_git(ord, "false");
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", "exported save"]);
+            fs::write(ord.work().join("imported.txt"), b"imported\n").unwrap();
+            let add = git(ord, ["add", "imported.txt"]);
+            assert!(add.status.success(), "{add:?}");
+            let commit = git(ord, ["commit", "-q", "-m", "observed git commit"]);
+            assert!(commit.status.success(), "{commit:?}");
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+        })
+    });
 
     fn mixed_git_history(name: &str) -> OrdHarness {
-        MIXED_GIT_HISTORY
-            .get_or_init(|| {
-                RepoTemplate::sharing_keys("git-verify-mixed-template", shared_keys(), |ord| {
-                    init_git(ord, "false");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-                    fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
-                    pqvcs_cli_test_support::git::ok_ord_in_process(
-                        ord,
-                        &["save", "-m", "exported save"],
-                    );
-                    fs::write(ord.work().join("imported.txt"), b"imported\n").unwrap();
-                    let add = git(ord, ["add", "imported.txt"]);
-                    assert!(add.status.success(), "{add:?}");
-                    let commit = git(ord, ["commit", "-q", "-m", "observed git commit"]);
-                    assert!(commit.status.success(), "{commit:?}");
-                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-                })
-            })
-            .instantiate(name)
+        MIXED_GIT_HISTORY.instantiate(name)
     }
 
     #[allow(clippy::disallowed_methods)]

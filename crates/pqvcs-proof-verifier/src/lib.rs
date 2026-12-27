@@ -25,7 +25,7 @@ use std::borrow::Borrow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use pqvcs_kernel::crypto::{
     ParsedVerifyKey, PublicKey, SigAlgorithm, VerifyTask, VerifyWorkerPool,
@@ -312,8 +312,9 @@ impl ProofSignatureVerifier for KernelProofSignatureVerifier {
 /// Returns the process-global shared kernel-backed [`ProofSignatureVerifier`]
 /// backed by a bounded [`ParsedVerifyKey`] cache and the persistent worker pool.
 pub fn shared_kernel_proof_verifier() -> Arc<dyn ProofSignatureVerifier> {
-    static SHARED: OnceLock<Arc<dyn ProofSignatureVerifier>> = OnceLock::new();
-    Arc::clone(SHARED.get_or_init(|| Arc::new(KernelProofSignatureVerifier::new())))
+    static SHARED: LazyLock<Arc<dyn ProofSignatureVerifier>> =
+        LazyLock::new(|| Arc::new(KernelProofSignatureVerifier::new()));
+    Arc::clone(&SHARED)
 }
 
 #[cfg(test)]

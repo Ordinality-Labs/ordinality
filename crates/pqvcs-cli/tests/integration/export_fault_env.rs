@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,19 +25,17 @@ const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
-static COLOCATED: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED: LazyLock<RepoTemplate> = LazyLock::new(|| {
+    RepoTemplate::sharing_keys("export-fault-env-template", shared_keys(), |ord| {
+        init_git(ord, "false");
+        ok(ord_command(ord, &["init"]));
+        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+        ok(ord_command(ord, &["save", "-m", "first"]));
+    })
+});
 
 fn colocated(name: &str) -> OrdHarness {
-    COLOCATED
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("export-fault-env-template", shared_keys(), |ord| {
-                init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
-                fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "first"]));
-            })
-        })
-        .instantiate(name)
+    COLOCATED.instantiate(name)
 }
 
 fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {

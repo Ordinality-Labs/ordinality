@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
@@ -695,30 +695,31 @@ struct CrashTemplate {
     git_config: GitConfig,
 }
 
-static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
-static CRASH_TEMPLATE: OnceLock<CrashTemplate> = OnceLock::new();
+static SHARED_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
+static CRASH_TEMPLATE: LazyLock<CrashTemplate> = LazyLock::new(|| {
+    let signer = shared_signer();
+    let mut git_config = None;
+    let template = RepoTemplate::new("git-crash-template", |ord| {
+        init_git_on_branch(ord, "main");
+        init_repo_in_process(ord, signer);
+        let _env = isolate_process_environment(ord);
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let (_, _, config) = colocate::colocate_with_preflight(&repo, None).unwrap();
+        git_config = config;
+    });
+    CrashTemplate {
+        template,
+        git_config: git_config.expect("template colocation should return GitConfig"),
+    }
+});
 
 fn shared_signer() -> &'static Signer {
-    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+    &SHARED_SIGNER
 }
 
 fn shared_template() -> &'static CrashTemplate {
-    CRASH_TEMPLATE.get_or_init(|| {
-        let signer = shared_signer();
-        let mut git_config = None;
-        let template = RepoTemplate::new("git-crash-template", |ord| {
-            init_git_on_branch(ord, "main");
-            init_repo_in_process(ord, signer);
-            let _env = isolate_process_environment(ord);
-            let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
-            let (_, _, config) = colocate::colocate_with_preflight(&repo, None).unwrap();
-            git_config = config;
-        });
-        CrashTemplate {
-            template,
-            git_config: git_config.expect("template colocation should return GitConfig"),
-        }
-    })
+    &CRASH_TEMPLATE
 }
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {

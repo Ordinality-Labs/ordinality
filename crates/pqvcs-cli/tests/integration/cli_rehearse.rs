@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli_test_support::git::{git_ok, ord_command};
 use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
@@ -16,28 +16,41 @@ use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-static COLOCATED: OnceLock<RepoTemplate> = OnceLock::new();
-static STANDALONE: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED: LazyLock<RepoTemplate> = LazyLock::new(|| {
+    RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+        fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+        save_message_in_process(ord, "one", false);
+        git_ok(ord, &["branch", "feature"]);
+        git_ok(ord, &["switch", "--quiet", "feature"]);
+        fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
+        git_ok(ord, &["add", "feature.txt"]);
+        git_ok(ord, &["commit", "--quiet", "-m", "feature"]);
+        git_ok(ord, &["switch", "--quiet", "-"]);
+    })
+});
+static STANDALONE: LazyLock<RepoTemplate> = LazyLock::new(|| {
+    RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
+        init_in_process(
+            ord,
+            &pqvcs_cli::commands::init::InitArgs {
+                git: false,
+                no_git: true,
+                strict: false,
+                sha512: false,
+                directory: None,
+            },
+        );
+        fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
+        save_message_in_process(ord, "a", false);
+    })
+});
 
 /// A colocated repository with one saved revision and Git branch `feature`
 /// one commit ahead of `main`.
 fn colocated(name: &str) -> OrdHarness {
-    COLOCATED
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
-                init_git(ord, "false");
-                init_default_in_process(ord);
-                fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                save_message_in_process(ord, "one", false);
-                git_ok(ord, &["branch", "feature"]);
-                git_ok(ord, &["switch", "--quiet", "feature"]);
-                fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
-                git_ok(ord, &["add", "feature.txt"]);
-                git_ok(ord, &["commit", "--quiet", "-m", "feature"]);
-                git_ok(ord, &["switch", "--quiet", "-"]);
-            })
-        })
-        .instantiate(name)
+    COLOCATED.instantiate(name)
 }
 
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
@@ -386,24 +399,7 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
 }
 
 fn standalone(name: &str) -> OrdHarness {
-    STANDALONE
-        .get_or_init(|| {
-            RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
-                init_in_process(
-                    ord,
-                    &pqvcs_cli::commands::init::InitArgs {
-                        git: false,
-                        no_git: true,
-                        strict: false,
-                        sha512: false,
-                        directory: None,
-                    },
-                );
-                fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-                save_message_in_process(ord, "a", false);
-            })
-        })
-        .instantiate(name)
+    STANDALONE.instantiate(name)
 }
 
 fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {

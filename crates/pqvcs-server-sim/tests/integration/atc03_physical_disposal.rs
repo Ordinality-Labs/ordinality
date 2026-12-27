@@ -986,8 +986,7 @@ fn disposal_succeeds_with_object_bound(
 }
 
 fn minimum_removed_object_bound() -> usize {
-    static BOUND: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *BOUND.get_or_init(|| {
+    static BOUND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
         let witness = phase2_witness();
         let seeded = seeded_fs();
         let mut low = 1usize;
@@ -1005,7 +1004,8 @@ fn minimum_removed_object_bound() -> usize {
             }
         }
         low
-    })
+    });
+    *BOUND
 }
 
 #[test]

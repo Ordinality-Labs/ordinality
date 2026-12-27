@@ -13,7 +13,7 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "linux", test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "linux")]
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 /// Environment variable that opts out of Linux `/dev/shm` tmpfs test roots.
 const DISK_TMP_ENV: &str = "ORD_TEST_DISK_TMP";
@@ -22,7 +22,7 @@ const DISK_TMP_ENV: &str = "ORD_TEST_DISK_TMP";
 const DEV_SHM: &str = "/dev/shm";
 
 #[cfg(target_os = "linux")]
-static SHM_WRITABLE: OnceLock<bool> = OnceLock::new();
+static SHM_WRITABLE: LazyLock<bool> = LazyLock::new(|| is_writable_dir(Path::new(DEV_SHM)));
 
 #[cfg(any(target_os = "linux", test))]
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -60,9 +60,7 @@ pub fn executable_root() -> PathBuf {
 pub fn temp_root() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
-        if !disk_tmp_requested()
-            && *SHM_WRITABLE.get_or_init(|| is_writable_dir(Path::new(DEV_SHM)))
-        {
+        if !disk_tmp_requested() && *SHM_WRITABLE {
             return PathBuf::from(DEV_SHM);
         }
     }

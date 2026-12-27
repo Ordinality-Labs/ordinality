@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::keys::current_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -293,44 +293,45 @@ fn git_supports_reftable() -> bool {
     (major, minor) >= (2, 45)
 }
 
-static TAG_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
-static TAG_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+fn tag_backend_template(ref_format: &str) -> RepoTemplate {
+    RepoTemplate::sharing_keys(
+        &format!("cli-tag-{ref_format}-template"),
+        shared_keys(),
+        |ord| {
+            git_ok(
+                ord,
+                &[
+                    "init",
+                    "--quiet",
+                    "--template=",
+                    &format!("--ref-format={ref_format}"),
+                    "-b",
+                    "main",
+                ],
+            );
+            append_git_config(
+                ord,
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            );
+            fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+            git_ok(ord, &["add", "app.txt"]);
+            git_ok(ord, &["commit", "-q", "-m", "commit one"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+        },
+    )
+}
+
+static TAG_FILES_BACKEND: LazyLock<RepoTemplate> = LazyLock::new(|| tag_backend_template("files"));
+static TAG_REFTABLE_BACKEND: LazyLock<RepoTemplate> =
+    LazyLock::new(|| tag_backend_template("reftable"));
 
 fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
-    let cell = match ref_format {
-        "files" => &TAG_FILES_BACKEND,
-        "reftable" => &TAG_REFTABLE_BACKEND,
+    match ref_format {
+        "files" => TAG_FILES_BACKEND.instantiate(name),
+        "reftable" => TAG_REFTABLE_BACKEND.instantiate(name),
         other => panic!("unexpected ref_format: {other}"),
-    };
-    cell.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            &format!("cli-tag-{ref_format}-template"),
-            shared_keys(),
-            |ord| {
-                git_ok(
-                    ord,
-                    &[
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--ref-format={ref_format}"),
-                        "-b",
-                        "main",
-                    ],
-                );
-                append_git_config(
-                    ord,
-                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-                );
-                fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                git_ok(ord, &["add", "app.txt"]);
-                git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-            },
-        )
-    })
-    .instantiate(name)
+    }
 }
 
 fn op_count(ord: &OrdHarness) -> usize {

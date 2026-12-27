@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;
 use pqvcs_evidence_gate_adapter::final_unresolved_register::verify_final_unresolved_register_packet;
@@ -46,26 +46,24 @@ fn repo_root() -> PathBuf {
 }
 
 fn find_python3() -> &'static str {
-    static PYTHON3: OnceLock<String> = OnceLock::new();
-    PYTHON3
-        .get_or_init(|| {
-            for candidate in ["python3", "python"] {
-                if let Ok(output) = Command::new(candidate).arg("--version").output()
-                    && output.status.success()
-                {
-                    let version = format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    if version.starts_with("Python 3.") {
-                        return candidate.to_owned();
-                    }
+    static PYTHON3: LazyLock<String> = LazyLock::new(|| {
+        for candidate in ["python3", "python"] {
+            if let Ok(output) = Command::new(candidate).arg("--version").output()
+                && output.status.success()
+            {
+                let version = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                if version.starts_with("Python 3.") {
+                    return candidate.to_owned();
                 }
             }
-            panic!("Python 3 interpreter not found on PATH for offline schema cross-validation");
-        })
-        .as_str()
+        }
+        panic!("Python 3 interpreter not found on PATH for offline schema cross-validation");
+    });
+    PYTHON3.as_str()
 }
 
 fn unique_temp_path(label: &str) -> PathBuf {

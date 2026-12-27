@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -752,10 +752,11 @@ fn run_case(case: u64, device: &Signer) {
 
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
 
-static SHARED_SIGNER: OnceLock<Signer> = OnceLock::new();
+static SHARED_SIGNER: LazyLock<Signer> =
+    LazyLock::new(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()));
 
 fn shared_signer() -> &'static Signer {
-    SHARED_SIGNER.get_or_init(|| Signer::Device(KeyPair::generate(Profile::Default).unwrap()))
+    &SHARED_SIGNER
 }
 
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {

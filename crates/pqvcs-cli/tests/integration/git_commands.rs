@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -443,44 +443,40 @@ fn git_supports_reftable() -> bool {
     (major, minor) >= (2, 45)
 }
 
-static COLOCATED_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
-static COLOCATED_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+fn colocated_backend_template(ref_format: &str) -> RepoTemplate {
+    RepoTemplate::sharing_keys(
+        &format!("git-commands-{ref_format}-template"),
+        shared_keys(),
+        |ord| {
+            let ref_arg = format!("--ref-format={ref_format}");
+            git_ok(
+                ord,
+                &["init", "--quiet", "--template=", &ref_arg, "-b", "main"],
+            );
+            append_git_config(
+                ord,
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            );
+            fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
+            git_ok(ord, &["add", "note.txt"]);
+            git_ok(ord, &["commit", "-q", "-m", "one"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+        },
+    )
+}
+
+static COLOCATED_FILES_BACKEND: LazyLock<RepoTemplate> =
+    LazyLock::new(|| colocated_backend_template("files"));
+static COLOCATED_REFTABLE_BACKEND: LazyLock<RepoTemplate> =
+    LazyLock::new(|| colocated_backend_template("reftable"));
 
 fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
-    let cell = match ref_format {
-        "files" => &COLOCATED_FILES_BACKEND,
-        "reftable" => &COLOCATED_REFTABLE_BACKEND,
+    match ref_format {
+        "files" => COLOCATED_FILES_BACKEND.instantiate(name),
+        "reftable" => COLOCATED_REFTABLE_BACKEND.instantiate(name),
         other => panic!("unexpected ref_format: {other}"),
-    };
-    cell.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            &format!("git-commands-{ref_format}-template"),
-            shared_keys(),
-            |ord| {
-                git_ok(
-                    ord,
-                    &[
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--ref-format={ref_format}"),
-                        "-b",
-                        "main",
-                    ],
-                );
-                append_git_config(
-                    ord,
-                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-                );
-                fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
-                git_ok(ord, &["add", "note.txt"]);
-                git_ok(ord, &["commit", "-q", "-m", "one"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-            },
-        )
-    })
-    .instantiate(name)
+    }
 }
 
 fn current_working_copy_parents(ord: &OrdHarness) -> Vec<pqvcs_kernel::hash::ObjectId> {

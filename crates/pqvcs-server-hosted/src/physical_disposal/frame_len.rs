@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_server_foundation::rec_codec::TypedId;
 
@@ -12,8 +12,7 @@ const MAX_HOLD_DIGEST_LEN: usize = 64;
 const FIXED_U64_FIELD_COUNT: usize = 9;
 
 fn max_outcome_fixed_frame_overhead() -> usize {
-    static FIXED_OVERHEAD: OnceLock<usize> = OnceLock::new();
-    *FIXED_OVERHEAD.get_or_init(|| {
+    static FIXED_OVERHEAD: LazyLock<usize> = LazyLock::new(|| {
         const FIXED_BODY_BYTES: usize = FIXED_U64_FIELD_COUNT * U64_ENCODED_LEN
             + (LENGTH_PREFIX_LEN + COPY_ID_LEN)
             + (LENGTH_PREFIX_LEN + ACK_KEY_LEN)
@@ -22,7 +21,8 @@ fn max_outcome_fixed_frame_overhead() -> usize {
         const FRAME_ENVELOPE_BYTES: usize = LENGTH_PREFIX_LEN + FRAME_CRC_LEN;
         const TOTAL_FIXED_OVERHEAD: usize = FIXED_BODY_BYTES + FRAME_ENVELOPE_BYTES;
         TOTAL_FIXED_OVERHEAD
-    })
+    });
+    *FIXED_OVERHEAD
 }
 
 fn encoded_bytes_len(len: usize) -> Result<usize, PhysicalDisposalError> {

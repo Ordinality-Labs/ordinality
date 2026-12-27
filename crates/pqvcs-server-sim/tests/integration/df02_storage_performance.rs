@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_server_qualification::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, NH13_SPAN_NAMES,
@@ -287,8 +287,9 @@ fn build_positive_row(
 }
 
 fn cached_hot_main_frame1_row() -> &'static StoragePerformanceRow {
-    static BASE_ROW: OnceLock<StoragePerformanceRow> = OnceLock::new();
-    BASE_ROW.get_or_init(|| build_positive_row(StorageWorkloadTopology::HotMain, 1))
+    static BASE_ROW: LazyLock<StoragePerformanceRow> =
+        LazyLock::new(|| build_positive_row(StorageWorkloadTopology::HotMain, 1));
+    &BASE_ROW
 }
 
 fn positive_row(topology: StorageWorkloadTopology, group_frames: u32) -> StoragePerformanceRow {

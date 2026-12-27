@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::process::Output;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use pqvcs_cli_test_support::git::{git_ok, ord_command};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
@@ -34,42 +34,42 @@ fn lines(edits: &[(usize, &str)]) -> Vec<u8> {
     text.into_bytes()
 }
 
-static BASE_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
-static FOUR_BRANCHES_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+static BASE_REPO: LazyLock<(RepoTemplate, String)> = LazyLock::new(|| {
+    let mut base = String::new();
+    let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+        fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+        fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+        save_message_in_process(ord, "base", false);
+        base = git_text(ord, &["rev-parse", "HEAD"]);
+    });
+    (template, base)
+});
+static FOUR_BRANCHES_REPO: LazyLock<(RepoTemplate, String)> = LazyLock::new(|| {
+    let mut base = String::new();
+    let template = RepoTemplate::sharing_keys("m9-pairs-four-template", shared_keys(), |ord| {
+        init_git(ord, "false");
+        init_default_in_process(ord);
+        fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+        fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+        save_message_in_process(ord, "base", false);
+        base = git_text(ord, &["rev-parse", "HEAD"]);
+        four_branches(ord, &base);
+    });
+    (template, base)
+});
 
 /// A colocated repository whose first commit holds `a.txt` (ten lines) and
 /// `b.txt`. Returns the harness and the commit's Git id.
 fn base_repo(name: &str) -> (OrdHarness, String) {
-    let (template, base) = BASE_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-        });
-        (template, base)
-    });
+    let (template, base) = &*BASE_REPO;
     (template.instantiate(name), base.clone())
 }
 
 /// A colocated repository pre-populated with `four_branches` (`f1`..`f4`).
 fn four_branches_repo(name: &str) -> (OrdHarness, String) {
-    let (template, base) = FOUR_BRANCHES_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-pairs-four-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-            four_branches(ord, &base);
-        });
-        (template, base)
-    });
+    let (template, base) = &*FOUR_BRANCHES_REPO;
     (template.instantiate(name), base.clone())
 }
 

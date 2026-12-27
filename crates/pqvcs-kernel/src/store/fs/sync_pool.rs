@@ -11,7 +11,7 @@ use std::io;
 #[cfg(any(unix, target_os = "linux", debug_assertions))]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 
 #[cfg(target_os = "linux")]
 use super::batch;
@@ -244,10 +244,8 @@ impl SharedFsSyncPool {
     }
 }
 
-static SHARED_FS_SYNC_POOL: OnceLock<SharedFsSyncPool> = OnceLock::new();
+static SHARED_FS_SYNC_POOL: LazyLock<SharedFsSyncPool> = LazyLock::new(SharedFsSyncPool::new);
 
 pub(super) fn run_fs_sync_tasks(tasks: Vec<FsSyncTask>) -> io::Result<()> {
-    SHARED_FS_SYNC_POOL
-        .get_or_init(SharedFsSyncPool::new)
-        .run_tasks(tasks)
+    SHARED_FS_SYNC_POOL.run_tasks(tasks)
 }

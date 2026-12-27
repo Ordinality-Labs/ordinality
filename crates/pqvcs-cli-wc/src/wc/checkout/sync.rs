@@ -23,7 +23,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 use crate::wc::state::Entry;
 #[cfg(target_os = "linux")]
@@ -419,10 +419,11 @@ impl Drop for SharedSyncPool {
     }
 }
 
-static SHARED_SYNC_POOL: OnceLock<Arc<SharedSyncPool>> = OnceLock::new();
+static SHARED_SYNC_POOL: LazyLock<Arc<SharedSyncPool>> =
+    LazyLock::new(|| Arc::new(SharedSyncPool::new()));
 
 fn global_sync_pool() -> Arc<SharedSyncPool> {
-    Arc::clone(SHARED_SYNC_POOL.get_or_init(|| Arc::new(SharedSyncPool::new())))
+    Arc::clone(&SHARED_SYNC_POOL)
 }
 
 /// Handle to a bounded worker pool (up to [`SYNC_WORKERS`] threads) for

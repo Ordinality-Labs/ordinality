@@ -4,12 +4,12 @@
 //! `witness-intake-reconciliation/v1` states, `witness-trust-anchors/v1` files,
 //! and `change-proof/v2` envelopes using `aws-lc-rs` and `pqvcs-wire` codecs.
 //! Keypairs, epoch rosters, and encoded witness trust anchors are cached once
-//! per test binary in a process-wide `OnceLock`.
+//! per test binary in a process-wide `LazyLock`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 use aws_lc_rs::digest;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _, PqdsaKeyPair, ML_DSA_87_SIGNING};
@@ -96,7 +96,98 @@ struct CachedKeys {
     trust_anchors_bytes: Vec<u8>,
 }
 
-static CACHED_KEYS: OnceLock<CachedKeys> = OnceLock::new();
+fn build_cached_keys() -> CachedKeys {
+    let policy_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("policy key");
+    let policy_pk = policy_key.public_key().as_ref().to_vec();
+    let policy_pinned =
+        PinnedSigningKey::new(ALG_STRICT.to_vec(), policy_pk).expect("pinned policy key");
+    let policy_key_ids = policy_pinned.component_key_ids.clone();
+
+    let publisher_note_key =
+        Ed25519KeyPair::from_seed_unchecked(&seed32("publisher-note")).expect("publisher note");
+
+    let mut note_keys = BTreeMap::new();
+    note_keys.insert(
+        PUBLISHER_NOTE_KEY_NAME.as_bytes().to_vec(),
+        PinnedNoteKey::ed25519(publisher_note_key.public_key().as_ref().to_vec())
+            .expect("pinned publisher note"),
+    );
+
+    let operators: [[OperatorKeyVersion; 2]; 4] = std::array::from_fn(|op_idx| {
+        let index = op_idx + 1;
+        std::array::from_fn(|version| {
+            let strict_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("op strict key");
+            let monitor_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("op monitor key");
+            let monitor_pk = monitor_key.public_key().as_ref().to_vec();
+            let note_seed = seed32(&format!("op{index}-note-v{version}"));
+            let note_key = Ed25519KeyPair::from_seed_unchecked(&note_seed).expect("op note key");
+            let note_name = format!("note-op{index}-v{version}");
+            note_keys.insert(
+                note_name.as_bytes().to_vec(),
+                PinnedNoteKey::ed25519(note_key.public_key().as_ref().to_vec())
+                    .expect("pinned op note"),
+            );
+            OperatorKeyVersion {
+                strict_key,
+                monitor_pk,
+                note_key,
+                note_name,
+            }
+        })
+    });
+
+    let rosters: [Vec<u8>; 3] = std::array::from_fn(|epoch| {
+        let mut roster_ops: Vec<Operator> = (1..=4)
+            .map(|index| {
+                let version = operator_version(index, epoch as u64);
+                let keys = &operators[index - 1][version];
+                Operator {
+                    id: operator_id(index as u8),
+                    note_keys: vec![keys.note_name.as_bytes().to_vec()],
+                    strict_pk: Some(encode_typed_pk_strict(
+                        keys.strict_key.public_key().as_ref(),
+                    )),
+                    monitor_pk: encode_typed_pk_strict(&keys.monitor_pk),
+                }
+            })
+            .collect();
+        roster_ops.sort_by_key(|o| o.id);
+        Roster {
+            log: PUBLICATION_LOG,
+            origin: ORIGIN.as_bytes().to_vec(),
+            epoch: epoch as u64,
+            f: 1,
+            q: 3,
+            operators: roster_ops,
+        }
+        .encode()
+        .expect("encode roster")
+    });
+
+    let roster_digests: [[u8; 48]; 3] = std::array::from_fn(|epoch| sha384(&rosters[epoch]));
+
+    let anchors = WitnessTrustAnchors {
+        genesis_roster_digest: roster_digests[0],
+        anchor_digest: sha384(ANCHOR_BYTES),
+        profiles: ProfileSet::singleton(Profile::Strict),
+        policy_publisher_keys: vec![policy_pinned],
+        witness_publisher_note_key: PUBLISHER_NOTE_KEY_NAME.as_bytes().to_vec(),
+        note_keys,
+    };
+    let trust_anchors_bytes = anchors.encode().expect("encode witness trust anchors");
+
+    CachedKeys {
+        policy_key,
+        policy_key_ids,
+        publisher_note_key,
+        operators,
+        rosters,
+        roster_digests,
+        trust_anchors_bytes,
+    }
+}
+
+static CACHED_KEYS: LazyLock<CachedKeys> = LazyLock::new(build_cached_keys);
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let d = digest::digest(&digest::SHA256, bytes);
@@ -162,98 +253,7 @@ fn operator_version(index_1_based: usize, epoch: u64) -> usize {
 }
 
 fn cached_keys() -> &'static CachedKeys {
-    CACHED_KEYS.get_or_init(|| {
-        let policy_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("policy key");
-        let policy_pk = policy_key.public_key().as_ref().to_vec();
-        let policy_pinned =
-            PinnedSigningKey::new(ALG_STRICT.to_vec(), policy_pk).expect("pinned policy key");
-        let policy_key_ids = policy_pinned.component_key_ids.clone();
-
-        let publisher_note_key =
-            Ed25519KeyPair::from_seed_unchecked(&seed32("publisher-note")).expect("publisher note");
-
-        let mut note_keys = BTreeMap::new();
-        note_keys.insert(
-            PUBLISHER_NOTE_KEY_NAME.as_bytes().to_vec(),
-            PinnedNoteKey::ed25519(publisher_note_key.public_key().as_ref().to_vec())
-                .expect("pinned publisher note"),
-        );
-
-        let operators: [[OperatorKeyVersion; 2]; 4] = std::array::from_fn(|op_idx| {
-            let index = op_idx + 1;
-            std::array::from_fn(|version| {
-                let strict_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("op strict key");
-                let monitor_key =
-                    PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("op monitor key");
-                let monitor_pk = monitor_key.public_key().as_ref().to_vec();
-                let note_seed = seed32(&format!("op{index}-note-v{version}"));
-                let note_key =
-                    Ed25519KeyPair::from_seed_unchecked(&note_seed).expect("op note key");
-                let note_name = format!("note-op{index}-v{version}");
-                note_keys.insert(
-                    note_name.as_bytes().to_vec(),
-                    PinnedNoteKey::ed25519(note_key.public_key().as_ref().to_vec())
-                        .expect("pinned op note"),
-                );
-                OperatorKeyVersion {
-                    strict_key,
-                    monitor_pk,
-                    note_key,
-                    note_name,
-                }
-            })
-        });
-
-        let rosters: [Vec<u8>; 3] = std::array::from_fn(|epoch| {
-            let mut roster_ops: Vec<Operator> = (1..=4)
-                .map(|index| {
-                    let version = operator_version(index, epoch as u64);
-                    let keys = &operators[index - 1][version];
-                    Operator {
-                        id: operator_id(index as u8),
-                        note_keys: vec![keys.note_name.as_bytes().to_vec()],
-                        strict_pk: Some(encode_typed_pk_strict(
-                            keys.strict_key.public_key().as_ref(),
-                        )),
-                        monitor_pk: encode_typed_pk_strict(&keys.monitor_pk),
-                    }
-                })
-                .collect();
-            roster_ops.sort_by_key(|o| o.id);
-            Roster {
-                log: PUBLICATION_LOG,
-                origin: ORIGIN.as_bytes().to_vec(),
-                epoch: epoch as u64,
-                f: 1,
-                q: 3,
-                operators: roster_ops,
-            }
-            .encode()
-            .expect("encode roster")
-        });
-
-        let roster_digests: [[u8; 48]; 3] = std::array::from_fn(|epoch| sha384(&rosters[epoch]));
-
-        let anchors = WitnessTrustAnchors {
-            genesis_roster_digest: roster_digests[0],
-            anchor_digest: sha384(ANCHOR_BYTES),
-            profiles: ProfileSet::singleton(Profile::Strict),
-            policy_publisher_keys: vec![policy_pinned],
-            witness_publisher_note_key: PUBLISHER_NOTE_KEY_NAME.as_bytes().to_vec(),
-            note_keys,
-        };
-        let trust_anchors_bytes = anchors.encode().expect("encode witness trust anchors");
-
-        CachedKeys {
-            policy_key,
-            policy_key_ids,
-            publisher_note_key,
-            operators,
-            rosters,
-            roster_digests,
-            trust_anchors_bytes,
-        }
-    })
+    &CACHED_KEYS
 }
 
 fn base64_encode(input: &[u8]) -> String {
