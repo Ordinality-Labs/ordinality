@@ -6,12 +6,9 @@ import subprocess
 import sys
 import unittest
 
-try:
-    from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-except ModuleNotFoundError:
-    from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
+from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     BASH,
     CHECK_WORKFLOW,
     CiScopeTestBase,
@@ -22,8 +19,8 @@ from ci_scope_test_support import (
     git,
     parse_kv,
 )
-from ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
-from ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
+from scripts.automation.ci_scope_macos_contracts_test import CiScopeMacosContractsMixin
+from scripts.automation.ci_scope_workflow_actions_test import CiScopeWorkflowActionsMixin
 
 
 class CiScopeWorkflowContractsTest(

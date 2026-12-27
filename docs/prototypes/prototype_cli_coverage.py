@@ -7,22 +7,13 @@ from pathlib import Path
 import re
 from typing import Mapping, Sequence
 
-try:
-    from docs.prototypes.prototype_content_audit import (
-        CLI_COMMAND_DIRS,
-        CLI_RS,
-        CLI_SCAN_EXTENSIONS,
-        collect_prototype_files,
-        load_ord_cli_schema,
-    )
-except ModuleNotFoundError:
-    from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
-        CLI_COMMAND_DIRS,
-        CLI_RS,
-        CLI_SCAN_EXTENSIONS,
-        collect_prototype_files,
-        load_ord_cli_schema,
-    )
+from docs.prototypes.prototype_content_audit import (
+    CLI_COMMAND_DIRS,
+    CLI_RS,
+    CLI_SCAN_EXTENSIONS,
+    collect_prototype_files,
+    load_ord_cli_schema,
+)
 
 # Explicit, documented exclusion list for multi-subcommand CLI families that are
 # non-UI, terminal-first, or low-level utilities not modeled as dedicated panels.

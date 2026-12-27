@@ -13,12 +13,8 @@ from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
-try:
-    from scripts.automation import stitch_snapshot
-    from scripts.automation.stitch_workspace_map_test import StitchWorkspaceMapTest
-except ModuleNotFoundError:
-    import stitch_snapshot
-    from stitch_workspace_map_test import StitchWorkspaceMapTest
+from scripts.automation import stitch_snapshot
+from scripts.automation.stitch_workspace_map_test import StitchWorkspaceMapTest
 
 ROOT = Path(__file__).resolve().parents[2]
 

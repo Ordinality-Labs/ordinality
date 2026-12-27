@@ -16,24 +16,14 @@ import re
 import sys
 from pathlib import Path
 
-try:
-    from scripts import doc_honesty_appliance as _appliance
-    from scripts.doc_honesty_spec_paths import (
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        iter_spec_markdown_files,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
-    )
-except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
-    from doc_honesty_spec_paths import (  # type: ignore[import-not-found,no-redef]
-        SPEC_PATH_CHECK_DIRS,
-        SPEC_PATH_CHECK_FILES,
-        iter_spec_markdown_files,
-        scan_spec_paths,
-        scan_spec_paths_in_text,
-    )
+from scripts import doc_honesty_appliance as _appliance
+from scripts.doc_honesty_spec_paths import (
+    SPEC_PATH_CHECK_DIRS,
+    SPEC_PATH_CHECK_FILES,
+    iter_spec_markdown_files,
+    scan_spec_paths,
+    scan_spec_paths_in_text,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 

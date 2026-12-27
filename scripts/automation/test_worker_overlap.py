@@ -13,24 +13,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_test_support import (
-        get_template_fixture,
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-    from scripts.automation.harness_helpers import write_stub_binary
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        get_template_fixture,
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-    from harness_helpers import write_stub_binary
+from scripts.automation.githooks_test_support import (
+    get_template_fixture,
+    git,
+    shell_path,
+    write_executable,
+    write_text,
+)
+from scripts.automation.harness_helpers import write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"

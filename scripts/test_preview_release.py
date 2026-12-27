@@ -20,16 +20,10 @@ import unittest
 import zipfile
 from pathlib import Path
 
-try:
-    from scripts.release_workflow_test_support import (
-        assert_preview_workflow_publish_isolation,
-        assert_release_preview_tag_disjointness,
-    )
-except ModuleNotFoundError:
-    from release_workflow_test_support import (
-        assert_preview_workflow_publish_isolation,
-        assert_release_preview_tag_disjointness,
-    )
+from scripts.release_workflow_test_support import (
+    assert_preview_workflow_publish_isolation,
+    assert_release_preview_tag_disjointness,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 FETCH_SCRIPT = ROOT / "actions" / "fetch-preview-binary.sh"

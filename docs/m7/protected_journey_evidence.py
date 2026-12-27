@@ -18,11 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-try:
-    from docs.m7 import m7_mldsa_boundary as mldsa_boundary, m7_wire as wire
-except ModuleNotFoundError:
-    import m7_mldsa_boundary as mldsa_boundary
-    import m7_wire as wire
+from docs.m7 import m7_mldsa_boundary as mldsa_boundary, m7_wire as wire
 
 # ---------------------------------------------------------------------------
 # Minimal stdlib-only RFC 8032 Ed25519 and FIPS 204 ML-DSA-87 test signers.

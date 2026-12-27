@@ -20,34 +20,19 @@ REPO_ROOT = PROTOTYPE_DIR.parent.parent
 README_MD = REPO_ROOT / "README.md"
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
 
-try:
-    from docs.prototypes.prototype_docs_audit import (
-        CLI_SCAN_EXTENSIONS,
-        PROTOTYPE_TEXT_EXTENSIONS,
-        audit_distribution_honesty,
-        audit_readme_anchors,
-        collect_prototype_files,
-        github_heading_slugs,
-    )
-    from docs.prototypes.prototype_live_audit import (
-        audit_live_prototype_execution,
-        extract_tryit_installer_invocations,
-        extract_tryit_quickstart_sequences,
-    )
-except ModuleNotFoundError:
-    from prototype_docs_audit import (  # type: ignore[import-not-found,no-redef]
-        CLI_SCAN_EXTENSIONS,
-        PROTOTYPE_TEXT_EXTENSIONS,
-        audit_distribution_honesty,
-        audit_readme_anchors,
-        collect_prototype_files,
-        github_heading_slugs,
-    )
-    from prototype_live_audit import (  # type: ignore[import-not-found,no-redef]
-        audit_live_prototype_execution,
-        extract_tryit_installer_invocations,
-        extract_tryit_quickstart_sequences,
-    )
+from docs.prototypes.prototype_docs_audit import (
+    CLI_SCAN_EXTENSIONS,
+    PROTOTYPE_TEXT_EXTENSIONS,
+    audit_distribution_honesty,
+    audit_readme_anchors,
+    collect_prototype_files,
+    github_heading_slugs,
+)
+from docs.prototypes.prototype_live_audit import (
+    audit_live_prototype_execution,
+    extract_tryit_installer_invocations,
+    extract_tryit_quickstart_sequences,
+)
 CLI_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMANDS_DIR = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "commands"
 CLI_COMMAND_DIRS: tuple[Path, ...] = (

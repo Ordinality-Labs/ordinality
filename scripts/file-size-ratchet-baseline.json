@@ -106,10 +106,10 @@
     "crates/pqvcs-wire-proofs/src/protected_proof.rs": 2035,
     "crates/pqvcs-wire-proofs/src/witness_intake_reconciliation.rs": 1572,
     "crates/pqvcs-wire/src/roster_transition.rs": 1469,
-    "docs/m4/python_reader.py": 1370,
-    "docs/m4/python_replay.py": 1446,
+    "docs/m4/python_reader.py": 1367,
+    "docs/m4/python_replay.py": 1442,
     "docs/m5/demo_contract.py": 1289,
-    "docs/m5/verifier_contract.py": 1479,
+    "docs/m5/verifier_contract.py": 1476,
     "docs/m7/m7_wire.py": 1238,
     "docs/m8/independent_reader.py": 1952,
     "docs/prototypes/app.js": 4892,
@@ -123,7 +123,7 @@
     "scripts/ci-scope.sh": 1066,
     "scripts/experiment-2/lib.sh": 2426,
     "scripts/m7_offline.py": 2661,
-    "scripts/m7_qualify.py": 2804,
+    "scripts/m7_qualify.py": 2780,
     "scripts/m8_check.py": 1943,
     "scripts/m8_lab/m8_lab.py": 1069
   },
@@ -176,7 +176,7 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1153,
     "crates/pqvcs-wire-proofs/src/protected_proof/tests.rs": 1200,
     "docs/m4/test_python_replay.py": 1125,
-    "scripts/automation/test_prune_target_cache.py": 1917,
+    "scripts/automation/test_prune_target_cache.py": 1913,
     "scripts/experiment-2/selftest.sh": 1164
   }
 }

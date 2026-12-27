@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from resolve_registry import HEADER_END, REGISTRY, merge, parse
+from scripts.automation.resolve_registry import HEADER_END, REGISTRY, merge, parse
 
 
 BASE = HEADER_END + "pub mod a;\npub use ext_crate::m;\npub mod z;\n\npub use a::A;\npub use m::M;\n"

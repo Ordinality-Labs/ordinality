@@ -11,8 +11,8 @@ import time
 import uuid
 from pathlib import Path
 
-from installed_tool import codex_command, installed_tool
-from pr_brief import fetch, repair_packet
+from scripts.automation.installed_tool import codex_command, installed_tool
+from scripts.automation.pr_brief import fetch, repair_packet
 
 
 PROMPT = """Repair this PR locally in one pass. This task supersedes earlier tasks.

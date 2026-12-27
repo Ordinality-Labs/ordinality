@@ -89,10 +89,12 @@ class CheckPythonImportsTests(unittest.TestCase):
         )
         self.assertEqual(CHECKER.find_violations_in_source(source, "clean.py"), [])
 
-    def test_prefilter_skips_ast_parse_on_non_candidates(self) -> None:
+    def test_parses_all_python_files_for_static_imports(self) -> None:
         source = (
             "import sys\n"
             "from pathlib import Path\n"
+            "import jsonschema\n"
+            "from playwright.sync_api import sync_playwright\n"
             "def main() -> int:\n"
             "    items = []\n"
             "    items.append(Path('foo'))\n"
@@ -101,9 +103,67 @@ class CheckPythonImportsTests(unittest.TestCase):
         with mock.patch.object(
             CHECKER.ast,
             "parse",
-            side_effect=AssertionError("ast.parse should not run when prefilter rejects"),
-        ):
+            wraps=CHECKER.ast.parse,
+        ) as parse_mock:
             self.assertEqual(CHECKER.find_violations_in_source(source, "clean.py"), [])
+        self.assertEqual(parse_mock.call_count, 1)
+
+    def test_rejects_bare_local_imports_outside_and_inside_try_except(self) -> None:
+        source = (
+            "import qualify_common\n"
+            "from automation import stitch_snapshot\n"
+            "try:\n"
+            "    from scripts.automation import stitch_snapshot as ok_snap\n"
+            "except ModuleNotFoundError:\n"
+            "    import stitch_snapshot\n"
+            "    from prototype_docs_audit import README_MD\n"
+        )
+        violations = CHECKER.find_violations_in_source(source, "scripts/example.py")
+        self.assertEqual([line for line, _ in violations], [1, 2, 6, 7])
+        for _, msg in violations:
+            self.assertIn("disallowed bare non-root local import", msg)
+
+    def test_rejects_script_local_sibling_module_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            (tmp_dir / "sibling_helper.py").write_text("X = 1\n", encoding="utf-8")
+            caller = tmp_dir / "caller.py"
+            caller.write_text(
+                "import sibling_helper\n"
+                "from sibling_helper import X\n",
+                encoding="utf-8",
+            )
+            violations = CHECKER.check_file(caller, display_path="tmp/caller.py")
+            self.assertEqual([line for line, _ in violations], [1, 2])
+            self.assertIn("sibling_helper", violations[0][1])
+            self.assertIn("sibling_helper", violations[1][1])
+
+    def test_rejects_missing_init_py_in_python_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_scripts = Path(tmp) / "scripts"
+            sub_pkg = tmp_scripts / "missing_pkg"
+            sub_pkg.mkdir(parents=True)
+            (tmp_scripts / "__init__.py").write_text("", encoding="utf-8")
+            tool = sub_pkg / "tool.py"
+            tool.write_text("import sys\n", encoding="utf-8")
+
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(CHECKER, "DEFAULT_SCAN_ROOTS", (tmp_scripts,)),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                rc_missing = CHECKER.main([])
+            self.assertEqual(rc_missing, 1)
+            self.assertIn("missing_pkg/__init__.py", stderr_buf.getvalue())
+
+            (sub_pkg / "__init__.py").write_text("", encoding="utf-8")
+            stdout_buf = io.StringIO()
+            with (
+                mock.patch.object(CHECKER, "DEFAULT_SCAN_ROOTS", (tmp_scripts,)),
+                contextlib.redirect_stdout(stdout_buf),
+            ):
+                rc_ok = CHECKER.main([])
+            self.assertEqual(rc_ok, 0)
 
     def test_prefilter_parity_across_aliases_multiline_and_comments(self) -> None:
         samples = [
@@ -302,17 +362,18 @@ class CheckPythonImportsTests(unittest.TestCase):
         self.assertEqual(walk_mock.call_count, 1)
         self.assertEqual([line for line, _ in violations], [2, 4])
 
-    def test_candidate_syntax_error_reported_and_non_candidate_bypassed(self) -> None:
+    def test_syntax_error_reported_for_any_python_file(self) -> None:
         candidate_broken = "import sys\nsys.path.insert(0, '/tmp'\n"
         violations = CHECKER.find_violations_in_source(candidate_broken, "broken_candidate.py")
         self.assertEqual(len(violations), 1)
         self.assertIn("failed to parse Python file", violations[0][1])
 
         non_candidate_broken = "def broken(:\n    pass\n"
-        self.assertEqual(
-            CHECKER.find_violations_in_source(non_candidate_broken, "broken_non_candidate.py"),
-            [],
+        non_cand_violations = CHECKER.find_violations_in_source(
+            non_candidate_broken, "broken_non_candidate.py"
         )
+        self.assertEqual(len(non_cand_violations), 1)
+        self.assertIn("failed to parse Python file", non_cand_violations[0][1])
 
     def test_check_file_reuses_display_path_without_duplicate_resolve(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

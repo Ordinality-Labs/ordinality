@@ -12,20 +12,12 @@ import tomllib
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        shell_path,
-        write_executable,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        shell_path,
-        write_executable,
-    )
+from scripts.automation.githooks_test_support import (
+    GitHooksTestBase,
+    ROOT,
+    shell_path,
+    write_executable,
+)
 
 
 class CargoEnvConfigTest(GitHooksTestBase):

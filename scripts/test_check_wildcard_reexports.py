@@ -304,6 +304,37 @@ class CheckWildcardReexportsTests(unittest.TestCase):
                 self.test_repo_tree_passes_wildcard_check()
                 main_mock.assert_called_once_with([])
 
+    def test_default_scan_includes_crates_and_sidecars_and_skips_target(self) -> None:
+        repo_files = CHECKER.iter_rust_files([])
+        rel_paths = {p.relative_to(ROOT).as_posix() for p in repo_files}
+        self.assertIn("sidecars/sentry-telemetry/src/lib.rs", rel_paths)
+        self.assertIn("sidecars/ord-tui/src/lib.rs", rel_paths)
+        self.assertTrue(any(p.startswith("crates/") for p in rel_paths))
+        self.assertFalse(any("/target/" in p for p in rel_paths))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            crate_file = tmp_root / "crates" / "demo" / "src" / "lib.rs"
+            crate_file.parent.mkdir(parents=True)
+            crate_file.write_text("pub use crate::inner::Item;\n", encoding="utf-8")
+
+            sidecar_file = tmp_root / "sidecars" / "demo-sidecar" / "src" / "lib.rs"
+            sidecar_file.parent.mkdir(parents=True)
+            sidecar_file.write_text("use crate::bad::*;\n", encoding="utf-8")
+
+            target_file = tmp_root / "sidecars" / "demo-sidecar" / "target" / "debug" / "gen.rs"
+            target_file.parent.mkdir(parents=True)
+            target_file.write_text("use crate::ignored::*;\n", encoding="utf-8")
+
+            with mock.patch.object(CHECKER, "ROOT", tmp_root):
+                discovered = CHECKER.iter_rust_files([])
+                self.assertEqual(discovered, [crate_file, sidecar_file])
+                stderr_buf = io.StringIO()
+                with contextlib.redirect_stderr(stderr_buf):
+                    rc = CHECKER.main([])
+                self.assertEqual(rc, 1)
+                self.assertIn("sidecars/demo-sidecar/src/lib.rs:1:", stderr_buf.getvalue())
+
     def test_repo_tree_passes_wildcard_check(self) -> None:
         receipt_path = _env_path(ENV_WILDCARD_REEXPORTS_RECEIPT)
         if receipt_path is not None:

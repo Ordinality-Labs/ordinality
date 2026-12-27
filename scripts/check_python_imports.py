@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
-"""Guardrail: forbid runtime sys.path mutations and dynamic module loaders in scripts/ and docs/.
+"""Guardrail: enforce canonical repo-root Python imports in scripts/ and docs/.
 
 All first-party Python modules under ``scripts/`` and ``docs/`` are proper packages
-rooted at the repository root (configured via ``pyproject.toml``). Mutating
-``sys.path`` or dynamically loading modules via ``importlib`` / ``runpy`` / ``__import__``
-at import or execution time obscures module origins and cross-module references from
-static analysis and IDE indexers.
+rooted at the repository root (configured via ``pyproject.toml``). This guardrail:
+1. Forbids runtime ``sys.path.insert`` / ``sys.path.append`` mutations and dynamic
+   module loaders (``importlib``, ``runpy``, ``__import__``).
+2. Parses every scanned Python file and rejects any static ``import`` or
+   ``from ... import`` statement that resolves only via a script-local directory
+   instead of the repository root, standard library, or installed third-party
+   packages.
+3. Verifies that every directory under ``scripts/`` and ``docs/`` containing
+   scanned Python files includes an ``__init__.py`` package marker.
 
 Usage:
   python3 scripts/check-python-imports.py                # scan scripts/ and docs/
   python3 scripts/check-python-imports.py path1 path2    # scan explicit files or directories
-
-Performance & scope:
-  Files without a conservative text-level candidate match (``sys`` and ``path``
-  plus ``insert`` or ``append``, matching a ``path.<method>`` attribute access or
-  ``from sys import``, or a dynamic-loader token) skip ``ast.parse``.
-  Consequently, this guardrail only reports ``SyntaxError`` on candidate files;
-  general Python syntax validation is handled separately by Python compilation
-  and test checks.
 """
 
 from __future__ import annotations
@@ -122,10 +119,108 @@ def _dotted_name_parts(node: ast.AST) -> list[str] | None:
     return None
 
 
-def find_violations_in_source(source: str, display_path: str) -> list[tuple[int, str]]:
-    """Return ``(line_no, message)`` violations for ``sys.path`` mutations and dynamic loaders."""
-    if not has_sys_path_mutation_candidate(source) and not has_dynamic_loader_candidate(source):
-        return []
+def _collect_local_non_root_modules(
+    roots: tuple[Path, ...] = DEFAULT_SCAN_ROOTS,
+) -> frozenset[str]:
+    """Return non-root local module/package top-level names under ``roots``."""
+    names: set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for py_file in root.rglob("*.py"):
+            if "__pycache__" in py_file.parts:
+                continue
+            rel_parts = py_file.relative_to(root).parts
+            for part in rel_parts[:-1]:
+                names.add(part)
+            if py_file.stem != "__init__":
+                names.add(py_file.stem)
+    return frozenset(names)
+
+
+_DEFAULT_LOCAL_MODULES: frozenset[str] | None = None
+
+
+def _get_default_local_modules() -> frozenset[str]:
+    global _DEFAULT_LOCAL_MODULES
+    if _DEFAULT_LOCAL_MODULES is None:
+        _DEFAULT_LOCAL_MODULES = _collect_local_non_root_modules(DEFAULT_SCAN_ROOTS)
+    return _DEFAULT_LOCAL_MODULES
+
+
+def _is_bare_local_import(
+    module_name: str,
+    *,
+    file_dir: Path | None = None,
+    local_modules: frozenset[str] | None = None,
+    repo_root: Path = ROOT,
+) -> bool:
+    """Return True if ``module_name`` resolves only via a non-root local directory."""
+    top = module_name.split(".", 1)[0]
+    if not top or top in sys.stdlib_module_names:
+        return False
+    if (repo_root / top).is_dir() or (repo_root / f"{top}.py").is_file():
+        return False
+    resolved_local = (
+        _get_default_local_modules() if local_modules is None else local_modules
+    )
+    if top in resolved_local:
+        return True
+    if file_dir is not None:
+        if file_dir.is_relative_to(repo_root):
+            cur = file_dir
+            while cur != repo_root and cur != cur.parent:
+                if (cur / f"{top}.py").is_file() or (cur / top / "__init__.py").is_file():
+                    return True
+                cur = cur.parent
+        else:
+            if (file_dir / f"{top}.py").is_file() or (file_dir / top / "__init__.py").is_file():
+                return True
+    return False
+
+
+def find_missing_init_files(
+    files: list[Path],
+    *,
+    roots: tuple[Path, ...] = DEFAULT_SCAN_ROOTS,
+) -> list[tuple[str, int, str]]:
+    """Verify every directory under ``roots`` containing scanned Python files has ``__init__.py``."""
+    checked_dirs: set[Path] = set()
+    for path in files:
+        for root in roots:
+            if path.is_relative_to(root):
+                cur = path.parent
+                while cur != root and cur != cur.parent:
+                    checked_dirs.add(cur)
+                    cur = cur.parent
+                checked_dirs.add(root)
+                break
+
+    violations: list[tuple[str, int, str]] = []
+    for directory in sorted(checked_dirs):
+        if not (directory / "__init__.py").is_file():
+            try:
+                rel_dir = directory.relative_to(ROOT).as_posix()
+            except ValueError:
+                rel_dir = directory.as_posix()
+            violations.append(
+                (
+                    f"{rel_dir}/__init__.py",
+                    1,
+                    f"missing `__init__.py` package marker in Python directory `{rel_dir}`",
+                )
+            )
+    return violations
+
+
+def find_violations_in_source(
+    source: str,
+    display_path: str,
+    *,
+    file_dir: Path | None = None,
+    local_modules: frozenset[str] | None = None,
+) -> list[tuple[int, str]]:
+    """Return ``(line_no, message)`` violations for ``sys.path`` mutations, dynamic loaders, and bare local imports."""
     try:
         tree = ast.parse(source, filename=display_path)
     except SyntaxError as exc:
@@ -141,6 +236,7 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
         "__import__": {"__import__"},
     }
     candidate_calls: list[tuple[int, ast.expr]] = []
+    violations: list[tuple[int, str]] = []
 
     def _bind(local_name: str, target: str) -> None:
         bindings.setdefault(local_name, set()).add(target)
@@ -155,7 +251,31 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
                 else:
                     top = alias.name.split(".", 1)[0]
                     _bind(top, top)
+                if _is_bare_local_import(
+                    alias.name,
+                    file_dir=file_dir,
+                    local_modules=local_modules,
+                ):
+                    violations.append(
+                        (
+                            node.lineno,
+                            f"disallowed bare non-root local import `import {alias.name}` "
+                            "(use canonical repo-root imports anchored at `scripts` or `docs`)",
+                        )
+                    )
         elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.level == 0 and _is_bare_local_import(
+                node.module,
+                file_dir=file_dir,
+                local_modules=local_modules,
+            ):
+                violations.append(
+                    (
+                        node.lineno,
+                        f"disallowed bare non-root local import `from {node.module} import ...` "
+                        "(use canonical repo-root imports anchored at `scripts` or `docs`)",
+                    )
+                )
             if node.module == "sys":
                 for alias in node.names:
                     if alias.name == "path":
@@ -168,7 +288,6 @@ def find_violations_in_source(source: str, display_path: str) -> list[tuple[int,
         elif isinstance(node, ast.Call):
             candidate_calls.append((node.lineno, node.func))
 
-    violations: list[tuple[int, str]] = []
     for lineno, func in candidate_calls:
         if isinstance(func, ast.Attribute) and func.attr in DISALLOWED_METHODS:
             target = func.value
@@ -231,17 +350,27 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
-def check_file(path: Path, display_path: str | None = None) -> list[tuple[int, str]]:
+def check_file(
+    path: Path,
+    display_path: str | None = None,
+    *,
+    local_modules: frozenset[str] | None = None,
+) -> list[tuple[int, str]]:
     resolved_display = display_path if display_path is not None else _display_path(path)
     source = path.read_text(encoding="utf-8", errors="replace")
-    return find_violations_in_source(source, resolved_display)
+    return find_violations_in_source(
+        source,
+        resolved_display,
+        file_dir=path.parent,
+        local_modules=local_modules,
+    )
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Forbid runtime sys.path.insert / sys.path.append mutations and dynamic "
-            "module loaders in scripts/ and docs/."
+            "Enforce canonical repo-root Python imports, package __init__.py markers, "
+            "and forbid runtime sys.path mutations and dynamic module loaders in scripts/ and docs/."
         )
     )
     parser.add_argument(
@@ -272,23 +401,30 @@ def main(argv: list[str] | None = None) -> int:
             receipt_path.unlink()
 
     files = iter_python_files(parsed.paths)
+    local_modules = _collect_local_non_root_modules(DEFAULT_SCAN_ROOTS)
     all_violations: list[tuple[str, int, str]] = []
 
     for path in files:
         rel = _display_path(path)
-        for line_no, message in check_file(path, display_path=rel):
+        for line_no, message in check_file(
+            path,
+            display_path=rel,
+            local_modules=local_modules,
+        ):
             all_violations.append((rel, line_no, message))
+
+    all_violations.extend(find_missing_init_files(files, roots=DEFAULT_SCAN_ROOTS))
 
     if all_violations:
         print(
-            f"ERROR: Found {len(all_violations)} disallowed runtime sys.path mutation or dynamic import violation(s):",
+            f"ERROR: Found {len(all_violations)} Python import hygiene violation(s):",
             file=sys.stderr,
         )
         for rel, line_no, message in all_violations:
             print(f"  {rel}:{line_no}: {message}", file=sys.stderr)
         print(
             "Use static package-qualified imports (e.g. `from docs.m7 import ...` or `from scripts import ...`) "
-            "instead of mutating sys.path or loading modules dynamically at runtime.",
+            "and ensure every Python directory under scripts/ and docs/ contains `__init__.py`.",
             file=sys.stderr,
         )
         return 1
@@ -304,7 +440,9 @@ def main(argv: list[str] | None = None) -> int:
             },
         )
 
-    print(f"OK: 0 runtime sys.path mutations or dynamic loaders across {len(files)} Python file(s).")
+    print(
+        f"OK: 0 Python import hygiene violations across {len(files)} Python file(s)."
+    )
     return 0
 
 

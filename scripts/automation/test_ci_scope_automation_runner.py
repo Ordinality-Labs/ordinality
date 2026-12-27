@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     CiScopeTestBase,
     ROOT,
     SCRIPT,
@@ -468,10 +468,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
 
     def test_automation_runner_maps_every_test_module_referenced_repo_path(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         discovered = run_tests.discover_test_modules(automation_dir)
         checked_pairs = 0
@@ -495,10 +492,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
 
     def test_automation_runner_path_selection_and_fail_open(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         discovered = run_tests.discover_test_modules(automation_dir)
         expected_discovered = sorted(
@@ -721,10 +715,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
 
     def test_automation_runner_maps_all_ci_scope_automation_patterns_and_scripts(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         discovered = run_tests.discover_test_modules(automation_dir)
         discovered_set = set(discovered)

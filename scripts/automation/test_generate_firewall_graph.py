@@ -17,10 +17,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
-except ModuleNotFoundError:
-    from harness_helpers import write_stub_binary as _write_stub_binary
+from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
 
 from scripts import generate_firewall_graph as MOD
 

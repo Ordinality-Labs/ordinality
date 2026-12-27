@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from installed_tool import installed_tool
+from scripts.automation.installed_tool import installed_tool
 
 
 REGISTRY = "crates/pqvcs-server-proofs-change/src/lib.rs"

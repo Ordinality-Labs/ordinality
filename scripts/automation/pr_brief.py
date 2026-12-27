@@ -8,7 +8,7 @@ import subprocess
 import sys
 from itertools import combinations
 
-from installed_tool import installed_tool
+from scripts.automation.installed_tool import installed_tool
 
 
 FIELDS = """

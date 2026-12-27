@@ -28,8 +28,12 @@ V1_PROOF = ROOT / "crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp"
 
 
 def run_helper(*args: object, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{ROOT}{os.pathsep}{existing_pp}" if existing_pp else str(ROOT)
     result = subprocess.run(
         [sys.executable, str(HELPER), *[str(arg) for arg in args]],
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,

@@ -20,24 +20,14 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-try:
-    from scripts.cli_docs_parity import (
-        ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
-        build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
-        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
-        load_clap_cli_schema, load_clap_cli_schema_details,
-    )
-except ModuleNotFoundError:
-    from cli_docs_parity import (  # type: ignore[import-not-found,no-redef]
-        ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
-        build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
-        check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
-        extract_action_readme_io, extract_action_yaml_io,
-        extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
-        load_clap_cli_schema, load_clap_cli_schema_details,
-    )
+from scripts.cli_docs_parity import (
+    ACTION_PARITY_NAMES, ACTION_TABLE_ROW_RE, YAML_ITEM_RE, YAML_SECTION_RE,
+    build_sign_surface, check_action_manifests_against_readmes, check_duplicate_guide_headings,
+    check_extra_cli_docs, check_guide_subcommands_and_flags, check_pqvcs_sign_docs,
+    extract_action_readme_io, extract_action_yaml_io,
+    extract_markdown_section_by_heading as _extract_markdown_section_by_heading,
+    load_clap_cli_schema, load_clap_cli_schema_details,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"

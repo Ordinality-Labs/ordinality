@@ -18,10 +18,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-try:
-    from scripts import release_workflow_test_support as wf_support
-except ModuleNotFoundError:
-    import release_workflow_test_support as wf_support
+from scripts import release_workflow_test_support as wf_support
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts" / "install-ord.sh"

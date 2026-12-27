@@ -791,10 +791,7 @@ def build_snapshot(
 
 
 def _import_support() -> Any:
-    try:
-        from scripts.automation import stitch_snapshot_support
-    except ModuleNotFoundError:
-        import stitch_snapshot_support
+    from scripts.automation import stitch_snapshot_support
     return stitch_snapshot_support
 
 
@@ -839,10 +836,7 @@ def run_offline_check(repo_root: Path) -> list[str]:
 
 
 def _import_workspace_map() -> Any:
-    try:
-        from scripts.automation import stitch_workspace_map
-    except ModuleNotFoundError:
-        import stitch_workspace_map
+    from scripts.automation import stitch_workspace_map
     return stitch_workspace_map
 
 

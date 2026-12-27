@@ -10,10 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation import macos_weighted_shard as mws
-except ModuleNotFoundError:
-    import macos_weighted_shard as mws
+from scripts.automation import macos_weighted_shard as mws
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX_WEIGHTS_FILE = ROOT / ".config" / "linux-shard-weights.json"

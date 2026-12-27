@@ -3,8 +3,8 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-import pr_brief
-from review_check import CORE, SIM, review
+from scripts.automation import pr_brief
+from scripts.automation.review_check import CORE, SIM, review
 
 
 def pull(number, path, **updates):

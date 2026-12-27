@@ -15,6 +15,9 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  PYTHONPATH: .
+
 jobs:
   build:
     name: Audit and package prototypes

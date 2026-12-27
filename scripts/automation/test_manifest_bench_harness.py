@@ -16,10 +16,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CRATES_DIR = REPO_ROOT / "crates"
 
-try:
-    from scripts.automation import run_tests
-except ModuleNotFoundError:
-    import run_tests
+from scripts.automation import run_tests
 
 
 def check_manifest_bench_harnesses(manifest_path: Path) -> list[str]:

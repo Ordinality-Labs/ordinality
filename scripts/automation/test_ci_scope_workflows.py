@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
     BASH,
     CHECK_WORKFLOW,
@@ -702,7 +702,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             self.assertIn(expected, config_lines)
 
     def test_appliance_container_scope_and_workflow_contract(self) -> None:
-        from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
+        from scripts.automation.ci_scope_pulumi_test import LINUX_GATE_BASE_ENV
 
         for path in (
             "deploy/appliance/Dockerfile",

@@ -13,10 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts.qualify_common import expect_condition as _expect
-except ModuleNotFoundError:
-    from qualify_common import expect_condition as _expect
+from scripts.qualify_common import expect_condition as _expect
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"

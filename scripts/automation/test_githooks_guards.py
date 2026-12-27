@@ -8,46 +8,25 @@ import subprocess
 import sys
 import unittest
 
-try:
-    from scripts.automation.githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        LEGACY_BRAND,
-        LEGACY_DOT,
-        LEGACY_WORD,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        LEGACY_BRAND,
-        LEGACY_DOT,
-        LEGACY_WORD,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        shell_path,
-        write_executable,
-        write_text,
-    )
+from scripts.automation.githooks_test_support import (
+    BAD_EMAIL,
+    BAD_LINUX_HOME,
+    GitHooksTestBase,
+    LEGACY_BRAND,
+    LEGACY_DOT,
+    LEGACY_WORD,
+    NOREPLY_EMAIL,
+    PINNED_SHA,
+    ROOT,
+    ZERO_OID,
+    assert_shared_deps_metadata,
+    cargo_stub_script,
+    git,
+    link_tool,
+    shell_path,
+    write_executable,
+    write_text,
+)
 
 
 class GitHooksGuardsTest(GitHooksTestBase):

@@ -11,10 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.harness_helpers import write_executable
-except ModuleNotFoundError:
-    from harness_helpers import write_executable
+from scripts.automation.harness_helpers import write_executable
 
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
 

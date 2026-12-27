@@ -14,6 +14,7 @@ set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+export PYTHONPATH="${repo_root}${PYTHONPATH:+:${PYTHONPATH}}"
 
 remote_name="${1:-}"
 

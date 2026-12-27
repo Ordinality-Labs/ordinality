@@ -19,6 +19,9 @@ concurrency:
   group: check-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'full-ci')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  PYTHONPATH: .
+
 jobs:
   scope:
     name: check (scope)

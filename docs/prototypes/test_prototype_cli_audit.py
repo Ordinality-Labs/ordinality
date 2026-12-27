@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -119,6 +120,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[2]
         ok_proc = subprocess.run(
             [sys.executable, str(repo_root / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
+            env={**os.environ, "PYTHONPATH": str(repo_root)},
             text=True,
             capture_output=True,
             check=False,
@@ -130,6 +132,8 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake_repo = Path(tmp)
             (fake_repo / "docs" / "prototypes").mkdir(parents=True)
+            (fake_repo / "docs" / "__init__.py").write_text("", encoding="utf-8")
+            (fake_repo / "docs" / "prototypes" / "__init__.py").write_text("", encoding="utf-8")
             for name in ("prototype_audit.py", "prototype_docs_audit.py"):
                 shutil.copy2(repo_root / "docs" / "prototypes" / name, fake_repo / "docs" / "prototypes" / name)
             (fake_repo / "README.md").write_text(
@@ -142,6 +146,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             )
             bad_proc = subprocess.run(
                 [sys.executable, str(fake_repo / "docs" / "prototypes" / "prototype_audit.py"), "--readme-anchors-only"],
+                env={**os.environ, "PYTHONPATH": str(fake_repo)},
                 text=True,
                 capture_output=True,
                 check=False,

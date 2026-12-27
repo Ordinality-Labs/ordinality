@@ -34,20 +34,12 @@ import sys
 from pathlib import Path
 from typing import Mapping
 
-try:
-    from scripts.guard_git import (
-        git_run,
-        list_staged_files,
-        read_staged_blob,
-        resolve_repo_root,
-    )
-except ModuleNotFoundError:
-    from guard_git import (
-        git_run,
-        list_staged_files,
-        read_staged_blob,
-        resolve_repo_root,
-    )
+from scripts.guard_git import (
+    git_run,
+    list_staged_files,
+    read_staged_blob,
+    resolve_repo_root,
+)
 
 SELF_PATH = "scripts/privacy-guard.py"
 SELF_PATHS = frozenset({SELF_PATH, "scripts/privacy_guard.py"})

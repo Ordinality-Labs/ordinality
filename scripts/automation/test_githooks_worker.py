@@ -11,34 +11,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        resolve_preinstalled_rustup_toolchain,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        GitHooksTestBase,
-        ROOT,
-        ZERO_OID,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        resolve_preinstalled_rustup_toolchain,
-        shell_path,
-        write_executable,
-        write_text,
-    )
+from scripts.automation.githooks_test_support import (
+    GitHooksTestBase,
+    ROOT,
+    ZERO_OID,
+    assert_shared_deps_metadata,
+    cargo_stub_script,
+    git,
+    link_tool,
+    resolve_preinstalled_rustup_toolchain,
+    shell_path,
+    write_executable,
+    write_text,
+)
 
 
 class CheckShWorkerHooksTest(GitHooksTestBase):

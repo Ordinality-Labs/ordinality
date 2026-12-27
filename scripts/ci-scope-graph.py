@@ -3,10 +3,29 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 try:
     from scripts.ci_scope_graph import main
 except ModuleNotFoundError:
-    from ci_scope_graph import main
+
+    def main(argv: list[str] | None = None) -> int:
+        args = sys.argv[1:] if argv is None else argv
+        repo_root = Path(__file__).resolve().parents[1]
+        env = os.environ.copy()
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            f"{repo_root}{os.pathsep}{existing}" if existing else str(repo_root)
+        )
+        proc = subprocess.run(
+            [sys.executable, "-m", "scripts.ci_scope_graph", *args],
+            env=env,
+            check=False,
+        )
+        return proc.returncode
 
 
 if __name__ == "__main__":

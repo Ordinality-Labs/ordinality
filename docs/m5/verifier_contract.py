@@ -20,10 +20,7 @@ from typing import Any, Iterator, Mapping
 
 sys.dont_write_bytecode = True  # must precede the local fixture-reader import
 
-try:
-    from docs.m5 import proof_fixture_reader as fixture_reader
-except ModuleNotFoundError:
-    import proof_fixture_reader as fixture_reader
+from docs.m5 import proof_fixture_reader as fixture_reader
 
 CLI_ENVELOPE_SCHEMA = "ordinality.cli.v1"
 LEGACY_PROOF_JSON_ENV = "ORD_LEGACY_PROOF_JSON"

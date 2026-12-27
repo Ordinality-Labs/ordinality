@@ -41,34 +41,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts.guard_git import (
-        collect_deleted_paths,
-        collect_diff_targets,
-        git_run,
-        list_staged_files,
-        list_tracked_files,
-        normalize_rel_path,
-        read_commit_blob,
-        read_commit_blobs_batch,
-        read_staged_blob,
-        resolve_range_tip,
-        resolve_repo_root,
-    )
-except ModuleNotFoundError:
-    from guard_git import (
-        collect_deleted_paths,
-        collect_diff_targets,
-        git_run,
-        list_staged_files,
-        list_tracked_files,
-        normalize_rel_path,
-        read_commit_blob,
-        read_commit_blobs_batch,
-        read_staged_blob,
-        resolve_range_tip,
-        resolve_repo_root,
-    )
+from scripts.guard_git import (
+    collect_deleted_paths,
+    collect_diff_targets,
+    git_run,
+    list_staged_files,
+    list_tracked_files,
+    normalize_rel_path,
+    read_commit_blob,
+    read_commit_blobs_batch,
+    read_staged_blob,
+    resolve_range_tip,
+    resolve_repo_root,
+)
 
 DEFAULT_BASELINE_REL_PATH = "scripts/naming-guard-baseline.json"
 SELF_PATHS = frozenset(

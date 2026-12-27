@@ -267,10 +267,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
 )
 class DocsStaticPrePushHookTest(unittest.TestCase):
     def _setup_instrumented_hook_repo(self):
-        try:
-            from scripts.automation import githooks_test_support
-        except ModuleNotFoundError:
-            import githooks_test_support
+        from scripts.automation import githooks_test_support
 
         githooks_test_support.GitHooksTestBase.setUpClass()
         self.addCleanup(githooks_test_support.GitHooksTestBase.tearDownClass)

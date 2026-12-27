@@ -6,20 +6,12 @@ import shutil
 import subprocess
 import sys
 
-try:
-    from scripts.automation.githooks_test_support import (
-        ROOT,
-        git,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        ROOT,
-        git,
-        write_executable,
-        write_text,
-    )
+from scripts.automation.githooks_test_support import (
+    ROOT,
+    git,
+    write_executable,
+    write_text,
+)
 
 LEGACY_WORD = "s" + "or"
 LEGACY_CAMEL = "S" + "or"

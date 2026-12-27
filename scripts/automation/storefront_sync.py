@@ -23,36 +23,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-try:
-    from scripts.automation import storefront_audit
-    from scripts.automation.storefront_sync_support import (
-        BOT_PR_KEEP_OPEN_LABELS,
-        DEFAULT_BOT_AUTHOR,
-        DEFAULT_STALE_DAYS,
-        BotPrDecision,
-        BotPrTriageResult,
-        StorefrontSyncError,
-        apply_bot_pr_triage as _apply_bot_pr_triage_impl,
-        apply_branch_pruning as _apply_branch_pruning_impl,
-        assert_branch_deletable,
-        classify_bot_pull_requests,
-        resolve_approved_branches,
-    )
-except ModuleNotFoundError:
-    import storefront_audit  # type: ignore[no-redef]
-    from storefront_sync_support import (  # type: ignore[no-redef]
-        BOT_PR_KEEP_OPEN_LABELS,
-        DEFAULT_BOT_AUTHOR,
-        DEFAULT_STALE_DAYS,
-        BotPrDecision,
-        BotPrTriageResult,
-        StorefrontSyncError,
-        apply_bot_pr_triage as _apply_bot_pr_triage_impl,
-        apply_branch_pruning as _apply_branch_pruning_impl,
-        assert_branch_deletable,
-        classify_bot_pull_requests,
-        resolve_approved_branches,
-    )
+from scripts.automation import storefront_audit
+from scripts.automation.storefront_sync_support import (
+    BOT_PR_KEEP_OPEN_LABELS,
+    DEFAULT_BOT_AUTHOR,
+    DEFAULT_STALE_DAYS,
+    BotPrDecision,
+    BotPrTriageResult,
+    StorefrontSyncError,
+    apply_bot_pr_triage as _apply_bot_pr_triage_impl,
+    apply_branch_pruning as _apply_branch_pruning_impl,
+    assert_branch_deletable,
+    classify_bot_pull_requests,
+    resolve_approved_branches,
+)
 
 DEFAULT_REPO = storefront_audit.DEFAULT_REPO
 DEFAULT_API_URL = storefront_audit.DEFAULT_API_URL

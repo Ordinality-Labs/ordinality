@@ -1,9 +1,6 @@
 import shutil
 
-try:
-    from scripts.automation.githooks_test_support import git, shell_path, write_executable, write_text
-except ModuleNotFoundError:
-    from githooks_test_support import git, shell_path, write_executable, write_text
+from scripts.automation.githooks_test_support import git, shell_path, write_executable, write_text
 
 PINNED_SHA = "a" * 40
 

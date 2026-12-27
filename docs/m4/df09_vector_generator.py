@@ -18,22 +18,14 @@ from collections.abc import Mapping, MutableSequence, Sequence
 from pathlib import Path
 from typing import Any
 
-try:
-    from docs.m4 import (
-        python_reader,
-        python_replay,
-        python_trust,
-        test_python_reader as reader_vectors,
-        test_python_replay as replay_vectors,
-        test_python_trust as trust_vectors,
-    )
-except ModuleNotFoundError:
-    import python_reader
-    import python_replay
-    import python_trust
-    import test_python_reader as reader_vectors
-    import test_python_replay as replay_vectors
-    import test_python_trust as trust_vectors
+from docs.m4 import (
+    python_reader,
+    python_replay,
+    python_trust,
+    test_python_reader as reader_vectors,
+    test_python_replay as replay_vectors,
+    test_python_trust as trust_vectors,
+)
 
 SCHEMA = "m4-df09-verifier-manifest/v1"
 GENERATOR = "docs/m4/df09_vector_generator.py"

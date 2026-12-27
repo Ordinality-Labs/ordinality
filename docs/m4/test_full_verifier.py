@@ -163,6 +163,7 @@ class NegativeHandlingUnitTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("full_verifier.py")), str(path)],
                 cwd=str(ROOT),
+                env={**os.environ, "PYTHONPATH": str(ROOT)},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

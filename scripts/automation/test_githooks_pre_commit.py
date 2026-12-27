@@ -10,50 +10,27 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
-    from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
-    from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
-    from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        make_standalone_minimal_path,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
-    from githooks_parallel_test import ParallelPreCommitHooksMixin
-    from githooks_rustfmt_test import RustfmtPreCommitHooksMixin
-    from githooks_test_support import (
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        assert_shared_deps_metadata,
-        cargo_stub_script,
-        git,
-        link_tool,
-        make_standalone_minimal_path,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
-        write_text,
-    )
+from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
+from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
+from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
+from scripts.automation.githooks_test_support import (
+    GitHooksTestBase,
+    NOREPLY_EMAIL,
+    PINNED_SHA,
+    ROOT,
+    assert_shared_deps_metadata,
+    cargo_stub_script,
+    git,
+    link_tool,
+    make_standalone_minimal_path,
+    setup_standalone_packages,
+    shell_path,
+    with_hook_git_env,
+    write_executable,
+    write_npm_stub,
+    write_sidecar_cargo_stub,
+    write_text,
+)
 
 
 class PreCommitHooksTest(

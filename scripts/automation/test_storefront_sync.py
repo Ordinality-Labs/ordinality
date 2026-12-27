@@ -12,16 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation import storefront_audit
-    from scripts.automation import storefront_sync
-    from scripts.automation import test_workflow_concurrency as wf_concurrency
-    from scripts.automation import test_workflow_permissions as wf_permissions
-except ModuleNotFoundError:
-    import storefront_audit  # type: ignore[no-redef]
-    import storefront_sync  # type: ignore[no-redef]
-    import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
-    import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
+from scripts.automation import storefront_audit
+from scripts.automation import storefront_sync
+from scripts.automation import test_workflow_concurrency as wf_concurrency
+from scripts.automation import test_workflow_permissions as wf_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 SYNC_WORKFLOW = ROOT / ".github" / "workflows" / "storefront-sync.yml"

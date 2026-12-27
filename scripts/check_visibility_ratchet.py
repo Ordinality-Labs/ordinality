@@ -33,20 +33,12 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:
-    from scripts.rust_lexer import (
-        skip_balanced as _skip_balanced,
-        skip_item as _skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-        tokenize_rust_structural as _tokenize_rust_structural,
-    )
-except ModuleNotFoundError:
-    from rust_lexer import (
-        skip_balanced as _skip_balanced,
-        skip_item as _skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-        tokenize_rust_structural as _tokenize_rust_structural,
-    )
+from scripts.rust_lexer import (
+    skip_balanced as _skip_balanced,
+    skip_item as _skip_item,
+    tokenize_rust as _shared_tokenize_rust,
+    tokenize_rust_structural as _tokenize_rust_structural,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "visibility-ratchet-baseline.json"

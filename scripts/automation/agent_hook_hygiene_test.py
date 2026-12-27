@@ -25,26 +25,15 @@ TRACKED_HOOK_FILES: tuple[tuple[str, Path], ...] = (
     (".cursor/hooks.json", CURSOR_HOOKS_PATH),
 )
 
-try:
-    from scripts.automation.agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        HOOK_COMMAND_KEYS,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
-        _is_valid_bounded_timeout,
-        _iter_hook_maps,
-    )
-except ModuleNotFoundError:
-    from agent_navigation_hygiene_support import (
-        CLAUDE_EDIT_MATCHER_TOKENS,
-        HOOK_COMMAND_KEYS,
-        MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
-        MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
-        MAX_CLAUDE_SESSION_START_TIMEOUT,
-        _is_valid_bounded_timeout,
-        _iter_hook_maps,
-    )
+from scripts.automation.agent_navigation_hygiene_support import (
+    CLAUDE_EDIT_MATCHER_TOKENS,
+    HOOK_COMMAND_KEYS,
+    MAX_CLAUDE_COMMAND_HOOK_TIMEOUT,
+    MAX_CLAUDE_EDIT_HOOK_TIMEOUT,
+    MAX_CLAUDE_SESSION_START_TIMEOUT,
+    _is_valid_bounded_timeout,
+    _iter_hook_maps,
+)
 
 MAX_TOOL_HOOK_TIMEOUT = 10
 MAX_NON_CLAUDE_HOOK_TIMEOUT = 30

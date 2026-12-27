@@ -15,12 +15,8 @@ from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
-try:
-    from scripts.automation import storefront_audit
-    from scripts.automation import test_workflow_concurrency as wf_concurrency
-except ModuleNotFoundError:
-    import storefront_audit
-    import test_workflow_concurrency as wf_concurrency
+from scripts.automation import storefront_audit
+from scripts.automation import test_workflow_concurrency as wf_concurrency
 
 ROOT = Path(__file__).resolve().parents[2]
 STOREFRONT_WORKFLOW = ROOT / ".github" / "workflows" / "storefront-drift.yml"

@@ -22,6 +22,7 @@ and FIPS 180-4) are explicitly allowed.
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import unittest
@@ -763,9 +764,11 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 any("crates/does-not-exist/src/lib.rs" in v for v in scan_paths(root, ["docs/format-spec/01-test.md"]))
             )
 
+            scanner_env = {**os.environ, "PYTHONPATH": str(REPO)}
             ok_proc = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "--paths-stdin"],
                 input="CONTRIBUTING.md\n",
+                env=scanner_env,
                 text=True,
                 capture_output=True,
                 check=False,
@@ -774,6 +777,7 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
             bad_proc = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "doc_honesty_scanner.py"), "--repo-root", str(root), "README.md"],
+                env=scanner_env,
                 text=True,
                 capture_output=True,
                 check=False,

@@ -12,6 +12,9 @@ concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  PYTHONPATH: .
+
 jobs:
   tier4_rust:
     name: nightly (tier 4 rust & proptest)

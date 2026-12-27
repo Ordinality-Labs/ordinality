@@ -9,10 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.harness_helpers import git, write_text
-except ModuleNotFoundError:
-    from harness_helpers import git, write_text
+from scripts.automation.harness_helpers import git, write_text
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "privacy-guard.py"

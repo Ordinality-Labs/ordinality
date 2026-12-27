@@ -14,14 +14,9 @@ from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
-try:
-    from scripts.automation import ruleset_sync
-    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
-    from scripts.automation.ruleset_sync import EXPECTED_REQUIRED_CHECKS
-except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, strip_yaml_scalar
-    import ruleset_sync
-    from ruleset_sync import EXPECTED_REQUIRED_CHECKS
+from scripts.automation import ruleset_sync
+from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
+from scripts.automation.ruleset_sync import EXPECTED_REQUIRED_CHECKS
 
 ROOT = Path(__file__).resolve().parents[2]
 MERGIFY_CONFIG = ROOT / ".mergify.yml"

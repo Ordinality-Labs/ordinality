@@ -9,10 +9,7 @@ from __future__ import annotations
 
 import hashlib
 
-try:
-    from . import python_reader as pr
-except ImportError:  # direct unittest discovery from docs/m4
-    import python_reader as pr  # type: ignore[no-redef]
+from docs.m4 import python_reader as pr
 
 LEGACY_TAGS: dict[str, bytes] = {
     "action/v1": b"pqvcs/action/v1\0",

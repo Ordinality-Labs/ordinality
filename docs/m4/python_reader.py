@@ -1294,10 +1294,7 @@ def encode_record(record: DecodedRecord) -> bytes:
 
 
 def _legacy_module():
-    try:
-        from . import python_legacy_v1
-    except ImportError:
-        import python_legacy_v1  # type: ignore[no-redef]
+    from docs.m4 import python_legacy_v1
     return python_legacy_v1
 
 def detect_record_type(data: bytes | memoryview) -> str:

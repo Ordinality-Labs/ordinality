@@ -25,40 +25,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-try:
-    from scripts.qualify_common import (
-        SECRET_VALUE_PATTERNS,
-        SENSITIVE_KEY_NAMES,
-        SENSITIVE_KEY_SUFFIXES,
-        HarnessFailure,
-        _compact_key,
-        _json_object_no_duplicates,
-        _key_is_sensitive,
-        bind_validators,
-        fail,
-        load_cached_m8_bundle,
-        load_json_file,
-        sha384_bytes,
-        sha384_file,
-        sha384_json,
-    )
-except ModuleNotFoundError:
-    from qualify_common import (
-        SECRET_VALUE_PATTERNS,
-        SENSITIVE_KEY_NAMES,
-        SENSITIVE_KEY_SUFFIXES,
-        HarnessFailure,
-        _compact_key,
-        _json_object_no_duplicates,
-        _key_is_sensitive,
-        bind_validators,
-        fail,
-        load_cached_m8_bundle,
-        load_json_file,
-        sha384_bytes,
-        sha384_file,
-        sha384_json,
-    )
+from scripts.qualify_common import (
+    SECRET_VALUE_PATTERNS,
+    SENSITIVE_KEY_NAMES,
+    SENSITIVE_KEY_SUFFIXES,
+    HarnessFailure,
+    _compact_key,
+    _json_object_no_duplicates,
+    _key_is_sensitive,
+    bind_validators,
+    fail,
+    load_cached_m8_bundle,
+    load_json_file,
+    sha384_bytes,
+    sha384_file,
+    sha384_json,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
@@ -1860,10 +1842,7 @@ def _load_signal_contract_validator() -> Any:
     if not OPERATIONS_ORACLE_PATH.is_file():
         fail(ERR_PREREQUISITE, "M7-1.6 operations contract oracle is missing", "$.harness.operationsOracle")
     try:
-        try:
-            from scripts import m7_operations_contract as module
-        except ModuleNotFoundError:
-            import m7_operations_contract as module
+        from scripts import m7_operations_contract as module
     except (OSError, ValueError, TypeError, AttributeError, ImportError) as error:
         fail(ERR_PREREQUISITE, f"M7-1.6 operations contract oracle load failed: {error.__class__.__name__}", "$.harness.operationsOracle")
     validator = getattr(module, "validate_signal_case", None)
@@ -2166,10 +2145,7 @@ def load_m8_check_module() -> Any:
     """Load the M8 registry/evidence validators via static package import."""
     if not M8_CHECK_PATH.is_file():
         fail(ERR_PREREQUISITE, "M8 case registry validator is missing", "scripts/m8-check.py")
-    try:
-        from scripts import m8_check as module
-    except ModuleNotFoundError:
-        import m8_check as module
+    from scripts import m8_check as module
     return module
 
 

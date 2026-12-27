@@ -2,7 +2,7 @@ import subprocess
 import sys
 import unittest
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     BASH,
     CiScopeConformanceMixin,
     CiScopeTestBase,

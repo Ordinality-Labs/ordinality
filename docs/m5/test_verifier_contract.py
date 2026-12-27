@@ -40,6 +40,9 @@ _SOCKET_GUARD_ATTRS = (
 def run_verifier(*args: str, cwd: Path | None = None, script: Path = SCRIPT) -> subprocess.CompletedProcess[bytes]:
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    repo_root = str(M5_DIR.parents[1])
+    existing_pp = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
     return subprocess.run(
         [sys.executable, str(script), *args],
         cwd=cwd,

@@ -21,10 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts.qualify_common import CodedPathError
-except ModuleNotFoundError:
-    from qualify_common import CodedPathError
+from scripts.qualify_common import CodedPathError
 
 RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-replay-error/v1"

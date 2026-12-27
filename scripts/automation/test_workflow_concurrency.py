@@ -9,10 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
-except ModuleNotFoundError:
-    from harness_helpers import extract_indented_block, strip_yaml_scalar
+from scripts.automation.harness_helpers import extract_indented_block, strip_yaml_scalar
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"

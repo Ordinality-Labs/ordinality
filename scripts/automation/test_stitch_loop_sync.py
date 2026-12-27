@@ -20,10 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "stitch-loop-sync.yml"
 
-try:
-    from scripts.automation import test_workflow_concurrency as wf_concurrency
-except ModuleNotFoundError:
-    import test_workflow_concurrency as wf_concurrency
+from scripts.automation import test_workflow_concurrency as wf_concurrency
 
 
 from scripts import stitch_loop_sync as SYNC

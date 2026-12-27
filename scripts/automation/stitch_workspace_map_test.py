@@ -9,10 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-try:
-    from scripts.automation import stitch_snapshot
-except ModuleNotFoundError:
-    import stitch_snapshot
+from scripts.automation import stitch_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 

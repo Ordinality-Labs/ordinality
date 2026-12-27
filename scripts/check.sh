@@ -312,7 +312,7 @@ if [[ -n "${ORD_WORKER_CHANGED_FILES_FILE:-}" ]]; then
     worker_changed_files_file="$(resolve_path "$ORD_WORKER_CHANGED_FILES_FILE")"
 fi
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.."; export PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}"
 
 nextest=(cargo nextest run --locked)
 if [[ -n "$compile_only" ]]; then

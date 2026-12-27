@@ -15,12 +15,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from scripts.automation.harness_helpers import write_executable
-except ModuleNotFoundError:
-    from ci_runner_container_contract_test import ContainerImagePinContractMixin
-    from harness_helpers import write_executable
+from scripts.automation.ci_runner_container_contract_test import ContainerImagePinContractMixin
+from scripts.automation.harness_helpers import write_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 SCCACHE_PROBE = ROOT / "scripts" / "sccache-probe.sh"

@@ -2,7 +2,7 @@ import re
 import subprocess
 import sys
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     CHECK_WORKFLOW,
     GRAPH_HELPER,
     ROOT,
@@ -90,10 +90,7 @@ class CiScopeToolchainContractsMixin:
                 self.assertNotIn("cargo nextest --version", job_body)
 
     def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
-        try:
-            from scripts.automation import test_workflow_cache_keys
-        except ModuleNotFoundError:
-            import test_workflow_cache_keys
+        from scripts.automation import test_workflow_cache_keys
         test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
@@ -145,17 +142,11 @@ class CiScopeToolchainContractsMixin:
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
-        try:
-            from scripts.automation import test_workflow_cache_keys
-        except ModuleNotFoundError:
-            import test_workflow_cache_keys
+        from scripts.automation import test_workflow_cache_keys
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
     def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         for path in (".ignore", ".spannercgignore"):
             with self.subTest(path=path):

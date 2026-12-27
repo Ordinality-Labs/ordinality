@@ -8,26 +8,15 @@ import sys
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_test_support import (
-        BAD_EMAIL,
-        GitHooksTestBase,
-        ZERO_OID,
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import (
-        BAD_EMAIL,
-        GitHooksTestBase,
-        ZERO_OID,
-        git,
-        shell_path,
-        write_executable,
-        write_text,
-    )
+from scripts.automation.githooks_test_support import (
+    BAD_EMAIL,
+    GitHooksTestBase,
+    ZERO_OID,
+    git,
+    shell_path,
+    write_executable,
+    write_text,
+)
 
 
 class PrePushZeroDiffTest(GitHooksTestBase):

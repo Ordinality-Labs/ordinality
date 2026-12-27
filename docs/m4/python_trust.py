@@ -26,10 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:
-    from . import python_reader
-except ImportError:  # direct unittest discovery/script use
-    import python_reader  # type: ignore[no-redef]
+from docs.m4 import python_reader
 
 STATUS_VERIFIED = "verified"
 STATUS_INVALID = "invalid"

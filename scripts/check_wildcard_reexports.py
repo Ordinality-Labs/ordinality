@@ -4,7 +4,7 @@
 Usage:
     python3 scripts/check-wildcard-reexports.py [path ...]
 
-Defaults to scanning `crates/` relative to the Ordinality repository root.
+Defaults to scanning `crates/` and `sidecars/` relative to the Ordinality repository root.
 - Production source outside `#[cfg(test)]` / `#![cfg(test)]`: disallows all
   wildcard `use ...::*` and `pub use ...::*` imports.
 - Test targets (`tests/`, `tests.rs`, `*_tests.rs`, and `#[cfg(test)]` /
@@ -21,18 +21,11 @@ import re
 import sys
 from pathlib import Path
 
-try:
-    from scripts.rust_lexer import (
-        skip_balanced,
-        skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-    )
-except ModuleNotFoundError:
-    from rust_lexer import (
-        skip_balanced,
-        skip_item,
-        tokenize_rust as _shared_tokenize_rust,
-    )
+from scripts.rust_lexer import (
+    skip_balanced,
+    skip_item,
+    tokenize_rust as _shared_tokenize_rust,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT_SCHEMA_VERSION = 1
@@ -128,12 +121,14 @@ def is_test_source(path: Path, rel: Path | None = None) -> bool:
 
 
 def iter_rust_files(targets: list[Path]) -> list[Path]:
-    """Collect Rust files from CLI targets or default `crates/` tree."""
+    """Collect Rust files from CLI targets or default `crates/` and `sidecars/` trees."""
     files: list[Path] = []
     if not targets:
-        crates_dir = ROOT / "crates"
-        if crates_dir.is_dir():
-            targets = [crates_dir]
+        targets = [
+            root_dir
+            for root_dir in (ROOT / "crates", ROOT / "sidecars")
+            if root_dir.is_dir()
+        ]
 
     for target in targets:
         if target.is_file():
@@ -141,6 +136,8 @@ def iter_rust_files(targets: list[Path]) -> list[Path]:
                 files.append(target)
         elif target.is_dir():
             for child in sorted(target.rglob("*.rs")):
+                if "target" in child.relative_to(target).parts:
+                    continue
                 if child.is_file():
                     files.append(child)
     return files
@@ -302,7 +299,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "paths",
         nargs="*",
-        help="Optional files or directories to scan (defaults to crates/).",
+        help="Optional files or directories to scan (defaults to crates/ and sidecars/).",
     )
     return parser.parse_args(argv)
 

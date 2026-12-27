@@ -7,8 +7,8 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-import repair_worker as worker
-from installed_tool import installed_tool
+from scripts.automation import repair_worker as worker
+from scripts.automation.installed_tool import installed_tool
 
 
 class WorkerTest(unittest.TestCase):
@@ -71,8 +71,8 @@ class WorkerTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     worker.previous_thread(record, {**binding, **diff})
 
-    @patch("repair_worker.codex_command", new=lambda: ["codex"])
-    @patch("repair_worker.subprocess.Popen")
+    @patch("scripts.automation.repair_worker.codex_command", new=lambda: ["codex"])
+    @patch("scripts.automation.repair_worker.subprocess.Popen")
     def test_one_resume_with_all_fixes_and_no_silent_thread_fallback(self, popen):
         thread = str(uuid.uuid4())
         packet = {"unresolved": [{"path": "a.rs"}], "failures": [{"tests": ["b"]}]}
@@ -89,10 +89,10 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.run_worker(packet, str(uuid.uuid4()), {})
 
-    @patch("repair_worker.check_workspace")
-    @patch("repair_worker.run_worker")
-    @patch("repair_worker.fetch")
-    @patch("repair_worker.repair_packet")
+    @patch("scripts.automation.repair_worker.check_workspace")
+    @patch("scripts.automation.repair_worker.run_worker")
+    @patch("scripts.automation.repair_worker.fetch")
+    @patch("scripts.automation.repair_worker.repair_packet")
     def test_no_dispatch_on_preview_or_incomplete_evidence(self, packet, fetch, run, check):
         fetch.return_value = [{}]
         packet.return_value = dict(head="head", failures=[{}], unresolved=[], incomplete=["checks"],

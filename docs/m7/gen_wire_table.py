@@ -7,10 +7,7 @@ import argparse
 import json
 from pathlib import Path
 
-try:
-    from docs.m7 import wire_table_data as data
-except ModuleNotFoundError:
-    import wire_table_data as data
+from docs.m7 import wire_table_data as data
 
 ROOT = Path(__file__).resolve().parent
 MD = ROOT / "candidate-wire-table.md"

@@ -2,7 +2,7 @@ import json
 import os
 import unittest
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     CiScopeTestBase,
     ZERO_OID,
     expected_check_outputs,

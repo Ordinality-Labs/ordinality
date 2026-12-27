@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import ci_scope_test_support
+from scripts.automation import ci_scope_test_support
 
 BASH = ci_scope_test_support.BASH
 CHECK_WORKFLOW = ci_scope_test_support.CHECK_WORKFLOW

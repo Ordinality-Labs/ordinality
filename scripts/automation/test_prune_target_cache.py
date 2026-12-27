@@ -12,12 +12,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-try:
-    from scripts.automation.prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
-    from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
-except ModuleNotFoundError:
-    from prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
-    from prune_target_cache_macos_test import PruneTargetCacheMacosMixin
+from scripts.automation.prune_target_cache_clippy_test import PruneTargetCacheClippyMixin
+from scripts.automation.prune_target_cache_macos_test import PruneTargetCacheMacosMixin
 
 from scripts import prune_target_cache as _prune_target_cache
 

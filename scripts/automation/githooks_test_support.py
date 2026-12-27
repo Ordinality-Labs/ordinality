@@ -11,18 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.harness_helpers import (
-        git,
-        write_executable as _write_executable,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from harness_helpers import (
-        git,
-        write_executable as _write_executable,
-        write_text,
-    )
+from scripts.automation.harness_helpers import (
+    git,
+    write_executable as _write_executable,
+    write_text,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40

@@ -27,13 +27,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-try:
-    from scripts.automation import stitch_snapshot
-except ModuleNotFoundError:
-    try:
-        from automation import stitch_snapshot
-    except ModuleNotFoundError:
-        import stitch_snapshot
+from scripts.automation import stitch_snapshot
 
 TELEMETRY_SCHEMA = "ordinality.stitch.sync.telemetry.v1"
 DEFAULT_STITCH_API_URL = "https://stitch.googleapis.com/v1/snapshots"

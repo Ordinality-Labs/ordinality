@@ -9,24 +9,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_test_support import GitHooksTestBase
-    from scripts.automation.harness_helpers import git, write_text
-    from scripts.automation.naming_guard_pre_push_test import PrePushNamingGuardHookMixin
-    from scripts.automation.naming_guard_regex_test import (
-        LEGACY_CAMEL_CHANGE,
-        LEGACY_PASCAL_CHANGE,
-        NamingGuardRegexMixin,
-    )
-except ModuleNotFoundError:
-    from githooks_test_support import GitHooksTestBase
-    from harness_helpers import git, write_text
-    from naming_guard_pre_push_test import PrePushNamingGuardHookMixin
-    from naming_guard_regex_test import (
-        LEGACY_CAMEL_CHANGE,
-        LEGACY_PASCAL_CHANGE,
-        NamingGuardRegexMixin,
-    )
+from scripts.automation.githooks_test_support import GitHooksTestBase
+from scripts.automation.harness_helpers import git, write_text
+from scripts.automation.naming_guard_pre_push_test import PrePushNamingGuardHookMixin
+from scripts.automation.naming_guard_regex_test import (
+    LEGACY_CAMEL_CHANGE,
+    LEGACY_PASCAL_CHANGE,
+    NamingGuardRegexMixin,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "naming-guard.py"

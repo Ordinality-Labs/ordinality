@@ -32,10 +32,10 @@ from pathlib import Path
 PROTOTYPE_DIR = Path(__file__).resolve().parent
 
 if __name__ == "__main__" and "--readme-anchors-only" in sys.argv[1:]:
-    try:
-        from prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors  # type: ignore[import-not-found]
-    except ModuleNotFoundError:
-        from docs.prototypes.prototype_docs_audit import README_MD as _FAST_README_MD, audit_readme_anchors as _fast_audit_readme_anchors
+    from docs.prototypes.prototype_docs_audit import (
+        README_MD as _FAST_README_MD,
+        audit_readme_anchors as _fast_audit_readme_anchors,
+    )
     _report = _fast_audit_readme_anchors(PROTOTYPE_DIR, _FAST_README_MD)
     if "--json" in sys.argv[1:]:
         import json
@@ -54,40 +54,22 @@ import json
 import re
 from dataclasses import dataclass
 
-try:
-    from docs.prototypes.prototype_audit_a11y import (
-        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
-        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
-    )
-    from docs.prototypes.prototype_cli_coverage import (
-        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
-        audit_cli_family_prototype_coverage,
-    )
-    from docs.prototypes.prototype_content_audit import (
-        CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
-        audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
-        audit_live_prototype_execution, audit_readme_anchors, collect_prototype_files,
-        extract_ord_commands_from_text, github_heading_slugs, load_forbidden_crypto_tokens,
-        load_ord_cli_schema, validate_ord_command,
-    )
-except ModuleNotFoundError:
-    from prototype_audit_a11y import (  # type: ignore[import-not-found,no-redef]
-        StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
-        audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
-        audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
-    )
-    from prototype_cli_coverage import (  # type: ignore[import-not-found,no-redef]
-        CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
-        audit_cli_family_prototype_coverage,
-    )
-    from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
-        CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
-        audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
-        audit_live_prototype_execution, audit_readme_anchors, collect_prototype_files,
-        extract_ord_commands_from_text, github_heading_slugs, load_forbidden_crypto_tokens,
-        load_ord_cli_schema, validate_ord_command,
-    )
+from docs.prototypes.prototype_audit_a11y import (
+    StructuralA11yParser, _IconAndWordmarkA11yParser, audit_core_suite_structure,
+    audit_html_icon_and_wordmark_a11y, audit_page_structural_a11y, audit_prototype_html_a11y,
+    audit_target_size_rules, audit_walkthrough_chrome_css, audit_walkthrough_structural_a11y,
+)
+from docs.prototypes.prototype_cli_coverage import (
+    CLI_FAMILY_PROTOTYPE_EXCLUSIONS,
+    audit_cli_family_prototype_coverage,
+)
+from docs.prototypes.prototype_content_audit import (
+    CLI_COMMAND_DIRS, CLI_COMMANDS_DIR, CLI_RS, FIREWALL_RS, HOME_STAGING_PATTERNS, README_MD,
+    audit_cli_commands, audit_distribution_honesty, audit_forbidden_crypto,
+    audit_live_prototype_execution, audit_readme_anchors, collect_prototype_files,
+    extract_ord_commands_from_text, github_heading_slugs, load_forbidden_crypto_tokens,
+    load_ord_cli_schema, validate_ord_command,
+)
 
 # One app, split across files: structural checks read these as a single source.
 APP_SCRIPT_FILES = ("app.js", "view-agent-ops.js", "view-trust-hosted.js", "cli-drawer.js")

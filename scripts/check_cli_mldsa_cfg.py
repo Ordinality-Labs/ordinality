@@ -25,10 +25,7 @@ import argparse
 import sys
 from pathlib import Path
 
-try:
-    from scripts.rust_lexer import tokenize_rust as _shared_tokenize_rust
-except ModuleNotFoundError:
-    from rust_lexer import tokenize_rust as _shared_tokenize_rust
+from scripts.rust_lexer import tokenize_rust as _shared_tokenize_rust
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI_CRATES = frozenset(

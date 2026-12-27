@@ -333,10 +333,7 @@ on:
 
     def test_run_tests_maps_repro_workflow_and_manifests_to_this_module(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         discovered = run_tests.discover_test_modules(automation_dir)
         for path in (

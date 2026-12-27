@@ -68,10 +68,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-try:
-    from scripts import prune_target_cache_units as _units
-except ModuleNotFoundError:
-    import prune_target_cache_units as _units
+from scripts import prune_target_cache_units as _units
 
 CLASSIC_HASH_SUFFIX_RE = _units.CLASSIC_HASH_SUFFIX_RE
 HEX_HASH_RE = _units.HEX_HASH_RE

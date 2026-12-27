@@ -5,12 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.ci_scope_secondary_windows_test import WINDOWS_GATE_CASES
-except ModuleNotFoundError:
-    from ci_scope_secondary_windows_test import WINDOWS_GATE_CASES
+from scripts.automation.ci_scope_secondary_windows_test import WINDOWS_GATE_CASES
 
-from ci_scope_test_support import (
+from scripts.automation.ci_scope_test_support import (
     BASE_LINUX_GATE_ENV,
     BASH,
     CHECK_WORKFLOW,

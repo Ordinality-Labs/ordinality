@@ -25,12 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from . import python_reader, python_replay, python_trust
-except ImportError:  # direct script/unittest discovery use
-    import python_reader  # type: ignore[no-redef]
-    import python_replay  # type: ignore[no-redef]
-    import python_trust  # type: ignore[no-redef]
+from docs.m4 import python_reader, python_replay, python_trust
 
 MANIFEST_SCHEMA = "m4-df09-verifier-manifest/v1"
 REPORT_SCHEMA = "m4-df09-verifier-report/v1"

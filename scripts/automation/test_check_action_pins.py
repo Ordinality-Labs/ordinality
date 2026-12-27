@@ -8,10 +8,7 @@ from unittest import mock
 
 from scripts import check_action_pins as CAP
 
-try:
-    from scripts.automation.harness_helpers import write_text
-except ModuleNotFoundError:
-    from harness_helpers import write_text
+from scripts.automation.harness_helpers import write_text
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check-action-pins.py"

@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from installed_tool import installed_tool
+from scripts.automation.installed_tool import installed_tool
 
 
 CORE = "crates/pqvcs-server-proofs/src/"

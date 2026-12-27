@@ -8,48 +8,26 @@ import subprocess
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
-    from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
-    from scripts.automation.githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        git,
-        make_standalone_minimal_path,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
-        write_text,
-    )
-except ModuleNotFoundError:
-    from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
-    from githooks_parallel_test import ParallelPrePushHooksMixin
-    from githooks_test_support import (
-        BAD_EMAIL,
-        BAD_LINUX_HOME,
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
-        PINNED_SHA,
-        ROOT,
-        ZERO_OID,
-        git,
-        make_standalone_minimal_path,
-        setup_standalone_packages,
-        shell_path,
-        with_hook_git_env,
-        write_executable,
-        write_npm_stub,
-        write_sidecar_cargo_stub,
-        write_text,
-    )
+from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
+from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
+from scripts.automation.githooks_test_support import (
+    BAD_EMAIL,
+    BAD_LINUX_HOME,
+    GitHooksTestBase,
+    NOREPLY_EMAIL,
+    PINNED_SHA,
+    ROOT,
+    ZERO_OID,
+    git,
+    make_standalone_minimal_path,
+    setup_standalone_packages,
+    shell_path,
+    with_hook_git_env,
+    write_executable,
+    write_npm_stub,
+    write_sidecar_cargo_stub,
+    write_text,
+)
 
 
 class PrePushHooksTest(

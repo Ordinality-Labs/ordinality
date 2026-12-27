@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -522,6 +523,7 @@ class PositiveRoundTripTests(unittest.TestCase):
             path.write_bytes(data)
             result = subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("python_reader.py")), str(path)],
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2])},
                 check=False,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

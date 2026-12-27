@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci_scope_test_support import BASH, CHECK_WORKFLOW, SCRIPT, git, parse_kv
+from scripts.automation.ci_scope_test_support import BASH, CHECK_WORKFLOW, SCRIPT, git, parse_kv
 
 
 @unittest.skipUnless(

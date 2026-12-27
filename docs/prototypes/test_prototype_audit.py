@@ -895,10 +895,7 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["errors"][0]["anchor"], "building-from-source")
 
 
-try:
-    from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
-except ModuleNotFoundError:
-    from test_prototype_audit_parity import PrototypeAuditParityTest  # type: ignore[import-not-found,no-redef]  # noqa: F401
+from docs.prototypes.test_prototype_audit_parity import PrototypeAuditParityTest
 
 
 if __name__ == "__main__":

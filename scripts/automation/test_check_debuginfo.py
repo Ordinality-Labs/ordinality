@@ -12,10 +12,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
-except ModuleNotFoundError:
-    from harness_helpers import write_stub_binary as _write_stub_binary
+from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"

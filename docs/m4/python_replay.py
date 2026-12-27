@@ -28,11 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-try:
-    from . import python_reader, python_trust
-except ImportError:  # direct unittest discovery/script use
-    import python_reader  # type: ignore[no-redef]
-    import python_trust  # type: ignore[no-redef]
+from docs.m4 import python_reader, python_trust
 
 HASH_WIDTHS = {b"sha384": 48, b"sha512": 64}
 MERGE_ENGINE_ID = b"pqvcs-exact-merge"

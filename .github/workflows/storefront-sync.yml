@@ -46,6 +46,9 @@ concurrency:
   group: storefront-sync-${{ github.run_id }}
   cancel-in-progress: false
 
+env:
+  PYTHONPATH: .
+
 jobs:
   plan:
     name: Dry-run storefront sync and hygiene plan

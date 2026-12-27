@@ -9,10 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-try:
-    from scripts.automation import storefront_audit
-except ModuleNotFoundError:
-    import storefront_audit  # type: ignore[no-redef]
+from scripts.automation import storefront_audit
 
 DEFAULT_BOT_AUTHOR = storefront_audit.DEFAULT_BOT_PR_AUTHOR
 DEFAULT_STALE_DAYS = 7

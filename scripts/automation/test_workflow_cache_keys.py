@@ -3,26 +3,15 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
-try:
-    from scripts.automation.workflow_cache_keys_support import (
-        EXPECTED_ACTIONS_CACHE_SHA,
-        EXPECTED_ACTIONS_CACHE_VERSION,
-        assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
-        assert_mtime_restore_contract,
-        assert_release_and_nightly_restore_shared_rust_caches_readonly,
-        assert_secondary_jobs_restore_cargo_nextest_cache,
-        assert_target_cache_encodes_aws_lc_prefix_state,
-    )
-except ImportError:
-    from workflow_cache_keys_support import (
-        EXPECTED_ACTIONS_CACHE_SHA,
-        EXPECTED_ACTIONS_CACHE_VERSION,
-        assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
-        assert_mtime_restore_contract,
-        assert_release_and_nightly_restore_shared_rust_caches_readonly,
-        assert_secondary_jobs_restore_cargo_nextest_cache,
-        assert_target_cache_encodes_aws_lc_prefix_state,
-    )
+from scripts.automation.workflow_cache_keys_support import (
+    EXPECTED_ACTIONS_CACHE_SHA,
+    EXPECTED_ACTIONS_CACHE_VERSION,
+    assert_macos_job_caches_cargo_nextest_dual_paths_main_only,
+    assert_mtime_restore_contract,
+    assert_release_and_nightly_restore_shared_rust_caches_readonly,
+    assert_secondary_jobs_restore_cargo_nextest_cache,
+    assert_target_cache_encodes_aws_lc_prefix_state,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN_DIRS = (

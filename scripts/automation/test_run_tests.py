@@ -12,11 +12,7 @@ from pathlib import Path
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
-try:
-    from scripts.automation import githooks_test_support, run_tests
-except ModuleNotFoundError:
-    import githooks_test_support
-    import run_tests
+from scripts.automation import githooks_test_support, run_tests
 
 
 class WeightedLptBatchingTest(unittest.TestCase):

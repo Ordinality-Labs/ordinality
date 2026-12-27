@@ -2,7 +2,7 @@ import os
 import re
 import subprocess
 
-from ci_scope_test_support import BASH, CHECK_WORKFLOW, ROOT, git
+from scripts.automation.ci_scope_test_support import BASH, CHECK_WORKFLOW, ROOT, git
 
 
 class CiScopeMacosContractsMixin:

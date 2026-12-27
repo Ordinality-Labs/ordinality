@@ -2,7 +2,7 @@ import re
 import subprocess
 import sys
 
-from ci_scope_test_support import GRAPH_HELPER, ROOT, parse_kv
+from scripts.automation.ci_scope_test_support import GRAPH_HELPER, ROOT, parse_kv
 
 
 class CiScopeWorkflowActionsMixin:
@@ -55,17 +55,11 @@ class CiScopeWorkflowActionsMixin:
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
-        try:
-            from scripts.automation import test_workflow_cache_keys
-        except ModuleNotFoundError:
-            import test_workflow_cache_keys
+        from scripts.automation import test_workflow_cache_keys
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
     def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
-        try:
-            from scripts.automation import run_tests
-        except ModuleNotFoundError:
-            import run_tests
+        from scripts.automation import run_tests
 
         for path in (".ignore", ".spannercgignore"):
             with self.subTest(path=path):
