@@ -138,6 +138,9 @@ runs:
       env:
         INPUT_BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
         INPUT_VERSION: ${{ inputs.version }}
+        ORDINALITY_RELEASE_TAG: ${{ inputs.version || env.ORDINALITY_RELEASE_TAG }}
+        INPUT_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        GH_TOKEN: ${{ inputs.token }}
         GITHUB_TOKEN: ${{ inputs.token }}
       run: 'env -u PQVCS_SIGNING_KEY -u INPUT_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN "$GITHUB_ACTION_PATH/../fetch-preview-binary.sh" --binary pqvcs-sign --dest "$RUNNER_TEMP/pqvcs-sign-prebuilt"'
 
