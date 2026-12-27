@@ -9,9 +9,11 @@ use pqvcs_server_qualification::feature_qualification::{
 };
 use serde_json::Value;
 
+#[cfg(test)]
+use crate::target_args;
 use crate::{
-    evidence_error, feature_args, package_args, push_archive_source_args, target_args, utf8,
-    AdapterError, ArchiveSource, ExecutionEvents, OwnedListedTest,
+    evidence_error, feature_args, package_args, push_archive_source_args, utf8, AdapterError,
+    ArchiveSource, ExecutionEvents, OwnedListedTest,
 };
 
 /// Parse filtered `cargo nextest list --run-ignored all --message-format json`
@@ -75,9 +77,29 @@ pub(crate) fn list_command(
     list_command_with_archive(kind, scope, features, selector, cargo_args, None)
 }
 
+#[cfg(test)]
 pub(crate) fn list_command_with_archive(
     kind: RunKind,
     scope: PackageScope,
+    features: FeatureSelection,
+    selector: &str,
+    cargo_args: &[String],
+    archive: Option<ArchiveSource<'_>>,
+) -> Vec<OsString> {
+    list_command_for_pass(
+        crate::commands::TargetPass {
+            scope,
+            targets: target_args(kind),
+        },
+        features,
+        selector,
+        cargo_args,
+        archive,
+    )
+}
+
+pub(crate) fn list_command_for_pass(
+    pass: crate::commands::TargetPass,
     features: FeatureSelection,
     selector: &str,
     cargo_args: &[String],
@@ -88,9 +110,9 @@ pub(crate) fn list_command_with_archive(
         push_archive_source_args(&mut args, source);
     } else {
         args.push(OsString::from("--locked"));
-        args.extend(package_args(scope).into_iter().map(OsString::from));
+        args.extend(package_args(pass.scope).into_iter().map(OsString::from));
         args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
+        args.extend(os_args(pass.targets));
         args.extend(cargo_args.iter().map(OsString::from));
     }
     args.extend(os_args(&[
@@ -315,10 +337,13 @@ pub(crate) fn load_precomputed_test_list(
                     ));
                 };
                 let lib_binary = package.replace('-', "_");
-                let target_ok = binary == lib_binary
-                    || binary == "integration"
-                    || binary == "unit_backend"
-                    || binary == "backend_integration";
+                let target_ok = (crate::commands::NO_DEFAULT_LIB_PACKAGES.contains(&package)
+                    && binary == lib_binary)
+                    || (crate::commands::NO_DEFAULT_TEST_PACKAGES.contains(&package)
+                        && matches!(
+                            binary,
+                            "integration" | "unit_backend" | "backend_integration"
+                        ));
                 if !allowed_packages.contains(&package)
                     || !target_ok
                     || !selector.contains("backend_")

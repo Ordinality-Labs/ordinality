@@ -247,6 +247,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
     "scripts/doc_honesty_scanner.py",
+    "scripts/doc_honesty_spec_paths.py",
     "scripts/doc_honesty_appliance.py",
     "examples/ci/*",
     "examples/parallel-agents-demo/*",

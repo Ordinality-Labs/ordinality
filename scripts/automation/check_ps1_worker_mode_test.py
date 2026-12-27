@@ -215,9 +215,11 @@ class CheckPs1WorkerModeMixin:
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(
             any(
-                c[:8]
+                c[:10]
                 == [
                     "clippy",
+                    "--config",
+                    "build.rustc-wrapper=''",
                     "--locked",
                     "-p",
                     "pqvcs-server-ops",

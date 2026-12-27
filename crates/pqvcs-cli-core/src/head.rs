@@ -27,7 +27,8 @@ use crate::temp_name;
 const HEAD_FILE: &str = "head";
 
 /// Maximum accepted size of `.ord/head` in bytes.
-const MAX_HEAD_BYTES: u64 = 32 * 1024;
+#[doc(hidden)]
+pub const MAX_HEAD_BYTES: u64 = 32 * 1024;
 
 /// Maximum number of local HEAD transition history entries retained in `.ord/head`.
 #[doc(hidden)]
@@ -63,7 +64,8 @@ pub struct HeadFile {
 }
 
 /// Path to `.ord/head` for `repo`.
-fn head_path(repo: &Repo) -> PathBuf {
+#[doc(hidden)]
+pub fn head_path(repo: &Repo) -> PathBuf {
     repo.dir().join(HEAD_FILE)
 }
 
@@ -90,6 +92,30 @@ pub fn lookup_before(repo: &Repo, op_id: &ObjectId) -> Result<Option<Option<Loca
         .rev()
         .find(|entry| entry.op_id == needle)
         .map(|entry| entry.before.clone()))
+}
+
+/// Atomically writes `head` to `.ord/head` with an empty local transition
+/// history, replacing any corrupt or non-regular entry at `.ord/head`.
+///
+/// Used by `ord verify --repair` after backing up `.ord/`.
+pub fn replace(repo: &Repo, head: &LocalHead) -> Result<(), CliError> {
+    require_write_lock(repo)?;
+    let target = head_path(repo);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_dir() => {
+            fs::remove_dir_all(&target).map_err(|source| io_err(&target, source))?;
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_err(&target, source)),
+    }
+    write_file(
+        repo,
+        &HeadFile {
+            current: head.clone(),
+            history: Vec::new(),
+        },
+    )
 }
 
 /// Atomically writes `head` to `.ord/head`, preserving any existing transition
@@ -202,18 +228,20 @@ pub fn read_file(repo: &Repo) -> Result<Option<HeadFile>, CliError> {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::NotFound) => return Ok(None),
         Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::Branch(
-                ".ord/head must be a regular file".to_owned(),
+            return Err(CliError::corrupt_local_metadata(
+                &path,
+                ".ord/head must be a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
-            return Err(CliError::Branch(
-                ".ord/head exceeds maximum allowed size".to_owned(),
+            return Err(CliError::corrupt_local_metadata(
+                &path,
+                ".ord/head exceeds maximum allowed size",
             ));
         }
         Err(source) => return Err(io_err(&path, source)),
     };
-    parse_head_file(&bytes).map(Some)
+    parse_head_file(&path, &bytes).map(Some)
 }
 
 fn write_file(repo: &Repo, file: &HeadFile) -> Result<(), CliError> {
@@ -274,13 +302,19 @@ fn render_head_file(file: &HeadFile) -> Vec<u8> {
     out
 }
 
-fn parse_head_file(bytes: &[u8]) -> Result<HeadFile, CliError> {
+fn parse_head_file(path: &Path, bytes: &[u8]) -> Result<HeadFile, CliError> {
+    if bytes.is_empty() {
+        return Err(CliError::corrupt_local_metadata(
+            path,
+            "malformed .ord/head: file is empty",
+        ));
+    }
     let mut lines = bytes.split(|&b| b == b'\n');
-    let first_raw = lines
-        .next()
-        .ok_or_else(|| CliError::Branch("malformed .ord/head: file is empty".to_owned()))?;
+    let first_raw = lines.next().ok_or_else(|| {
+        CliError::corrupt_local_metadata(path, "malformed .ord/head: file is empty")
+    })?;
     let first = strip_cr(first_raw);
-    let current = parse_current_line(first)?;
+    let current = parse_current_line(path, first)?;
 
     let mut history = Vec::new();
     for raw in lines {
@@ -291,8 +325,9 @@ fn parse_head_file(bytes: &[u8]) -> Result<HeadFile, CliError> {
         if let Some(entry) = parse_history_line(line) {
             history.push(entry);
         } else {
-            return Err(CliError::Branch(
-                "malformed .ord/head: unrecognized line".to_owned(),
+            return Err(CliError::corrupt_local_metadata(
+                path,
+                "malformed .ord/head: unrecognized line",
             ));
         }
     }
@@ -303,7 +338,7 @@ fn strip_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-fn parse_current_line(line: &[u8]) -> Result<LocalHead, CliError> {
+fn parse_current_line(path: &Path, line: &[u8]) -> Result<LocalHead, CliError> {
     if line == b"detached" {
         return Ok(LocalHead::Detached);
     }
@@ -312,8 +347,9 @@ fn parse_current_line(line: &[u8]) -> Result<LocalHead, CliError> {
     {
         return Ok(LocalHead::Attached(name.to_vec()));
     }
-    Err(CliError::Branch(
-        "malformed .ord/head: expected 'attached <branch>' or 'detached'".to_owned(),
+    Err(CliError::corrupt_local_metadata(
+        path,
+        "malformed .ord/head: expected 'attached <branch>' or 'detached'",
     ))
 }
 
