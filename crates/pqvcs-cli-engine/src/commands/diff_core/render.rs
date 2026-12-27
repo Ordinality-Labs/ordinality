@@ -371,6 +371,11 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
     let mut added: Vec<BufferedDiffLine<'static>> = Vec::new();
 
     for line in &hunk.lines {
+        let display_bytes = if line.has_newline {
+            line.content.strip_suffix(b"\r").unwrap_or(&line.content)
+        } else {
+            &line.content
+        };
         match line.kind {
             HunkLineKind::Delete => {
                 if !added.is_empty() {
@@ -381,7 +386,7 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                     trailing_markers.push("\\ No newline at end of file");
                 }
                 deleted.push(BufferedDiffLine {
-                    body: escape(&line.content),
+                    body: escape(display_bytes),
                     trailing_markers,
                 });
             }
@@ -391,13 +396,13 @@ pub(crate) fn render_hunk_styled(out: &mut String, hunk: &Hunk, style: Style) {
                     trailing_markers.push("\\ No newline at end of file");
                 }
                 added.push(BufferedDiffLine {
-                    body: escape(&line.content),
+                    body: escape(display_bytes),
                     trailing_markers,
                 });
             }
             HunkLineKind::Context => {
                 flush_diff_run(out, &mut deleted, &mut added, style);
-                let _ = writeln!(out, " {}", escape(&line.content));
+                let _ = writeln!(out, " {}", escape(display_bytes));
                 if !line.has_newline {
                     let _ = writeln!(out, "{}", style.dim("\\ No newline at end of file"));
                 }

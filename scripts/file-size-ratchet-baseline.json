@@ -219,7 +219,6 @@
     "crates/pqvcs-cli-engine/src/commands/editor.rs": 250,
     "crates/pqvcs-cli-engine/src/commands/ext_tool.rs": 46,
     "crates/pqvcs-cli-engine/src/commands/file_blame/blob_cache.rs": 76,
-    "crates/pqvcs-cli-engine/src/commands/file_diff/hunk_edit.rs": 38,
     "crates/pqvcs-cli-engine/src/commands/log_graph.rs": 264,
     "crates/pqvcs-cli-engine/src/commands/mergetool.rs": 265,
     "crates/pqvcs-cli-engine/src/commands/shelve_store/mod.rs": 102,
