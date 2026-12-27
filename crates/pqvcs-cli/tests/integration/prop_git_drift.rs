@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::LazyLock;
 
 use pqvcs_cli::commands::save::SaveArgs;
@@ -26,10 +26,9 @@ use proptest::prelude::*;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
     git_id_from_hex as git_id, git_ok, git_refs as refs, git_sync_in_process,
-    init_default_in_process, save_message_in_process, try_git_sync_in_process,
+    init_default_in_process, save_message_in_process, test_git_shim, try_git_sync_in_process,
     try_save_with_git_shim_in_process, write_loose_commit,
 };
-use pqvcs_cli_test_support::git::{init_git, isolate_git, test_git_shim};
 use pqvcs_cli_test_support::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -933,75 +932,7 @@ fn drift_never_loses_a_commit_shard_7() {
     drift_never_loses_a_commit_shard(7);
 }
 
-fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {
-    let mut command = Command::new(&race.exe);
-    command.current_dir(input.ord.work()).args([
-        "update-ref",
-        "refs/heads/test",
-        input.hashes.base.as_str(),
-    ]);
-    race.configure(&mut command, input);
-    isolate_git(&mut command, input.ord);
-    command.output().unwrap()
-}
-
-#[test]
-fn race_git_injects_once_across_update_ref_retries() {
-    let ord = OrdHarness::new("race-git-injects-once");
-    init_git(&ord, "false");
-    write(&ord, "story.txt", b"base\n");
-    git_ok(&ord, &["add", "story.txt"]);
-    git_ok(&ord, &["commit", "-m", "base"]);
-    let base = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
-    let shim = race_git();
-    let injected = [
-        INJECT_MAIN,
-        INJECT_TOPIC,
-        INJECT_PARKED,
-        INJECT_UNMANAGED,
-        INJECT_HEAD,
-    ]
-    .into_iter()
-    .map(|label| (label, base.clone()))
-    .collect();
-    let hashes = Hashes {
-        base: base.clone(),
-        parked: base.clone(),
-        unmanaged: base,
-        injected,
-    };
-    let case = CaseInput {
-        seed: 0,
-        main: RefAction::Injected,
-        topic: RefAction::None,
-        parked: RefAction::None,
-        unmanaged: RefAction::None,
-        head: HeadAction::None,
-        injected_parent_parked: false,
-    };
-    let race = RaceGit::new(&ord, &shim);
-    let input = RaceEnv {
-        ord: &ord,
-        hashes: &hashes,
-        case: &case,
-    };
-    for _ in 0..2 {
-        let output = run_shim_update(&race, input);
-        assert!(
-            output.status.success(),
-            "shim update-ref failed: stdout {}; stderr {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let trace = race.trace();
-    assert_eq!(
-        trace.lines().filter(|line| *line == "done").count(),
-        1,
-        "the shim injected more than once: {trace:?}"
-    );
-}
+mod shim_tests;
 
 // Feature: m3-colocated-git, Property 9: Drift never loses a commit
 #[test]
@@ -1017,81 +948,4 @@ fn drift_regression_detached_head_interference_seed_0() {
         injected_parent_parked: false,
     };
     run_case(template, &case).unwrap();
-}
-
-#[test]
-fn race_git_mutates_loose_refs_packed_refs_and_head_directly() {
-    let ord = OrdHarness::shared("race-git-direct-refs");
-    init_git(&ord, "false");
-    write(&ord, "story.txt", b"base\n");
-    git_ok(&ord, &["add", "story.txt"]);
-    git_ok(&ord, &["commit", "-q", "-m", "base"]);
-    let base = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
-    write(&ord, "story.txt", b"second\n");
-    git_ok(&ord, &["commit", "-q", "-a", "-m", "second"]);
-    let second = text(&git_ok(&ord, &["rev-parse", "--verify", "HEAD"]));
-
-    git_ok(&ord, &["branch", "topic", &base]);
-    git_ok(&ord, &["pack-refs", "--all"]);
-    assert!(!ord.work().join(".git/refs/heads/topic").exists());
-
-    let shim = race_git();
-    let injected = BTreeMap::from([
-        (INJECT_MAIN, base.clone()),
-        (INJECT_TOPIC, second.clone()),
-        (INJECT_PARKED, second.clone()),
-        (INJECT_UNMANAGED, base.clone()),
-        (INJECT_HEAD, base.clone()),
-    ]);
-    let hashes = Hashes {
-        base: base.clone(),
-        parked: base.clone(),
-        unmanaged: base.clone(),
-        injected,
-    };
-    let case = CaseInput {
-        seed: 0,
-        main: RefAction::Injected,
-        topic: RefAction::Delete,
-        parked: RefAction::Injected,
-        unmanaged: RefAction::Delete,
-        head: HeadAction::AttachTopic,
-        injected_parent_parked: false,
-    };
-    let race = RaceGit::new(&ord, &shim);
-    let input = RaceEnv {
-        ord: &ord,
-        hashes: &hashes,
-        case: &case,
-    };
-    let output = run_shim_update(&race, input);
-    assert!(
-        output.status.success(),
-        "shim update-ref failed: stdout {}; stderr {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    // Verify with real Git that packed ref `topic` was deleted, `main` was updated,
-    // nested `refs/ord/parked/main/1` was created, missing `refs/ord/other` delete was ignored,
-    // and HEAD points to refs/heads/topic.
-    let real_refs: BTreeMap<String, String> = String::from_utf8(git_ok(
-        &ord,
-        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
-    ))
-    .unwrap()
-    .lines()
-    .map(|line| {
-        let (name, oid) = line.split_once(' ').unwrap();
-        (name.to_owned(), oid.to_owned())
-    })
-    .collect();
-    assert_eq!(real_refs.get(MAIN_REF), Some(&base));
-    assert_eq!(real_refs.get(TOPIC_REF), None);
-    assert_eq!(real_refs.get(PARKED_REF), Some(&second));
-    assert_eq!(real_refs.get(UNMANAGED_REF), None);
-    assert_eq!(
-        text(&git_ok(&ord, &["symbolic-ref", "HEAD"])),
-        "refs/heads/topic"
-    );
 }
