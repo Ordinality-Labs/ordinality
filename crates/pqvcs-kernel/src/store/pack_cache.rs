@@ -369,9 +369,27 @@ impl PackCache {
         Ok(self.lookup_hit(id, false)?.is_some())
     }
 
-    /// Reads and verifies `id` from fresh cached pack indexes without forcing a
-    /// directory rescan on a miss.
+    /// Reads and verifies `id` from fresh cached pack indexes without calling
+    /// `read_dir_stamp` or forcing a directory rescan on a miss.
     pub(super) fn get_cached(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, KernelError> {
+        let current_gen = self.generation.load(Ordering::Acquire);
+        let index_state = self.current_index_state();
+        if index_state.initialized && index_state.cached_generation == current_gen {
+            let Some((slot, hit)) = index_state.lookup(id) else {
+                return Ok(None);
+            };
+            return self.read_matched_or_refresh(
+                LookupMatch {
+                    state: index_state,
+                    slot,
+                    hit,
+                },
+                id,
+            );
+        }
+        if current_gen == 0 {
+            return Ok(None);
+        }
         self.get_with_rescan(id, false)
     }
 
@@ -389,6 +407,14 @@ impl PackCache {
         let Some(matched) = self.lookup_hit(id, rescan_on_miss)? else {
             return Ok(None);
         };
+        self.read_matched_or_refresh(matched, id)
+    }
+
+    fn read_matched_or_refresh(
+        &self,
+        matched: LookupMatch,
+        id: &ObjectId,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
         match self.read_from_slot(&matched.slot, id, matched.hit) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::NotFound => {
@@ -741,21 +767,6 @@ impl PackCache {
         }
 
         Ok(added_or_modified || removed_any)
-    }
-
-    /// Looks up `id` in `snapshot` and reads its verified payload through this
-    /// cache's bounded handle pool, or returns `Ok(None)` if not present.
-    pub(crate) fn get_with_index_snapshot(
-        &self,
-        id: &ObjectId,
-        snapshot: &PackIndexSnapshot,
-    ) -> Result<Option<Vec<u8>>, KernelError> {
-        let Some((slot, hit)) = snapshot.merged.lookup(id) else {
-            return Ok(None);
-        };
-        let pack = self.get_or_open_pack(slot, id)?;
-        let bytes = pack::read_pack_entry_from_file(&pack, id, hit, Some(&self.delta_cache))?;
-        Ok(Some(bytes))
     }
 
     fn get_or_open_pack(

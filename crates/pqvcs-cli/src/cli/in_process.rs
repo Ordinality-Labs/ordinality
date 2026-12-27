@@ -9,7 +9,7 @@ use clap::CommandFactory;
 use super::{
     color, dispatch, expand_cli_aliases_from, finish_exit_code, help_topic_text, json_command,
     load_ui_preferences, match_fast_path, run_fast_path, run_with_sinks, write_cli_error, Cli,
-    Command,
+    Command, FastPath,
 };
 use crate::commands::proof_show::ProofCommand;
 use crate::commands::{OutputBuffer, RunContext};
@@ -25,6 +25,50 @@ pub struct InProcessOutput {
     pub stdout: Vec<u8>,
     /// Captured standard error bytes.
     pub stderr: Vec<u8>,
+}
+
+fn execute_fast_path_in_process(
+    fast: &FastPath,
+    caller_cwd: &Path,
+    base_ctx: RunContext,
+    stdout_buf: &OutputBuffer,
+    stderr_buf: &OutputBuffer,
+) -> InProcessOutput {
+    let is_json = fast.is_json();
+    let ui_prefs = if is_json {
+        UiPreferences::default()
+    } else {
+        load_ui_preferences(
+            Some(caller_cwd),
+            &fast.change_dir,
+            fast.repository.as_deref(),
+        )
+    };
+    let presentation = Presentation::resolve_with_tty_probes_and_prefs(
+        fast.color,
+        fast.no_pager,
+        None,
+        is_json,
+        fast.verbosity(),
+        &ui_prefs,
+        || base_ctx.stdout_is_terminal(),
+        || base_ctx.stderr_is_terminal(),
+    );
+    let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
+    let result = run_fast_path(
+        fast,
+        Some(caller_cwd),
+        Some((stdout_buf.clone(), stderr_buf.clone())),
+        presentation,
+        ui_prefs.pager,
+    );
+    let finish_ctx = base_ctx.with_presentation(presentation);
+    let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
+    InProcessOutput {
+        exit_code: i32::from(code),
+        stdout: stdout_buf.take_bytes(),
+        stderr: stderr_buf.take_bytes(),
+    }
 }
 
 /// Parses `args` (excluding `argv[0]`) and executes the `ord` CLI in-process
@@ -63,42 +107,33 @@ where
                 stderr: stderr_buf.take_bytes(),
             };
         }
-        if let Some(fast) = match_fast_path(rest) {
-            let is_json = fast.is_json();
-            let ui_prefs = if is_json {
-                UiPreferences::default()
-            } else {
-                load_ui_preferences(
-                    Some(caller_cwd),
-                    &fast.change_dir,
-                    fast.repository.as_deref(),
-                )
-            };
-            let presentation = Presentation::resolve_with_tty_probes_and_prefs(
-                None,
-                false,
-                None,
-                is_json,
-                Verbosity::Normal,
-                &ui_prefs,
-                || base_ctx.stdout_is_terminal(),
-                || base_ctx.stderr_is_terminal(),
-            );
-            let _stderr_color_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
-            let result = run_fast_path(
-                &fast,
-                Some(caller_cwd),
-                Some((stdout_buf.clone(), stderr_buf.clone())),
-                presentation,
-                ui_prefs.pager,
-            );
-            let finish_ctx = base_ctx.with_presentation(presentation);
-            let code = finish_exit_code(result, fast.json_command(), false, &finish_ctx);
+        if let Some(top_help) = super::help::resolve_top_level_help(
+            &raw_args,
+            || base_ctx.stdout_is_terminal(),
+            || base_ctx.stderr_is_terminal(),
+        ) {
+            match top_help.stream {
+                super::help::TopLevelHelpStream::Stdout => {
+                    let _ = base_ctx.write_stdout(top_help.text);
+                }
+                super::help::TopLevelHelpStream::Stderr => {
+                    base_ctx.write_stderr(top_help.text);
+                }
+            }
             return InProcessOutput {
-                exit_code: i32::from(code),
+                exit_code: i32::from(top_help.exit_code),
                 stdout: stdout_buf.take_bytes(),
                 stderr: stderr_buf.take_bytes(),
             };
+        }
+        if let Some(fast) = match_fast_path(rest) {
+            return execute_fast_path_in_process(
+                &fast,
+                caller_cwd,
+                base_ctx,
+                &stdout_buf,
+                &stderr_buf,
+            );
         }
     }
 
@@ -124,6 +159,11 @@ where
             };
         }
     };
+    if let Some(rest) = expanded_args.get(1..)
+        && let Some(fast) = match_fast_path(rest)
+    {
+        return execute_fast_path_in_process(&fast, caller_cwd, base_ctx, &stdout_buf, &stderr_buf);
+    }
 
     let cli = match dispatch::parse_cli_from(&expanded_args) {
         Ok(cli) => cli,

@@ -353,12 +353,14 @@ pub fn parked_message(
     change_prefix: &str,
 ) -> String {
     let first_message_line = message.split(|&byte| byte == b'\n').next().unwrap_or(&[]);
+    let change_escaped = escape(change_prefix.as_bytes());
     format!(
-        "parked {} (git ref {}): {}; get it back with 'ord restore --from {}' or 'git cherry-pick {}'",
+        "parked {} (git ref {}): {}; get it back with 'ord cherry-pick {}', 'ord restore --from {}', or 'git cherry-pick {}'",
         escape(branch),
         escape(git_ref),
         escape(first_message_line),
-        escape(change_prefix.as_bytes()),
+        change_escaped,
+        change_escaped,
         shell_quote(&escape(git_ref))
     )
 }

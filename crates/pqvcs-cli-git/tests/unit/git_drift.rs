@@ -161,7 +161,7 @@ fn parked_message_escapes_git_derived_text() {
     );
     assert_eq!(
         message,
-        "parked parked:feature\\x0ax:2 (git ref refs/ord/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord restore --from zzyxwvut' or 'git cherry-pick 'refs/ord/parked/feature\\x0ax/2''"
+        "parked parked:feature\\x0ax:2 (git ref refs/ord/parked/feature\\x0ax/2): line one\\x1b[31m; get it back with 'ord cherry-pick zzyxwvut', 'ord restore --from zzyxwvut', or 'git cherry-pick 'refs/ord/parked/feature\\x0ax/2''"
     );
     assert!(!message.contains(['\x1b', '\n']));
 }
