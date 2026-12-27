@@ -125,6 +125,7 @@ pub(super) fn build_layout(
 /// Builds the empty layout inside `temp` without per-file or directory syncs,
 /// for callers that populate `temp` further and execute a single staging flush
 /// pass via [`flush_staging_layout`] before atomic rename to `.ord`.
+#[cfg(target_os = "linux")]
 pub(super) fn build_layout_unflushed(
     temp: &Path,
     hash: HashAlgorithm,
@@ -135,28 +136,15 @@ pub(super) fn build_layout_unflushed(
 
 /// Flushes the staged `.ord-init` directory in a single pass before atomic
 /// rename to `.ord`.
+#[cfg(target_os = "linux")]
 pub(super) fn flush_staging_layout(temp: &Path) -> Result<(), CliError> {
-    #[cfg(target_os = "linux")]
-    {
-        let dir = File::open(temp).map_err(|e| CliError::io(temp, e))?;
-        match rustix::fs::syncfs(&dir) {
-            Ok(()) => Ok(()),
-            Err(errno) if errno == rustix::io::Errno::NOSYS || errno == rustix::io::Errno::PERM => {
-                flush_tree_targeted(temp)
-            }
-            Err(errno) => Err(CliError::io(temp, io::Error::from(errno))),
+    let dir = File::open(temp).map_err(|e| CliError::io(temp, e))?;
+    match rustix::fs::syncfs(&dir) {
+        Ok(()) => Ok(()),
+        Err(errno) if errno == rustix::io::Errno::NOSYS || errno == rustix::io::Errno::PERM => {
+            flush_tree_targeted(temp)
         }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let config_path = temp.join("config");
-        let lock_path = temp.join("lock");
-        for path in [&config_path, &lock_path] {
-            let file = File::open(path).map_err(|e| CliError::io(path.as_path(), e))?;
-            file.sync_all()
-                .map_err(|e| CliError::io(path.as_path(), e))?;
-        }
-        flush_dir(temp)
+        Err(errno) => Err(CliError::io(temp, io::Error::from(errno))),
     }
 }
 
@@ -302,7 +290,10 @@ pub(super) fn init_with_setup<T>(
     }
     let temp = make_init_dir(root)?;
     let built = (|| -> Result<T, CliError> {
+        #[cfg(target_os = "linux")]
         build_layout_unflushed(&temp, hash, profile)?;
+        #[cfg(not(target_os = "linux"))]
+        build_layout(&temp, hash, profile)?;
         set_init_metadata_owner(&temp)?;
         let value = {
             #[cfg(target_os = "linux")]
@@ -315,7 +306,10 @@ pub(super) fn init_with_setup<T>(
             let staged = Repo::open_dir(root, &temp, LockMode::Write, None, Some("init"))?;
             setup(&staged)?
         };
+        #[cfg(target_os = "linux")]
         flush_staging_layout(&temp)?;
+        #[cfg(not(target_os = "linux"))]
+        flush_dir(&temp)?;
         validate_repo_owner(&temp)?;
         claim(&target)?;
         match rename_with_retry(&temp, &target) {
