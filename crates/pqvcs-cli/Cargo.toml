@@ -132,6 +132,7 @@ pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }
 clap.workspace = true
 clap_complete.workspace = true
+clap_mangen.workspace = true
 hex.workspace = true
 
 [dev-dependencies]

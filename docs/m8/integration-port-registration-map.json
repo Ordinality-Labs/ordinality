@@ -39,8 +39,8 @@
         "path": "Cargo.toml",
         "role": "shared-manifest",
         "required": true,
-        "bytes": 13773,
-        "sha384": "sha384:4f084b0229ad913fcd6742ea016a2a0574691eac5b701eee290a050ff450b19babaa63be7cb5488d81b5b2cf619ba2ea",
+        "bytes": 13796,
+        "sha384": "sha384:bcc4ffa3a7354f85efbb9423db6b55523dc6154be4c0154cbdb07b198b702314433c923ca76d0d345c3ea352f37cd3e3",
         "notes": "workspace dependency pins, feature requests and workspace membership"
       },
       {
@@ -48,8 +48,8 @@
         "path": "Cargo.lock",
         "role": "lockfile",
         "required": true,
-        "bytes": 52421,
-        "sha384": "sha384:a2847554ee0b14cf17613ace8c8014ee88e5a55df7867333779616f30b1055563457ba55ef5bca0e496778ee94a13cf7",
+        "bytes": 52868,
+        "sha384": "sha384:3009e618d9e8f7ead92c81d711b1e84c43ae7107a6e1b531f9d0f73b839d4b8bde244fb763899a486f649542ca5e5f23",
         "notes": "locked dependency resolution; any mutation requires integrator review"
       },
       {
@@ -66,8 +66,8 @@
         "path": "supply-chain/approved-graph.toml",
         "role": "approved-graph",
         "required": true,
-        "bytes": 47513,
-        "sha384": "sha384:fb7d5cd3ef1303f5a853c2820c53d863a7bddf8843c397639499605de68b50c284911d8712f6bf6f70a90e51d8cfbc3c",
+        "bytes": 47899,
+        "sha384": "sha384:717c93bea2d9a88855a6ae4017c0d93b5c411406488c9b0b047ad768b58b0555b83840664551cfd34cfad1d7a83bc939",
         "notes": "approved package/version/checksum/license/feature universe"
       },
       {
@@ -102,8 +102,8 @@
         "path": "crates/pqvcs-cli/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 5448,
-        "sha384": "sha384:c30de0baaeacc969de64efb0796d23259dbad7e004741c362e10a23f5baa13c86fba1c501ec1bbb808e3e9d6283c8d5a",
+        "bytes": 5477,
+        "sha384": "sha384:4892fd705a5dc132f8d37ca3e503f4ef3ed0a6d6b3e5472ad0cfbaf560fe05bcf877b56a7c9394a341e629b3e847f0cc",
         "notes": "integrator-owned manifest for pqvcs-cli"
       },
       {
@@ -210,8 +210,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 1661,
-        "sha384": "sha384:c4ac0116e8f56b4c728e9b1e277c5b589907eb4ced94f994c186fb43cd553d31e62e30016a3d3d36289906971a29f1d8",
+        "bytes": 1685,
+        "sha384": "sha384:d283f782488333bc388cce33a98efe4bfc9bb6917d673e62658da2bd94929f721692180ce9c721faf113db32c8fbd83b",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -551,30 +551,30 @@
         "MIT",
         "Unicode-3.0"
       ],
-      "packageCount": 231,
+      "packageCount": 233,
       "pin": {
         "path": "supply-chain/approved-graph.toml",
-        "bytes": 47513,
-        "sha384": "sha384:fb7d5cd3ef1303f5a853c2820c53d863a7bddf8843c397639499605de68b50c284911d8712f6bf6f70a90e51d8cfbc3c"
+        "bytes": 47899,
+        "sha384": "sha384:717c93bea2d9a88855a6ae4017c0d93b5c411406488c9b0b047ad768b58b0555b83840664551cfd34cfad1d7a83bc939"
       }
     },
     "lockfile": {
       "path": "Cargo.lock",
       "formatVersion": 4,
-      "packageCount": 231,
-      "registryPackageCount": 181,
+      "packageCount": 233,
+      "registryPackageCount": 183,
       "pin": {
         "path": "Cargo.lock",
-        "bytes": 52421,
-        "sha384": "sha384:a2847554ee0b14cf17613ace8c8014ee88e5a55df7867333779616f30b1055563457ba55ef5bca0e496778ee94a13cf7"
+        "bytes": 52868,
+        "sha384": "sha384:3009e618d9e8f7ead92c81d711b1e84c43ae7107a6e1b531f9d0f73b839d4b8bde244fb763899a486f649542ca5e5f23"
       }
     },
     "workspaceManifest": {
       "path": "Cargo.toml",
       "pin": {
         "path": "Cargo.toml",
-        "bytes": 13773,
-        "sha384": "sha384:4f084b0229ad913fcd6742ea016a2a0574691eac5b701eee290a050ff450b19babaa63be7cb5488d81b5b2cf619ba2ea"
+        "bytes": 13796,
+        "sha384": "sha384:bcc4ffa3a7354f85efbb9423db6b55523dc6154be4c0154cbdb07b198b702314433c923ca76d0d345c3ea352f37cd3e3"
       }
     },
     "denyPolicy": {

@@ -109,22 +109,26 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 
 ---
 
-## Hosted controls: `ord hosted`
+## Hosted appliance controls: `ord hosted`
 
-### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync>`
+### `ord hosted <preview | enroll | unenroll | status | trust-publisher | policy-import | disable-sync | enable-sync | login | policy-pull | proof-push | sync-status>`
 
-**Important:** In default `ord` builds, all `ord hosted` commands are **strictly offline** and link no networking crates for `ord hosted`—they manage local enrollment pins, local trusted policy-publisher public keys, local signed policy release activation, and the local client transfer gate without contacting a remote host. Building `ord` with `--features hosted-client` opts into TLS appliance sync (`policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` enrollment bundle fetches against a self-hosted governance appliance (see [`deploy/appliance/README.md`](../../deploy/appliance/README.md)). No hosted service is operated by Ordinality in this preview.
+**Offline-first by default:** All local `ord` commands run with **zero network calls** when a repository is unenrolled or when `ord hosted disable-sync` is active. Only the explicit online subcommands (`login`, `policy-pull`, `proof-push`, `sync-status`) and HTTPS `--from-bundle` fetches contact your customer-operated single-tenant appliance—and every `.ocp` proof remains independently verifiable offline via `ord proof verify`. No hosted service is operated by Ordinality in this preview.
+
+- **Default release builds** include `hosted-client` so teams can enroll and authenticate with `ord hosted login` out of the box while keeping zero-network defaults when unenrolled.
+- **Air-gapped offline-only builds** omit all networking crates completely: `cargo build --release -p pqvcs-cli --no-default-features --features mldsa-context`.
+- **Self-hosted appliance deployment:** See [`deploy/appliance/README.md`](../../deploy/appliance/README.md) (Docker Compose) and [`deploy/helm/ordinality-appliance/README.md`](../../deploy/helm/ordinality-appliance/README.md) (Kubernetes Helm).
 
 #### Lock modes
 
-- Shared read lock (read-only): `preview`, `status`, `policy-import --dry-run`, and (with `--features hosted-client`) `sync-status` and `proof-push`.
-- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` (without `--dry-run`), `disable-sync`, `enable-sync`, and (with `--features hosted-client`) `policy-pull`.
+- Shared read lock (read-only): `preview`, `status`, `sync-status`, `proof-push`, and `policy-import --dry-run` / `policy-pull --dry-run`.
+- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `trust-publisher`, `policy-import` / `policy-pull` (without `--dry-run`), `login`, `disable-sync`, and `enable-sync`.
 
-#### Subcommands (always available; offline in default builds)
+#### Offline subcommands (zero network I/O)
 
-- `ord hosted preview (--from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [-o|--output <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Local bundle paths work completely offline; HTTPS `--from-bundle` URLs (with optional `--bundle-ca <path>` DER root CA certificate) require building `ord` with `--features hosted-client`. Optionally writes the canonical `EnrollmentPreview` artifact to `-o`/`--output` (alias `--out`). Supports `--json` (`ordinality.cli.v1`).
+- `ord hosted preview (--from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [-o|--output <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Local bundle paths work completely offline; HTTPS `--from-bundle` URLs (with optional `--bundle-ca <path>` DER root CA certificate) require `hosted-client`. Optionally writes the canonical `EnrollmentPreview` artifact to `-o`/`--output` (alias `--out`). Supports `--json` (`ordinality.cli.v1`).
   - Required inline enrollment flags (when `--from-bundle` is omitted): `--team <hex16>`, `--authority-journal <hex16>`, `--target-log <hex16>`, `--target <name>`, `--trusted-policy-publisher <hex48>`, `--witness-roster-digest <hex48>`, `--grant <grant>` (repeatable), `--transfer <kind>` (repeatable), `--evidence <class>` (repeatable), `--retention-ms <u64>`, `--cancellation-export-ms <u64>`.
-- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [--client-credentials <path>] --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--from-preview <path>` to load a preview file written by `ord hosted preview --output`, `--from-bundle` to load a signed enrollment bundle (local file offline, or HTTPS URL with `--features hosted-client`), or provide inline enrollment flags. Pass `--client-credentials <path>` to save mTLS client credentials alongside the appliance transport profile, and `--replace` to replace an existing different pin.
+- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-https-url> [--bundle-ca <path>] | <enrollment flags>) [--client-credentials <path>] --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--client-credentials <path>` to save mTLS client credentials alongside the appliance transport profile, and `--replace` to replace an existing different pin.
 - `ord hosted unenroll (--yes | --confirm-digest <hex48>)`: removes the local enrollment pin while keeping local proofs and staged policies intact. Requires either `--yes` or `--confirm-digest` matching the pinned preview digest.
 - `ord hosted status [--json]`: displays the currently installed local enrollment pin and local sync gate state. Supports `--json` (`ordinality.cli.v1`).
 - `ord hosted trust-publisher <key-file>`: validates and installs a `pqvcs/publickey/v1` policy publisher public key locally so signed policy releases from that publisher can be verified offline.
@@ -132,18 +136,25 @@ To verify `.ocp` proof bundles automatically on pull requests, use the [`actions
 - `ord hosted disable-sync`: disables the offline local client transfer gate without contacting a host, deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
 - `ord hosted enable-sync`: re-enables the offline local transfer gate for the pinned enrollment without contacting a host.
 
-#### Opt-in online subcommands (`--features hosted-client` only)
+#### Online subcommands (optional self-hosted appliance, `hosted-client` feature)
 
-- `ord hosted policy-pull`: fetches, verifies, and activates the latest signed policy release from the pinned appliance over mutual TLS.
-- `ord hosted proof-push <proof>`: pushes a local `.ocp` change proof bundle to the pinned appliance over mutual TLS.
-- `ord hosted sync-status`: queries remote policy sync status from the pinned appliance over mutual TLS.
+- `ord hosted login [--id-token <JWT> | --id-token-env <VAR> | --device-authorization-endpoint <URL> --token-endpoint <URL> --client-id <ID>] [--endpoint <URL>] [--output <PATH>] [--json]`: authenticates against the appliance's TLS 1.3 OIDC token-exchange endpoint and writes short-lived per-user mTLS credentials (mode `0600`) bound to your OIDC subject, updating `.ord/hosted-transport`.
+- `ord hosted policy-pull [--credentials <path>] [--dry-run] [--json]`: fetches, verifies, and activates the latest signed `HostedPolicyRelease` from the enrolled appliance over mTLS 1.3.
+- `ord hosted proof-push <proof.ocp> [--credentials <path>] [--json]`: archives an `.ocp` change proof bundle to the enrolled appliance over mTLS 1.3.
+- `ord hosted sync-status [--credentials <path>] [--json]`: queries the enrolled appliance's sync and policy status over mTLS 1.3.
 
-Example (offline preview and status check in default builds):
+Example (enrollment, per-user OIDC login, and policy pull):
 
 ```console
-# Inspect current local enrollment and sync gate state
+# Inspect current local enrollment and sync gate state (offline)
 ord hosted status --json
 
-# Verify a local signed policy release without activating it
-ord hosted policy-import /path/to/policy-release.bin --dry-run --json
+# Exchange an OIDC ID token for short-lived per-user mTLS credentials
+ord hosted login --id-token-env ORD_OIDC_ID_TOKEN
+
+# Pull and activate the latest signed policy release
+ord hosted policy-pull --json
+
+# Push an offline-verifiable .ocp change proof to the appliance
+ord hosted proof-push /tmp/change.ocp --json
 ```
