@@ -1,6 +1,7 @@
 //! Thin `pub use` facade over all CLI command-domain crates.
 
 pub(crate) mod completions;
+pub(crate) mod pr_check;
 
 pub use pqvcs_cli_agent::commands::{agent, redo, undo, undo_revision, undo_run};
 pub use pqvcs_cli_engine::commands::{
