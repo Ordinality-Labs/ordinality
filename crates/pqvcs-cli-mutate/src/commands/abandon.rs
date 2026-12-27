@@ -18,7 +18,7 @@ use super::integrate::{
     reachable_children_cached, resolve_revisions, topo_sort_cached,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan};
+use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary};
 use super::RunContext;
 use crate::error::CliError;
 use crate::ops::OpIndex;
@@ -67,8 +67,9 @@ fn compute_abandon(
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
     let hash_alg = repo.config().hash;
+    let active_wc = repo.workspace_working_copy(view)?;
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
-    let old_wc_change = load_change_cached(store, &view.working_copy, &mut changes)?.clone();
+    let old_wc_change = load_change_cached(store, active_wc, &mut changes)?.clone();
 
     let exprs: Vec<String> = if args.revisions.is_empty() {
         vec!["@".to_owned()]
@@ -113,17 +114,9 @@ fn compute_abandon(
     let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
     for rev_id in &replay_order {
         let change = load_change_cached(store, rev_id, &mut changes)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            change,
-            &view.working_copy,
-            "abandon",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, change, active_wc, "abandon")?;
     }
 
     let now = SystemClock.now();
@@ -158,50 +151,57 @@ fn compute_abandon(
         }
     }
 
-    let next_wc = if abandoned.contains(&view.working_copy) {
-        let wc_parents = dedup_preserving_order(
-            surviving_parents
-                .get(&view.working_copy)
-                .into_iter()
-                .flatten()
-                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
-                .collect(),
-        );
-        let parent_res = parents_tree(&mut cache, hash_alg, &wc_parents, ConflictOrigin::Rebase)?;
-        let new_wc = Change {
-            id: ChangeId::random()?,
-            parents: wc_parents,
-            predecessors: vec![view.working_copy.clone()],
-            tree: parent_res.tree,
-            description: Vec::new(),
-            time: now,
+    let mut workspace_targets: HashMap<Vec<u8>, ObjectId> = HashMap::new();
+    for (ws_name, ws_rev) in view.all_working_copies() {
+        let next_rev = if abandoned.contains(ws_rev) {
+            let wc_parents = dedup_preserving_order(
+                surviving_parents
+                    .get(ws_rev)
+                    .into_iter()
+                    .flatten()
+                    .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                    .collect(),
+            );
+            let parent_res =
+                parents_tree(&mut cache, hash_alg, &wc_parents, ConflictOrigin::Rebase)?;
+            let new_wc = Change {
+                id: ChangeId::random()?,
+                parents: wc_parents,
+                predecessors: vec![ws_rev.clone()],
+                tree: parent_res.tree,
+                description: Vec::new(),
+                time: now,
+            };
+            let new_wc_id = store.put(&new_wc.encode()?)?;
+            created.push(new_wc_id.clone());
+            if !parent_res.conflicts.is_empty() {
+                conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
+            }
+            new_wc_id
+        } else if let Some(mapped) = rewritten.get(ws_rev) {
+            mapped.clone()
+        } else {
+            ws_rev.clone()
         };
-        let new_wc_id = store.put(&new_wc.encode()?)?;
-        created.push(new_wc_id.clone());
-        if !parent_res.conflicts.is_empty() {
-            conflicted_revs.push((new_wc_id.clone(), parent_res.conflicts));
-        }
-        new_wc_id
-    } else if let Some(mapped) = rewritten.get(&view.working_copy) {
-        mapped.clone()
-    } else if created.is_empty() {
+        workspace_targets.insert(ws_name.to_vec(), next_rev);
+    }
+    if created.is_empty() {
         // `op_type::REBASE` requires at least one created revision in `outputs`.
-        // When abandoning leaf revision(s) with no descendants and `@` is
-        // untouched, emit a predecessor-linked `@` revision with the same tree.
+        // When abandoning leaf revision(s) with no descendants and no workspace
+        // points at them, emit a predecessor-linked `@` revision for the active
+        // workspace with the same tree.
         let kept_wc = Change {
             id: old_wc_change.id,
             parents: old_wc_change.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: old_wc_change.tree.clone(),
             description: old_wc_change.description.clone(),
             time: now,
         };
         let kept_wc_id = store.put(&kept_wc.encode()?)?;
         created.push(kept_wc_id.clone());
-        kept_wc_id
-    } else {
-        view.working_copy.clone()
-    };
+        workspace_targets.insert(repo.workspace_name().as_bytes().to_vec(), kept_wc_id);
+    }
 
     let mut next_branches: Vec<(Vec<u8>, ObjectId)> = Vec::with_capacity(view.branches().len());
     for (name, tip) in view.branches() {
@@ -219,35 +219,21 @@ fn compute_abandon(
         }
     }
 
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view = view
+        .with_branches(next_branches)?
+        .remap_workspaces(|name, rev| {
+            workspace_targets
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| rev.clone())
+        });
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
-    let verb = if dry_run {
-        "would abandon"
-    } else {
-        "abandoned"
+    let summary = ReshapeSummary::Abandon {
+        dry_run,
+        abandoned_count: abandoned.len(),
+        replayed_descendants: replay_order.len(),
     };
-    let mut summary = format!(
-        "{verb} {} {}",
-        abandoned.len(),
-        if abandoned.len() == 1 {
-            "revision"
-        } else {
-            "revisions"
-        }
-    );
-    if !replay_order.is_empty() {
-        summary.push_str(&format!(
-            "\n{} {} {}",
-            if dry_run { "would replay" } else { "replayed" },
-            replay_order.len(),
-            if replay_order.len() == 1 {
-                "descendant"
-            } else {
-                "descendants"
-            }
-        ));
-    }
 
     Ok(ReshapePlan {
         old_wc_tree: old_wc_change.tree,

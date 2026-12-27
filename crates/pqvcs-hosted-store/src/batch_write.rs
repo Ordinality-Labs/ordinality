@@ -5,7 +5,15 @@ use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::{CreateExclusiveOutcome, FenceToken};
 
 use crate::pool::DurableTx;
-use crate::{decode_digest, fresh_fence, ExpectedBatchObject, CORRUPT};
+use crate::{decode_digest, fresh_fence, CORRUPT};
+
+/// Expected created object metadata used for post-commit batch verification.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ExpectedBatchObject {
+    pub(crate) path_bytes: Vec<u8>,
+    pub(crate) digest: [u8; 48],
+    pub(crate) fence: FenceToken,
+}
 
 /// Maximum aggregate chunk payload bytes per batched `chunks` INSERT statement.
 pub(crate) const EXPORT_CHUNK_WRITE_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;

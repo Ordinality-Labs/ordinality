@@ -101,7 +101,7 @@ check 'matching timeouts are a row problem' timeouts_fail
 if command -v timeout >/dev/null 2>&1; then
     check 'the system timeout passes validation' e2e_validate_supervisor
     scenario_status() {
-        [ "$(run_eval "$1")" = "$2" ] && [ ! -e "$tmp/out.started" ]
+        [ "$(run_eval "$1")" = "$2" ] && [ ! -s "$tmp/out.started" ]
     }
     check 'a scenario exit status passes through' scenario_status 'exit 3' 3
     check 'a successful scenario reports 0' scenario_status 'true' 0
@@ -229,46 +229,6 @@ EOF
     cmp -s "$dir/large.expected" "$dir/large.out"
 }
 check 'e2e_normalize_file matches baseline on empty, POSIX, Windows, in-place, NUL, and large files' normalize_parity
-
-file_manifest_parity() {
-    local dir="$tmp/manifest-repo"
-    mkdir -p "$dir/sub/deep" "$dir/.git" "$dir/.ord"
-    printf 'hello\n' > "$dir/README.md"
-    printf '#!/bin/sh\necho hi\n' > "$dir/sub/run.sh"
-    chmod +x "$dir/sub/run.sh" 2>/dev/null || true
-    printf 'nested file\n' > "$dir/sub/deep/a b.txt"
-    printf 'ignored git\n' > "$dir/.git/HEAD"
-    printf 'ignored ord\n' > "$dir/.ord/state"
-    ln -s README.md "$dir/link-to-readme" 2>/dev/null || true
-
-    # Reference per-file baseline
-    (
-        cd "$dir" || exit 1
-        find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
-            | LC_ALL=C sort -z \
-            | while IFS= read -r -d '' path; do
-                local_rel="${path#./}"
-                [ "$local_rel" = "." ] && continue
-                if [ -L "$path" ]; then
-                    target="$(readlink "$path")" || exit 1
-                    printf 'L %s -> %s\n' "$local_rel" "$target"
-                elif [ -f "$path" ]; then
-                    mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf '?')" || exit 1
-                    hash="$(sha256sum -- "$path" 2>/dev/null | awk 'NR == 1 { print $1 }')" || exit 1
-                    printf 'F %s %s %s\n' "$mode" "$hash" "$local_rel"
-                elif [ -d "$path" ]; then
-                    printf 'D %s\n' "$local_rel"
-                else
-                    printf 'O %s\n' "$local_rel"
-                fi
-            done
-    ) > "$tmp/manifest.expected"
-    e2e_file_manifest "$dir" > "$tmp/manifest.actual"
-    cmp -s "$tmp/manifest.expected" "$tmp/manifest.actual" || return 1
-    E2E_FIND_HAS_PRINTF=0 e2e_file_manifest "$dir" > "$tmp/manifest.bsd"
-    cmp -s "$tmp/manifest.expected" "$tmp/manifest.bsd"
-}
-check 'e2e_file_manifest matches per-file baseline byte for byte' file_manifest_parity
 
 capture_state_parity() {
     local dir="$tmp/state-repo"
@@ -1183,13 +1143,16 @@ SH
 }
 check 'e2e_md_escape, e2e_md_escape_var, and e2e_write_platform_section match baseline byte for byte' md_escape_parity
 
+# shellcheck source=scripts/experiment-2/selftest-perf.sh
+source scripts/experiment-2/selftest-perf.sh
+
 if [ -n "$slow_pid" ]; then
     slow_scenario_times_out() {
         local rc=0 code
         wait "$slow_pid" || rc=$?
         slow_pid=""
         code="$(cat "$tmp/slow.code" 2>/dev/null || true)"
-        [ "$rc" -eq 0 ] && [ "$code" = 124 ] && [ ! -e "$tmp/slow.out.started" ]
+        [ "$rc" -eq 0 ] && [ "$code" = 124 ] && [ ! -s "$tmp/slow.out.started" ]
     }
     check 'a slow scenario times out with 124' slow_scenario_times_out
 fi

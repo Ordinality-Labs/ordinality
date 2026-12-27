@@ -58,7 +58,7 @@ pub fn snapshot_with_context(
     include: &[Vec<u8>],
     ctx: &mut BridgeContext,
 ) -> Result<SnapshotReport, CliError> {
-    snapshot_with_context_options(repo, idx, signer, include, ctx, true, false)
+    snapshot_with_context_options(repo, idx, signer, include, ctx, true, true)
 }
 
 /// Same as [`snapshot_with_context`], with explicit control over whether Step 6
@@ -159,6 +159,56 @@ pub fn scan_revision_with_store(
     scan_store: &dyn ObjectStore,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_at(repo, idx, include, scan_store, None)
+}
+
+/// [`scan_revision_with_store`] that retains [`SnapshotTreeState`] on the
+/// returned [`RevisionScan`] for downstream read-only callers such as
+/// `ord apply --dry-run`.
+pub(crate) fn scan_revision_with_store_retaining_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    scan_revision_with_store_and_rules_options(
+        repo,
+        idx,
+        include,
+        &[],
+        scan_store,
+        None,
+        rules,
+        None,
+        true,
+    )
+}
+
+/// Read-only working-copy scan comparing the files on disk against an explicit
+/// `base_tree` (for example `BisectState.checked_out_tree` during an active
+/// bisect) without writing to `.ord/objects` or trusting `.ord/wc-state`.
+pub fn scan_revision_with_store_against_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    base_tree: &ObjectId,
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_against_tree(
+        repo, idx, base_tree, scan_store, rules,
+    )
+}
+
+/// Read-only working-copy scan for `ord status --no-snapshot`, skipping
+/// duplicate Step 6 portability checks and retaining
+/// [`SnapshotTreeState`](pqvcs_cli_core::wc::tree::SnapshotTreeState).
+pub fn scan_revision_with_store_for_status(
+    repo: &Repo,
+    idx: &OpIndex,
+    scan_store: &dyn ObjectStore,
+) -> Result<RevisionScan, CliError> {
+    let rules = git_wc_rules_read_only(repo)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_for_status(repo, idx, scan_store, rules)
 }
 
 /// [`scan_revision_with_store`] limited to traversing `path_scope` (and its

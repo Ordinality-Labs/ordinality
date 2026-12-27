@@ -17,8 +17,8 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, SignedRecord, StoredRecord};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n};
 use pqvcs_server_foundation::time::TimeIntervalMs;
-use pqvcs_server_hosted::hosted_archive::decode_export_package;
-use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_server_hosted_runtime::hosted_archive::decode_export_package;
+use pqvcs_server_proofs_change::change_proof::sha384;
 use pqvcs_wire::hosted_bundle::SignedEnrollmentBundle;
 use serde_json::json;
 

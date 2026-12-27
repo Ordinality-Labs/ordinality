@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::object::ObjectKind;
 
@@ -25,6 +26,10 @@ pub(super) struct Plan {
     /// Source leaf paths that are candidates for removal, already excluding
     /// paths at or below a submodule in either `from` or `to`.
     pub(super) removal_candidates: BTreeSet<Vec<u8>>,
+    /// Whether any decoded directory in `to` was an empty-directory marker.
+    pub(super) to_saw_empty_dir: bool,
+    /// Whether any visited entry in `to` was a submodule.
+    pub(super) to_saw_submodule: bool,
 }
 
 /// Platform-specific name problem for a single Tree component.
@@ -150,6 +155,7 @@ pub(super) fn plan_and_diff_trees(
         BTreeSet::new()
     };
     let child_depth = depth.saturating_add(1);
+    prefetch_target_objects(cache, from, to, &losers, prefix, prior_unmat, in_unmat);
     let mut from_iter = from.into_iter().flat_map(|t| t.entries().iter()).peekable();
     let mut to_iter = to.entries().iter().enumerate().peekable();
 
@@ -245,6 +251,73 @@ pub(super) fn plan_and_diff_trees(
     Ok(())
 }
 
+fn unmat_name_reason(name: &[u8], to_idx: usize, losers: &BTreeSet<usize>) -> Option<Vec<u8>> {
+    if is_hfs_repository_alias(name) {
+        Some(REPOSITORY_ALIAS.to_vec())
+    } else {
+        let name_problem =
+            name_problem_for_platform(name, cfg!(windows), cfg!(target_os = "macos"));
+        name_problem
+            .or_else(|| losers.contains(&to_idx).then_some(Problem::CaseClash))
+            .map(reason_of)
+    }
+}
+
+fn prefetch_target_objects(
+    cache: &mut TreeCache<'_>,
+    from: Option<&Tree>,
+    to: &Tree,
+    losers: &BTreeSet<usize>,
+    prefix: &[u8],
+    prior_unmat: &BTreeSet<Vec<u8>>,
+    in_unmat: bool,
+) {
+    let mut to_prefetch: Vec<&ObjectId> = Vec::new();
+    let mut from_iter = from.into_iter().flat_map(|t| t.entries().iter()).peekable();
+    let mut to_iter = to.entries().iter().enumerate().peekable();
+    loop {
+        let (from_e, to_idx, to_e) = match (from_iter.peek(), to_iter.peek()) {
+            (Some(&fe), Some(&(i, te))) => match fe.name.cmp(&te.name) {
+                Ordering::Less => {
+                    from_iter.next();
+                    continue;
+                }
+                Ordering::Greater => {
+                    to_iter.next();
+                    (None, i, te)
+                }
+                Ordering::Equal => {
+                    from_iter.next();
+                    to_iter.next();
+                    (Some(fe), i, te)
+                }
+            },
+            (Some(_), None) => break,
+            (None, Some(&(i, te))) => {
+                to_iter.next();
+                (None, i, te)
+            }
+            (None, None) => break,
+        };
+        if unmat_name_reason(&to_e.name, to_idx, losers).is_some() {
+            continue;
+        }
+        let same_entry = from_e.is_some_and(|h| h.kind == to_e.kind && h.target == to_e.target);
+        if same_entry && !in_unmat {
+            let path = join(prefix, &to_e.name);
+            if !has_at_or_below(prior_unmat, &path) {
+                continue;
+            }
+        }
+        if !cache.is_inspected(&to_e.target) {
+            to_prefetch.push(&to_e.target);
+        }
+    }
+    if !to_prefetch.is_empty() {
+        cache.prefetch_objects(&to_prefetch);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_to_entry(
     cache: &mut TreeCache<'_>,
@@ -272,16 +345,7 @@ fn plan_to_entry(
     let any_sub = sub_in_from || sub_in_to;
     let same_entry = from_e.is_some_and(|h| h.kind == to_e.kind && h.target == to_e.target);
 
-    let unmat_name_reason = if is_hfs_repository_alias(&to_e.name) {
-        Some(REPOSITORY_ALIAS.to_vec())
-    } else {
-        let name_problem =
-            name_problem_for_platform(&to_e.name, cfg!(windows), cfg!(target_os = "macos"));
-        name_problem
-            .or_else(|| losers.contains(&to_idx).then_some(Problem::CaseClash))
-            .map(reason_of)
-    };
-    if let Some(why) = unmat_name_reason {
+    if let Some(why) = unmat_name_reason(&to_e.name, to_idx, losers) {
         plan.unmat.insert(path, (entry, why));
         if let Some(from_e) = from_e {
             collect_from_entry_leaves(cache, from_e, prefix, depth, any_sub, !same_entry, plan)?;
@@ -296,6 +360,9 @@ fn plan_to_entry(
 
     match cache.inspect_object(&to_e.target)? {
         CachedObject::Tree(to_sub) if to_e.kind == EntryKind::Directory => {
+            if to_sub.entries().is_empty() {
+                plan.to_saw_empty_dir = true;
+            }
             let from_sub = match from_e {
                 Some(h) if h.kind == EntryKind::Directory => cache.try_load(&h.target)?,
                 _ => None,
@@ -344,7 +411,10 @@ fn plan_to_entry(
                 // replaces or removes it (Requirement 11.2). A non-Git_Link target is
                 // still the kind mismatch of Requirement 3.6 below.
                 CachedObject::Other(Some(ObjectKind::GitLink))
-                    if to_e.kind == EntryKind::Submodule => {}
+                    if to_e.kind == EntryKind::Submodule =>
+                {
+                    plan.to_saw_submodule = true;
+                }
                 CachedObject::Other(Some(kind)) => {
                     let fits = matches!(
                         (to_e.kind, kind),
@@ -429,5 +499,42 @@ fn plan_to_entry(
             }
             Ok(())
         }
+    }
+}
+
+/// Applies `next_delta` onto `old` in place, updates `base_tree` and
+/// `summary_flags`, and returns an incremental [`WcStateDelta`] when any
+/// records or base-tree metadata changed.
+pub(super) fn finalize_wc_state(
+    old: &mut crate::wc::state::WcState,
+    next_delta: BTreeMap<Vec<u8>, Option<crate::wc::state::WcRecord>>,
+    target_tree: Option<&pqvcs_kernel::hash::ObjectId>,
+    saw_empty_dir: bool,
+) -> Option<crate::wc::state::WcStateDelta> {
+    let mut upserts = Vec::new();
+    let mut deletes = Vec::new();
+    for (path, change) in next_delta {
+        match change {
+            Some(rec) => upserts.push((path, rec)),
+            None => deletes.push(path),
+        }
+    }
+    let prev_base = old.base_tree.clone();
+    let prev_flags = old.summary_flags;
+    let has_empty = old.has_empty_dirs() || saw_empty_dir;
+    old.records.apply_delta(&upserts, &deletes);
+    let flags = old.summary_flags_from_records(has_empty);
+    old.set_base_tree(target_tree.cloned(), flags);
+    let meta_changed = old.base_tree != prev_base || old.summary_flags != prev_flags;
+    if upserts.is_empty() && deletes.is_empty() && !meta_changed {
+        None
+    } else {
+        Some(crate::wc::state::WcStateDelta::Records {
+            written_ms: old.written_ms,
+            upserts,
+            deletes,
+            base_tree: old.base_tree.clone(),
+            summary_flags: old.summary_flags,
+        })
     }
 }

@@ -1,5 +1,9 @@
+import os
 import re
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -373,6 +377,21 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
 
 
 class WorkflowConcurrencyContractTest(unittest.TestCase):
+    def test_draft_fast_exit_runs_the_suite_for_mergify_queue_drafts(self):
+        check_text = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
+        step = check_text.split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        for head_ref, expected in (
+            ("feature/x", "skip=true"),
+            ("mergify/merge-queue/batch-1", "skip=false"),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "out"
+                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true",
+                       "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(output)}
+                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, head_ref)
+
     def test_all_workflows_never_cancel_main_push_runs(self) -> None:
         workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
         self.assertTrue(workflow_files, "expected workflow files under .github/workflows/")

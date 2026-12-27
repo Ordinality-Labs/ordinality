@@ -110,13 +110,13 @@ pub struct Target {
 }
 
 /// Filters `changed` paths by optional `include` and `exclude` repository-relative
-/// path prefixes, matching both files and directories and respecting
-/// `case_insensitive` repositories consistently with `ord restore`.
+/// path prefixes, matching both files and directories and respecting repository
+/// [`NameFolding`] consistently with `ord restore`.
 pub fn filter_changed_paths_with(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
     missing_error: impl Fn(Vec<u8>) -> CliError,
 ) -> Result<BTreeSet<Vec<u8>>, CliError> {
     if include.is_empty() && exclude.is_empty() {
@@ -128,7 +128,7 @@ pub fn filter_changed_paths_with(
     } else {
         let mut matched = BTreeSet::new();
         for filter in include {
-            let resolved = resolve_changed_filter(changed, filter, case_insensitive)?;
+            let resolved = resolve_changed_filter(changed, filter, folding)?;
             let Some(prefix) = resolved else {
                 return Err(missing_error(filter.clone()));
             };
@@ -138,7 +138,7 @@ pub fn filter_changed_paths_with(
     };
 
     for filter in exclude {
-        if let Some(prefix) = resolve_changed_filter(changed, filter, case_insensitive)? {
+        if let Some(prefix) = resolve_changed_filter(changed, filter, folding)? {
             let mut to_remove = BTreeSet::new();
             collect_matching_paths(&selected, &prefix, &mut to_remove);
             for path in to_remove {
@@ -536,20 +536,17 @@ pub fn build_target(
             }
         }
         let tree = build_tree(batch, &target_flat)?;
+        let active_wc = repo.workspace_working_copy(current_view)?;
         let revision_change = Change {
             id: current_change.id,
             parents: current_change.parents.clone(),
-            predecessors: vec![current_view.working_copy.clone()],
+            predecessors: vec![active_wc.clone()],
             tree: tree.clone(),
             description: current_change.description.clone(),
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
-        let view = View::new_with_tags(
-            revision.clone(),
-            current_view.branches().to_vec(),
-            current_view.tags().to_vec(),
-        )?;
+        let view = repo.with_workspace_revision(current_view, revision.clone())?;
         batch.put(&view.encode()?)?;
         Ok(Target {
             tree,

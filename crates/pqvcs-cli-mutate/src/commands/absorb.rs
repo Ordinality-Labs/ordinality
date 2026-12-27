@@ -24,7 +24,9 @@ use super::integrate::{
     parents_tree, reachable_children, resolve_revisions, resolve_single, rev_prefix, topo_sort,
 };
 use super::rebase::replay_revision;
-use super::reshape::{run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan};
+use super::reshape::{
+    run_reshape_dry_run_with_output, run_reshape_with_output, ReshapePlan, ReshapeSummary,
+};
 use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
@@ -125,7 +127,7 @@ pub fn absorb(args: &AbsorbArgs, ctx: &RunContext) -> Result<(), CliError> {
             let repo_paths = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
             compute_absorb(repo, store, idx, view, args, &repo_paths, false)
         },
-        |ctx, _plan, op, report| emit_absorb_output(ctx, op, &report),
+        |ctx, _repo, _plan, op, report| emit_absorb_output(ctx, op, &report),
     )
 }
 
@@ -139,7 +141,8 @@ fn compute_absorb(
     dry_run: bool,
 ) -> Result<(Option<ReshapePlan>, AbsorbReport), CliError> {
     let hash_alg = repo.config().hash;
-    let old_wc_change = load_change(store, &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(view)?;
+    let old_wc_change = load_change(store, active_wc)?;
     let source_expr = args.from.as_deref().unwrap_or("@");
     let source_id = resolve_single(repo, store, idx, view, source_expr)?;
     let source_change = load_change(store, &source_id)?;
@@ -162,15 +165,7 @@ fn compute_absorb(
     let parent_change = load_change(store, &parent_id)?;
 
     let mut cache = TreeCache::new(store);
-    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
-    ensure_no_existing_conflicts(
-        &mut cache,
-        &mut clean_trees,
-        &source_id,
-        &source_change,
-        &view.working_copy,
-        "absorb",
-    )?;
+    ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "absorb")?;
 
     // Collect all strict ancestors of `source_id`.
     let ancestors_of_source = collect_ancestors(store, std::slice::from_ref(&parent_id))?;
@@ -199,14 +194,7 @@ fn compute_absorb(
     sorted_candidates.sort_by(|a, b| a.digest().cmp(b.digest()));
     for cand_id in &sorted_candidates {
         let cand_change = load_change(store, cand_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            cand_id,
-            &cand_change,
-            &view.working_copy,
-            "absorb into",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, cand_id, &cand_change, active_wc, "absorb into")?;
     }
 
     // Route discrete hunks per modified file.
@@ -248,14 +236,7 @@ fn compute_absorb(
     sorted_affected.sort_by(|a, b| a.digest().cmp(b.digest()));
     for rev_id in &sorted_affected {
         let change = load_change(store, rev_id)?;
-        ensure_no_existing_conflicts(
-            &mut cache,
-            &mut clean_trees,
-            rev_id,
-            &change,
-            &view.working_copy,
-            "absorb",
-        )?;
+        ensure_no_existing_conflicts(&mut cache, rev_id, &change, active_wc, "absorb")?;
     }
 
     // Materialize the remaining source tree containing only unabsorbed changes.
@@ -321,7 +302,7 @@ fn compute_absorb(
                 hash_alg,
                 &base_tree,
                 per_file_hunks,
-                repo.config().case_insensitive,
+                repo.config().name_folding(),
             )?;
 
             let new_target = Change {
@@ -402,20 +383,9 @@ fn compute_absorb(
         }
     }
 
-    let next_wc = rewritten
-        .get(&view.working_copy)
-        .cloned()
-        .unwrap_or_else(|| view.working_copy.clone());
-    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-        .branches()
-        .iter()
-        .map(|(name, tip)| {
-            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-            (name.clone(), updated)
-        })
-        .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-    let new_wc_change = load_change(store, &next_wc)?;
+    let next_view =
+        view.remap_revisions(|id| rewritten.get(id).cloned().unwrap_or_else(|| id.clone()));
+    let new_wc_change = load_change(store, repo.workspace_working_copy(&next_view)?)?;
 
     let mut absorbed_hunks = routing.absorbed_hunks;
     for hunk in &mut absorbed_hunks {
@@ -437,7 +407,7 @@ fn compute_absorb(
         new_wc_tree: new_wc_change.tree,
         next_view,
         created,
-        summary: String::new(),
+        summary: ReshapeSummary::None,
         conflicted_revs,
     };
 
@@ -472,17 +442,13 @@ fn apply_target_hunks(
     hash_alg: pqvcs_kernel::hash::HashAlgorithm,
     base_tree: &ObjectId,
     per_file_hunks: &BTreeMap<Vec<u8>, Vec<Hunk>>,
-    case_insensitive: bool,
+    folding: crate::wc::portable::NameFolding,
 ) -> Result<ObjectId, CliError> {
     let mut patches: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
     for (path, hunks) in per_file_hunks {
         let segments: Vec<Vec<u8>> = path.split(|&b| b == b'/').map(|seg| seg.to_vec()).collect();
-        let Some((kind, blob_id)) = pqvcs_cli_core::tree_path::lookup_cached(
-            cache,
-            base_tree,
-            &segments,
-            case_insensitive,
-        )?
+        let Some((kind, blob_id)) =
+            pqvcs_cli_core::tree_path::lookup_cached(cache, base_tree, &segments, folding)?
         else {
             return Err(CliError::Integrate(format!(
                 "target revision no longer contains regular file {}",
