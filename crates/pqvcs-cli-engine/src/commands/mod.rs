@@ -44,7 +44,7 @@ pub mod bisect {
     }
 
     fn validate_state_file(repo: &Repo) -> Result<bool, CliError> {
-        let path = repo.dir().join(STATE_FILE);
+        let path = repo.workspace_dir().join(STATE_FILE);
         let bytes = match read_bounded(&path, MAX_STATE_BYTES) {
             Ok(BoundedFile::Bytes(bytes)) => bytes,
             Ok(BoundedFile::NotFound) => return Ok(false),

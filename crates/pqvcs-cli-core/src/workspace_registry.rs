@@ -1,0 +1,196 @@
+//! Local workspace root registry stored under `<primary>/.ord/workspaces/<name>/root`.
+//!
+//! Records the absolute root path of each secondary workspace inside the
+//! primary repository's `.ord/workspaces/` directory so lifecycle commands
+//! (`root`, `rename`, `remove`, `prune`), `ord switch` cross-workspace branch
+//! conflict checks, `ord orphan`, and `ord doctor --fix` share a single source
+//! of truth without altering frozen kernel View schemas.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
+
+use crate::error::CliError;
+use crate::repo::{flush_dir, Repo};
+use crate::temp_name;
+
+/// Subdirectory inside the primary `.ord/` directory storing per-workspace root metadata.
+const WORKSPACES_DIR: &str = "workspaces";
+/// File inside `.ord/workspaces/<name>/` recording the workspace's absolute root path.
+const ROOT_FILE: &str = "root";
+/// Maximum accepted size of `.ord/workspaces/<name>/root` in bytes.
+const MAX_ROOT_FILE_BYTES: u64 = 4096;
+
+/// Returns `<primary_dir>/workspaces/<name>`.
+fn entry_dir(primary_dir: &Path, name: &str) -> PathBuf {
+    primary_dir.join(WORKSPACES_DIR).join(name)
+}
+
+/// Atomically writes `ws_root` to `<primary_dir>/workspaces/<name>/root`.
+pub fn write_workspace_root(
+    primary_dir: &Path,
+    name: &str,
+    ws_root: &Path,
+) -> Result<(), CliError> {
+    Repo::validate_workspace_name(name)?;
+    let abs_root = std::path::absolute(ws_root).map_err(|source| CliError::Io {
+        path: ws_root.to_path_buf(),
+        source,
+    })?;
+    let root_text = abs_root.to_str().ok_or_else(|| {
+        CliError::Workspace(format!(
+            "workspace root path '{}' is not valid UTF-8",
+            abs_root.display()
+        ))
+    })?;
+    if root_text.is_empty()
+        || root_text
+            .bytes()
+            .any(|b| b == 0 || b == b'\n' || b == b'\r')
+    {
+        return Err(CliError::Workspace(format!(
+            "invalid workspace root path '{}'",
+            abs_root.display()
+        )));
+    }
+
+    let ws_parent = primary_dir.join(WORKSPACES_DIR);
+    let dir = ws_parent.join(name);
+    fs::create_dir_all(&dir).map_err(|source| CliError::Io {
+        path: dir.clone(),
+        source,
+    })?;
+
+    let (temp, mut file) =
+        temp_name::create_temp_file(&dir, |suffix| format!("{ROOT_FILE}.tmp-{suffix}"))
+            .map_err(|(path, source)| CliError::Io { path, source })?;
+    let payload = format!("{root_text}\n");
+    let written = file
+        .write_all(payload.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+
+    let target = dir.join(ROOT_FILE);
+    let renamed =
+        written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
+    if let Err(source) = renamed {
+        let _ = fs::remove_file(&temp);
+        return Err(CliError::Io {
+            path: target,
+            source,
+        });
+    }
+    flush_dir(&dir)?;
+    flush_dir(&ws_parent)
+}
+
+/// Reads the recorded root path for `name` from `<primary_dir>/workspaces/<name>/root`.
+///
+/// For `"default"`, returns the parent directory of `primary_dir` (the primary
+/// working-copy root). Returns `Ok(None)` if no root file exists for `name`.
+pub fn read_workspace_root(primary_dir: &Path, name: &str) -> Result<Option<PathBuf>, CliError> {
+    if name == Repo::DEFAULT_WORKSPACE_NAME {
+        return Ok(primary_dir.parent().map(Path::to_path_buf));
+    }
+    Repo::validate_workspace_name(name)?;
+    let path = entry_dir(primary_dir, name).join(ROOT_FILE);
+    let bytes = match read_bounded(&path, MAX_ROOT_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) => bytes,
+        Ok(BoundedFile::NotFound) => return Ok(None),
+        Ok(BoundedFile::NotRegular) => {
+            return Err(CliError::corrupt_local_metadata(
+                &path,
+                "workspace root metadata entry must be a regular file",
+            ));
+        }
+        Ok(BoundedFile::TooLarge) => {
+            return Err(CliError::corrupt_local_metadata(
+                &path,
+                "workspace root metadata entry exceeds maximum size",
+            ));
+        }
+        Err(source) => return Err(CliError::Io { path, source }),
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        CliError::corrupt_local_metadata(&path, "workspace root metadata is not valid UTF-8")
+    })?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PathBuf::from(trimmed)))
+}
+
+/// Removes `<primary_dir>/workspaces/<name>` if present and flushes
+/// `<primary_dir>/workspaces`.
+pub fn remove_workspace_root(primary_dir: &Path, name: &str) -> Result<(), CliError> {
+    Repo::validate_workspace_name(name)?;
+    let dir = entry_dir(primary_dir, name);
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(CliError::Io { path: dir, source });
+        }
+    }
+    let ws_parent = primary_dir.join(WORKSPACES_DIR);
+    if ws_parent.is_dir() {
+        flush_dir(&ws_parent)?;
+    }
+    Ok(())
+}
+
+/// Renames a recorded workspace root entry from `old_name` to `new_name`.
+///
+/// If `fallback_root` is provided and no existing registry entry exists for
+/// `old_name`, writes `fallback_root` under `new_name`.
+pub fn rename_workspace_root(
+    primary_dir: &Path,
+    old_name: &str,
+    new_name: &str,
+    fallback_root: Option<&Path>,
+) -> Result<Option<PathBuf>, CliError> {
+    Repo::validate_workspace_name(old_name)?;
+    Repo::validate_workspace_name(new_name)?;
+    let existing = read_workspace_root(primary_dir, old_name)?;
+    let root = existing.or_else(|| fallback_root.map(Path::to_path_buf));
+    if let Some(ref ws_root) = root {
+        write_workspace_root(primary_dir, new_name, ws_root)?;
+    }
+    remove_workspace_root(primary_dir, old_name)?;
+    Ok(root)
+}
+
+/// Lists all `(name, root_path)` entries recorded under `<primary_dir>/workspaces/`.
+pub fn list_workspace_roots(primary_dir: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+    let ws_parent = primary_dir.join(WORKSPACES_DIR);
+    let entries = match fs::read_dir(&ws_parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(CliError::Io {
+                path: ws_parent,
+                source,
+            });
+        }
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if Repo::validate_workspace_name(&name).is_err() {
+            continue;
+        }
+        if let Ok(Some(root)) = read_workspace_root(primary_dir, &name) {
+            out.push((name, root));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;

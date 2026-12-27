@@ -78,7 +78,7 @@ pub(crate) struct RebaseState {
 }
 
 fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join(REBASE_STATE_FILE)
+    repo.workspace_dir().join(REBASE_STATE_FILE)
 }
 
 pub(crate) fn has_rebase_in_progress(repo: &Repo) -> bool {
@@ -205,7 +205,7 @@ pub(crate) fn load_state(repo: &Repo) -> Result<RebaseState, CliError> {
 pub(crate) fn remove_state(repo: &Repo) -> Result<(), CliError> {
     let path = state_path(repo);
     match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
+        Ok(()) => crate::repo::flush_dir(repo.workspace_dir()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(CliError::Io { path, source }),
     }
