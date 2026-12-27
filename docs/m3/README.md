@@ -115,14 +115,23 @@ Colocation refuses a `.git` file, a bare repository, or a repository with `core.
 
 If Git refuses the repository because of ownership, run `git status` and follow Git's `safe.directory` instructions for that exact path, then run `ord git sync` again.
 
-### `ord pr <list | view | create | review | merge>`
+### `ord pr <list | view | create | sync | checkout | checks | edit | close | reopen | ready | diff | status | review | merge>`
 
 The `ord pr` subcommands manage GitHub pull requests and GitLab merge requests from a colocated repository by delegating network transport and authentication to the external `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) CLI. Ordinality automatically detects the forge and repository from your Git remote URL (or accepts `--forge <github|gitlab>`, `--remote <REMOTE>`, and `--repo <REPO>` for self-hosted instances) and always releases `.ord` repository locks before invoking external forge CLIs.
 
 - `ord pr list [--state <open|closed|merged|all>] [--limit <N>] [--json]`: lists pull or merge requests on the detected forge.
 - `ord pr view <NUMBER> [--no-diff] [--json]`: displays metadata and diff for a pull or merge request.
-- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack`. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
-- `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--dry-run] [--json]`: submits a review on a pull or merge request.
+- `ord pr create [--base <BRANCH>] [--head <BRANCH>] [--title <TITLE>] [--body <TEXT>] [--draft] [--push] [--stack] [--attach-proof] [--proof <PATH>] [--dry-run] [--json]`: creates a pull or merge request for the current branch, or creates and retargets a full bottom-to-top stack of requests with `--stack` (maintaining stack navigation links and refreshing `.ocp` proof receipts on re-run). When `--push` is passed, stale Ordinality commits are exported to Git before pushing. Pass `--attach-proof` (or `--proof <PATH>`) to verify a local `.ocp` change proof bundle offline and embed its verified receipt in the request body; pass `--dry-run` to inspect planned forge commands without invoking `gh` or `glab`.
+- `ord pr sync [--base <BRANCH>] [--no-push] [--dry-run] [--json]`: fetches remote trunk, queries forge states for local stack branches, prunes merged local branches, rebases surviving stack branches in topological order, exports and pushes updated refs, and retargets open PR/MR base branches.
+- `ord pr checkout <NUMBER> [--dry-run] [--json]`: checks out a pull or merge request branch locally.
+- `ord pr checks <NUMBER> [--json]`: displays CI check or pipeline statuses for a pull or merge request.
+- `ord pr edit <NUMBER> [--title <TITLE>] [--body <TEXT>] [--base <BRANCH>] [--add-label <LABEL>] [--remove-label <LABEL>] [--dry-run] [--json]`: edits metadata, base branch, or labels on a pull or merge request.
+- `ord pr close <NUMBER> [--comment <TEXT>] [--delete-branch] [--dry-run] [--json]`: closes an open pull or merge request.
+- `ord pr reopen <NUMBER> [--comment <TEXT>] [--dry-run] [--json]`: reopens a closed pull or merge request.
+- `ord pr ready <NUMBER> [--undo] [--dry-run] [--json]`: marks a draft pull or merge request ready for review (or converts back to draft with `--undo`).
+- `ord pr diff <NUMBER> [--json]`: prints the unified diff for a pull or merge request.
+- `ord pr status [--json]`: shows pull or merge request status for the current branch and authenticated user.
+- `ord pr review <NUMBER> <--approve | --request-changes | --comment> [--body <TEXT>] [--path <FILE> --line <N>] [--dry-run] [--json]`: submits a review (or inline file/line review comment) on a pull or merge request.
 - `ord pr merge <NUMBER> [--merge | --squash | --rebase] [--delete-branch] [--auto] [--dry-run] [--json]`: merges a pull or merge request.
 
 ```console

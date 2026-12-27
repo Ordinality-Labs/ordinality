@@ -101,7 +101,7 @@ pub struct ChangeRequestSummary {
 
 /// One CI check or pipeline status entry returned by [`ForgeAdapter::checks`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckStatus {
+pub(crate) struct CheckStatus {
     /// Check or pipeline job name.
     pub name: String,
     /// Raw or normalized status (`PASS`, `FAIL`, `PENDING`, `SKIPPED`, ...).
@@ -114,7 +114,7 @@ pub struct CheckStatus {
 
 /// Aggregated pull/merge request status returned by [`ForgeAdapter::status`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ForgeStatus {
+pub(crate) struct ForgeStatus {
     /// Open pull/merge request associated with the current branch, if any.
     pub current_branch: Option<ChangeRequestSummary>,
     /// Pull/merge requests created by the authenticated user.

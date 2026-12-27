@@ -31,11 +31,6 @@ use crate::commands::key::{
     KeyCommand, KeyExportArgs, KeyLabelArgs, KeyListArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
-use crate::commands::pr::{
-    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs, PrEditArgs,
-    PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs,
-    PrViewArgs,
-};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -58,6 +53,11 @@ use crate::commands::workspace::{
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCloseArgs, AgentCommand, AgentDiffArgs, AgentListArgs, AgentPolicyArgs,
     AgentShowArgs,
+};
+use pqvcs_cli_rehearse::commands::pr::{
+    PrCheckoutArgs, PrChecksArgs, PrCloseArgs, PrCommand, PrCreateArgs, PrDiffArgs, PrEditArgs,
+    PrListArgs, PrMergeArgs, PrReadyArgs, PrReopenArgs, PrReviewArgs, PrStatusArgs, PrSyncArgs,
+    PrViewArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

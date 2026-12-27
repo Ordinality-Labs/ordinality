@@ -11,6 +11,7 @@ mod cli_hunk_select;
 mod cli_inline_patches;
 mod cli_integrate;
 mod cli_pr;
+mod cli_pr_lifecycle;
 mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
