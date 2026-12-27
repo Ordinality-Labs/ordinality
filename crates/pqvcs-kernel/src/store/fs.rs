@@ -39,9 +39,11 @@ pub use batch_hooks::{batch_get_hook, stage_write_hook};
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[doc(hidden)]
 pub use batch_hooks::{sync_data_hook, syncfs_hook};
-use sync_pool::{run_fs_sync_tasks, FsSyncTask};
 #[cfg(debug_assertions)]
-use sync_pool::{MAX_SYNC_WORKERS, SYNC_INLINE_THRESHOLD};
+use sync_pool::MAX_SYNC_WORKERS;
+use sync_pool::{run_fs_sync_tasks, FsSyncTask};
+#[doc(hidden)]
+pub use sync_pool::{run_sync_batch, SYNC_INLINE_THRESHOLD};
 
 use super::pack::{self, PackFileInfo, PackSummary};
 use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
