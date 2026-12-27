@@ -330,6 +330,7 @@ pub fn record_batch_coalesced(
     ops: &[crate::ops::PendingOp<'_>],
     mut pre_sync: Option<&mut dyn FnMut() -> Result<(), CliError>>,
     force_syncfs: bool,
+    checkpoint: crate::ops_checkpoint::CheckpointPolicy,
 ) -> Result<Vec<ObjectId>, CliError> {
     let has_hook = pre_sync.is_some();
     let mut wrapped = |_: &[ObjectId]| -> Result<(), CliError> {
@@ -339,8 +340,15 @@ pub fn record_batch_coalesced(
         Ok(())
     };
     let hook: Option<PreSyncHook<'_>> = has_hook.then_some(&mut wrapped);
-    let (ids, _) =
-        crate::ops::record_batch_coalesced_with_op_ids(repo, idx, signer, ops, hook, force_syncfs)?;
+    let (ids, _) = crate::ops::record_batch_coalesced_with_op_ids(
+        repo,
+        idx,
+        signer,
+        ops,
+        hook,
+        force_syncfs,
+        checkpoint,
+    )?;
     Ok(ids)
 }
 

@@ -31,6 +31,8 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
+pub use crate::ops_checkpoint::CheckpointPolicy;
+pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
 use crate::repo::{LockMode, Repo};
 use crate::wc::tree::TreeCache;
 
@@ -573,21 +575,17 @@ pub fn record(
         .ok_or_else(|| KernelError::InvalidParams("record_batch returned no op id").into())
 }
 
-/// Records one or more chained Operations in a single durable operation-log
-/// append (`OpLogFile::append_batch`).
+/// Records chained Operations in a single durable `OpLogFile::append_batch`.
 pub fn record_batch(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     ops: &[PendingOp<'_>],
 ) -> Result<Vec<ObjectId>, CliError> {
-    record_batch_coalesced(repo, idx, signer, ops, None, false)
+    record_batch_coalesced(repo, idx, signer, ops, None, false, CheckpointPolicy::Write)
 }
 
-pub use crate::ops_rebase::{record_batch_coalesced, PreSyncHook};
-
-/// Like [`record_batch_coalesced`], passing the signed operation IDs to
-/// `pre_sync` and returning `(op_ids, syncfs_used)`.
+/// Like [`record_batch_coalesced`], passing op IDs to `pre_sync` and returning `(op_ids, syncfs_used)`.
 pub fn record_batch_coalesced_with_op_ids(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -595,6 +593,7 @@ pub fn record_batch_coalesced_with_op_ids(
     ops: &[PendingOp<'_>],
     pre_sync: Option<PreSyncHook<'_>>,
     force_syncfs: bool,
+    checkpoint: CheckpointPolicy,
 ) -> Result<(Vec<ObjectId>, bool), CliError> {
     if ops.is_empty() {
         return Ok((Vec::new(), false));
@@ -827,7 +826,9 @@ pub fn record_batch_coalesced_with_op_ids(
     for (id, op, git_sync) in prepared {
         idx.apply(id, op, git_sync);
     }
-    crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    if checkpoint == CheckpointPolicy::Write {
+        crate::ops_checkpoint::write_checkpoint(repo, &idx.log, &idx.index);
+    }
     Ok((op_ids, syncfs_used))
 }
 

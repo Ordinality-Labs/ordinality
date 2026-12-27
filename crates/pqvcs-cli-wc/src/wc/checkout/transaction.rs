@@ -19,7 +19,9 @@ use std::{collections::HashSet, fs::File, io::Write, path::Path};
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::head::{self, HeadTransition, StagedHead};
 use pqvcs_cli_core::keys::SignerProvider;
-use pqvcs_cli_core::ops::{record_batch_coalesced_with_op_ids, OpIndex, PendingOp};
+use pqvcs_cli_core::ops::{
+    record_batch_coalesced_with_op_ids, CheckpointPolicy, OpIndex, PendingOp,
+};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_kernel::hash::ObjectId;
 #[cfg(target_os = "linux")]
@@ -612,6 +614,7 @@ pub fn execute_transaction(
         tx.ops,
         Some(&mut pre_sync),
         force_syncfs,
+        CheckpointPolicy::Write,
     )?;
     let op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
         "checkout transaction recorded no op",
@@ -734,6 +737,7 @@ fn execute_without_checkout(
         ops,
         Some(&mut pre_sync),
         force_syncfs,
+        CheckpointPolicy::Write,
     )?;
     let op = op_ids.last().cloned().ok_or(KernelError::InvalidParams(
         "checkout transaction recorded no op",
@@ -761,9 +765,7 @@ fn execute_without_checkout(
     })
 }
 
-/// Step 4 write helper that commits pre-staged (already synced) writes without
-/// issuing additional per-file `sync_all` / `syncfs` barriers, falling back to
-/// `ctx.write_entries` for any remaining writes.
+/// Commits pre-staged writes without extra sync barriers, falling back to `ctx.write_entries`.
 pub(super) fn write_entries_with_prestaged(
     ctx: &mut Ctx<'_>,
     writes: &[(Vec<u8>, Entry)],
@@ -781,6 +783,9 @@ pub(super) fn write_entries_with_prestaged(
         };
         match actions.get(path) {
             Some(Action::Proceed) => {
+                #[cfg(windows)]
+                ctx.commit_prepared_write(path, entry, prepared, None)?;
+                #[cfg(not(windows))]
                 ctx.commit_prepared_write(path, entry, prepared)?;
                 ctx.path_done()?;
             }
