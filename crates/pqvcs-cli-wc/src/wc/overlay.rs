@@ -1,58 +1,283 @@
-//! In-memory object store overlay for ephemeral working-copy scans.
+//! Bounded-memory object store overlay for ephemeral working-copy scans.
 //!
-//! Used by pre-mutation proof capture and read-only undo dry-runs so newly
-//! scanned chunks, trees, changes, and views stay in memory without touching
-//! `.ord/objects`.
+//! Used by pre-mutation proof capture and read-only inspection/dry-runs so
+//! newly scanned chunks, trees, changes, and views stay outside `.ord/objects`.
+//! Objects within the in-memory byte budget remain in RAM; objects past the
+//! budget spill into a lazily created private temporary directory that is
+//! deleted automatically on drop.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::store::{FsStore, ObjectStore, PreparedObject};
+use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::store::{verified, FsStore, ObjectStore, PreparedObject};
 use pqvcs_kernel::KernelError;
 
-/// In-memory overlay over a backing [`ObjectStore`]. New objects written while
-/// scanning are validated and held once in memory as [`PreparedObject`]s unless
-/// [`Self::persist`], [`Self::persist_into`], or [`Self::persist_to_fs`] is
-/// called; objects already present in the backing store are validated and
-/// skipped without buffering, and existing repository objects are read through
-/// the backing store.
+/// Default in-memory byte budget for [`ScanOverlayStore`] before spilling new
+/// objects to a private temporary directory (2 MiB).
+const DEFAULT_MEMORY_BUDGET_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum buffered byte size per `put_prepared_batch` flush when streaming
+/// spilled objects into a target store (4 MiB).
+const SPILL_PERSIST_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+/// Monotonic fallback counter for unique spill directory names.
+static SPILL_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Private temporary directory holding spilled overlay objects, removed on drop.
+struct SpillDir {
+    path: PathBuf,
+}
+
+impl SpillDir {
+    fn create() -> Result<Self, KernelError> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..64u8 {
+            let suffix = match ChangeId::random() {
+                Ok(id) => hex::encode(id.0),
+                Err(_) => format!("{:016x}", SPILL_DIR_COUNTER.fetch_add(1, Ordering::Relaxed)),
+            };
+            let candidate = base.join(format!("ord-overlay-{pid}-{suffix}"));
+            match create_private_dir(&candidate) {
+                Ok(()) => return Ok(Self { path: candidate }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(KernelError::Io(err)),
+            }
+        }
+        Err(KernelError::Io(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create unique overlay spill directory",
+        )))
+    }
+
+    #[cfg(test)]
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn object_path(&self, seq: u64) -> PathBuf {
+        self.path.join(format!("{seq:016x}"))
+    }
+}
+
+impl Drop for SpillDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir(path)
+}
+
+#[cfg(unix)]
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    if let Err(err) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(err) = file.write_all(bytes) {
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// One newly staged object in an overlay, either held in RAM or spilled to disk.
+enum StagedObject {
+    InMemory(PreparedObject),
+    Spilled { seq: u64 },
+}
+
+#[derive(Default)]
+struct OverlayState {
+    written: HashMap<ObjectId, StagedObject>,
+    in_memory_bytes: usize,
+    spill_dir: Option<SpillDir>,
+    next_spill_seq: u64,
+}
+
+impl OverlayState {
+    fn spill_bytes(&mut self, bytes: &[u8]) -> Result<u64, KernelError> {
+        if self.spill_dir.is_none() {
+            self.spill_dir = Some(SpillDir::create()?);
+        }
+        let seq = self.next_spill_seq;
+        self.next_spill_seq = self.next_spill_seq.wrapping_add(1);
+        let Some(dir) = self.spill_dir.as_ref() else {
+            return Err(KernelError::Io(io::Error::other(
+                "overlay spill directory unavailable",
+            )));
+        };
+        let path = dir.object_path(seq);
+        write_private_file(&path, bytes).map_err(KernelError::Io)?;
+        Ok(seq)
+    }
+
+    fn read_staged(&self, id: &ObjectId, staged: &StagedObject) -> Result<Vec<u8>, KernelError> {
+        match staged {
+            StagedObject::InMemory(prepared) => Ok(prepared.as_bytes().to_vec()),
+            StagedObject::Spilled { seq } => {
+                let Some(dir) = self.spill_dir.as_ref() else {
+                    return Err(KernelError::NotFound(id.clone()));
+                };
+                let bytes = fs::read(dir.object_path(*seq)).map_err(KernelError::Io)?;
+                verified(id, bytes)
+            }
+        }
+    }
+}
+
+fn persist_staged_map(
+    written: &HashMap<ObjectId, StagedObject>,
+    spill_dir: Option<&SpillDir>,
+    target: &dyn ObjectStore,
+) -> Result<(), KernelError> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    if spill_dir.is_none() {
+        let mut objects = Vec::with_capacity(written.len());
+        for staged in written.values() {
+            if let StagedObject::InMemory(prepared) = staged {
+                objects.push(prepared.clone());
+            }
+        }
+        if !objects.is_empty() {
+            target.put_prepared_batch(objects)?;
+        }
+        return Ok(());
+    }
+
+    let mut batch: Vec<PreparedObject> = Vec::new();
+    let mut batch_bytes: usize = 0;
+    for (id, staged) in written {
+        let prepared = match staged {
+            StagedObject::InMemory(prepared) => prepared.clone(),
+            StagedObject::Spilled { seq } => {
+                let Some(dir) = spill_dir else {
+                    return Err(KernelError::NotFound(id.clone()));
+                };
+                let bytes = fs::read(dir.object_path(*seq)).map_err(KernelError::Io)?;
+                let bytes = verified(id, bytes)?;
+                PreparedObject::new_validated(id.clone(), bytes)
+            }
+        };
+        let obj_len = prepared.as_bytes().len();
+        if !batch.is_empty() && batch_bytes.saturating_add(obj_len) > SPILL_PERSIST_BATCH_BYTES {
+            target.put_prepared_batch(std::mem::take(&mut batch))?;
+            batch_bytes = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(obj_len);
+        batch.push(prepared);
+    }
+    if !batch.is_empty() {
+        target.put_prepared_batch(batch)?;
+    }
+    Ok(())
+}
+
+/// Bounded-memory overlay over a backing [`ObjectStore`]. New objects written
+/// while scanning are validated and held once in memory as [`PreparedObject`]s
+/// up to a byte budget, spilling excess objects into a lazily created private
+/// temporary directory, unless [`Self::persist`], [`Self::persist_into`], or
+/// [`Self::persist_to_fs`] is called; objects already present in the backing
+/// store are validated and skipped without buffering, and existing repository
+/// objects are read through the backing store.
 pub struct ScanOverlayStore<'a> {
     backing: &'a dyn ObjectStore,
     alg: HashAlgorithm,
-    written: RefCell<HashMap<ObjectId, PreparedObject>>,
+    memory_budget: usize,
+    state: RefCell<OverlayState>,
 }
 
 impl<'a> ScanOverlayStore<'a> {
-    /// Creates an empty overlay over the repository object store.
+    /// Creates an empty overlay over the repository object store with the
+    /// default in-memory byte budget.
     pub fn new(backing: &'a dyn ObjectStore, alg: HashAlgorithm) -> Self {
+        Self::with_memory_budget(backing, alg, DEFAULT_MEMORY_BUDGET_BYTES)
+    }
+
+    /// Creates an empty overlay with an explicit in-memory byte budget before
+    /// spilling new objects to a private temporary directory.
+    fn with_memory_budget(
+        backing: &'a dyn ObjectStore,
+        alg: HashAlgorithm,
+        memory_budget: usize,
+    ) -> Self {
         Self {
             backing,
             alg,
-            written: RefCell::new(HashMap::new()),
+            memory_budget,
+            state: RefCell::new(OverlayState::default()),
         }
     }
 
-    /// Writes every newly buffered object captured in memory into `target` in a
-    /// single [`ObjectStore::put_prepared_batch`] call.
+    fn stage_prepared(&self, prepared: PreparedObject) -> Result<ObjectId, KernelError> {
+        let id = prepared.id().clone();
+        if self.state.borrow().written.contains_key(&id) {
+            return Ok(id);
+        }
+        if self.backing.contains(&id)? {
+            return Ok(id);
+        }
+        let mut state = self.state.borrow_mut();
+        if state.written.contains_key(&id) {
+            return Ok(id);
+        }
+        let obj_len = prepared.as_bytes().len();
+        if state.in_memory_bytes.saturating_add(obj_len) <= self.memory_budget {
+            state.in_memory_bytes = state.in_memory_bytes.saturating_add(obj_len);
+            state
+                .written
+                .insert(id.clone(), StagedObject::InMemory(prepared));
+        } else {
+            let seq = state.spill_bytes(prepared.as_bytes())?;
+            state
+                .written
+                .insert(id.clone(), StagedObject::Spilled { seq });
+        }
+        Ok(id)
+    }
+
+    /// Writes every newly staged object (in memory or spilled) into `target`
+    /// through [`ObjectStore::put_prepared_batch`] calls.
     ///
     /// Objects already present in `self.backing` when passed to [`Self::put`]
     /// are validated without being buffered; callers passing a `target`
-    /// distinct from `self.backing` receive only newly buffered objects.
+    /// distinct from `self.backing` receive only newly staged objects.
     pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
-        let objects: Vec<PreparedObject> = {
-            let written = self.written.borrow();
-            if written.is_empty() {
-                return Ok(());
-            }
-            written.values().cloned().collect()
-        };
-        target.put_prepared_batch(objects)?;
-        Ok(())
+        let state = self.state.borrow();
+        persist_staged_map(&state.written, state.spill_dir.as_ref(), target)
     }
 
-    /// Writes every object captured in memory into `store` through a single
+    /// Writes every staged object into `store` through a single
     /// [`FsStore::batch`] durability flush.
     pub fn persist_to_fs(&self, store: &FsStore) -> Result<(), KernelError> {
         let batch = store.batch();
@@ -60,37 +285,36 @@ impl<'a> ScanOverlayStore<'a> {
         batch.finish()
     }
 
-    /// Writes every object captured in memory into the backing immutable store.
+    /// Writes every staged object into the backing immutable store.
     pub fn persist(&self) -> Result<(), KernelError> {
         self.persist_into(self.backing)
     }
 
-    /// Detaches the staged in-memory objects from the backing store reference
-    /// so they can outlive a dropped repository lock and be persisted into a
-    /// write batch later via [`DetachedOverlay::persist_into`].
+    /// Detaches the staged objects (and any spill directory) from the backing
+    /// store reference so they can outlive a dropped repository lock and be
+    /// persisted into a write batch later via [`DetachedOverlay::persist_into`].
     pub fn into_detached(self) -> DetachedOverlay {
+        let state = self.state.into_inner();
         DetachedOverlay {
-            written: self.written.into_inner(),
+            written: state.written,
+            spill_dir: state.spill_dir,
         }
     }
 }
 
-/// Owned staged objects extracted from a [`ScanOverlayStore`].
+/// Owned staged objects (in memory and/or spilled) extracted from a
+/// [`ScanOverlayStore`]. Any spill directory is deleted automatically on drop.
 #[derive(Default)]
 pub struct DetachedOverlay {
-    written: HashMap<ObjectId, PreparedObject>,
+    written: HashMap<ObjectId, StagedObject>,
+    spill_dir: Option<SpillDir>,
 }
 
 impl DetachedOverlay {
-    /// Writes every staged object into `target` in a single
-    /// [`ObjectStore::put_prepared_batch`] call.
+    /// Writes every staged object into `target` through
+    /// [`ObjectStore::put_prepared_batch`] calls.
     pub fn persist_into(&self, target: &dyn ObjectStore) -> Result<(), KernelError> {
-        if self.written.is_empty() {
-            return Ok(());
-        }
-        let objects: Vec<PreparedObject> = self.written.values().cloned().collect();
-        target.put_prepared_batch(objects)?;
-        Ok(())
+        persist_staged_map(&self.written, self.spill_dir.as_ref(), target)
     }
 }
 
@@ -98,15 +322,19 @@ impl fmt::Debug for DetachedOverlay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DetachedOverlay")
             .field("written", &self.written.len())
+            .field("spilled", &self.spill_dir.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl fmt::Debug for ScanOverlayStore<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state.borrow();
         f.debug_struct("ScanOverlayStore")
             .field("alg", &self.alg)
-            .field("written", &self.written.borrow().len())
+            .field("written", &state.written.len())
+            .field("in_memory_bytes", &state.in_memory_bytes)
+            .field("spilled", &state.spill_dir.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -114,26 +342,37 @@ impl fmt::Debug for ScanOverlayStore<'_> {
 impl ObjectStore for ScanOverlayStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
         let prepared = PreparedObject::prepare(self.alg, encoded.to_vec())?;
-        let id = prepared.id().clone();
-        if self.written.borrow().contains_key(&id) {
-            return Ok(id);
+        self.stage_prepared(prepared)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        let mut ids = Vec::with_capacity(objects.len());
+        for prepared in objects {
+            if prepared.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            ids.push(self.stage_prepared(prepared)?);
         }
-        if self.backing.contains(&id)? {
-            return Ok(id);
-        }
-        self.written.borrow_mut().insert(id.clone(), prepared);
-        Ok(id)
+        Ok(ids)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-        if let Some(prepared) = self.written.borrow().get(id) {
-            return Ok(prepared.as_bytes().to_vec());
+        {
+            let state = self.state.borrow();
+            if let Some(staged) = state.written.get(id) {
+                return state.read_staged(id, staged);
+            }
         }
         self.backing.get(id)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        if self.written.borrow().contains_key(id) {
+        if self.state.borrow().written.contains_key(id) {
             return Ok(true);
         }
         self.backing.contains(id)
@@ -249,13 +488,13 @@ mod tests {
 
         let err = overlay.put(b"not-a-valid-canonical-object").unwrap_err();
         assert!(matches!(err, KernelError::Decode(_)), "got {err:?}");
-        assert!(overlay.written.borrow().is_empty());
+        assert!(overlay.state.borrow().written.is_empty());
 
         let bytes = encoded_blob(b"hello overlay");
         let id1 = overlay.put(&bytes).unwrap();
         let id2 = overlay.put(&bytes).unwrap();
         assert_eq!(id1, id2);
-        assert_eq!(overlay.written.borrow().len(), 1);
+        assert_eq!(overlay.state.borrow().written.len(), 1);
         assert_eq!(overlay.get(&id1).unwrap(), bytes);
         assert!(overlay.contains(&id1).unwrap());
         assert!(!backing.contains(&id1).unwrap());
@@ -298,7 +537,7 @@ mod tests {
         // Valid already-backed object returns its ID and leaves `written` empty.
         let got_id = overlay.put(&existing_bytes).unwrap();
         assert_eq!(got_id, existing_id);
-        assert!(overlay.written.borrow().is_empty());
+        assert!(overlay.state.borrow().written.is_empty());
         assert!(overlay.contains(&existing_id).unwrap());
         assert_eq!(overlay.get(&existing_id).unwrap(), existing_bytes);
 
@@ -390,5 +629,114 @@ mod tests {
         assert_eq!(target.prepared_batch_puts.get(), 1);
         assert_eq!(target.batch_puts.get(), 0);
         assert_eq!(target.get(&detached_id).unwrap(), detached_bytes);
+    }
+
+    #[test]
+    fn spills_objects_past_memory_budget_serves_reads_persists_and_cleans_up() {
+        let dir = TempStoreDir::new("spill");
+        let fs_store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+
+        // Small objects within budget never create a spill directory.
+        let small = ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 4096);
+        let small_bytes = encoded_blob(b"fits-in-memory");
+        let small_id = small.put(&small_bytes).unwrap();
+        assert!(small.state.borrow().spill_dir.is_none());
+        assert_eq!(small.get(&small_id).unwrap(), small_bytes);
+        drop(small);
+        assert!(!dir.0.join("objects").exists());
+
+        // Exceeding the memory budget lazily creates a private spill dir,
+        // serves get/contains transparently, and removes the spill dir on drop.
+        let spill_path_ephemeral = {
+            let ephemeral =
+                ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 256);
+            let mut entries = Vec::new();
+            for idx in 0..8u8 {
+                let payload = vec![idx; 200];
+                let encoded = encoded_chunk(&payload);
+                let id = ephemeral.put(&encoded).unwrap();
+                entries.push((id, encoded));
+            }
+            let spill_path = ephemeral
+                .state
+                .borrow()
+                .spill_dir
+                .as_ref()
+                .expect("spill dir should be created once budget is exceeded")
+                .path()
+                .to_path_buf();
+            assert!(spill_path.is_dir());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = fs::metadata(&spill_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            for (id, encoded) in &entries {
+                assert!(ephemeral.contains(id).unwrap());
+                assert_eq!(&ephemeral.get(id).unwrap(), encoded);
+            }
+            spill_path
+        };
+        assert!(!spill_path_ephemeral.exists());
+        assert!(!dir.0.join("objects").exists());
+
+        // persist_to_fs persists both in-memory and spilled objects cleanly.
+        let persist_overlay =
+            ScanOverlayStore::with_memory_budget(&fs_store, HashAlgorithm::Sha384, 256);
+        let mut persisted = Vec::new();
+        for idx in 10..18u8 {
+            let encoded = encoded_chunk(&[idx; 200]);
+            let id = persist_overlay.put(&encoded).unwrap();
+            persisted.push((id, encoded));
+        }
+        let persist_spill_path = persist_overlay
+            .state
+            .borrow()
+            .spill_dir
+            .as_ref()
+            .expect("spill dir expected")
+            .path()
+            .to_path_buf();
+        persist_overlay.persist_to_fs(&fs_store).unwrap();
+        for (id, encoded) in &persisted {
+            assert!(fs_store.contains(id).unwrap());
+            assert_eq!(&fs_store.get(id).unwrap(), encoded);
+        }
+        drop(persist_overlay);
+        assert!(!persist_spill_path.exists());
+
+        // DetachedOverlay keeps the spill dir alive until dropped and persists
+        // spilled objects via persist_into.
+        let mut detached_entries = Vec::new();
+        let (detached, detached_spill_path) = {
+            let backing = MemoryStore::new(HashAlgorithm::Sha384);
+            let overlay =
+                ScanOverlayStore::with_memory_budget(&backing, HashAlgorithm::Sha384, 256);
+            for idx in 20..28u8 {
+                let encoded = encoded_chunk(&[idx; 200]);
+                let id = overlay.put(&encoded).unwrap();
+                detached_entries.push((id, encoded));
+            }
+            let spill_path = overlay
+                .state
+                .borrow()
+                .spill_dir
+                .as_ref()
+                .expect("spill dir expected")
+                .path()
+                .to_path_buf();
+            (overlay.into_detached(), spill_path)
+        };
+        assert!(detached_spill_path.is_dir());
+        let target = BatchSpyStore::new(HashAlgorithm::Sha384);
+        detached.persist_into(&target).unwrap();
+        assert!(target.prepared_batch_puts.get() >= 1);
+        assert_eq!(target.prepared_batch_items.get(), detached_entries.len());
+        for (id, encoded) in &detached_entries {
+            assert_eq!(&target.get(id).unwrap(), encoded);
+        }
+        drop(detached);
+        assert!(!detached_spill_path.exists());
     }
 }
