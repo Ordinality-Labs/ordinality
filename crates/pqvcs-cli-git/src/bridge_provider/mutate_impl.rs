@@ -220,7 +220,10 @@ pub(super) fn attach_or_create_git_worktree(
                 ws_root.display()
             ))
         })?;
-        colocate::add_exclude_for_root(ws_root)?;
+        if let Err(err) = colocate::add_exclude_for_root(ws_root) {
+            let _ = git.worktree_remove(ws_root);
+            return Err(err);
+        }
         Ok(WorktreeSetupOutcome {
             created_git_worktree: true,
             attached_or_created: true,
