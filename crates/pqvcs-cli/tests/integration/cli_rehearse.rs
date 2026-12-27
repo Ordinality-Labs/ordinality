@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::LazyLock;
 
+use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::git::{git_ok, ord_command};
 use pqvcs_cli_test_support::git::{git_stdin, git_text, init_git, RepoTemplate};
 use pqvcs_cli_test_support::git_in_process::{
@@ -619,24 +620,6 @@ exit 1
         digest_diff(&before, &tree_digest(&ord.work())),
         Vec::<String>::new()
     );
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == 'm' {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 #[test]
