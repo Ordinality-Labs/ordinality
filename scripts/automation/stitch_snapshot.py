@@ -510,7 +510,7 @@ def validate_snapshot(
 def build_snapshot(
     repo_root: str | os.PathLike[str], *, spannercg: dict[str, Any] | None = None, ord_bin: str | None = None,
     require_clean: bool = True, require_spannercg: bool = True, allow_no_repo_status: bool = True,
-    compact: bool = False, recent_commits: int | None = None,
+    compact: bool = False, recent_commits: int | None = None, check_doc_drift: bool = True,
 ) -> dict[str, Any]:
     """Assemble and validate an `ordinality.stitch.snapshot.v1` payload."""
     if recent_commits is None:
@@ -536,7 +536,11 @@ def build_snapshot(
         crates = parse_workspace_crates(root)
         doc_hashes = collect_doc_hashes(root)
         top_docs = _collect_top_docs(root)
-        doc_drift_errors = check_context_doc_drift(root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes)
+        doc_drift_errors = (
+            check_context_doc_drift(root, expected_hashes=doc_hashes, workspace_crates=crates, actual_hashes=doc_hashes)
+            if check_doc_drift
+            else []
+        )
         ord_cli = collect_ord_cli(root, ord_bin=ord_bin)
         import datetime
 
