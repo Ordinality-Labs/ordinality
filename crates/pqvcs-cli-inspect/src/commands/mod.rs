@@ -16,6 +16,7 @@ pub mod op;
 pub mod orphan;
 pub mod provenance;
 pub mod range_diff;
+pub(crate) mod rev_order;
 pub mod show;
 pub mod status;
 pub mod tag;

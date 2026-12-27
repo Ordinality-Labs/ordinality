@@ -729,6 +729,21 @@ pub fn resolve_set_with(
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let mut cache = HashMap::new();
+    resolve_set_with_cached(repo, store, idx, view, expr, ctx, &mut cache)
+}
+
+/// Evaluates a composable revset expression using `store` and an explicit
+/// effective [`View`], reusing and populating `cache` with every `Change`
+/// decoded during evaluation.
+pub fn resolve_set_with_cached(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let remotes = current_remote_branches(repo, store, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
@@ -744,7 +759,7 @@ pub fn resolve_set_with(
         ctx,
         aliases: &aliases,
         all_cache: None,
-        changes: &mut cache,
+        changes: cache,
         children_cache: None,
         now_ms: SystemClock.now(),
     };
