@@ -645,5 +645,4 @@ fn verify_repo_reports_corrupt_frame_bad_signature_and_broken_chain_positions() 
     );
 }
 
-#[path = "tests_batch.rs"]
-mod tests_batch;
+mod batch;
