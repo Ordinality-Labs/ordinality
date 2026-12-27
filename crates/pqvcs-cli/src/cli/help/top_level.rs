@@ -71,6 +71,7 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
     let mut seen_no_pager = false;
     let mut seen_time = false;
     let mut seen_json = false;
+    let mut seen_non_interactive = false;
     let mut seen_lock_timeout = false;
     let mut seen_quiet = false;
     let mut seen_verbose = false;
@@ -195,6 +196,14 @@ pub(in crate::cli) fn match_top_level_help_kind(raw_args: &[OsString]) -> Option
             idx = idx.saturating_add(1);
             continue;
         }
+        if text == "--non-interactive" {
+            if seen_non_interactive {
+                return None;
+            }
+            seen_non_interactive = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
         if text == "--lock-timeout" {
             if seen_lock_timeout {
                 return None;
@@ -300,7 +309,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -320,13 +329,14 @@ Options:
       --no-pager                 Write output directly to standard output without spawning a pager
       --time <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
       --json                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      --non-interactive          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
       --lock-timeout <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
   -q, --quiet                    Suppress human-readable output on success and non-error warnings
   -v, --verbose                  Emit additional diagnostic context on standard error
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 
-Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_PLAIN: &str = "\
@@ -339,7 +349,7 @@ Usage: ord [OPTIONS] <COMMAND>
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -392,6 +402,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
@@ -422,6 +433,9 @@ Options:
 
       --json
           Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+
+      --non-interactive
+          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
 
       --lock-timeout <DURATION>
           Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
@@ -454,7 +468,7 @@ Local-first signed, undoable version control with Git colocation, coding-agent a
 Core commands:
   init    Create a repository in the current or target directory
   clone   Clone a Git repository and initialize Ordinality colocation in one step
-  pull    Fetch from a Git remote and integrate upstream commits into the active branch
+  pull    Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   status  Show what changed in the working copy
   diff    Show line-level changes in the working copy or between revisions
   save    Describe the current change and start a new one
@@ -474,13 +488,14 @@ Options:
       \x1b[1m--no-pager\x1b[0m                 Write output directly to standard output without spawning a pager
       \x1b[1m--time\x1b[0m <FORMAT>            Timestamp format for human-readable output (defaults to relative on interactive terminals) [possible values: relative, utc]
       \x1b[1m--json\x1b[0m                     Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+      \x1b[1m--non-interactive\x1b[0m          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
       \x1b[1m--lock-timeout\x1b[0m <DURATION>  Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
   \x1b[1m-q\x1b[0m, \x1b[1m--quiet\x1b[0m                    Suppress human-readable output on success and non-error warnings
   \x1b[1m-v\x1b[0m, \x1b[1m--verbose\x1b[0m                  Emit additional diagnostic context on standard error
   \x1b[1m-h\x1b[0m, \x1b[1m--help\x1b[0m                     Print help (see more with '--help')
   \x1b[1m-V\x1b[0m, \x1b[1m--version\x1b[0m                  Print version
 
-Run `ord --help` or `ord help --all` for all 49 commands and additional help topics.
+Run `ord --help` or `ord help --all` for all 50 commands and additional help topics.
 ";
 
 pub(in crate::cli) const TOP_LEVEL_LONG_HELP_ANSI: &str = "\
@@ -493,7 +508,7 @@ Early developer preview: runs locally with no remote server or daemon, contactin
 Repository and everyday workflow:
   init         Create a repository in the current or target directory
   clone        Clone a Git repository and initialize Ordinality colocation in one step
-  pull         Fetch from a Git remote and integrate upstream commits into the active branch
+  pull         Fetch from a Git remote and integrate upstream commits into the active branch (`--ff-only` by default; pass `--rebase` or `--merge` when diverged)
   workspace    Add, list, forget, or update linked workspaces sharing this repository
   status       Show what changed in the working copy
   diff         Show line-level changes in the working copy or between revisions
@@ -546,6 +561,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
+  sparse       Manage Git sparse-checkout patterns in a colocated repository
   pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
   rehearse     Rehearse integrating several candidates without changing anything
 
@@ -576,6 +592,9 @@ Options:
 
       \x1b[1m--json\x1b[0m
           Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose
+
+      \x1b[1m--non-interactive\x1b[0m
+          Disable interactive prompts and editor launches; fail fast or use non-interactive defaults
 
       \x1b[1m--lock-timeout\x1b[0m <DURATION>
           Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds)
