@@ -442,9 +442,9 @@ fn warm_splice_and_cached_trees_handoff_read_zero_unchanged_siblings() {
     );
 
     // CachedTrees handoff to a new TreeCache also performs zero extra reads.
-    let handed_off = cache.into_cached_trees_inner();
+    let handed_off = cache.into_cached_trees();
     let handoff_counting = CountingStore::new(&store);
-    let mut handoff_cache = TreeCache::from_cached_trees(&handoff_counting, handed_off);
+    let mut handoff_cache = TreeCache::with_cached_trees(&handoff_counting, handed_off);
     let spliced3 = handoff_cache
         .splice(
             &spliced2,
