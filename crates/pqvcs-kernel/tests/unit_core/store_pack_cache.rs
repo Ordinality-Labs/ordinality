@@ -320,18 +320,116 @@ fn single_hits_perform_only_dir_stats_and_zero_index_stats() {
     let total_before = cache.metadata_stat_count();
 
     for (id, expected) in &all_objects {
+        assert!(cache.contains(id).unwrap());
         assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
     }
 
-    assert_eq!(
-        cache.dir_stat_count().saturating_sub(dir_before),
-        total_objects
-    );
+    // Steady-state warm hits skip `read_dir_stamp()` and perform zero stat(2) calls.
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    assert_eq!(cache.metadata_stat_count().saturating_sub(total_before), 0);
+}
+
+#[test]
+fn external_pack_removal_triggers_refresh_and_retry() {
+    let dir = TestDir::new("pack-cache-external-removal");
+    let packs = dir.path().join("packs");
+    let (id1, b1) = make_blob(b"replaced-pack-blob-1");
+    let (id2, b2) = make_blob(b"removed-pack-blob-2");
+
+    let summary1 = pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![(id1.clone(), b1.clone()), (id2.clone(), b2.clone())],
+    )
+    .unwrap();
+
+    // Warm the index via snapshot without opening `.pack` handles.
+    let cache = PackCache::new(packs.clone());
+    assert!(cache.snapshot().unwrap().contains(&id1).unwrap());
+    assert_eq!(cache.open_handle_count(), 0);
+
+    // Simulate external consolidation: publish a replacement pack containing `id1`
+    // only, then unlink the old `.idx` and `.pack`.
+    let _summary2 = pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha384,
+        vec![(id1.clone(), b1.clone())],
+    )
+    .unwrap();
+    fs::remove_file(&summary1.idx_path).unwrap();
+    fs::remove_file(&summary1.pack_path).unwrap();
+
+    // `id1` hits the stale merged index pointing to the unlinked `.pack`, gets
+    // NotFound, refreshes once, and succeeds from the replacement pack.
+    assert_eq!(cache.get(&id1).unwrap(), Some(b1));
+    // `id2` was removed along with the old pack and now resolves to None.
+    assert_eq!(cache.get(&id2).unwrap(), None);
+}
+
+#[test]
+fn merged_index_supports_multiple_algorithms_duplicates_and_many_packs() {
+    let dir = TestDir::new("pack-cache-merged-multi");
+    let packs = dir.path().join("packs");
+
+    let make_sha512 = |content: &[u8]| {
+        let encoded = Blob {
+            content: content.to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha512, &encoded);
+        (id, encoded)
+    };
+
+    let (dup_id, dup_bytes) = make_blob(b"duplicate-across-packs");
+    let mut sha384_items = Vec::new();
+    let pack_count: usize = 64;
+    for p in 0..pack_count {
+        let mut batch = Vec::new();
+        if p == 0 || p == 31 {
+            batch.push((dup_id.clone(), dup_bytes.clone()));
+        }
+        for j in 0..4 {
+            let item = make_blob(format!("merged-pack-{p}-obj-{j}").as_bytes());
+            batch.push(item.clone());
+            sha384_items.push(item);
+        }
+        pack::write_pack(&packs, HashAlgorithm::Sha384, batch).unwrap();
+    }
+
+    let (sha512_id, sha512_bytes) = make_sha512(b"sha512-packed-blob");
+    pack::write_pack(
+        &packs,
+        HashAlgorithm::Sha512,
+        vec![(sha512_id.clone(), sha512_bytes.clone())],
+    )
+    .unwrap();
+
+    let cache = PackCache::new(packs);
+    let snap = cache.snapshot().unwrap();
+    assert_eq!(snap.pack_count(), pack_count + 1);
+    assert!(snap.contains(&dup_id).unwrap());
     assert_eq!(
-        cache.metadata_stat_count().saturating_sub(total_before),
-        total_objects
+        snap.lookup_uncompressed_len(&dup_id).unwrap(),
+        Some(u32::try_from(dup_bytes.len()).unwrap())
     );
+    assert!(snap.contains(&sha512_id).unwrap());
+
+    let dir_before = cache.dir_stat_count();
+    let idx_before = cache.index_stat_count();
+    for (id, expected) in &sha384_items {
+        assert!(cache.contains(id).unwrap());
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert_eq!(cache.get(&dup_id).unwrap(), Some(dup_bytes));
+    assert_eq!(cache.get(&sha512_id).unwrap(), Some(sha512_bytes));
+
+    // All warm hits across 65 packfiles perform zero filesystem metadata stats.
+    assert_eq!(cache.dir_stat_count().saturating_sub(dir_before), 0);
+    assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
+    // Bounded handle pool stays at or below default limit (32) despite 65 packs.
+    assert!(cache.open_handle_count() <= 32);
 }
 
 #[test]
@@ -398,4 +496,91 @@ fn consolidation_drops_old_pack_handles_and_serves_reads_from_new_pack() {
     }
     assert_eq!(store.pack_cache().open_handle_count(), 1);
     assert!(store.pack_cache().delta_cache_entries() > 0);
+}
+
+#[test]
+fn leaf_delta_reads_cache_bases_without_caching_leaf_payloads() {
+    let dir = TestDir::new("pack-cache-no-leaf-clone");
+    let packs = dir.path().join("packs");
+
+    let base_text: String = (0..128)
+        .map(|i| format!("line_{i:03}_shared_payload_content\n"))
+        .collect();
+    let mut objects = Vec::new();
+    for rev in 0..8 {
+        let mut text = base_text.clone();
+        text.push_str(&format!("// leaf revision {rev}\n"));
+        objects.push(make_blob(text.as_bytes()));
+    }
+
+    pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = PackCache::new(packs);
+
+    // Read every object; leaf delta payloads must not be inserted into the base cache.
+    for (id, expected) in &objects {
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert!(
+        cache.delta_cache_entries() > 0 && cache.delta_cache_entries() < objects.len(),
+        "expected only delta bases cached, got {} entries for {} objects",
+        cache.delta_cache_entries(),
+        objects.len()
+    );
+    let entries_after_first_pass = cache.delta_cache_entries();
+    let bytes_after_first_pass = cache.delta_cache_bytes();
+
+    // A second pass hits cached bases without growing the cache.
+    for (id, expected) in &objects {
+        assert_eq!(cache.get(id).unwrap(), Some(expected.clone()));
+    }
+    assert_eq!(cache.delta_cache_entries(), entries_after_first_pass);
+    assert_eq!(cache.delta_cache_bytes(), bytes_after_first_pass);
+}
+
+#[test]
+fn concurrent_v2_delta_reads_across_small_and_large_frames() {
+    let dir = TestDir::new("pack-cache-v2-concurrent");
+    let packs = dir.path().join("packs");
+
+    // Mix small (< 4 KiB) and large (> 4 KiB incompressible) delta families.
+    let mut objects = Vec::new();
+    let small_base = b"small-delta-base-".repeat(64);
+    for i in 0..10u8 {
+        let mut payload = small_base.clone();
+        payload.extend_from_slice(&[i; 16]);
+        objects.push(make_blob(&payload));
+    }
+
+    let mut large_base = vec![0u8; 12 * 1024];
+    aws_lc_rs::rand::fill(&mut large_base).unwrap();
+    for i in 0..6u8 {
+        let mut payload = large_base.clone();
+        payload.extend_from_slice(&[i; 32]);
+        objects.push(make_blob(&payload));
+    }
+
+    pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+    let cache = Arc::new(PackCache::new(packs));
+    let snapshot = cache.read_snapshot().unwrap();
+
+    std::thread::scope(|scope| {
+        for t in 0..8usize {
+            let cache = Arc::clone(&cache);
+            let snapshot = &snapshot;
+            let objects = &objects;
+            scope.spawn(move || {
+                for round in 0..3 {
+                    for (idx, (id, expected)) in objects.iter().enumerate() {
+                        let got = if (t + round + idx) % 2 == 0 {
+                            cache.get(id).unwrap()
+                        } else {
+                            snapshot.get(id).unwrap()
+                        };
+                        assert_eq!(got.as_deref(), Some(expected.as_slice()));
+                    }
+                }
+            });
+        }
+    });
+    assert!(cache.delta_cache_bytes() > 0);
 }
