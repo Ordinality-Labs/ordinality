@@ -147,34 +147,89 @@ pub fn observe_all_upstreams(git: &Git) -> HashMap<Vec<u8>, BranchUpstream> {
     result
 }
 
-fn ancestors_of_parents(repo: &Repo, roots: Vec<ObjectId>) -> Result<HashSet<ObjectId>, CliError> {
+fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    cache: &'a mut HashMap<ObjectId, Change>,
+) -> Result<&'a Change, CliError> {
+    use std::collections::hash_map::Entry;
+    match cache.entry(id.clone()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let change = Change::decode(&store.get(id)?).map_err(KernelError::from)?;
+            Ok(entry.insert(change))
+        }
+    }
+}
+
+fn ancestors_of_parents(
+    store: &dyn ObjectStore,
+    roots: Vec<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let mut visited = HashSet::new();
     let mut work = roots;
     while let Some(id) = work.pop() {
         if !visited.insert(id.clone()) {
             continue;
         }
-        let change = Change::decode(&repo.store().get(&id)?).map_err(KernelError::from)?;
-        work.extend(change.parents);
+        let parents = load_change_cached(store, &id, cache)?.parents.clone();
+        for parent in parents {
+            if !visited.contains(&parent) {
+                work.push(parent);
+            }
+        }
+    }
+    Ok(visited)
+}
+
+fn ancestors_in_subgraph(
+    store: &dyn ObjectStore,
+    roots: Vec<ObjectId>,
+    allowed: &HashSet<ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let mut visited = HashSet::new();
+    let mut work = roots;
+    while let Some(id) = work.pop() {
+        if !allowed.contains(&id) || !visited.insert(id.clone()) {
+            continue;
+        }
+        let parents = load_change_cached(store, &id, cache)?.parents.clone();
+        for parent in parents {
+            if allowed.contains(&parent) && !visited.contains(&parent) {
+                work.push(parent);
+            }
+        }
     }
     Ok(visited)
 }
 
 fn reachable_children_from_view(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     view: &View,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
     let mut seeds: Vec<ObjectId> = Vec::new();
     seeds.push(view.working_copy.clone());
     seeds.extend(view.branches().iter().map(|(_, id)| id.clone()));
     seeds.extend(view.tags().iter().map(|(_, id)| id.clone()));
     seeds.extend(view.workspaces().iter().map(|(_, id)| id.clone()));
-    let all = ancestors_of_parents(repo, seeds)?;
+    let all = ancestors_of_parents(store, seeds, cache)?;
     let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for rev in &all {
-        let change = Change::decode(&repo.store().get(rev)?).map_err(KernelError::from)?;
-        for parent in change.parents {
-            children.entry(parent).or_default().push(rev.clone());
+        if let Some(change) = cache.get(rev) {
+            for parent in &change.parents {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(rev.clone());
+            }
+        } else {
+            let parents = load_change_cached(store, rev, cache)?.parents.clone();
+            for parent in parents {
+                children.entry(parent).or_default().push(rev.clone());
+            }
         }
     }
     for list in children.values_mut() {
@@ -466,19 +521,45 @@ pub fn collect_stack_branches(
     };
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let active_wc = repo.workspace_working_copy(&view)?;
-    let wc = Change::decode(&repo.store().get(active_wc)?).map_err(KernelError::from)?;
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = resolve_remote_trunk(git, remote);
     let trunk_revs = collect_trunk_revs(&view, &mapping, remote, remote_trunk.as_deref());
+    let ordered = discover_ordered_stack_branches_from_store(
+        repo.store(),
+        &view,
+        active_wc,
+        &trunk_revs,
+        remote_trunk.as_deref(),
+        include_trunk,
+    )?;
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let wc_ancestors = ancestors_of_parents(repo, wc.parents.clone())?;
+    filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
+}
+
+fn discover_ordered_stack_branches_from_store(
+    store: &dyn ObjectStore,
+    view: &View,
+    active_wc: &ObjectId,
+    trunk_revs: &[ObjectId],
+    remote_trunk: Option<&str>,
+    include_trunk: bool,
+) -> Result<Vec<(String, ObjectId)>, CliError> {
+    let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
+    let wc_parents = load_change_cached(store, active_wc, &mut change_cache)?
+        .parents
+        .clone();
+
+    let wc_ancestors = ancestors_of_parents(store, wc_parents.clone(), &mut change_cache)?;
     let trunk_ancestors = if trunk_revs.is_empty() {
         HashSet::new()
     } else {
-        ancestors_of_parents(repo, trunk_revs.clone())?
+        ancestors_of_parents(store, trunk_revs.to_vec(), &mut change_cache)?
     };
-    let children = reachable_children_from_view(repo, &view)?;
-    let descendants = descendants_from_children(wc.parents.iter().cloned(), &children);
+    let children = reachable_children_from_view(store, view, &mut change_cache)?;
+    let descendants = descendants_from_children(wc_parents, &children);
 
     let excluded_revs: HashSet<ObjectId> = if include_trunk {
         let trunk_tips: HashSet<&ObjectId> = trunk_revs.iter().collect();
@@ -508,7 +589,7 @@ pub fn collect_stack_branches(
         let Ok(branch) = std::str::from_utf8(name_bytes) else {
             continue;
         };
-        if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
+        if !include_trunk && is_excluded_trunk(branch, remote_trunk) {
             continue;
         }
         raw_branches.push((branch.to_owned(), rev.clone()));
@@ -518,11 +599,11 @@ pub fn collect_stack_branches(
     }
 
     // Order bottom-up from trunk to tips by counting strict ancestor stack
-    // branches for each candidate, with alphabetical tie-breaking.
+    // branches for each candidate within `stack_revs`, with alphabetical tie-breaking.
     let mut ancestors_by_branch: Vec<(String, ObjectId, HashSet<ObjectId>)> =
         Vec::with_capacity(raw_branches.len());
     for (name, rev) in raw_branches {
-        let anc = ancestors_of_parents(repo, vec![rev.clone()])?;
+        let anc = ancestors_in_subgraph(store, vec![rev.clone()], &stack_revs, &mut change_cache)?;
         ancestors_by_branch.push((name, rev, anc));
     }
     let mut scored: Vec<(usize, usize)> = ancestors_by_branch
@@ -558,8 +639,7 @@ pub fn collect_stack_branches(
                 .map(|(name, rev, _)| (name.clone(), rev.clone()))
         })
         .collect();
-
-    filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
+    Ok(ordered)
 }
 
 /// Returns the subset of `branches` whose Ordinality `View` revision has not
@@ -597,3 +677,6 @@ pub fn branches_needing_export(
     }
     Ok(stale)
 }
+
+#[cfg(test)]
+mod tests;
