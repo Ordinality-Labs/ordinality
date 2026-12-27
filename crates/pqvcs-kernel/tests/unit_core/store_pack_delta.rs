@@ -1,6 +1,5 @@
 use std::fs;
 
-use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::Blob;
@@ -8,6 +7,7 @@ use pqvcs_kernel::store::pack::{
     get_from_packs, write_pack, write_v1_pack, COMP_LZ4, COMP_OFS_DELTA_LZ4, COMP_OFS_DELTA_RAW,
     COMP_RAW, ENTRY_CRC_LEN, ENTRY_HEADER_LEN, HEADER_LEN, TRAILER_LEN,
 };
+use pqvcs_kernel_test_support::unit_test_dir::TestDir;
 
 #[test]
 fn v2_pack_handles_unrelated_random_and_shifted_versioned_chunks() {
