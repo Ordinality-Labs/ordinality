@@ -629,11 +629,8 @@ impl PgHostedStore {
     }
 
     fn package_path(&self, phase: &str, id: &[u8; 48]) -> Result<StoragePath, StorageFailure> {
-        let mut p = format!("archive/{phase}/").into_bytes();
-        for byte in id {
-            p.extend_from_slice(format!("{byte:02x}").as_bytes());
-        }
-        StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
+        let p = format!("archive/{phase}/{}", hex::encode(id));
+        StoragePath::parse(p.as_bytes()).map_err(|_| StorageFailure::InvalidPath)
     }
 
     fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
@@ -1829,12 +1826,11 @@ pub(crate) fn export_part_path(
     export_digest: &[u8; 48],
     part_index: u32,
 ) -> Result<StoragePath, StorageFailure> {
-    let mut p = b"archive/export/".to_vec();
-    for byte in export_digest {
-        p.extend_from_slice(format!("{byte:02x}").as_bytes());
-    }
-    p.extend_from_slice(format!("/part/{part_index:08}").as_bytes());
-    StoragePath::parse(&p).map_err(|_| StorageFailure::InvalidPath)
+    let p = format!(
+        "archive/export/{}/part/{part_index:08}",
+        hex::encode(export_digest)
+    );
+    StoragePath::parse(p.as_bytes()).map_err(|_| StorageFailure::InvalidPath)
 }
 
 #[cfg(feature = "postgres")]
