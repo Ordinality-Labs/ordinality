@@ -1,7 +1,8 @@
 use super::hunk::{
-    apply_hunks_exact, expected_deleted_file, materialize_created_file, synthesize_three_way,
+    apply_hunks_exact, diagnose_bytes_line_ending_mismatch, diagnose_hunk_line_ending_mismatch,
+    expected_deleted_file, materialize_created_file, synthesize_three_way, LineEndingMismatch,
 };
-use super::parser::{parse_patch, strip_and_validate_path, PatchOp};
+use super::parser::{parse_patch, strip_and_validate_path, HunkLineKind, PatchOp};
 use crate::wc::merge::{merge_text, MergeOutcome};
 
 #[test]
@@ -231,5 +232,306 @@ fn three_way_synthesis_merges_clean_hunk_and_conflicts_overlapping_hunk() {
     assert!(
         matches!(outcome, MergeOutcome::Conflict { hunks: 1, .. }),
         "{outcome:?}"
+    );
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn sample_apply_args(save: bool) -> super::ApplyArgs {
+    super::ApplyArgs {
+        strip: 1,
+        reverse: false,
+        check: false,
+        dry_run: false,
+        three_way: true,
+        save,
+        message: None,
+        no_verify: false,
+        force: false,
+        patches: Vec::new(),
+    }
+}
+
+fn sample_apply_plan(with_conflicts: bool) -> super::ApplyPlan {
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::{Change, ChangeId};
+
+    let tree = ObjectId::of_encoded(HashAlgorithm::Sha384, b"apply-test-tree");
+    let current = Change {
+        id: ChangeId([0x11; 16]),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: tree.clone(),
+        description: Vec::new(),
+        time: 0,
+    };
+    let mut files = vec![
+        super::FileOutcome {
+            path: b"new.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Created,
+            hunks: 1,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"src/lib.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Modified,
+            hunks: 2,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"old.rs".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Deleted,
+            hunks: 1,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"dst.rs".to_vec(),
+            old_path: Some(b"src.rs".to_vec()),
+            status: super::FileOutcomeStatus::Renamed,
+            hunks: 0,
+            binary: false,
+        },
+        super::FileOutcome {
+            path: b"img.png".to_vec(),
+            old_path: Some(b"orig.png".to_vec()),
+            status: super::FileOutcomeStatus::Copied,
+            hunks: 0,
+            binary: true,
+        },
+    ];
+    let mut conflicts = Vec::new();
+    if with_conflicts {
+        files.push(super::FileOutcome {
+            path: b"bad\x1bconflict.txt".to_vec(),
+            old_path: None,
+            status: super::FileOutcomeStatus::Conflicted,
+            hunks: 1,
+            binary: false,
+        });
+        conflicts.push(b"bad\x1bconflict.txt".to_vec());
+    }
+    super::ApplyPlan {
+        current,
+        target_tree: tree,
+        files,
+        conflicts,
+        hunks_applied: 4,
+        hunks_conflicted: usize::from(with_conflicts),
+    }
+}
+
+#[test]
+fn render_apply_human_preserves_plain_and_colored_parity_across_modes() {
+    use crate::term::Style;
+
+    // 1. Normal apply with --save and saved change prefix.
+    let plan_clean = sample_apply_plan(false);
+    let args_saved = sample_apply_args(true);
+    let plain_saved = super::render_apply_human(
+        "applied",
+        &args_saved,
+        &plan_clean,
+        Some("chg_1234"),
+        Style::plain(),
+    );
+    let colored_saved = super::render_apply_human(
+        "applied",
+        &args_saved,
+        &plan_clean,
+        Some("chg_1234"),
+        Style::colored(),
+    );
+    assert!(!plain_saved.contains('\x1b'));
+    assert!(colored_saved.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_saved), plain_saved);
+    assert!(plain_saved.starts_with("applied patch to 5 files (saved chg_1234)\n"));
+    assert!(plain_saved.contains("  copied orig.png -> img.png (binary)\n"));
+
+    // 2. --check mode with --save requested (no saved_change_id yet).
+    let plain_check =
+        super::render_apply_human("check ok", &args_saved, &plan_clean, None, Style::plain());
+    let colored_check =
+        super::render_apply_human("check ok", &args_saved, &plan_clean, None, Style::colored());
+    assert!(!plain_check.contains('\x1b'));
+    assert!(colored_check.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_check), plain_check);
+    assert!(plain_check.starts_with("check ok patch to 5 files (with --save)\n"));
+
+    // 3. --dry-run mode with conflicts and untrusted control bytes in path.
+    let plan_conflicted = sample_apply_plan(true);
+    let args_plain = sample_apply_args(false);
+    let plain_dry = super::render_apply_human(
+        "would apply",
+        &args_plain,
+        &plan_conflicted,
+        None,
+        Style::plain(),
+    );
+    let colored_dry = super::render_apply_human(
+        "would apply",
+        &args_plain,
+        &plan_conflicted,
+        None,
+        Style::colored(),
+    );
+    assert!(!plain_dry.contains('\x1b'));
+    assert!(colored_dry.contains("\x1b["));
+    assert_eq!(strip_ansi(&colored_dry), plain_dry);
+    assert!(plain_dry.contains("  conflicted bad\\x1bconflict.txt (1 hunk)\n"));
+    assert!(plain_dry.contains("conflicts (1) recorded; run 'ord resolve --list'"));
+    assert!(plain_dry.contains("  conflict bad\\x1bconflict.txt\n"));
+}
+
+#[test]
+fn parses_and_applies_crlf_patch_with_stripped_empty_context_line() {
+    // Empty context line between `alpha` and `beta` lost its leading space,
+    // leaving a raw `\r\n` line inside the hunk.
+    let patch = concat!(
+        "--- a/win.txt\r\n",
+        "+++ b/win.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " alpha\r\n",
+        "\r\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+    )
+    .as_bytes();
+
+    let files = parse_patch(patch, 1, false).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].hunks.len(), 1);
+    let empty_ctx = &files[0].hunks[0].lines[1];
+    assert_eq!(empty_ctx.kind, HunkLineKind::Context);
+    assert_eq!(empty_ctx.content, b"\r");
+    assert!(empty_ctx.has_newline);
+    assert_eq!(empty_ctx.to_bytes(), b"\r\n");
+
+    let original = b"alpha\r\n\r\nbeta\r\n";
+    let applied = apply_hunks_exact(original, &files[0].hunks).unwrap();
+    assert_eq!(applied, b"alpha\r\n\r\nBETA\r\n");
+
+    let reversed = parse_patch(patch, 1, true).unwrap();
+    let reverted = apply_hunks_exact(&applied, &reversed[0].hunks).unwrap();
+    assert_eq!(reverted, original);
+
+    // Non-empty lines starting with `\r` remain malformed.
+    let malformed = concat!(
+        "--- a/win.txt\r\n",
+        "+++ b/win.txt\r\n",
+        "@@ -1,2 +1,2 @@\r\n",
+        "\rgarbage\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+    )
+    .as_bytes();
+    assert!(parse_patch(malformed, 1, false).is_err());
+}
+
+#[test]
+fn diagnoses_hunk_and_delete_line_ending_mismatches_accurately() {
+    let crlf_patch = concat!(
+        "--- a/file.txt\r\n",
+        "+++ b/file.txt\r\n",
+        "@@ -1,3 +1,3 @@\r\n",
+        " alpha\r\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+        " gamma\r\n",
+    )
+    .as_bytes();
+    let crlf_files = parse_patch(crlf_patch, 1, false).unwrap();
+
+    let lf_patch = concat!(
+        "--- a/file.txt\n",
+        "+++ b/file.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " alpha\n",
+        "-beta\n",
+        "+BETA\n",
+        " gamma\n",
+    )
+    .as_bytes();
+    let lf_files = parse_patch(lf_patch, 1, false).unwrap();
+
+    // CRLF patch against LF working copy.
+    let lf_wc = b"alpha\nbeta\ngamma\n";
+    assert!(apply_hunks_exact(lf_wc, &crlf_files[0].hunks).is_err());
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(lf_wc, &crlf_files[0].hunks),
+        Some(LineEndingMismatch::PatchCrlfWorkingCopyLf)
+    );
+
+    // LF patch against CRLF working copy.
+    let crlf_wc = b"alpha\r\nbeta\r\ngamma\r\n";
+    assert!(apply_hunks_exact(crlf_wc, &lf_files[0].hunks).is_err());
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(crlf_wc, &lf_files[0].hunks),
+        Some(LineEndingMismatch::PatchLfWorkingCopyCrlf)
+    );
+
+    // Mixed line endings between patch and working copy.
+    let mixed_wc = b"alpha\r\nbeta\ngamma\r\n";
+    let mixed_patch = concat!(
+        "--- a/file.txt\n",
+        "+++ b/file.txt\n",
+        "@@ -1,3 +1,3 @@\n",
+        " alpha\n",
+        "-beta\r\n",
+        "+BETA\r\n",
+        " gamma\n",
+    )
+    .as_bytes();
+    let mixed_files = parse_patch(mixed_patch, 1, false).unwrap();
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(mixed_wc, &mixed_files[0].hunks),
+        Some(LineEndingMismatch::Mixed)
+    );
+
+    // Genuine content mismatch does not report a line-ending mismatch.
+    let drifted_wc = b"alpha\ndrifted\ngamma\n";
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(drifted_wc, &crlf_files[0].hunks),
+        None
+    );
+
+    // Missing trailing newline is not a CRLF vs LF mismatch.
+    let no_nl_wc = b"alpha\nbeta\ngamma";
+    assert_eq!(
+        diagnose_hunk_line_ending_mismatch(no_nl_wc, &lf_files[0].hunks),
+        None
+    );
+
+    // Delete-file whole-bytes diagnosis.
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(lf_wc, crlf_wc),
+        Some(LineEndingMismatch::PatchCrlfWorkingCopyLf)
+    );
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(crlf_wc, lf_wc),
+        Some(LineEndingMismatch::PatchLfWorkingCopyCrlf)
+    );
+    assert_eq!(diagnose_bytes_line_ending_mismatch(lf_wc, lf_wc), None);
+    assert_eq!(
+        diagnose_bytes_line_ending_mismatch(drifted_wc, crlf_wc),
+        None
     );
 }

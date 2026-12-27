@@ -49,6 +49,8 @@ use pqvcs_server_proofs::proof_preimage::{
 };
 use pqvcs_wire::capsule::{self, SubjectKind};
 
+mod restore;
+
 /// Internal immutable backup-bundle magic. This is storage framing, not an admitted wire record.
 pub const BACKUP_TAG: &[u8] = b"CBK1";
 /// Internal mutable backup-head magic.
@@ -1278,34 +1280,7 @@ impl<S: StorageFs> ClosureBackupStore<S> {
             }));
         }
 
-        for object in &verified.dictionary.objects {
-            let encoded = object
-                .encode()
-                .map_err(|_| invalid_input("object.encode"))?;
-            let path = self
-                .paths
-                .object_path(&backup_head.bundle, &object.original)?;
-            self.write_immutable(&path, &encoded)?;
-        }
-        let object_dir = self.paths.object_directory.clone();
-        self.storage
-            .sync_dir(&object_dir)
-            .map_err(ClosureBackupError::Storage)?;
-
-        for item in &verified.dictionary.preimages {
-            if item.form != PreimageForm::NonTargetReceipt {
-                continue;
-            }
-            let encoded = item.encode().map_err(ClosureBackupError::Preimage)?;
-            let path = self.paths.receipt_path(&backup_head.bundle, &item.key())?;
-            self.write_immutable(&path, &encoded)?;
-        }
-        let receipt_dir = self.paths.receipt_directory.clone();
-        self.storage
-            .sync_dir(&receipt_dir)
-            .map_err(ClosureBackupError::Storage)?;
-
-        self.validate_materialized(&backup_head.bundle, &verified)?;
+        self.materialize_and_verify_items(&backup_head.bundle, &verified)?;
         let receipt = self
             .storage
             .publish(
@@ -1330,19 +1305,8 @@ impl<S: StorageFs> ClosureBackupStore<S> {
         bundle: &TypedId,
         verified: &VerifiedBackup,
     ) -> Result<(), ClosureBackupError> {
-        for object in &verified.dictionary.objects {
-            let encoded = object
-                .encode()
-                .map_err(|_| invalid_input("object.encode"))?;
-            let path = self.paths.object_path(bundle, &object.original)?;
+        for (path, encoded) in self.encode_materialized_items(bundle, verified)? {
             self.verify_exact_object(&path, &encoded)?;
-        }
-        for item in &verified.dictionary.preimages {
-            if item.form == PreimageForm::NonTargetReceipt {
-                let encoded = item.encode().map_err(ClosureBackupError::Preimage)?;
-                let path = self.paths.receipt_path(bundle, &item.key())?;
-                self.verify_exact_object(&path, &encoded)?;
-            }
         }
         Ok(())
     }

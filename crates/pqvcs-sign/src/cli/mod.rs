@@ -10,18 +10,23 @@
 //! flags, `--`, or non-UTF-8 flag tokens are encountered.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{
-    Args, Command as ClapCommand, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
+    Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArgMatches, Parser,
+    Subcommand, ValueEnum,
 };
+
+mod fast_path;
+
+use fast_path::{match_fast_path, FastPath};
 
 use crate::error::ToolError;
 use crate::git_signer::{self, GitSignerArgs};
 use crate::json;
-use crate::keys::{self, KeyArgs, KeyBaseArgs, KeyCommand, ProfileArg};
+use crate::keys::{self, KeyArgs, KeyBaseArgs, KeyCommand};
 use crate::oidc::AttestOidcArgs;
 use crate::output::{self, OutputMode};
 use crate::revocation::{KeyRevokeArgs, KeyRotateArgs};
@@ -62,25 +67,22 @@ pub(crate) struct GlobalArgs {
     pub(crate) color: ColorChoice,
 }
 
-/// Signs release files and CI artifacts with post-quantum signatures, and
-/// verifies them against Key_IDs a project publishes.
-///
-/// Early developer preview: supports local software keys, Unix-only OS keychain
-/// lookup (macOS/Linux; no native Windows keychain), external PKCS#11 helper
-/// bridges (`PQVCS_PKCS11_HELPER`; no native HSM driver), and external cloud
-/// KMS helper or custom HTTPS proxy bridges (`PQVCS_KMS_HELPER` /
-/// `PQVCS_KMS_ENDPOINT`; no native cloud SDKs), plus online HTTPS or offline
-/// OIDC JWKS verification, optional transparency log inclusion proofs
-/// (`--tlog-url` / `--tlog-key`), and RFC 3161 TSA verification; makes no FIPS
-/// or CNSA 2.0 certification claims.
+const CLI_ABOUT: &str = "Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes";
+
+const CLI_LONG_ABOUT: &str = "\
+Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
+
+Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Default and prebuilt binaries are offline-only for HTTPS; online HTTPS workflows (native cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`) require rebuilding with `--features https-transport` (for offline OIDC verification, pass `--oidc-jwks` or `--offline`).";
 #[derive(Debug, Parser)]
 #[command(
     name = "pqvcs-sign",
+    about = CLI_ABOUT,
+    long_about = CLI_LONG_ABOUT,
     disable_version_flag = true,
     arg_required_else_help = true
 )]
 pub(crate) struct Cli {
-    /// Print the version, the build kind and the composite algorithm ID.
+    /// Print the version, the build kind, the composite algorithm ID, and HTTPS transport status.
     #[arg(short = 'V', long)]
     pub(crate) version: bool,
     /// Global output and color flags.
@@ -138,234 +140,6 @@ impl Command {
     }
 }
 
-/// Maximum number of CLI tokens (after `argv[0]`) that a fast-path
-/// invocation can contain: `key`, one of `--json`/`-q`/`--quiet`,
-/// `--color <WHEN>`, `--key-file <F>`, and `--profile <P>` (8 tokens total).
-const MAX_FAST_PATH_ARGS: usize = 8;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FastPath {
-    Version(OutputMode),
-    Key {
-        mode: OutputMode,
-        key_file: Option<PathBuf>,
-        profile: Option<ProfileArg>,
-    },
-}
-
-fn parse_color_arg(val: &str) -> Option<ColorChoice> {
-    match val {
-        "auto" => Some(ColorChoice::Auto),
-        "always" => Some(ColorChoice::Always),
-        "never" => Some(ColorChoice::Never),
-        _ => None,
-    }
-}
-
-fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
-    match val {
-        "default" => Some(ProfileArg::Default),
-        "strict" => Some(ProfileArg::Strict),
-        _ => None,
-    }
-}
-
-fn match_version_fast_path(args: &[OsString]) -> Option<OutputMode> {
-    let mut iter = args.iter();
-    let mut seen_version = false;
-    let mut seen_json = false;
-    let mut seen_quiet = false;
-    let mut seen_color = false;
-
-    while let Some(raw) = iter.next() {
-        let arg = raw.to_str()?;
-        match arg {
-            "--version" | "-V" => {
-                if seen_version {
-                    return None;
-                }
-                seen_version = true;
-            }
-            "--json" => {
-                if seen_json || seen_quiet {
-                    return None;
-                }
-                seen_json = true;
-            }
-            "-q" | "--quiet" => {
-                if seen_quiet || seen_json {
-                    return None;
-                }
-                seen_quiet = true;
-            }
-            "--color" => {
-                if seen_color {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                parse_color_arg(val)?;
-                seen_color = true;
-            }
-            _ => {
-                let val = arg.strip_prefix("--color=")?;
-                if seen_color {
-                    return None;
-                }
-                parse_color_arg(val)?;
-                seen_color = true;
-            }
-        }
-    }
-
-    if !seen_version {
-        return None;
-    }
-    Some(if seen_json {
-        OutputMode::Json
-    } else if seen_quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    })
-}
-
-fn match_key_fast_path(args: &[OsString]) -> Option<FastPath> {
-    let mut iter = args.iter();
-    let mut seen_key = false;
-    let mut seen_json = false;
-    let mut seen_quiet = false;
-    let mut seen_color = false;
-    let mut key_file: Option<PathBuf> = None;
-    let mut profile: Option<ProfileArg> = None;
-
-    while let Some(raw) = iter.next() {
-        let arg = raw.to_str()?;
-        if !seen_key {
-            match arg {
-                "key" => seen_key = true,
-                "--json" => {
-                    if seen_json || seen_quiet {
-                        return None;
-                    }
-                    seen_json = true;
-                }
-                "-q" | "--quiet" => {
-                    if seen_quiet || seen_json {
-                        return None;
-                    }
-                    seen_quiet = true;
-                }
-                "--color" => {
-                    if seen_color {
-                        return None;
-                    }
-                    let val = iter.next()?.to_str()?;
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                }
-                _ => {
-                    let val = arg.strip_prefix("--color=")?;
-                    if seen_color {
-                        return None;
-                    }
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                }
-            }
-            continue;
-        }
-
-        match arg {
-            "--json" => {
-                if seen_json || seen_quiet {
-                    return None;
-                }
-                seen_json = true;
-            }
-            "-q" | "--quiet" => {
-                if seen_quiet || seen_json {
-                    return None;
-                }
-                seen_quiet = true;
-            }
-            "--color" => {
-                if seen_color {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                parse_color_arg(val)?;
-                seen_color = true;
-            }
-            "--key-file" => {
-                if key_file.is_some() {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                if val.is_empty() || val.starts_with('-') {
-                    return None;
-                }
-                key_file = Some(PathBuf::from(val));
-            }
-            "--profile" => {
-                if profile.is_some() {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                profile = Some(parse_profile_arg(val)?);
-            }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--color=") {
-                    if seen_color {
-                        return None;
-                    }
-                    parse_color_arg(val)?;
-                    seen_color = true;
-                } else if let Some(val) = arg.strip_prefix("--key-file=") {
-                    if key_file.is_some() || val.is_empty() || val.starts_with('-') {
-                        return None;
-                    }
-                    key_file = Some(PathBuf::from(val));
-                } else {
-                    let val = arg.strip_prefix("--profile=")?;
-                    if profile.is_some() {
-                        return None;
-                    }
-                    profile = Some(parse_profile_arg(val)?);
-                }
-            }
-        }
-    }
-
-    if !seen_key {
-        return None;
-    }
-    let mode = if seen_json {
-        OutputMode::Json
-    } else if seen_quiet {
-        OutputMode::Quiet
-    } else {
-        OutputMode::Human
-    };
-    Some(FastPath::Key {
-        mode,
-        key_file,
-        profile,
-    })
-}
-
-/// Fast path for bare `--version` / `-V` and plain `key` invocations
-/// (optionally combined with `--json`, `-q`, `--quiet`, `--color`,
-/// `--key-file`, or `--profile`), bypassing `clap` completely.
-pub(crate) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
-    if args.len() > MAX_FAST_PATH_ARGS {
-        return None;
-    }
-    if let Some(mode) = match_version_fast_path(args) {
-        return Some(FastPath::Version(mode));
-    }
-    match_key_fast_path(args)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopCommand {
     Sign,
@@ -378,6 +152,16 @@ enum TopCommand {
 }
 
 impl TopCommand {
+    const ALL: [Self; 7] = [
+        Self::Sign,
+        Self::Verify,
+        Self::Inspect,
+        Self::Key,
+        Self::SetupCi,
+        Self::Keygen,
+        Self::GitSigner,
+    ];
+
     fn from_name(name: &str) -> Option<Self> {
         match name {
             "sign" => Some(Self::Sign),
@@ -438,6 +222,8 @@ enum KeyChild {
 }
 
 impl KeyChild {
+    const ALL: [Self; 3] = [Self::Rotate, Self::Revoke, Self::AttestOidc];
+
     fn from_name(name: &str) -> Option<Self> {
         match name {
             "rotate" => Some(Self::Rotate),
@@ -447,18 +233,42 @@ impl KeyChild {
         }
     }
 
-    fn build_command(self) -> ClapCommand {
+    const fn cli_name(self) -> &'static str {
         match self {
-            Self::Rotate => KeyRotateArgs::augment_args(ClapCommand::new("rotate"))
-                .about("Rotate a signing key, generating a replacement key and signed rotation manifest")
-                .long_about(None),
-            Self::Revoke => KeyRevokeArgs::augment_args(ClapCommand::new("revoke"))
-                .about("Revoke a signing key, emitting or updating a signed revocation manifest")
-                .long_about(None),
-            Self::AttestOidc => AttestOidcArgs::augment_args(ClapCommand::new("attest-oidc"))
-                .about("Bind an ephemeral signing key to a GitHub OIDC JWT and optional RFC 3161 timestamp")
-                .long_about(None),
+            Self::Rotate => "rotate",
+            Self::Revoke => "revoke",
+            Self::AttestOidc => "attest-oidc",
         }
+    }
+
+    const fn about(self) -> &'static str {
+        match self {
+            Self::Rotate => {
+                "Rotate a signing key, generating a replacement key and signed rotation manifest"
+            }
+            Self::Revoke => {
+                "Revoke a signing key, emitting or updating a signed revocation manifest"
+            }
+            Self::AttestOidc => {
+                "Bind an ephemeral signing key to a GitHub OIDC JWT and optional RFC 3161 timestamp"
+            }
+        }
+    }
+
+    fn build_shallow_command(self) -> ClapCommand {
+        ClapCommand::new(self.cli_name())
+            .about(self.about())
+            .long_about(None)
+    }
+
+    fn build_command(self) -> ClapCommand {
+        let base = ClapCommand::new(self.cli_name());
+        let cmd = match self {
+            Self::Rotate => KeyRotateArgs::augment_args(base),
+            Self::Revoke => KeyRevokeArgs::augment_args(base),
+            Self::AttestOidc => AttestOidcArgs::augment_args(base),
+        };
+        cmd.about(self.about()).long_about(None)
     }
 
     fn extract(self, matches: &clap::ArgMatches) -> Result<KeyCommand, clap::Error> {
@@ -482,35 +292,54 @@ enum KeyDispatch {
     BaseOnly,
     /// `pqvcs-sign key <child>` with a single matched lifecycle subcommand.
     Child(KeyChild),
+    /// `pqvcs-sign key --help`, `pqvcs-sign key -h`, `pqvcs-sign help key`,
+    /// or `pqvcs-sign key help` with shallow child summaries.
+    HelpSummary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StageOneMatch {
     top: TopCommand,
     key_dispatch: Option<KeyDispatch>,
+    via_help: bool,
 }
 
 fn is_hyphen_prefixed(arg: &OsStr) -> bool {
     arg.as_encoded_bytes().first() == Some(&b'-')
 }
 
-/// Skip known leading global flags starting at `idx`, returning the index of
-/// the first non-flag token or `None` to fall back to full `Cli::command()`.
-fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeadingScan {
+    Token(usize),
+    HelpFlag,
+    EndOfArgs,
+    Fallback,
+}
+
+fn scan_leading_global_flags(args: &[OsString], mut idx: usize) -> LeadingScan {
     while let Some(arg) = args.get(idx) {
-        let text = arg.to_str()?;
-        if matches!(text, "--" | "-h" | "--help" | "-V" | "--version") {
-            return None;
+        let Some(text) = arg.to_str() else {
+            return LeadingScan::Fallback;
+        };
+        if text == "-h" || text == "--help" {
+            return LeadingScan::HelpFlag;
+        }
+        if matches!(text, "--" | "-V" | "--version") {
+            return LeadingScan::Fallback;
         }
         if matches!(text, "--json" | "-q" | "--quiet") {
             idx = idx.saturating_add(1);
             continue;
         }
         if text == "--color" {
-            let next = args.get(idx.saturating_add(1))?;
-            let next_text = next.to_str()?;
+            let Some(next) = args.get(idx.saturating_add(1)) else {
+                return LeadingScan::Fallback;
+            };
+            let Some(next_text) = next.to_str() else {
+                return LeadingScan::Fallback;
+            };
             if next_text.starts_with('-') {
-                return None;
+                return LeadingScan::Fallback;
             }
             idx = idx.saturating_add(2);
             continue;
@@ -520,22 +349,60 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             continue;
         }
         if text.starts_with('-') {
-            return None;
+            return LeadingScan::Fallback;
         }
-        return Some(idx);
+        return LeadingScan::Token(idx);
     }
-    None
+    LeadingScan::EndOfArgs
+}
+
+/// Skip known leading global flags starting at `idx`, returning the index of
+/// the first non-flag token or `None` to fall back to full `Cli::command()`.
+fn skip_global_flags(args: &[OsString], idx: usize) -> Option<usize> {
+    match scan_leading_global_flags(args, idx) {
+        LeadingScan::Token(token_idx) => Some(token_idx),
+        LeadingScan::HelpFlag | LeadingScan::EndOfArgs | LeadingScan::Fallback => None,
+    }
+}
+
+fn is_top_level_help_request(args: &[OsString]) -> bool {
+    if args.len() <= 1 {
+        return true;
+    }
+    match scan_leading_global_flags(args, 1) {
+        LeadingScan::HelpFlag => true,
+        LeadingScan::Token(idx) => {
+            args.get(idx).and_then(|arg| arg.to_str()) == Some("help")
+                && idx.saturating_add(1) == args.len()
+        }
+        LeadingScan::EndOfArgs | LeadingScan::Fallback => false,
+    }
+}
+
+fn has_help_flag_before_separator(args: &[OsString]) -> bool {
+    for arg in args {
+        if arg == OsStr::new("--") {
+            return false;
+        }
+        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Inspect arguments following `key` to determine whether a nested lifecycle
-/// subcommand (`rotate`, `revoke`, `attest-oidc`) is invoked, whether only
-/// base `key` flags are present, or whether parsing should fall back to full
+/// subcommand (`rotate`, `revoke`, `attest-oidc`), `key` help, or base `key`
+/// flags are invoked, or whether parsing should fall back to full
 /// `Cli::command()`.
-fn scan_key_dispatch(args: &[OsString], start_idx: usize) -> Option<KeyDispatch> {
+fn scan_key_dispatch(args: &[OsString], start_idx: usize) -> Option<(KeyDispatch, bool)> {
     let mut idx = start_idx;
     while let Some(arg) = args.get(idx) {
         let text = arg.to_str()?;
-        if matches!(text, "--" | "-h" | "--help" | "-V" | "--version") {
+        if text == "-h" || text == "--help" {
+            return Some((KeyDispatch::HelpSummary, false));
+        }
+        if matches!(text, "--" | "-V" | "--version") {
             return None;
         }
         if matches!(text, "--json" | "-q" | "--quiet") {
@@ -578,29 +445,78 @@ fn scan_key_dispatch(args: &[OsString], start_idx: usize) -> Option<KeyDispatch>
         if text.starts_with('-') {
             return None;
         }
+        if text == "help" {
+            let next_idx = idx.saturating_add(1);
+            if next_idx == args.len() {
+                return Some((KeyDispatch::HelpSummary, true));
+            }
+            let child_idx = skip_global_flags(args, next_idx)?;
+            let child_name = args.get(child_idx)?.to_str()?;
+            let child = KeyChild::from_name(child_name)?;
+            return Some((KeyDispatch::Child(child), true));
+        }
         let child = KeyChild::from_name(text)?;
-        return Some(KeyDispatch::Child(child));
+        return Some((KeyDispatch::Child(child), false));
     }
 
-    Some(KeyDispatch::BaseOnly)
+    Some((KeyDispatch::BaseOnly, false))
 }
 
 fn scan_stage_one(args: &[OsString]) -> Option<StageOneMatch> {
     let top_idx = skip_global_flags(args, 1)?;
     let top_name = args.get(top_idx)?.to_str()?;
+
+    if top_name == "help" {
+        let target_idx = skip_global_flags(args, top_idx.saturating_add(1))?;
+        let target_name = args.get(target_idx)?.to_str()?;
+        let top = TopCommand::from_name(target_name)?;
+        if top != TopCommand::Key {
+            return Some(StageOneMatch {
+                top,
+                key_dispatch: None,
+                via_help: true,
+            });
+        }
+        let next_idx = target_idx.saturating_add(1);
+        if next_idx == args.len() {
+            return Some(StageOneMatch {
+                top,
+                key_dispatch: Some(KeyDispatch::HelpSummary),
+                via_help: true,
+            });
+        }
+        if has_help_flag_before_separator(args.get(next_idx..).unwrap_or_default()) {
+            return Some(StageOneMatch {
+                top,
+                key_dispatch: Some(KeyDispatch::HelpSummary),
+                via_help: true,
+            });
+        }
+        let child_idx = skip_global_flags(args, next_idx)?;
+        let child_name = args.get(child_idx)?.to_str()?;
+        let child = KeyChild::from_name(child_name)?;
+        return Some(StageOneMatch {
+            top,
+            key_dispatch: Some(KeyDispatch::Child(child)),
+            via_help: true,
+        });
+    }
+
     let top = TopCommand::from_name(top_name)?;
 
     if top != TopCommand::Key {
         return Some(StageOneMatch {
             top,
             key_dispatch: None,
+            via_help: false,
         });
     }
 
-    let key_dispatch = scan_key_dispatch(args, top_idx.saturating_add(1))?;
+    let (key_dispatch, via_help) = scan_key_dispatch(args, top_idx.saturating_add(1))?;
     Some(StageOneMatch {
         top,
         key_dispatch: Some(key_dispatch),
+        via_help,
     })
 }
 
@@ -611,10 +527,21 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
         TopCommand::Verify => VerifyArgs::augment_args(base),
         TopCommand::Inspect => InspectArgs::augment_args(base),
         TopCommand::Key => {
-            let base = KeyBaseArgs::augment_args(base).disable_help_subcommand(true);
+            let mut base = KeyBaseArgs::augment_args(base);
             match stage_one.key_dispatch {
-                Some(KeyDispatch::Child(child)) => base.subcommand(child.build_command()),
-                Some(KeyDispatch::BaseOnly) | None => base,
+                Some(KeyDispatch::Child(child)) => {
+                    if !stage_one.via_help {
+                        base = base.disable_help_subcommand(true);
+                    }
+                    base.subcommand(child.build_command())
+                }
+                Some(KeyDispatch::HelpSummary) => {
+                    for child in KeyChild::ALL {
+                        base = base.subcommand(child.build_shallow_command());
+                    }
+                    base
+                }
+                Some(KeyDispatch::BaseOnly) | None => base.disable_help_subcommand(true),
             }
         }
         TopCommand::SetupCi => SetupCiArgs::augment_args(base),
@@ -624,17 +551,42 @@ fn build_top_subcommand(stage_one: StageOneMatch) -> ClapCommand {
     stage_one.top.apply_about(cmd)
 }
 
+fn add_version_arg(cmd: ClapCommand) -> ClapCommand {
+    cmd.arg(
+        Arg::new("version")
+            .short('V')
+            .long("version")
+            .action(ArgAction::SetTrue)
+            .help("Print the version, the build kind, the composite algorithm ID, and HTTPS transport status"),
+    )
+}
+
+fn build_shallow_top_level_command() -> ClapCommand {
+    let mut root = add_version_arg(
+        ClapCommand::new("pqvcs-sign")
+            .disable_version_flag(true)
+            .arg_required_else_help(true),
+    );
+    root = GlobalArgs::augment_args(root)
+        .about(CLI_ABOUT)
+        .long_about(CLI_LONG_ABOUT);
+    for top in TopCommand::ALL {
+        root = root.subcommand(top.apply_about(ClapCommand::new(top.cli_name())));
+    }
+    root
+}
+
 fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
-    let root = ClapCommand::new("pqvcs-sign")
-        .disable_version_flag(true)
-        .arg_required_else_help(true)
-        .disable_help_subcommand(true)
-        .arg(
-            clap::Arg::new("version")
-                .short('V')
-                .long("version")
-                .action(clap::ArgAction::SetTrue),
-        );
+    let mut root = add_version_arg(
+        ClapCommand::new("pqvcs-sign")
+            .disable_version_flag(true)
+            .arg_required_else_help(true),
+    );
+    let keep_help_subcommand =
+        stage_one.via_help || matches!(stage_one.key_dispatch, Some(KeyDispatch::HelpSummary));
+    if !keep_help_subcommand {
+        root = root.disable_help_subcommand(true);
+    }
     let root = GlobalArgs::augment_args(root);
     root.subcommand(build_top_subcommand(stage_one))
 }
@@ -656,7 +608,7 @@ fn extract_top_command(
                     };
                     Some(child.extract(child_matches)?)
                 }
-                Some(KeyDispatch::BaseOnly) | None => None,
+                Some(KeyDispatch::BaseOnly) | Some(KeyDispatch::HelpSummary) | None => None,
             };
             Command::Key(base.into_key_args(action))
         }
@@ -714,6 +666,11 @@ pub(crate) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         }
     }
 
+    if is_top_level_help_request(args) {
+        let mut cmd = build_shallow_top_level_command();
+        let _matches = cmd.try_get_matches_from_mut(args)?;
+    }
+
     let mut cmd = Cli::command();
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|err| err.format(&mut cmd))?;
@@ -768,9 +725,112 @@ fn finish_exit(
     }
 }
 
+fn should_emit_clap_ansi(args: &[OsString], use_stderr: bool) -> bool {
+    let mut color = None;
+    let mut is_json = false;
+    let mut idx = 1usize;
+    while let Some(arg) = args.get(idx) {
+        let Some(text) = arg.to_str() else {
+            idx = idx.saturating_add(1);
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if text == "--json" {
+            is_json = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" {
+            if let Some(next) = args.get(idx.saturating_add(1)).and_then(|v| v.to_str()) {
+                match next {
+                    "always" => color = Some(ColorChoice::Always),
+                    "never" => color = Some(ColorChoice::Never),
+                    "auto" => color = Some(ColorChoice::Auto),
+                    _ => {}
+                }
+                idx = idx.saturating_add(2);
+                continue;
+            }
+        } else if let Some(rest) = text.strip_prefix("--color=") {
+            match rest {
+                "always" => color = Some(ColorChoice::Always),
+                "never" => color = Some(ColorChoice::Never),
+                "auto" => color = Some(ColorChoice::Auto),
+                _ => {}
+            }
+        }
+        idx = idx.saturating_add(1);
+    }
+    if is_json || color == Some(ColorChoice::Never) {
+        return false;
+    }
+    if color == Some(ColorChoice::Always) {
+        return true;
+    }
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if std::env::var_os("TERM").is_some_and(|v| v == "dumb") {
+        return false;
+    }
+    if std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
+        return true;
+    }
+    if std::env::var_os("CLICOLOR").is_some_and(|v| v == "0") {
+        return false;
+    }
+    if use_stderr {
+        io::stderr().is_terminal()
+    } else {
+        io::stdout().is_terminal()
+    }
+}
+
+fn exit_clap_error(err: &clap::Error, args: &[OsString]) -> ExitCode {
+    let use_stderr = err.use_stderr();
+    let styled = err.render();
+    let rendered = if should_emit_clap_ansi(args, use_stderr) {
+        styled.ansi().to_string()
+    } else {
+        styled.to_string()
+    };
+    let _ = if use_stderr {
+        io::stderr().lock().write_all(rendered.as_bytes())
+    } else {
+        io::stdout().lock().write_all(rendered.as_bytes())
+    };
+    ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2))
+}
+
 /// Entrypoint for the `pqvcs-sign` binary.
 pub(crate) fn run_binary() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
+    // Support direct `gpg.ssh.program` invocation (`pqvcs-sign -Y ...`) and
+    // explicit `pqvcs-sign git-signer -Y ...`.
+    if args.get(1).is_some_and(|a| a == OsStr::new("-Y")) {
+        return finish_exit(
+            git_signer::run_ssh_keygen_compat(args.get(1..).unwrap_or_default()),
+            "git-signer",
+            OutputMode::Human,
+            false,
+        );
+    }
+    if args.get(1).is_some_and(|a| a == OsStr::new("git-signer"))
+        && args
+            .get(2..)
+            .unwrap_or_default()
+            .iter()
+            .any(|a| a == OsStr::new("-Y"))
+    {
+        return finish_exit(
+            git_signer::run_ssh_keygen_compat(args.get(2..).unwrap_or_default()),
+            "git-signer",
+            OutputMode::Human,
+            false,
+        );
+    }
     match match_fast_path(args.get(1..).unwrap_or_default()) {
         Some(FastPath::Version(mode)) => {
             return finish_exit(version::version_with_mode(mode), "version", mode, false);
@@ -788,7 +848,7 @@ pub(crate) fn run_binary() -> ExitCode {
 
     let parsed = match parse_cli_from(&args) {
         Ok(cli) => cli,
-        Err(err) => err.exit(),
+        Err(err) => return exit_clap_error(&err, &args),
     };
     let mode = parsed.output_mode();
     let (command_name, result) = match &parsed.command {
@@ -799,5 +859,7 @@ pub(crate) fn run_binary() -> ExitCode {
     finish_exit(result, command_name, mode, is_verify)
 }
 
+#[cfg(test)]
+mod fast_path_tests;
 #[cfg(test)]
 mod tests;

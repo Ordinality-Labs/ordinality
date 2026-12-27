@@ -31,9 +31,9 @@ PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec", "docs/onramp", "docs/guides", "docs/prototypes",
+        "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "infra", "sidecars",
+        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars",
     )
 )
 RUST_CLI_DOC_DIRS = (Path("crates/pqvcs-sign/src"),)
@@ -51,8 +51,8 @@ SPEC_PATH_CHECK_FILES = (Path("README.md"),)
 SPEC_PATH_CHECK_DIRS = tuple(
     Path(p)
     for p in (
-        "docs/format-spec", "docs/guides", "docs/m2", "docs/m3", "docs/m4",
-        "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions",
+        "docs/format-spec", "docs/guides", "docs/reference", "docs/m2", "docs/m3", "docs/m4",
+        "docs/m5", "docs/m6", "docs/m7", "docs/m8", "docs/m9", "deploy", "actions", "examples",
     )
 )
 BACKTICK_CRATE_PATH_RE = re.compile(r"`(crates/[^`\s]+)`")
@@ -156,7 +156,7 @@ UNQUALIFIED_KEYCHAIN_RE = re.compile(r"(?:\bOS\s+keychain\b|\boperating-system\s
 KEYCHAIN_QUALIFICATION_RE = re.compile(
     r"(?:\bmacOS\s+and\s+Linux\s+only\b|\bmacOS/Linux\s+only\b|\bUnix-only\b"
     r"|\bno\s+native\s+Windows\b[^.\n]{0,40}\bkeychain\b|\bunsupported\s+on\s+Windows\b"
-    r"|\bexternal\s+helper\s+on\s+Windows\b)",
+    r"|\bexternal\s+helper\s+on\s+Windows\b|\bWindows\s+Credential\s+Manager\b)",
     re.IGNORECASE,
 )
 UNSHIPPED_CERT_RE = re.compile(r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b", re.IGNORECASE)
@@ -910,6 +910,8 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
             violations.extend(_appliance.check_appliance_preview_disclaimer(repo_root))
         if rel == _appliance.PROTOTYPE_INDEX_REL_PATH or rel in _appliance.CLI_HELP_SOURCE_FILES:
             check_cli_help = True
+        if rel == _appliance.DEMO_CONTRACT_REL_PATH:
+            violations.extend(_appliance.scan_demo_contract_stdout(repo_root))
         rel_posix = rel.as_posix()
         suffix = rel.suffix.lower()
         is_public_md = rel in PUBLIC_DOC_FILES or (suffix == ".md" and _is_under_any(rel, PUBLIC_DOC_DIRS))

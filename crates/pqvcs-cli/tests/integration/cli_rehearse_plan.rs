@@ -9,9 +9,11 @@ use std::process::Output;
 use std::sync::LazyLock;
 
 use crate::m9_schema::assert_valid_against_schema;
-use pqvcs_cli_test_support::git::{git_ok, ord_command};
+use pqvcs_cli_test_support::git::{git_ok, run_ord_in_process};
 use pqvcs_cli_test_support::git::{init_git, RepoTemplate};
-use pqvcs_cli_test_support::git_in_process::{init_default_in_process, save_message_in_process};
+use pqvcs_cli_test_support::git_in_process::{
+    init_default_in_process, save_message_in_process, write_loose_branch,
+};
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
 use pqvcs_cli_test_support::{shared_keys, OrdHarness, TestDir};
 
@@ -60,27 +62,19 @@ fn base_repo(name: &str) -> (OrdHarness, String) {
 }
 
 fn branch(ord: &OrdHarness, from: &str, name: &str, files: &[(&str, Vec<u8>)]) {
-    let home = git_text(ord, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    git_ok(ord, &["switch", "--quiet", "--detach", from]);
-    git_ok(ord, &["switch", "--quiet", "-c", name]);
-    for (path, bytes) in files {
-        fs::write(ord.work().join(path), bytes).unwrap();
-        git_ok(ord, &["add", path]);
-    }
-    git_ok(ord, &["commit", "--quiet", "-m", name]);
-    git_ok(ord, &["switch", "--quiet", &home]);
+    let _ = write_loose_branch(ord, from, name, files);
 }
 
 fn plan(ord: &OrdHarness, base: &str, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "plan", "--json", "--base", base];
     args.extend_from_slice(extra);
-    ord_command(ord, &args).output().unwrap()
+    run_ord_in_process(ord, &args)
 }
 
 fn package(ord: &OrdHarness, candidate: &str, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "package", "--candidate", candidate];
     args.extend_from_slice(extra);
-    ord_command(ord, &args).output().unwrap()
+    run_ord_in_process(ord, &args)
 }
 
 fn validate_with_schema(schema_rel: &str, json_text: &str) {
@@ -148,7 +142,7 @@ fn m9_rehearse_plan_end_to_end_waves_graph_excluded_and_schema() {
     validate_with_schema("docs/m9/schemas/rehearsal-v1.schema.json", &json);
 
     // Text output is also byte-identical and readable.
-    let t1 = ord_command(
+    let t1 = run_ord_in_process(
         &ord,
         &[
             "rehearse",
@@ -158,10 +152,8 @@ fn m9_rehearse_plan_end_to_end_waves_graph_excluded_and_schema() {
             "--candidate",
             &missing_oid,
         ],
-    )
-    .output()
-    .unwrap();
-    let t2 = ord_command(
+    );
+    let t2 = run_ord_in_process(
         &ord,
         &[
             "rehearse",
@@ -171,9 +163,7 @@ fn m9_rehearse_plan_end_to_end_waves_graph_excluded_and_schema() {
             "--candidate",
             &missing_oid,
         ],
-    )
-    .output()
-    .unwrap();
+    );
     assert!(t1.status.success());
     assert_eq!(t1.stdout, t2.stdout);
     let text = stdout(&t1);

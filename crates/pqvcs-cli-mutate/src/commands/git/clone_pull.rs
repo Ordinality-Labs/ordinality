@@ -1,10 +1,14 @@
 //! `ord git clone` and `ord git pull` implementations.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_git::git::remotes::{
+    collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -15,13 +19,14 @@ use pqvcs_kernel::KernelError;
 
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
-use super::super::integrate::load_change;
+use super::super::integrate::{discover_stack_branches, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
 use super::super::merge::MergeArgs;
 use super::super::rebase::RebaseArgs;
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
 use super::super::RunContext;
+use super::pull_stack::{pull_detached, pull_stack, resolve_trunk_branch};
 use super::{
     current_attached_branch, find_checked_git, json_output, open_write, resolve_push_remote,
 };
@@ -52,6 +57,15 @@ pub struct CloneArgs {
     /// Create a shallow clone with history truncated to the specified number of commits.
     #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
+    /// Create a partial clone omitting objects matching the Git filter spec (e.g. `blob:none`, `tree:0`).
+    #[arg(long, value_name = "SPEC")]
+    pub filter: Option<String>,
+    /// Initialize a sparse checkout with only root-level files populated initially.
+    #[arg(long)]
+    pub sparse: bool,
+    /// Clone only the history leading to the tip of a single branch.
+    #[arg(long = "single-branch")]
+    pub single_branch: bool,
     /// Initialize and clone submodules recursively.
     #[arg(long)]
     pub recursive: bool,
@@ -64,11 +78,17 @@ pub struct PullArgs {
     #[arg(long, conflicts_with_all = ["ff_only", "merge"])]
     pub rebase: bool,
     /// Create a native merge revision when local and upstream branches have diverged.
-    #[arg(long, conflicts_with_all = ["rebase", "ff_only"])]
+    #[arg(long, conflicts_with_all = ["rebase", "ff_only", "stack"])]
     pub merge: bool,
     /// Refuse to rebase or merge; fail if a fast-forward is not possible.
-    #[arg(long, conflicts_with_all = ["rebase", "merge"])]
+    #[arg(long, conflicts_with_all = ["rebase", "merge", "stack"])]
     pub ff_only: bool,
+    /// Fetch trunk and restack all local branches in the current stack onto trunk.
+    #[arg(long, conflicts_with_all = ["merge", "ff_only"])]
+    pub stack: bool,
+    /// Prune stale remote-tracking refs and remove local branches whose upstream is gone and merged into trunk.
+    #[arg(long)]
+    pub prune: bool,
     /// Allow pull during an active Git operation or with unsaved working-copy edits.
     #[arg(long)]
     pub force: bool,
@@ -77,7 +97,7 @@ pub struct PullArgs {
     pub dry_run: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
-    /// Remote branch name to integrate (defaults to the current branch's upstream branch).
+    /// Remote branch name to integrate (defaults to the current branch's upstream branch or remote trunk).
     pub branch: Option<String>,
 }
 
@@ -105,6 +125,19 @@ fn derive_clone_dir_name(url: &str) -> Result<String, CliError> {
     Ok(segment.to_owned())
 }
 
+fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
+    if spec.is_empty()
+        || spec.starts_with('-')
+        || spec.bytes().any(|b| b.is_ascii_whitespace() || b == 0)
+    {
+        return Err(KernelError::InvalidParams(
+            "filter spec must be non-empty, not start with '-', and contain no whitespace",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) fn clone_repo(
     args: &CloneArgs,
     ctx: &RunContext,
@@ -119,6 +152,9 @@ pub(super) fn clone_repo(
             branch,
             "branch name must be non-empty and not start with '-'",
         )?;
+    }
+    if let Some(filter) = &args.filter {
+        validate_filter_spec(filter)?;
     }
     let target_dir = match &args.directory {
         Some(dir) => ctx.resolve_external(dir),
@@ -137,6 +173,7 @@ pub(super) fn clone_repo(
     })?;
 
     let depth_str = args.depth.map(|d| d.to_string());
+    let filter_flag = args.filter.as_deref().map(|f| format!("--filter={f}"));
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("clone")];
     if let Some(branch) = &args.branch {
         git_args.push(OsStr::new("--branch"));
@@ -145,6 +182,15 @@ pub(super) fn clone_repo(
     if let Some(depth) = &depth_str {
         git_args.push(OsStr::new("--depth"));
         git_args.push(OsStr::new(depth.as_str()));
+    }
+    if let Some(filter) = &filter_flag {
+        git_args.push(OsStr::new(filter.as_str()));
+    }
+    if args.sparse {
+        git_args.push(OsStr::new("--sparse"));
+    }
+    if args.single_branch {
+        git_args.push(OsStr::new("--single-branch"));
     }
     if args.recursive {
         git_args.push(OsStr::new("--recursive"));
@@ -202,6 +248,9 @@ pub(super) fn clone_repo(
             &target_dir,
             args.branch.as_deref(),
             args.depth,
+            args.filter.as_deref(),
+            args.sparse,
+            args.single_branch,
             args.recursive,
         );
         return super::super::save::write_stdout(ctx, &out);
@@ -262,16 +311,24 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
     }
     super::super::prepare_before_snapshot(&repo, &mut idx, &signer, &signer)?;
     let git = find_checked_git(&repo, "pull")?;
-    let current_branch = current_attached_branch(&git).ok_or_else(|| CliError::Git {
-        command: "pull".to_owned(),
-        status: None,
-        stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
-    })?;
-    let remote = resolve_push_remote(&git, args.remote.as_deref(), Some(&current_branch))?;
-    let upstream_branch = resolve_upstream_branch(&git, &current_branch, args.branch.as_deref());
+    let current_branch = current_attached_branch(&git);
+    let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
+    let upstream_branch = if args.stack {
+        resolve_trunk_branch(&git, &remote, args.branch.as_deref())?
+    } else if let Some(ref branch) = current_branch {
+        resolve_upstream_branch(&git, branch, args.branch.as_deref())
+    } else {
+        resolve_trunk_branch(&git, &remote, args.branch.as_deref())?
+    };
 
-    let mut fetch_args: Vec<&OsStr> = vec![OsStr::new("fetch"), OsStr::new(remote.as_str())];
-    if let Some(branch) = &args.branch {
+    let mut fetch_args: Vec<&OsStr> = vec![OsStr::new("fetch")];
+    if args.prune {
+        fetch_args.push(OsStr::new("--prune"));
+    }
+    fetch_args.push(OsStr::new(remote.as_str()));
+    if !args.prune
+        && let Some(branch) = &args.branch
+    {
         fetch_args.push(OsStr::new(branch.as_str()));
     }
     // Release the repository write lock during remote network I/O so concurrent
@@ -307,7 +364,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
             "pull requires the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let current_wc = load_change(repo.store(), &view.working_copy)?;
+    let active_wc = repo.workspace_working_copy(&view)?.clone();
+    let current_wc = load_change(repo.store(), &active_wc)?;
     let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
     let parent_tree = match current_wc.parents.first() {
         Some(parent) => load_change(repo.store(), parent)?.tree,
@@ -328,6 +386,114 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
         .cloned()
         .or_else(|| revset::resolve(&repo, &idx, &upstream_ref).ok())
         .ok_or_else(|| CliError::UnknownRevision(upstream_ref.clone()))?;
+
+    if args.stack {
+        return pull_stack(
+            args,
+            ctx,
+            json_cmd,
+            &repo,
+            &mut idx,
+            &signer,
+            &mut bridge,
+            &git,
+            &view,
+            &active_wc,
+            &current_wc,
+            &mapping,
+            &remote,
+            current_branch.as_deref(),
+            &upstream_branch,
+            &upstream_ref,
+            &upstream_rev,
+        );
+    }
+
+    let upstreams_after_fetch = if args.prune {
+        observe_all_upstreams(&git)
+    } else {
+        HashMap::new()
+    };
+
+    let Some(current_branch) = current_branch else {
+        let should_delegate = pull_detached(
+            args,
+            ctx,
+            json_cmd,
+            &repo,
+            &mut idx,
+            &signer,
+            &mut bridge,
+            &view,
+            &current_wc,
+            &remote,
+            &upstream_branch,
+            &upstream_ref,
+            &upstream_rev,
+            &upstreams_after_fetch,
+        )?;
+        if !should_delegate {
+            return Ok(());
+        }
+        drop(bridge);
+        drop(signer);
+        drop(idx);
+        drop(repo);
+        let sub_ctx = if ctx.is_json() {
+            ctx.clone()
+                .with_output_buffers(OutputBuffer::new(), OutputBuffer::new())
+        } else {
+            ctx.clone()
+        };
+        let action = if args.merge {
+            let merge_msg = format!("Merge {upstream_ref} into HEAD");
+            super::super::merge::merge(
+                &MergeArgs {
+                    revisions: vec![upstream_ref.clone()],
+                    message: Some(merge_msg),
+                    no_ff: false,
+                    force: args.force,
+                    dry_run: false,
+                },
+                &sub_ctx,
+            )?;
+            "merge"
+        } else {
+            super::super::rebase::rebase(
+                &RebaseArgs {
+                    revision: None,
+                    source: None,
+                    branch: Some("@".to_owned()),
+                    destination: vec![upstream_ref.clone()],
+                    insert_after: None,
+                    insert_before: None,
+                    interactive: false,
+                    base: None,
+                    exec: Vec::new(),
+                    continue_rebase: false,
+                    abort: false,
+                    force: args.force,
+                    dry_run: false,
+                },
+                &sub_ctx,
+            )?;
+            "rebase"
+        };
+        if ctx.is_json() {
+            let rev_str = upstream_rev.render();
+            let out = json_output::format_pull_json(
+                json_cmd,
+                action,
+                false,
+                &remote,
+                "HEAD",
+                &upstream_ref,
+                Some(&rev_str),
+            );
+            return super::super::save::write_stdout(ctx, &out);
+        }
+        return Ok(());
+    };
 
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
@@ -507,6 +673,9 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<
                 insert_before: None,
                 interactive: false,
                 base: None,
+                exec: Vec::new(),
+                continue_rebase: false,
+                abort: false,
                 force: args.force,
                 dry_run: false,
             },
@@ -536,18 +705,93 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             return Err(CliError::NotColocated);
         }
         let git = find_checked_git(state.repo, "pull")?;
-        let current_branch = current_attached_branch(&git).ok_or_else(|| CliError::Git {
-            command: "pull".to_owned(),
-            status: None,
-            stderr: "HEAD is detached; switch to a branch before pulling".to_owned(),
-        })?;
-        let remote = resolve_push_remote(&git, args.remote.as_deref(), Some(&current_branch))?;
-        let upstream_branch =
-            resolve_upstream_branch(&git, &current_branch, args.branch.as_deref());
+        let current_branch = current_attached_branch(&git);
+        let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
+        let upstream_branch = if args.stack {
+            resolve_trunk_branch(&git, &remote, args.branch.as_deref())?
+        } else if let Some(ref branch) = current_branch {
+            resolve_upstream_branch(&git, branch, args.branch.as_deref())
+        } else {
+            resolve_trunk_branch(&git, &remote, args.branch.as_deref())?
+        };
         let upstream_ref = format!("{remote}/{upstream_branch}");
 
         let view = state.effective_view()?;
         let mapping = crate::git::mapping::load_read_only(state.repo, state.idx)?;
+
+        if args.stack {
+            let active_wc = state.repo.workspace_working_copy(&view)?;
+            let remote_trunk = resolve_remote_trunk(&git, &remote);
+            let mut trunk_revs =
+                collect_trunk_revs(&view, &mapping, &remote, remote_trunk.as_deref());
+            if let Some(rev) = view.branch(upstream_branch.as_bytes())
+                && !trunk_revs.contains(rev)
+            {
+                trunk_revs.push(rev.clone());
+            }
+            if let Some(rev) = mapping.remote_branches().get(upstream_ref.as_bytes())
+                && !trunk_revs.contains(rev)
+            {
+                trunk_revs.push(rev.clone());
+            }
+            let stack_entries = discover_stack_branches(
+                state.overlay,
+                &view,
+                active_wc,
+                &trunk_revs,
+                false,
+                |name_bytes| {
+                    if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
+                        return true;
+                    }
+                    let Ok(name) = std::str::from_utf8(name_bytes) else {
+                        return true;
+                    };
+                    name == upstream_branch || is_excluded_trunk(name, remote_trunk.as_deref())
+                },
+            )?;
+            let stack_names: Vec<String> = stack_entries.iter().map(|(n, _)| n.clone()).collect();
+            let upstream_rev = mapping
+                .remote_branches()
+                .get(upstream_ref.as_bytes())
+                .cloned();
+            let rev_str = upstream_rev.as_ref().map(ObjectId::render);
+            if ctx.is_json() {
+                let out = json_output::format_pull_stack_json(
+                    json_cmd,
+                    "stack_rebase",
+                    true,
+                    &remote,
+                    current_branch.as_deref(),
+                    &upstream_ref,
+                    rev_str.as_deref(),
+                    &stack_names,
+                    0,
+                    &[],
+                    &[],
+                );
+                return super::super::save::write_stdout(ctx, &out);
+            }
+            let summary = if stack_names.is_empty() {
+                format!(
+                    "Would fetch from {} and update {} (no open stack branches to restack).\n",
+                    escape(remote.as_bytes()),
+                    escape(upstream_ref.as_bytes()),
+                )
+            } else {
+                let escaped_stack: Vec<String> =
+                    stack_names.iter().map(|n| escape(n.as_bytes())).collect();
+                format!(
+                    "Would fetch from {} and restack {} onto {}.\n",
+                    escape(remote.as_bytes()),
+                    escaped_stack.join(", "),
+                    escape(upstream_ref.as_bytes()),
+                )
+            };
+            return super::super::save::write_stdout(ctx, &summary);
+        }
+
+        let display_branch = current_branch.as_deref().unwrap_or("HEAD");
         let Some(upstream_rev) = mapping
             .remote_branches()
             .get(upstream_ref.as_bytes())
@@ -559,7 +803,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "fetch",
                     true,
                     &remote,
-                    &current_branch,
+                    display_branch,
                     &upstream_ref,
                     None,
                 );
@@ -571,11 +815,17 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "Would fetch from {} and integrate {} into {}.\n",
                     escape(remote.as_bytes()),
                     escape(upstream_ref.as_bytes()),
-                    escape(current_branch.as_bytes()),
+                    escape(display_branch.as_bytes()),
                 ),
             );
         };
-        let local_rev = view.branch(current_branch.as_bytes()).cloned();
+        let local_rev = match &current_branch {
+            Some(branch) => view.branch(branch.as_bytes()).cloned(),
+            None => load_change(state.overlay, state.repo.workspace_working_copy(&view)?)?
+                .parents
+                .first()
+                .cloned(),
+        };
         if local_rev.as_ref() == Some(&upstream_rev) {
             if ctx.is_json() {
                 let rev_str = upstream_rev.render();
@@ -584,7 +834,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "up_to_date",
                     true,
                     &remote,
-                    &current_branch,
+                    display_branch,
                     &upstream_ref,
                     Some(&rev_str),
                 );
@@ -595,7 +845,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 &format!(
                     "Would fetch from {}; {} is currently up to date with {}.\n",
                     escape(remote.as_bytes()),
-                    escape(current_branch.as_bytes()),
+                    escape(display_branch.as_bytes()),
                     escape(upstream_ref.as_bytes()),
                 ),
             );
@@ -613,7 +863,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "fast_forward",
                     true,
                     &remote,
-                    &current_branch,
+                    display_branch,
                     &upstream_ref,
                     Some(&rev_str),
                 );
@@ -623,7 +873,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             let upstream_change = load_change(state.overlay, &upstream_rev)?;
             let header = format!(
                 "would fast-forward {} to {} ({})",
-                escape(current_branch.as_bytes()),
+                escape(display_branch.as_bytes()),
                 hex_prefix(upstream_rev.digest(), HEX_PREFIX),
                 escape(upstream_ref.as_bytes()),
             );
@@ -638,7 +888,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         } else if args.ff_only {
             Err(CliError::Integrate(format!(
                 "cannot fast-forward '{}': diverged from '{}'; run 'ord pull --rebase' or 'ord pull --merge'",
-                escape(current_branch.as_bytes()),
+                escape(display_branch.as_bytes()),
                 escape(upstream_ref.as_bytes()),
             )))
         } else if args.merge {
@@ -649,7 +899,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "merge",
                     true,
                     &remote,
-                    &current_branch,
+                    display_branch,
                     &upstream_ref,
                     Some(&rev_str),
                 );
@@ -661,7 +911,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "Would fetch from {} and merge {} into {}.\n",
                     escape(remote.as_bytes()),
                     escape(upstream_ref.as_bytes()),
-                    escape(current_branch.as_bytes()),
+                    escape(display_branch.as_bytes()),
                 ),
             )
         } else {
@@ -672,7 +922,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                     "rebase",
                     true,
                     &remote,
-                    &current_branch,
+                    display_branch,
                     &upstream_ref,
                     Some(&rev_str),
                 );
@@ -683,7 +933,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
                 &format!(
                     "Would fetch from {} and rebase {} onto {}.\n",
                     escape(remote.as_bytes()),
-                    escape(current_branch.as_bytes()),
+                    escape(display_branch.as_bytes()),
                     escape(upstream_ref.as_bytes()),
                 ),
             )

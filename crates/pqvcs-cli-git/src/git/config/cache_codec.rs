@@ -37,7 +37,7 @@ pub fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 #[doc(hidden)]
 pub fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "6");
+    line(&mut out, "format", "7");
     line(
         &mut out,
         "version",
@@ -47,6 +47,11 @@ pub fn render_cache(cache: &Cache) -> String {
         ),
     );
     line(&mut out, "binary", &render_file_key(&cache.binary));
+    line(
+        &mut out,
+        "git_dir",
+        &escape_ascii(cache.git_dir.as_os_str().as_encoded_bytes()),
+    );
     line(
         &mut out,
         "autocrlf",
@@ -104,6 +109,11 @@ pub fn render_cache(cache: &Cache) -> String {
         &mut out,
         "sparse_checkout",
         bool_text(cache.config.sparse_checkout),
+    );
+    line(
+        &mut out,
+        "partial_clone_remote",
+        &render_option_bytes(&cache.config.partial_clone_remote),
     );
     line(
         &mut out,
@@ -227,6 +237,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut format = None;
     let mut version = None;
     let mut binary = None;
+    let mut git_dir = None;
     let mut autocrlf = None;
     let mut eol = None;
     let mut symlinks = None;
@@ -239,6 +250,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut object_format = None;
     let mut ref_storage = None;
     let mut sparse_checkout = None;
+    let mut partial_clone_remote = None;
     let mut worktree = None;
     let mut bare = None;
     let mut lfs_storage = None;
@@ -264,9 +276,13 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
         }
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "6")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "7")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
+            "git_dir" => {
+                let bytes = unescape(value.as_bytes())?;
+                set_once(&mut git_dir, path_from_bytes(&bytes).ok()?)?
+            }
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
             "eol" => set_once(&mut eol, parse_cache_eol(value)?)?,
             "symlinks" => set_once(&mut symlinks, parse_cache_bool(value)?)?,
@@ -279,6 +295,9 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "object_format" => set_once(&mut object_format, parse_cache_object_format(value)?)?,
             "ref_storage" => set_once(&mut ref_storage, parse_cache_ref_storage(value)?)?,
             "sparse_checkout" => set_once(&mut sparse_checkout, parse_cache_bool(value)?)?,
+            "partial_clone_remote" => {
+                set_once(&mut partial_clone_remote, parse_option_bytes(value)?)?
+            }
             "worktree" => set_once(&mut worktree, parse_option_bytes(value)?)?,
             "bare" => set_once(&mut bare, parse_cache_bool(value)?)?,
             "lfs_storage" => set_once(&mut lfs_storage, parse_option_path(value)?)?,
@@ -328,6 +347,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     Some(Cache {
         version: version?,
         binary: binary?,
+        git_dir: git_dir?,
         files,
         candidates,
         home: home?,
@@ -351,6 +371,7 @@ pub fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             object_format: object_format?,
             ref_storage: ref_storage?,
             sparse_checkout: sparse_checkout?,
+            partial_clone_remote: partial_clone_remote.flatten(),
             worktree: worktree?,
             bare: bare?,
             filters,

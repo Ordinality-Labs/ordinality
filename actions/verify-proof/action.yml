@@ -63,7 +63,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   cache:
-    description: "true caches the compiled `ord` `release-dist` binary and—if not already installed—the pinned Rust toolchain via SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`)."
+    description: "true caches the compiled `ord` `release-dist` binary (and, if not already installed, the pinned Rust toolchain) via SHA-pinned `actions/cache` whenever a source build runs (either `build-from-source: true` or after a prebuilt download fallback via `--allow-fallback`)."
     required: false
     default: "true"
 
@@ -178,6 +178,7 @@ runs:
             crates/pqvcs-kernel \
             crates/pqvcs-keystore \
             crates/pqvcs-path-guard \
+            crates/pqvcs-platform-signers \
             crates/pqvcs-wire \
             crates/pqvcs-wire-proofs \
             crates/pqvcs-server-error \
