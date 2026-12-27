@@ -18,9 +18,6 @@ use crate::repo::Repo;
 use crate::wc::portable::fold_key;
 use crate::wc::tree::TreeCache;
 
-const AMBIGUOUS_CASE_PATH_MSG: &str =
-    "ambiguous path differing only in case; pass the exact spelling";
-
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
 pub type TreeEntry = Option<(EntryKind, ObjectId)>;
@@ -110,7 +107,7 @@ pub fn lookup_cached(
 
 /// Looks up `name` in `tree`, preferring an exact byte match. When
 /// `case_insensitive` is `true` and exact lookup misses, scans `tree.entries()`
-/// with [`fold_key`], returning `Err(KernelError::InvalidParams)` if two or
+/// with [`fold_key`], returning `Err(CliError::AmbiguousPath)` if two or
 /// more siblings share the folded key.
 fn lookup_tree_entry<'a>(
     tree: &'a Tree,
@@ -128,9 +125,7 @@ fn lookup_tree_entry<'a>(
     for entry in tree.entries() {
         if fold_key(&entry.name) == key {
             if matched.is_some() {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    AMBIGUOUS_CASE_PATH_MSG,
-                )));
+                return Err(CliError::AmbiguousPath(name.to_vec()));
             }
             matched = Some(entry);
         }
@@ -228,7 +223,7 @@ impl PathComponentMatcher {
 ///
 /// Returns `Ok(None)` when no path matches, `Ok(Some(resolved))` with the
 /// canonical spelling in `paths` when a unique prefix matches, or
-/// `Err(KernelError::InvalidParams)` when multiple case-variant spellings match.
+/// `Err(CliError::AmbiguousPath)` when multiple case-variant spellings match.
 pub fn resolve_path_filter<'a, I>(
     paths: I,
     filter: &[u8],
@@ -261,9 +256,7 @@ where
     match spellings.len() {
         0 => Ok(None),
         1 => Ok(spellings.into_iter().next()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            AMBIGUOUS_CASE_PATH_MSG,
-        ))),
+        _ => Err(CliError::AmbiguousPath(filter.to_vec())),
     }
 }
 
@@ -771,18 +764,18 @@ mod tests {
             Some((EntryKind::File, mixed_blob))
         );
 
-        // Non-exact query colliding with two siblings returns InvalidParams.
+        // Non-exact query colliding with two siblings returns AmbiguousPath.
         let err =
             lookup_in_store(&store, &colliding_root, &[b"readme.md".to_vec()], true).unwrap_err();
         assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
+            matches!(err, CliError::AmbiguousPath(_)),
+            "expected AmbiguousPath, got {err:?}"
         );
         let err =
             lookup_cached(&mut cache, &colliding_root, &[b"readme.md".to_vec()], true).unwrap_err();
         assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
+            matches!(err, CliError::AmbiguousPath(_)),
+            "expected AmbiguousPath, got {err:?}"
         );
 
         // Strict mode returns Ok(None) for non-exact query and exact match for exact spelling.
@@ -834,11 +827,11 @@ mod tests {
             resolve_path_filter(paths.iter().copied(), b"src/main.rs", true).unwrap(),
             Some(b"Src/Main.rs".to_vec())
         );
-        // Ambiguous folded match returns InvalidParams.
+        // Ambiguous folded match returns AmbiguousPath.
         let err = resolve_path_filter(paths.iter().copied(), b"docs/readme.md", true).unwrap_err();
         assert!(
-            matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
-            "expected InvalidParams, got {err:?}"
+            matches!(err, CliError::AmbiguousPath(_)),
+            "expected AmbiguousPath, got {err:?}"
         );
         // Strict mode misses case variants.
         assert_eq!(

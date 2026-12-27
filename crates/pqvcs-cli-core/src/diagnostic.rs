@@ -186,6 +186,48 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             format!("cannot annotate binary file: {}", escape(path)),
             "use 'ord diff' or 'ord file show' to inspect non-text files",
         ),
+        CliError::InvalidUsage(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "check the command flags and arguments, or run 'ord --help' for valid usage",
+        ),
+        CliError::InvalidPath { path, reason } => {
+            let hint = if reason.contains("outside") {
+                "pass a path inside the repository root, or use '-C <dir>' to target another repository"
+            } else {
+                "pass a valid path inside the repository root using a portable file name"
+            };
+            CliDiagnostic::with_hint(
+                format!("invalid path '{}': {reason}", escape_path(path)),
+                hint,
+            )
+        }
+        CliError::AmbiguousPath(path) => CliDiagnostic::with_hint(
+            format!("ambiguous path differing only in case: {}", escape(path)),
+            "pass the exact spelling of the path (run 'ord status' or 'ord file list' to see exact names)",
+        ),
+        CliError::UnknownOperation(op) => CliDiagnostic::with_hint(
+            format!("unknown operation {}", escape(op.as_bytes())),
+            "run 'ord op log' to list recorded operation IDs",
+        ),
+        CliError::AmbiguousOperation { prefix, candidates } => {
+            let summary = if candidates.is_empty() {
+                format!("ambiguous operation {}", escape(prefix.as_bytes()))
+            } else {
+                format!(
+                    "ambiguous operation {}: {}",
+                    escape(prefix.as_bytes()),
+                    candidates.join(", ")
+                )
+            };
+            CliDiagnostic::with_hint(
+                summary,
+                "specify a longer operation ID prefix from 'ord op log'",
+            )
+        }
+        CliError::NotAFile(path) => CliDiagnostic::with_hint(
+            format!("path is not a file: {}", escape(path)),
+            "pass a regular file path, or run 'ord file list' to inspect tracked files",
+        ),
         CliError::UnknownRevision(rev) => CliDiagnostic::with_hint(
             format!("unknown revision {}", escape(rev.as_bytes())),
             "run 'ord log' to list valid revisions",
@@ -939,5 +981,7 @@ fn io_recovery_hint(source: &std::io::Error) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod extra_tests;
 #[cfg(test)]
 mod tests;

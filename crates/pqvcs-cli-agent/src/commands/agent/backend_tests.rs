@@ -1156,7 +1156,7 @@ fn filter_changed_paths_handles_files_dirs_excludes_and_case_sensitivity() {
     )
     .unwrap_err();
     assert!(
-        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        matches!(err, CliError::AmbiguousPath(_)),
         "unexpected error: {err:?}"
     );
 }

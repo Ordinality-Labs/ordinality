@@ -36,6 +36,7 @@ mod cli_save;
 mod cli_save_editor;
 mod cli_status;
 mod cli_tag;
+mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;
 mod common_tests;

@@ -139,6 +139,40 @@ pub enum CliError {
     /// `ord file annotate` / `ord blame` was given a binary file.
     #[error("cannot annotate binary file: {}", crate::display::escape(.0))]
     BinaryFile(Vec<u8>),
+    /// Command flags or positional arguments are incompatible or invalid.
+    #[error("{}", crate::display::escape_controls(.0))]
+    InvalidUsage(String),
+    /// A user-supplied path lies outside the repository or contains an invalid name.
+    #[error(
+        "invalid path '{}': {reason}",
+        crate::display::escape(.path.as_os_str().as_encoded_bytes())
+    )]
+    InvalidPath {
+        /// The rejected user-supplied path.
+        path: PathBuf,
+        /// Plain-language reason the path was rejected.
+        reason: &'static str,
+    },
+    /// A path matches multiple repository entries differing only in case or normalization.
+    #[error(
+        "ambiguous path differing only in case: {}",
+        crate::display::escape(.0)
+    )]
+    AmbiguousPath(Vec<u8>),
+    /// An operation ID selector does not match any recorded Operation.
+    #[error("unknown operation {}", crate::display::escape(.0.as_bytes()))]
+    UnknownOperation(String),
+    /// An operation ID prefix matches more than one Operation.
+    #[error("{}", format_ambiguous_operation(.prefix, .candidates))]
+    AmbiguousOperation {
+        /// The prefix given.
+        prefix: String,
+        /// Up to five matching candidates.
+        candidates: Vec<String>,
+    },
+    /// A file inspection command targeted a directory or other non-file entry.
+    #[error("path is not a file: {}", crate::display::escape(.0))]
+    NotAFile(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -483,6 +517,12 @@ impl CliError {
             Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
+            Self::InvalidUsage(_) => "invalid_usage",
+            Self::InvalidPath { .. } => "invalid_path",
+            Self::AmbiguousPath(_) => "ambiguous_path",
+            Self::UnknownOperation(_) => "unknown_operation",
+            Self::AmbiguousOperation { .. } => "ambiguous_operation",
+            Self::NotAFile(_) => "not_a_file",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
@@ -546,6 +586,15 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_ambiguous_operation(prefix: &str, candidates: &[String]) -> String {
+    let escaped = crate::display::escape(prefix.as_bytes());
+    if candidates.is_empty() {
+        format!("ambiguous operation {escaped}")
+    } else {
+        format!("ambiguous operation {escaped}: {}", candidates.join(", "))
+    }
 }
 
 fn format_locked(
@@ -824,5 +873,69 @@ mod tests {
         assert!(shown.contains("ord verify --repair --dry-run"), "{shown}");
         assert!(shown.contains("ord bugreport"), "{shown}");
         assert_eq!(err.stable_kind(), "verification_failed");
+    }
+
+    #[test]
+    fn typed_user_input_errors_escape_controls_and_have_non_kernel_stable_kinds() {
+        let usage = CliError::InvalidUsage("bad flag\x1b[31m\n".to_owned());
+        assert_eq!(usage.stable_kind(), "invalid_usage");
+        assert!(!usage.to_string().contains(['\x1b', '\n']));
+
+        let invalid_path = CliError::InvalidPath {
+            path: PathBuf::from("../out\x1b[31m\n.txt"),
+            reason: "path is outside the repository",
+        };
+        assert_eq!(invalid_path.stable_kind(), "invalid_path");
+        assert!(invalid_path
+            .to_string()
+            .contains("../out\\x1b[31m\\x0a.txt"));
+        assert!(!invalid_path.to_string().contains(['\x1b', '\n']));
+
+        let ambiguous_path = CliError::AmbiguousPath(b"dir/read\x1b[31m\n.md".to_vec());
+        assert_eq!(ambiguous_path.stable_kind(), "ambiguous_path");
+        assert!(ambiguous_path
+            .to_string()
+            .contains("dir/read\\x1b[31m\\x0a.md"));
+        assert!(!ambiguous_path.to_string().contains(['\x1b', '\n']));
+
+        let unknown_op = CliError::UnknownOperation("dead\x1b[31m\nbeef".to_owned());
+        assert_eq!(unknown_op.stable_kind(), "unknown_operation");
+        assert!(unknown_op.to_string().contains("dead\\x1b[31m\\x0abeef"));
+        assert!(!unknown_op.to_string().contains(['\x1b', '\n']));
+
+        let ambiguous_op = CliError::AmbiguousOperation {
+            prefix: "abc\x1b[31m\n".to_owned(),
+            candidates: vec!["sha384:abc111".to_owned(), "sha384:abc222".to_owned()],
+        };
+        assert_eq!(ambiguous_op.stable_kind(), "ambiguous_operation");
+        assert!(ambiguous_op
+            .to_string()
+            .contains("sha384:abc111, sha384:abc222"));
+        assert!(!ambiguous_op.to_string().contains(['\x1b', '\n']));
+
+        let not_a_file = CliError::NotAFile(b"sub\x1b[31m\ndir".to_vec());
+        assert_eq!(not_a_file.stable_kind(), "not_a_file");
+        assert!(not_a_file.to_string().contains("sub\\x1b[31m\\x0adir"));
+        assert!(!not_a_file.to_string().contains(['\x1b', '\n']));
+
+        for err in [
+            usage,
+            invalid_path,
+            ambiguous_path,
+            unknown_op,
+            ambiguous_op,
+            not_a_file,
+        ] {
+            let diag = err.diagnostic();
+            let hint = diag
+                .hint
+                .as_deref()
+                .expect("user-input error must have hint");
+            assert!(
+                !hint.contains("please report a bug"),
+                "user-input error emitted bug-report hint: {hint}"
+            );
+            assert_ne!(err.stable_kind(), "kernel_error");
+        }
     }
 }

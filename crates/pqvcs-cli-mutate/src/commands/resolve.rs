@@ -586,7 +586,7 @@ fn extract_side(
             )));
         }
         _ => {
-            return Err(KernelError::InvalidParams("invalid conflict side").into());
+            return Err(CliError::Resolve("invalid conflict side".to_owned()));
         }
     }
 
@@ -1431,7 +1431,7 @@ fn select_side<'a>(
                 ConflictSideArg::Before => conflict.adds.get(1),
                 ConflictSideArg::AddIndex(_) | ConflictSideArg::BaseIndex(_) => None,
             };
-            selected.ok_or_else(|| KernelError::InvalidParams("invalid conflict side").into())
+            selected.ok_or_else(|| CliError::Resolve("invalid conflict side".to_owned()))
         }
     }
 }
@@ -1457,9 +1457,7 @@ fn resolve_conflict_path(
             [only] => return Ok((*only).clone()),
             [] => {}
             _ => {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    "ambiguous path differing only in case; pass the exact spelling",
-                )));
+                return Err(CliError::AmbiguousPath(path.to_vec()));
             }
         }
     }
@@ -1482,7 +1480,7 @@ fn load_tool_side_bytes(
             read_file(store, target).map_err(CliError::from)
         }
         (None, None) => Ok(Vec::new()),
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+        _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
 
@@ -1517,7 +1515,7 @@ fn apply_conflict_side(
             );
             Ok(())
         }
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
+        _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
 

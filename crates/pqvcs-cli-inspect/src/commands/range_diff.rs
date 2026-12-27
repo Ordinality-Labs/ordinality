@@ -154,9 +154,10 @@ struct RangeDiffEntry {
 /// under a shared read lock.
 pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.revision.is_none() && !matches!(args.specs.len(), 2 | 3) {
-        return Err(CliError::Kernel(KernelError::InvalidParams(
-            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
-        )));
+        return Err(CliError::InvalidUsage(
+            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`"
+                .to_owned(),
+        ));
     }
 
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -305,9 +306,9 @@ fn resolve_ranges<S: ObjectStore>(
         let old_id = changes
             .get(&new_id)
             .and_then(|c| c.predecessors.first().cloned())
-            .ok_or(KernelError::InvalidParams(
-                "revision has no predecessor to compare against",
-            ))?;
+            .ok_or_else(|| {
+                CliError::InvalidUsage("revision has no predecessor to compare against".to_owned())
+            })?;
         return Ok((vec![old_id], vec![new_id]));
     }
 
@@ -354,9 +355,10 @@ fn resolve_ranges<S: ObjectStore>(
                 order_oldest_first(store, idx, Some(wc), &right_set, Some(&base_anc), changes)?;
             Ok((left_ordered, right_ordered))
         }
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`",
-        ))),
+        _ => Err(CliError::InvalidUsage(
+            "range-diff requires `-r <REV>`, `<RANGE1> <RANGE2>`, or `<BASE> <REV1> <REV2>`"
+                .to_owned(),
+        )),
     }
 }
 

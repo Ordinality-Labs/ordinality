@@ -230,7 +230,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Err(CliError::PathConflicted(join_names(names)));
     }
     if !matches!(kind, EntryKind::File | EntryKind::Executable) {
-        return Err(KernelError::InvalidParams("path is not a regular file").into());
+        return Err(CliError::NotAFile(join_names(names)));
     }
 
     let target_bytes = Rc::new(read_file(repo.store(), &target_blob_id)?);
@@ -433,7 +433,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         kind,
         EntryKind::File | EntryKind::Executable | EntryKind::Symlink
     ) {
-        return Err(KernelError::InvalidParams("path is not a file").into());
+        return Err(CliError::NotAFile(join_names(&names)));
     }
 
     let mut reader = open_file(repo.store(), &target_id)?;
