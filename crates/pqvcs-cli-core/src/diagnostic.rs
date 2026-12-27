@@ -611,6 +611,22 @@ pub(crate) fn format_kernel_diagnostic(error: &KernelError) -> CliDiagnostic {
             "ML-DSA context-string signing is not available in this build",
             "use a full default build of 'ord' or a repository profile supported by this build",
         ),
+        KernelError::PackIndex { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack index {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "run 'ord doctor --fix' or 'ord verify --repair' to verify the packfile and rebuild its index",
+        ),
+        KernelError::PackFile { path, reason } => CliDiagnostic::with_hint(
+            format!(
+                "corrupt pack file {}: {}",
+                escape_path(path),
+                escape_controls(reason)
+            ),
+            "the packfile itself is damaged and cannot be rebuilt automatically; restore it from a known-good backup",
+        ),
         KernelError::Io(source) => CliDiagnostic::with_hint(
             format!("repository storage I/O error: {}", format_io_summary(source)),
             io_recovery_hint(source),

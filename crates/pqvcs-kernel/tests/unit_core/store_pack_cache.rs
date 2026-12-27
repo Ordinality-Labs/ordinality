@@ -2,7 +2,6 @@ use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::pack::{self};
 use std::fs;
-use std::io;
 use std::sync::Arc;
 
 use crate::test_dir::TestDir;
@@ -133,11 +132,13 @@ fn corrupt_index_is_not_cached_and_returns_invalid_data() {
     for _ in 0..2 {
         assert!(matches!(
             cache.get(&id),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            Err(KernelError::PackIndex { ref path, ref reason })
+                if *path == summary.idx_path && !reason.is_empty()
         ));
         assert!(matches!(
             cache.contains(&id),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            Err(KernelError::PackIndex { ref path, ref reason })
+                if *path == summary.idx_path && !reason.is_empty()
         ));
     }
     assert_eq!(cache.index_load_count(), 0);
@@ -285,7 +286,8 @@ fn in_place_corrupt_cached_index_detected_on_revalidate() {
     for _ in 0..2 {
         assert!(matches!(
             cache.revalidate(),
-            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            Err(KernelError::PackIndex { ref path, ref reason })
+                if *path == summary.idx_path && !reason.is_empty()
         ));
     }
 }

@@ -427,7 +427,21 @@ impl FsStore {
 
     /// Lists metadata for all published `.pack` / `.idx` pairs under `objects/packs/`.
     pub fn list_packs(&self) -> Result<Vec<PackFileInfo>, KernelError> {
-        Ok(pack::list_pack_infos(&self.packs_dir())?)
+        pack::list_pack_infos(&self.packs_dir())
+    }
+
+    /// Inspects all `.idx` and `.pack` files under `objects/packs/` strictly
+    /// read-only, returning any corrupt `.idx` files or orphaned `.pack` files.
+    pub fn inspect_pack_indexes(&self) -> Result<Vec<pack::PackIndexIssue>, KernelError> {
+        pack::inspect_pack_indexes(&self.packs_dir())
+    }
+
+    /// Validates `pack_path` end-to-end and atomically publishes a sorted `.idx`
+    /// file beside it, then invalidates the in-process pack index cache.
+    pub fn rebuild_pack_index(&self, pack_path: &Path) -> Result<PackSummary, KernelError> {
+        let summary = pack::rebuild_pack_index(pack_path)?;
+        self.pack_cache.notify_pack_published();
+        Ok(summary)
     }
 
     /// Streams all reachable loose and packed objects into a new v2 delta

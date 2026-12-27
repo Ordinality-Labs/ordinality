@@ -655,7 +655,28 @@ where
     #[cfg(debug_assertions)]
     publish_hook::check_before_idx()?;
 
-    // Build and atomically publish the sorted index.
+    let idx_bytes = publish_index_file(&idx_path, alg, &index_entries)?;
+    let object_count = u64::from(count_u32);
+
+    Ok(PackSummary {
+        pack_path,
+        idx_path,
+        object_count,
+        uncompressed_bytes,
+        pack_bytes,
+        idx_bytes,
+    })
+}
+
+/// Serializes `index_entries` (which must already be sorted by digest) and
+/// atomically publishes the `.idx` file with `sync_data`, rename, and `sync_dir`.
+pub(super) fn publish_index_file(
+    idx_path: &Path,
+    alg: HashAlgorithm,
+    index_entries: &[IndexEntry],
+) -> Result<u64, KernelError> {
+    let count_u32 = u32::try_from(index_entries.len())
+        .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
     let digest_len_u8 =
         u8::try_from(alg.len()).map_err(|_| invalid_data("digest length exceeds u8"))?;
     let mut idx_bytes_buf = Vec::new();
@@ -682,7 +703,7 @@ where
     }
     idx_bytes_buf.extend_from_slice(&idx_header);
 
-    for entry in &index_entries {
+    for entry in index_entries {
         idx_bytes_buf.extend_from_slice(&entry.digest);
         idx_bytes_buf.extend_from_slice(&entry.offset.to_be_bytes());
         idx_bytes_buf.extend_from_slice(&entry.stored_len.to_be_bytes());
@@ -693,7 +714,7 @@ where
     idx_bytes_buf.extend_from_slice(&idx_crc.to_be_bytes());
 
     atomic_publish_file(
-        &idx_path,
+        idx_path,
         &idx_bytes_buf,
         AtomicPublishOptions::default().with_temp_prefix(".tmp"),
     )
@@ -701,16 +722,7 @@ where
 
     let idx_bytes =
         u64::try_from(idx_bytes_buf.len()).map_err(|_| invalid_data("index length exceeds u64"))?;
-    let object_count = u64::from(count_u32);
-
-    Ok(PackSummary {
-        pack_path,
-        idx_path,
-        object_count,
-        uncompressed_bytes,
-        pack_bytes,
-        idx_bytes,
-    })
+    Ok(idx_bytes)
 }
 
 /// Streams objects identified by `ids` into a new v2 delta-compressed `.pack`

@@ -209,6 +209,10 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
         return repair_dry_run(args, ctx);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
+    let pack_issues = repo.store().inspect_pack_indexes()?;
+    if !pack_issues.is_empty() {
+        return super::verify_repair_pack::apply_pack_index_repair(&repo, args, ctx, &pack_issues);
+    }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
@@ -319,6 +323,10 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
 fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    let pack_issues = repo.store().inspect_pack_indexes()?;
+    if !pack_issues.is_empty() {
+        return super::verify_repair_pack::report_pack_index_dry_run(ctx, &pack_issues);
+    }
     let mut progress = ProgressReporter::new(ctx);
     progress.phase("diagnosing repository...");
     let diagnosis = diagnose_repo(&repo, args.local_trust_only)?;
@@ -388,7 +396,7 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
-fn run_repair_confirmation(
+pub(super) fn run_repair_confirmation(
     ctx: &RunContext,
     yes: bool,
     is_terminal: bool,

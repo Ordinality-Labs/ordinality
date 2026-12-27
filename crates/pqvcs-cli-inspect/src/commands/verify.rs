@@ -276,10 +276,9 @@ pub(crate) fn verify_repo_with_progress(
     v.check_chain(&ops);
     // Step 6.
     progress("verifying objects...", None);
+    super::verify_repair_pack::check_pack_indexes(repo)?;
     let walk = v.check_objects(&ops)?;
-    // Agent delegation path-scope checks after objects are verified.
     v.check_agent_scopes(&ops, &agent_delegations)?;
-    // The M3 bridge checks, after M2's object checks.
     let seen = to_u64(walk.seen.len());
     progress("verifying git bridge...", Some(seen));
     v.check_bridge(&ops, &walk)?;
@@ -1102,6 +1101,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
+        Err(err @ KernelError::PackIndex { .. }) => return Err(err.into()),
         Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };

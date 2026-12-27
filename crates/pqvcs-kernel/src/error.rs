@@ -4,6 +4,8 @@
 //! strings taken from untrusted input are shown escaped and truncated, so a
 //! hostile input can't flood a log line or inject control characters.
 
+use std::path::PathBuf;
+
 use crate::crypto::{KeyId, Profile, SigAlgorithm};
 use crate::hash::ObjectId;
 use crate::identity::KeyState;
@@ -307,6 +309,22 @@ pub enum KernelError {
     /// The ML-DSA context-string capability is not available in this build.
     #[error("ML-DSA context strings are not available in this build")]
     ContextUnavailable,
+    /// A pack index (`.idx`) file is corrupt, truncated, or invalid.
+    #[error("corrupt pack index {}: {reason}", .path.display())]
+    PackIndex {
+        /// Path to the damaged `.idx` file.
+        path: PathBuf,
+        /// Why validation of the `.idx` file failed.
+        reason: String,
+    },
+    /// A packfile (`.pack`) failed validation during inspection or index rebuild.
+    #[error("corrupt pack file {}: {reason}", .path.display())]
+    PackFile {
+        /// Path to the damaged `.pack` file.
+        path: PathBuf,
+        /// Why validation of the `.pack` file failed.
+        reason: String,
+    },
     /// An I/O error from a filesystem-backed component.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

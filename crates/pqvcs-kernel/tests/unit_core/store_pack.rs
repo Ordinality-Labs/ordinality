@@ -1,7 +1,6 @@
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use std::fs::{self};
-use std::io::{self};
 
 use crate::test_dir::TestDir;
 use pqvcs_kernel::encoding::Canonical;
@@ -124,7 +123,8 @@ fn corrupt_index_returns_invalid_data() {
 
     assert!(matches!(
         get_from_packs(&packs, &id),
-        Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::InvalidData
+        Err(KernelError::PackIndex { ref path, ref reason })
+            if *path == summary.idx_path && !reason.is_empty()
     ));
 }
 
@@ -858,6 +858,7 @@ fn load_index_binary_search_unreachable_and_zero_entry_index() {
 
 mod locality;
 mod parallel;
+mod rebuild;
 
 #[test]
 fn v2_ancestor_frames_under_over_4kib_near_eof_and_truncated() {

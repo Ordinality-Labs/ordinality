@@ -23,6 +23,7 @@ pub mod tag;
 pub mod verify;
 pub mod verify_output;
 pub mod verify_repair;
+pub(crate) mod verify_repair_pack;
 pub mod version;
 pub mod who;
 

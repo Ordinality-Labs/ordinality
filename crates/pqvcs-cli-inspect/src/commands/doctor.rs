@@ -17,6 +17,8 @@ use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
+use pqvcs_kernel::store::PackIndexIssue;
+use pqvcs_kernel::KernelError;
 
 use self::repair::RepairSummary;
 use super::orphan::{self, OrphanClass, OrphanReport, WorkingCopyMetadataStatus};
@@ -97,6 +99,7 @@ pub(crate) struct DoctorSnapshot {
     pub(crate) git_unavailable: Option<&'static str>,
     pub(crate) opened_repo: Option<Repo>,
     pub(crate) repo_open_error: Option<String>,
+    pub(crate) pack_index_issues: Vec<PackIndexIssue>,
 }
 
 /// Collects strictly read-only, non-blocking environment and repository
@@ -161,6 +164,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
     let mut orphan_report: Option<OrphanReport> = None;
     let mut lock_status_out: Option<LockProbeStatus> = None;
     let mut repo_open_error: Option<String> = None;
+    let mut pack_index_issues: Vec<PackIndexIssue> = Vec::new();
 
     match Repo::open_read_only_nonblocking(work_dir) {
         Err(CliError::NoRepository) => {
@@ -201,13 +205,56 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                     };
                     let hash = repo.config().hash.name();
                     let ops = idx.ops().len();
-                    checks.push(DoctorCheck {
-                        name: "repository",
-                        status: CheckStatus::Ok,
-                        message: format!(
-                            "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
-                        ),
-                    });
+                    let pack_check_ok = match repo.store().inspect_pack_indexes() {
+                        Ok(issues) if issues.is_empty() => true,
+                        Ok(issues) => {
+                            let details: Vec<String> = issues
+                                .iter()
+                                .map(super::verify_repair_pack::format_pack_issue)
+                                .collect();
+                            checks.push(DoctorCheck {
+                                name: "repository",
+                                status: CheckStatus::Error,
+                                message: format!(
+                                    "pack index issue(s) detected at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                                ),
+                            });
+                            checks.push(DoctorCheck {
+                                name: "pack_indexes",
+                                status: CheckStatus::Error,
+                                message: format!(
+                                    "{}; run 'ord doctor --fix --dry-run' or 'ord doctor --fix --yes' (or 'ord verify --repair') to rebuild pack index(es)",
+                                    details.join("; ")
+                                ),
+                            });
+                            pack_index_issues = issues;
+                            false
+                        }
+                        Err(err) => {
+                            checks.push(DoctorCheck {
+                                name: "repository",
+                                status: CheckStatus::Error,
+                                message: format!(
+                                    "pack index inspection failed at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                                ),
+                            });
+                            checks.push(DoctorCheck {
+                                name: "pack_indexes",
+                                status: CheckStatus::Error,
+                                message: err.to_string(),
+                            });
+                            false
+                        }
+                    };
+                    if pack_check_ok {
+                        checks.push(DoctorCheck {
+                            name: "repository",
+                            status: CheckStatus::Ok,
+                            message: format!(
+                                "healthy at {root_display} (profile={profile}, hash={hash}, ops={ops})"
+                            ),
+                        });
+                    }
                     match orphan::scan_repo(&repo, &idx, lock_status) {
                         Ok(report) => {
                             match &report.metadata_status {
@@ -233,6 +280,20 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
                             }
                             orphan_report = Some(report);
                         }
+                        Err(CliError::Kernel(KernelError::PackIndex { path, reason })) => {
+                            if pack_index_issues.is_empty() {
+                                checks.push(DoctorCheck {
+                                    name: "pack_indexes",
+                                    status: CheckStatus::Error,
+                                    message: format!(
+                                        "corrupt pack index {}: {reason}; run 'ord doctor --fix' or 'ord verify --repair'",
+                                        escape(path.as_os_str().as_encoded_bytes())
+                                    ),
+                                });
+                            }
+                        }
+                        Err(CliError::Kernel(KernelError::NotFound(_)))
+                            if !pack_index_issues.is_empty() => {}
                         Err(err) => {
                             checks.push(DoctorCheck {
                                 name: "working_copy_cache",
@@ -341,6 +402,7 @@ pub(crate) fn collect_diagnostics(ctx: &RunContext) -> DoctorSnapshot {
         git_unavailable,
         opened_repo,
         repo_open_error,
+        pack_index_issues,
     }
 }
 
