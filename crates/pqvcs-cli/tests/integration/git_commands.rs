@@ -16,8 +16,11 @@ use pqvcs_keystore::KeyStore;
 use crate::cli_git_colocate::git_ok;
 #[cfg(unix)]
 use crate::cli_git_colocate::ord_command;
-use pqvcs_cli_test_support::git::{append_git_config, init_git, isolate_git, RepoTemplate};
-use pqvcs_cli_test_support::git::{colocated_repo, colocated_with_save_repo, ok_ord_in_process};
+use pqvcs_cli_test_support::git::{
+    append_git_config, colocated_repo, colocated_with_bare_remote, colocated_with_save_repo,
+    disable_git_maintenance_at, git_executable, init_git, isolate_git, ok_ord_in_process,
+    RepoTemplate,
+};
 use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
@@ -254,7 +257,7 @@ fn agent_git_commit_child_helper() {
         &["add", "agent-committed.txt"][..],
         &["commit", "-q", "-m", "agent commit"][..],
     ] {
-        let out = Command::new("git")
+        let out = Command::new(git_executable())
             .current_dir(work)
             .args(args)
             .output()
@@ -315,7 +318,7 @@ fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
 fn agent_child_helper() {
     let work = std::env::var_os("ORD_AGENT_CHILD_WORK").unwrap();
     let git = |args: &[&str]| {
-        let out = Command::new("git")
+        let out = Command::new(git_executable())
             .current_dir(&work)
             .args(args)
             .output()
@@ -377,7 +380,10 @@ fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
 
 #[test]
 fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
-    let version_out = Command::new("git").arg("version").output().unwrap();
+    let version_out = Command::new(git_executable())
+        .arg("version")
+        .output()
+        .unwrap();
     assert!(version_out.status.success(), "{version_out:?}");
     let version_text = String::from_utf8_lossy(&version_out.stdout);
     let version = version_text.strip_prefix("git version ").unwrap();
@@ -401,6 +407,7 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
             "main",
         ],
     );
+    disable_git_maintenance_at(&ord.work());
     git_ok(&ord, &["config", "--local", "core.autocrlf", "false"]);
     git_ok(&ord, &["commit", "--allow-empty", "-q", "-m", "initial"]);
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
@@ -433,7 +440,10 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
 }
 
 fn git_supports_reftable() -> bool {
-    let version_out = Command::new("git").arg("version").output().unwrap();
+    let version_out = Command::new(git_executable())
+        .arg("version")
+        .output()
+        .unwrap();
     assert!(version_out.status.success(), "{version_out:?}");
     let version_text = String::from_utf8_lossy(&version_out.stdout);
     let version = version_text.strip_prefix("git version ").unwrap();
@@ -615,7 +625,7 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     fs::write(ord.work().join("feature.txt"), b"saved via ord\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "save from unmanaged"]);
 
-    let mut sym = Command::new("git");
+    let mut sym = Command::new(git_executable());
     sym.current_dir(ord.work())
         .args(["symbolic-ref", "-q", "HEAD"]);
     isolate_git(&mut sym, &ord);
@@ -663,7 +673,7 @@ fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
 }
 
 fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_executable());
     command.current_dir(dir).args(args);
     isolate_git(&mut command, ord);
     let out = command.output().unwrap();
@@ -683,30 +693,7 @@ fn ok_stdout(ord: &OrdHarness, args: &[&str]) -> String {
 pub(crate) fn setup_colocated_with_bare_remote(
     name: &str,
 ) -> (OrdHarness, std::path::PathBuf, std::path::PathBuf) {
-    let ord = colocated_with_save(name);
-    let base = ord.work().parent().unwrap().to_path_buf();
-    let bare = base.join("remote.git");
-    let peer = base.join("peer");
-    fs::create_dir_all(&bare).unwrap();
-    git_in(&bare, &ord, &["init", "--bare", "--quiet", "-b", "main"]);
-
-    git_ok(&ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    git_ok(&ord, &["push", "-q", "-u", "origin", "main"]);
-    pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-
-    git_in(
-        &base,
-        &ord,
-        &[
-            "clone",
-            "--quiet",
-            bare.to_str().unwrap(),
-            peer.to_str().unwrap(),
-        ],
-    );
-    git_in(&peer, &ord, &["config", "user.name", "Peer"]);
-    git_in(&peer, &ord, &["config", "user.email", "peer@example.com"]);
-    (ord, bare, peer)
+    colocated_with_bare_remote(name)
 }
 
 #[test]
