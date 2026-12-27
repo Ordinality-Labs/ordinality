@@ -1,0 +1,146 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use crate::cli_git_colocate::git_ok;
+use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
+
+fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(Result::unwrap).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let rel = path.strip_prefix(base).unwrap().to_path_buf();
+            if entry.file_type().unwrap().is_dir() {
+                walk(base, &path, out);
+            } else {
+                out.push((rel, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+#[test]
+fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactive_commands_warn() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("stale-gating-100-refs");
+
+    fs::write(ord.work().join("note.txt"), b"hello world\n").unwrap();
+    let save = run_ord(&ord, &["save", "-m", "initial"]);
+    assert!(save.status.success(), "{save:?}");
+
+    // Create 100 loose refs and sync so `.ord/git/ref-state-cache` is populated.
+    for i in 0..100 {
+        git_ok(&ord, &["branch", &format!("b-{i:03}")]);
+    }
+    let sync = run_ord(&ord, &["git", "sync"]);
+    assert!(sync.status.success(), "{sync:?}");
+    assert!(
+        ord.work()
+            .join(".ord")
+            .join("git")
+            .join("ref-state-cache")
+            .is_file(),
+        "ord git sync must write .ord/git/ref-state-cache"
+    );
+
+    // Wait past the sub-second racy-timestamp quantum and refresh cache with a no-op sync.
+    let settle_ms = if cfg!(windows) { 80 } else { 15 };
+    thread::sleep(Duration::from_millis(settle_ms));
+    let warm_sync = run_ord(&ord, &["git", "sync"]);
+    assert!(warm_sync.status.success(), "{warm_sync:?}");
+
+    let ord_before_warm = snapshot_tree(&ord.work().join(".ord"));
+    let git_before_warm = snapshot_tree(&ord.work().join(".git"));
+
+    // Warm synced interactive commands emit no stale warning and do not mutate `.ord/` or `.git/`.
+    for args in [
+        &["log", "-n", "1"][..],
+        &["file", "list"][..],
+        &["who"][..],
+        &["git", "push", "--dry-run"][..],
+        &["git", "mapping", "--json"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.is_empty(), "{args:?} unexpected stderr: {stderr}");
+        if args == ["git", "mapping", "--json"] {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                !stdout.contains("colocated Git state has moved since the last sync"),
+                "warm mapping --json should have no stale warning: {stdout}"
+            );
+        }
+    }
+    assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_warm);
+    assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_warm);
+
+    // Mutate Git directly so colocated Git has drifted.
+    fs::write(ord.work().join("note.txt"), b"direct git edit\n").unwrap();
+    git_ok(&ord, &["add", "note.txt"]);
+    git_ok(&ord, &["commit", "-q", "-m", "direct git commit"]);
+
+    let ord_before_drift = snapshot_tree(&ord.work().join(".ord"));
+    let git_before_drift = snapshot_tree(&ord.work().join(".git"));
+
+    // Gated commands (`--json` without JSON warnings, `-q`, and `--ops`) must emit empty stderr.
+    for args in [
+        &["log", "-n", "1", "--json"][..],
+        &["log", "-n", "1", "-q"][..],
+        &["log", "--ops", "-n", "1", "--json"][..],
+        &["log", "--ops", "-n", "1"][..],
+        &["file", "list", "--json"][..],
+        &["file", "show", "note.txt", "-q"][..],
+        &["file", "annotate", "note.txt", "--json"][..],
+        &["file", "search", "hello", "--json"][..],
+        &["who", "--json"][..],
+        &["who", "note.txt", "--json"][..],
+        &["who", "-q"][..],
+        &["git", "mapping", "-q"][..],
+        &["git", "push", "--dry-run", "--json"][..],
+        &["git", "push", "--dry-run", "-q"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.is_empty(),
+            "gated command {args:?} must emit empty stderr even when drifted, got: {stderr}"
+        );
+    }
+
+    // Interactive commands and `ord git mapping --json` still report drift accurately.
+    for args in [
+        &["log", "-n", "1"][..],
+        &["file", "list"][..],
+        &["who"][..],
+        &["git", "push", "--dry-run"][..],
+        &["git", "mapping"][..],
+        &["git", "mapping", "--json"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if args == ["git", "mapping", "--json"] {
+            assert!(stderr.is_empty(), "{args:?} stderr must be empty: {stderr}");
+            assert!(
+                stdout.contains("colocated Git state has moved since the last sync"),
+                "mapping --json must include stale warning in JSON warnings: {stdout}"
+            );
+        } else {
+            assert!(
+                stderr.contains("colocated Git state has moved since the last sync"),
+                "interactive {args:?} must warn on stderr: {stderr}"
+            );
+        }
+    }
+
+    assert_eq!(snapshot_tree(&ord.work().join(".ord")), ord_before_drift);
+    assert_eq!(snapshot_tree(&ord.work().join(".git")), git_before_drift);
+}
