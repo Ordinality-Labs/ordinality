@@ -858,6 +858,19 @@ class CiScopeWorkflowContractsTest(CiScopeToolchainContractsMixin, CiScopeWorkfl
         self.assertIn("aarch64-apple-darwin", toolchain_action)
         self.assertIn("x86_64-apple-darwin", toolchain_action)
 
+    def test_linux_build_live_prototype_cli_audit_uses_debug_ord(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        linux_build_body = self._extract_check_workflow_job_body(workflow_text, "linux_build")
+        smoke_step = "- name: Run agent workflows doc smoke test"
+        audit_step = "- name: Run live prototype CLI audit with debug ord"
+        audit_cmd = "python3 docs/prototypes/prototype_audit.py --exec-ord-bin target/debug/ord"
+        self.assertIn(smoke_step, linux_build_body)
+        self.assertIn(audit_step, linux_build_body)
+        self.assertIn(audit_cmd, linux_build_body)
+        self.assertLess(linux_build_body.index(smoke_step), linux_build_body.index(audit_step))
+        self.assertNotIn("cargo build --locked --release", linux_build_body)
+        self.assertNotIn("target/release/ord", linux_build_body)
+
 
 if __name__ == "__main__":
     unittest.main()
