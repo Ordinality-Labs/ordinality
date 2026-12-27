@@ -1931,7 +1931,7 @@ try {
 
                 $prefix = Join-Path $staticTmpDir "visibility_ratchet"
                 $workerOrderedSteps.Add(@{ Name = "visibility ratchet"; Prefix = $prefix; Skipped = $false })
-                $workerExecSpecs.Add(@{ Weight = 9; Prefix = $prefix; Exe = $pythonCommand; Args = @("scripts/check-visibility-ratchet.py") })
+                $workerExecSpecs.Add(@{ Weight = 9; Prefix = $prefix; Exe = $pythonCommand; Args = @("scripts/check-visibility-ratchet.py", "--check-slack") })
 
                 if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                     $prefix = Join-Path $staticTmpDir "wildcard_reexports"
@@ -2207,7 +2207,7 @@ try {
         if ($runVisibilityRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "visibility_ratchet"
             $localPreClippyOrderedSteps.Add(@{ Name = "visibility ratchet"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 9; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-visibility-ratchet.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 9; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-visibility-ratchet.py", "--check-slack") })
         }
         if ($runBuildFirewall) {
             $prefix = Join-Path $localPreClippyTmpDir "firewall"

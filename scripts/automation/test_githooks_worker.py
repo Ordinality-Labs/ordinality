@@ -176,7 +176,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         ("scripts/check-file-size-ratchet.py", "--check-slack"),
         ("scripts/check-wildcard-reexports.py",),
         ("scripts/check-cli-mldsa-cfg.py",),
-        ("scripts/check-visibility-ratchet.py",),
+        ("scripts/check-visibility-ratchet.py", "--check-slack"),
     }
 
     def _make_check_sh_worker_runner(self):
@@ -304,7 +304,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
         self.assertIn("1 production files checked", proc.stdout)
         self.assertIn("across 1 Rust source files", proc.stdout)
-        self.assertEqual(static_calls, [("scripts/check-visibility-ratchet.py",)])
+        self.assertEqual(static_calls, [("scripts/check-visibility-ratchet.py", "--check-slack")])
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertIn(
             "clippy --locked -p pqvcs-server-ops --lib --bins --tests --examples -- -D warnings",
@@ -320,7 +320,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             stub_static=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(("scripts/check-visibility-ratchet.py",), static_calls)
+        self.assertIn(("scripts/check-visibility-ratchet.py", "--check-slack"), static_calls)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertIn(
             "clippy --locked -p pqvcs-kernel --lib --bins --tests --examples -- -D warnings",
@@ -341,7 +341,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             stub_static=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(("scripts/check-visibility-ratchet.py",), static_calls)
+        self.assertIn(("scripts/check-visibility-ratchet.py", "--check-slack"), static_calls)
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
@@ -356,7 +356,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
-        self.assertNotIn(("scripts/check-visibility-ratchet.py",), static_calls)
+        self.assertNotIn(("scripts/check-visibility-ratchet.py", "--check-slack"), static_calls)
         self.assertEqual(static_calls, [])
         self.assertIn(
             "clippy --locked -p pqvcs-server-ops --lib --bins --tests --examples -- -D warnings",
@@ -371,7 +371,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Naming guard passed (1 specified files checked).", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
-        self.assertEqual(static_calls, [("scripts/check-visibility-ratchet.py",)])
+        self.assertEqual(static_calls, [("scripts/check-visibility-ratchet.py", "--check-slack")])
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
     def test_check_sh_worker_fail_closed_on_root_manifest(self):

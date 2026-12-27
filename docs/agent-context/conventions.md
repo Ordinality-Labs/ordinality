@@ -41,7 +41,7 @@ python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
 python3 scripts/check-file-size-ratchet.py --check-slack
-python3 scripts/check-visibility-ratchet.py
+python3 scripts/check-visibility-ratchet.py --check-slack
 python3 scripts/check-cli-docs-coverage.py
 python3 docs/m4/gen_wire_table.py --check
 python3 docs/m7/gen_wire_table.py --check

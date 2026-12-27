@@ -27,6 +27,7 @@ class CheckPs1WorkerModeMixin:
         self.assertIn("scripts/check-no-path-attrs.py", text)
         self.assertIn("scripts/check-cli-mldsa-cfg.py", text)
         self.assertIn("scripts/check-file-size-ratchet.py", text)
+        self.assertIn('Args = @("scripts/check-visibility-ratchet.py", "--check-slack")', text)
         self.assertIn("scripts/check-wildcard-reexports.py", text)
         self.assertIn("static checks (skipped; no existing changed files)", text)
         self.assertIn("skipped; outside fault closure", text)
@@ -36,6 +37,7 @@ class CheckPs1WorkerModeMixin:
         worker_end = text.index('    $runFormat = Test-StepEnabled "Format"', worker_start)
         worker_block = text[worker_start:worker_end]
         self.assertIn("Start-StaticCargoMetadataBg", worker_block)
+        self.assertIn('Args = @("scripts/check-visibility-ratchet.py", "--check-slack")', worker_block)
         self.assertIn("CreateRunspacePool", worker_block)
         self.assertNotIn("Start-Job", worker_block)
         self.assertNotIn("Wait-Job", worker_block)
@@ -68,6 +70,7 @@ class CheckPs1WorkerModeMixin:
         local_end = text.index("    function Invoke-BinaryConformanceSuites {", local_start)
         local_block = text[local_start:local_end]
         self.assertIn("Start-StaticCargoMetadataBg", local_block)
+        self.assertIn('Args = @("scripts/check-visibility-ratchet.py", "--check-slack")', local_block)
 
         weights: dict[str, int] = {}
         for key, weight in re.findall(
