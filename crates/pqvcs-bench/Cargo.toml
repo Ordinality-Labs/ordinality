@@ -15,6 +15,7 @@ doctest = false
 name = "pqvcs-bench"
 path = "src/main.rs"
 test = false
+bench = false
 
 [dependencies]
 pqvcs-kernel.workspace = true
@@ -25,6 +26,7 @@ clap.workspace = true
 name = "pqvcs-bench-compare"
 path = "src/compare_main.rs"
 test = false
+bench = false
 
 [lints]
 workspace = true
