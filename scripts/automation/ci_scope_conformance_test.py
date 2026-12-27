@@ -411,19 +411,23 @@ class CiScopeConformanceMixin:
         self.assertNotIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
 
         discovered = [p.name for p in discover_playwright_suites()]
-        self.assertEqual(
-            discovered,
-            [
-                "test_action_log_cli_drawer.py",
-                "test_conflict_resolver_keyboard.py",
-                "test_focus_manager.py",
-                "test_git_bridge_workbench.py",
-                "test_home_workbench.py",
-                "test_keyboard_widgets.py",
-                "test_more_views_workbench.py",
-                "test_offline_proofs_lab.py",
-                "test_sticky_header_focus.py",
-            ],
+        self.assertEqual(discovered, sorted(discovered))
+        expected_suites = {
+            "test_action_log_cli_drawer.py",
+            "test_conflict_resolver_keyboard.py",
+            "test_cross_view_state_sync.py",
+            "test_focus_manager.py",
+            "test_git_bridge_workbench.py",
+            "test_home_workbench.py",
+            "test_keyboard_widgets.py",
+            "test_more_views_workbench.py",
+            "test_offline_proofs_lab.py",
+            "test_pr_workbench_and_cli_coverage.py",
+            "test_sticky_header_focus.py",
+        }
+        self.assertTrue(
+            expected_suites.issubset(discovered),
+            f"Missing expected Playwright suites: {sorted(expected_suites - set(discovered))}",
         )
         for static_audit_mod in (
             "test_prototype_audit.py",

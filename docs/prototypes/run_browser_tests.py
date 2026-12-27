@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -60,11 +61,20 @@ def run_suites(suites: list[Path], *, fail_fast: bool = False) -> int:
     passed = 0
     total_start = time.monotonic()
 
+    env = os.environ.copy()
+    existing_pythonpath = env.get("PYTHONPATH", "")
+    repo_root_str = str(REPO_ROOT)
+    env["PYTHONPATH"] = (
+        f"{repo_root_str}{os.pathsep}{existing_pythonpath}"
+        if existing_pythonpath
+        else repo_root_str
+    )
+
     for suite in suites:
         rel = suite.relative_to(REPO_ROOT).as_posix()
         print(f"\n=== Running {rel} ===", flush=True)
         suite_start = time.monotonic()
-        proc = subprocess.run([sys.executable, str(suite)], cwd=REPO_ROOT)
+        proc = subprocess.run([sys.executable, str(suite)], cwd=REPO_ROOT, env=env)
         elapsed = time.monotonic() - suite_start
         if proc.returncode == 0:
             passed += 1
