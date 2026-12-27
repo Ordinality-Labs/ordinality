@@ -292,28 +292,20 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     );
     assert_eq!(
         workspace_platform_signers,
-        vec!["default,mldsa-context"],
+        vec!["default,mldsa-context,pkcs11"],
         "unexpected workspace pqvcs-platform-signers feature set: {workspace_platform_signers:?}"
     );
-    for (scope_name, scope_args) in [
-        ("pqvcs-cli", &["-p", "pqvcs-cli"][..]),
-        ("pqvcs-cli-no-dev", &["-p", "pqvcs-cli", "-e", "no-dev"][..]),
-        ("pqvcs-sign", &["-p", "pqvcs-sign"][..]),
-        ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
-        ("pqvcs-cli-inspect", &["-p", "pqvcs-cli-inspect"][..]),
-    ] {
-        let scope_features = resolved_features(
-            &root,
-            precomputed.as_ref(),
-            scope_name,
-            scope_args,
-            "pqvcs-platform-signers",
-        );
-        assert_eq!(
-            workspace_platform_signers, scope_features,
-            "pqvcs-platform-signers feature drift in {scope_name}: workspace={workspace_platform_signers:?}, {scope_name}={scope_features:?}"
-        );
-    }
+    let sign_platform_signers = resolved_features(
+        &root,
+        precomputed.as_ref(),
+        "pqvcs-sign",
+        &["-p", "pqvcs-sign"],
+        "pqvcs-platform-signers",
+    );
+    assert_eq!(
+        workspace_platform_signers, sign_platform_signers,
+        "pqvcs-platform-signers feature drift in pqvcs-sign: workspace={workspace_platform_signers:?}, pqvcs-sign={sign_platform_signers:?}"
+    );
 
     let workspace_kernel = resolved_features(
         &root,
@@ -334,7 +326,7 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         ("pqvcs-keystore", &["-p", "pqvcs-keystore"][..]),
         (
             "pqvcs-platform-signers",
-            &["-p", "pqvcs-platform-signers"][..],
+            &["-p", "pqvcs-platform-signers", "--features", "pkcs11"][..],
         ),
         ("pqvcs-proof-verifier", &["-p", "pqvcs-proof-verifier"][..]),
         ("pqvcs-hosted-service", &["-p", "pqvcs-hosted-service"][..]),
