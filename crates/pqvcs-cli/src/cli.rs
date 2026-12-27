@@ -463,6 +463,7 @@ fn command_name(command: &Command) -> &'static str {
             None | Some(StashCommand::List(_)) => "stash list",
             Some(StashCommand::Push(_)) => "stash push",
             Some(StashCommand::Pop(_)) => "stash pop",
+            Some(StashCommand::Show(_)) => "stash show",
             Some(StashCommand::Drop(_)) => "stash drop",
         },
         Command::Tag(cmd) => match cmd {
@@ -517,7 +518,10 @@ fn supports_json(command: &Command) -> bool {
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Op(OpCommand::Restore(_)) => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
-        Command::Stash(args) => matches!(args.subcommand, None | Some(StashCommand::List(_))),
+        Command::Stash(args) => matches!(
+            args.subcommand,
+            None | Some(StashCommand::List(_) | StashCommand::Show(_))
+        ),
         Command::Proof(ProofCommand::Protect(_)) => false,
         Command::Hosted(cmd) => match &**cmd {
             HostedCommand::Preview(_)
