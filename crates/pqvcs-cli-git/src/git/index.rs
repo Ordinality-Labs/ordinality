@@ -799,7 +799,7 @@ fn reset_with_session(
         }));
     }
 
-    let index = git.git_dir().join("index");
+    let index = git.index_path();
     rename_with_retry(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;

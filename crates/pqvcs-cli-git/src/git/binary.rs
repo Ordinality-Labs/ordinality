@@ -12,6 +12,7 @@ use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_core::CliError;
 
 mod batch;
+mod paths;
 pub use batch::Batch;
 
 /// The oldest Git version the bridge supports.
@@ -493,7 +494,8 @@ impl Git {
         crate::git::colocate::validate_git_dir(&self.git_dir)?;
         crate::git::config::check_repo_config_regular(
             self.common_dir(),
-            crate::git::colocate::is_colocated_at(&self.work_tree),
+            crate::git::colocate::is_colocated_at(&self.work_tree)
+                || self.git_dir != self.common_dir,
         )?;
         self.check_discovery()?;
         let mut command = Command::new(&self.exe);
