@@ -445,12 +445,10 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
 
     for item in &report.items {
         let reachability = if item.reachable_elsewhere {
-            let locs: Vec<String> = item
-                .reachability_locations
-                .iter()
-                .map(|loc| escape(loc.as_bytes()))
-                .collect();
-            format!("reachable elsewhere ({})", locs.join(", "))
+            format!(
+                "reachable elsewhere ({})",
+                item.reachability_locations.join(", ")
+            )
         } else {
             "local-only (not reachable elsewhere)".to_owned()
         };
@@ -460,26 +458,20 @@ pub(crate) fn render(report: &OrphanReport, env_healthy: bool, style: Style) -> 
             String::new()
         };
         let class_tag = style.header(&format!("[{}]", item.class.label()));
-        let escaped_id = style.revision_id_unique(&escape(item.id.as_bytes()));
-        let escaped_summary = escape(item.summary.as_bytes());
+        let styled_id = style.revision_id_unique(&item.id);
         let styled_reachability = style.dim(&format!("({reachability})"));
         let _ = writeln!(
             out,
-            "  - {class_tag} {escaped_id}: {escaped_summary} {styled_reachability}{gc_note}",
+            "  - {class_tag} {styled_id}: {} {styled_reachability}{gc_note}",
+            item.summary,
         );
         let next_label = style.header("next:");
         match &item.recovery.command {
             Some(cmd) => {
-                let escaped_cmd = escape(cmd.as_bytes());
-                let _ = writeln!(
-                    out,
-                    "    {next_label} run '{}'",
-                    style.branch_badge(&escaped_cmd),
-                );
+                let _ = writeln!(out, "    {next_label} run '{}'", style.branch_badge(cmd));
             }
             None => {
-                let escaped_guidance = escape(item.recovery.guidance.as_bytes());
-                let _ = writeln!(out, "    {next_label} {escaped_guidance}");
+                let _ = writeln!(out, "    {next_label} {}", item.recovery.guidance);
             }
         }
     }
@@ -543,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn render_clean_and_orphan_reports_preserve_strip_ansi_and_escape_untrusted_fields() {
+    fn render_clean_and_orphan_reports_preserve_strip_ansi_and_avoid_double_escaping() {
         let clean = OrphanReport {
             root: PathBuf::from("/tmp/repo-\x1b[31mclean"),
             colocated: false,
@@ -564,11 +556,11 @@ mod tests {
             items: vec![
                 OrphanItem {
                     class: OrphanClass::UnsavedFiles,
-                    id: "wc\x1b[2J".to_owned(),
-                    summary: "1 unsaved file\x1b[31m".to_owned(),
+                    id: "wc\\x1b[2J".to_owned(),
+                    summary: "command 'save\\x1b[31m--evil'".to_owned(),
                     reachable_elsewhere: true,
-                    reachability_locations: vec!["refs/heads/\x1b[1mmain".to_owned()],
-                    recovery: RecoveryGuidance::command("ord save -m 'ok\x1b[0m'"),
+                    reachability_locations: vec!["refs/heads/\\x1b[1mmain".to_owned()],
+                    recovery: RecoveryGuidance::command("ord save -m 'ok\\x1b[0m'"),
                     blocks_gc: true,
                 },
                 OrphanItem {
@@ -577,7 +569,7 @@ mod tests {
                     summary: "stale lock".to_owned(),
                     reachable_elsewhere: false,
                     reachability_locations: Vec::new(),
-                    recovery: RecoveryGuidance::manual("delete '\x1b[31m.git/index.lock'"),
+                    recovery: RecoveryGuidance::manual("delete '\\x1b[31m.git/index.lock'"),
                     blocks_gc: false,
                 },
             ],
@@ -591,7 +583,8 @@ mod tests {
         assert_eq!(strip_ansi(&colored), plain);
         assert!(plain.contains("[blocks gc]"));
         assert!(plain.contains("wc\\x1b[2J"));
-        assert!(plain.contains("1 unsaved file\\x1b[31m"));
+        assert!(plain.contains("command 'save\\x1b[31m--evil'"));
+        assert!(!plain.contains("\\\\x1b"));
         assert!(plain.contains("refs/heads/\\x1b[1mmain"));
         assert!(plain.contains("next: run 'ord save -m 'ok\\x1b[0m''"));
         assert!(plain.contains("next: delete '\\x1b[31m.git/index.lock'"));
