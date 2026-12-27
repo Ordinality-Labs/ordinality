@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
-use super::{open_read_only, parse_git_id, GitId, ObjectFormat};
+use super::{open_read_only, parse_git_id, GitId, Mapping, ObjectFormat};
 
 const MAX_LOOSE_OBJECT_HEADER_READ: u64 = 1024;
 const LOOSE_OBJECT_HEADER_OUT_CAP: usize = 160;
@@ -88,8 +89,19 @@ fn read_loose_object_prefix(git_dir: &Path, id: &GitId) -> Option<Vec<u8>> {
     crate::git::objects::inflate_zlib_prefix(&prefix, LOOSE_OBJECT_HEADER_OUT_CAP)
 }
 
-pub(super) fn loose_object_is_commit(git_dir: &Path, id: &GitId) -> bool {
+fn loose_object_is_commit(git_dir: &Path, id: &GitId) -> bool {
     read_loose_object_prefix(git_dir, id).is_some_and(|header| is_commit_object_header(&header))
+}
+
+pub(super) fn is_verified_commit(
+    git_dir: &Path,
+    id: &GitId,
+    known_commits: &HashSet<GitId>,
+    mapping: Option<&Mapping>,
+) -> bool {
+    known_commits.contains(id)
+        || mapping.is_some_and(|m| m.revision_for_git(id).is_some())
+        || loose_object_is_commit(git_dir, id)
 }
 
 pub(super) fn inspect_loose_tag_object(

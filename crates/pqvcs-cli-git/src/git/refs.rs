@@ -461,18 +461,7 @@ fn scan_loose_dir(
 }
 
 mod loose_commit;
-use loose_commit::{inspect_loose_tag_object, loose_object_is_commit, LooseTagTarget};
-
-fn is_verified_commit(
-    git_dir: &Path,
-    id: &GitId,
-    known_commits: &HashSet<GitId>,
-    mapping: Option<&Mapping>,
-) -> bool {
-    known_commits.contains(id)
-        || mapping.is_some_and(|m| m.revision_for_git(id).is_some())
-        || loose_object_is_commit(git_dir, id)
-}
+use loose_commit::{inspect_loose_tag_object, is_verified_commit, LooseTagTarget};
 
 #[allow(clippy::too_many_arguments)]
 fn scan_loose_tags(
@@ -594,49 +583,43 @@ fn scan_loose_tags(
                     let Some(id) = parse_git_id(format, line) else {
                         return Ok(true);
                     };
-                    let (commit_id, raw_tag_oid) = if known_commits.contains(&id)
+                    let tag_target = if known_commits.contains(&id)
                         || mapping.is_some_and(|m| m.revision_for_git(&id).is_some())
                     {
-                        (id, None)
+                        Some((id, None))
                     } else {
                         match inspect_loose_tag_object(git_dir, format, &id) {
-                            Some(LooseTagTarget::Commit) => (id, None),
+                            Some(LooseTagTarget::Commit) => Some((id, None)),
                             Some(LooseTagTarget::PeeledCommit(peeled)) => {
                                 if !is_verified_commit(git_dir, &peeled, &known_commits, mapping) {
                                     return Ok(true);
                                 }
-                                (peeled, Some(id))
+                                Some((peeled, Some(id)))
                             }
-                            Some(LooseTagTarget::NonCommit) => {
-                                if let Some(folded) = folded_keys.as_deref_mut() {
-                                    let key = fold_key(&ref_name);
-                                    if let Some(existing) = folded.remove(&key) {
-                                        for old_name in existing {
-                                            refs.remove(&old_name);
-                                            raw_tag_oids.remove(&old_name);
-                                        }
-                                    }
-                                }
-                                refs.remove(&ref_name);
-                                raw_tag_oids.remove(&ref_name);
-                                continue;
-                            }
+                            Some(LooseTagTarget::NonCommit) => None,
                             None => return Ok(true),
                         }
                     };
-                    known_commits.insert(commit_id.clone());
                     if let Some(folded) = folded_keys.as_deref_mut() {
                         let key = fold_key(&ref_name);
                         if let Some(existing) = folded.remove(&key) {
                             for old_name in existing {
-                                if old_name != ref_name {
+                                if tag_target.is_none() || old_name != ref_name {
                                     refs.remove(&old_name);
                                     raw_tag_oids.remove(&old_name);
                                 }
                             }
                         }
-                        folded.insert(key, vec![ref_name.clone()]);
+                        if tag_target.is_some() {
+                            folded.insert(key, vec![ref_name.clone()]);
+                        }
                     }
+                    let Some((commit_id, raw_tag_oid)) = tag_target else {
+                        refs.remove(&ref_name);
+                        raw_tag_oids.remove(&ref_name);
+                        continue;
+                    };
+                    known_commits.insert(commit_id.clone());
                     if let Some(raw_oid) = raw_tag_oid {
                         raw_tag_oids.insert(ref_name.clone(), raw_oid);
                     } else {
