@@ -2,16 +2,16 @@
 
 pub(crate) mod auto_pack;
 pub mod proof_create;
+#[doc(hidden)]
 pub mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
-pub(crate) mod proof_trust;
+#[doc(hidden)]
+pub mod proof_trust;
 pub mod proof_verify;
 pub mod proof_verify_decode;
 pub mod save;
 
-#[cfg(test)]
-pub(crate) use pqvcs_cli_engine::commands::finish;
 pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
 pub(crate) use pqvcs_cli_engine::commands::{
     agent_scope, bisect, diff_core, editor, file_diff, finish_with_context, integrate,

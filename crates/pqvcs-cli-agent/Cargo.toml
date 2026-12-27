@@ -5,8 +5,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
+test = false
+bench = false
 doctest = false
 
 [features]
@@ -50,6 +53,14 @@ libc.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+
+[[test]]
+name = "unit"
+path = "tests/unit/main.rs"
+
+[[test]]
+name = "unit_backend"
+path = "tests/unit_backend/main.rs"
 
 [lints]
 workspace = true

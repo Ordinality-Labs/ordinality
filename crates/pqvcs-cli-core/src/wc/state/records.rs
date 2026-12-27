@@ -37,8 +37,10 @@ const COMPACT_MIN_BYTES: usize = 4096;
 
 /// Contiguous path-arena sorted map backing [`WcRecords`] and [`FlatEntries`].
 #[derive(Clone)]
-struct PathArenaMap<V> {
-    path_bytes: Vec<u8>,
+#[doc(hidden)]
+pub struct PathArenaMap<V> {
+    #[doc(hidden)]
+    pub path_bytes: Vec<u8>,
     entries: Vec<(PathSpan, V)>,
     live_path_bytes: usize,
 }
@@ -503,7 +505,8 @@ impl<V> ExactSizeIterator for ArenaKeys<'_, V> {}
 /// contiguous path byte arena and sorted span vector.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WcRecords {
-    inner: PathArenaMap<WcRecord>,
+    #[doc(hidden)]
+    pub inner: PathArenaMap<WcRecord>,
 }
 
 impl WcRecords {
@@ -946,6 +949,3 @@ impl ExactSizeIterator for ValuesMut<'_> {}
 
 mod flat_entries;
 pub use flat_entries::FlatEntries;
-
-#[cfg(test)]
-mod records_tests;

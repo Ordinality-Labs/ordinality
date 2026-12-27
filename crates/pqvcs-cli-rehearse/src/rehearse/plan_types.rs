@@ -9,7 +9,8 @@ use super::types::Source;
 
 /// Classification of one bounded aggregate group simulation (R6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GroupClass {
+#[doc(hidden)]
+pub enum GroupClass {
     /// Every tested order merged cleanly to the exact same tree.
     Clean,
     /// Every tested order conflicted, even though all pairs were clean.
@@ -24,7 +25,7 @@ pub(crate) enum GroupClass {
 }
 
 impl GroupClass {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Clean => "clean",
             Self::Conflict => "conflict",
@@ -37,7 +38,8 @@ impl GroupClass {
 
 /// Result of merging one group in one deterministic order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OrderOutcome {
+#[doc(hidden)]
+pub struct OrderOutcome {
     /// Candidate indices in the order they were integrated.
     pub order: Vec<usize>,
     /// Candidate labels (`source:name`) in the same order.
@@ -54,7 +56,8 @@ pub(crate) struct OrderOutcome {
 
 /// One simulated group of pairwise-clean, path-connected candidates.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupRow {
+#[doc(hidden)]
+pub struct GroupRow {
     /// Deterministic key (`<label>+<label>+...` in sorted index order).
     pub key: String,
     /// Sorted candidate indices belonging to this group.
@@ -71,7 +74,8 @@ pub(crate) struct GroupRow {
 
 /// Declared budgets for R6 group simulation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupBudget {
+#[doc(hidden)]
+pub struct GroupBudget {
     /// Maximum group size (`--group-size`, default 3, max 8).
     pub group_size: usize,
     /// Requested order count (`--orders`), or `None` for "each candidate last once".
@@ -82,7 +86,8 @@ pub(crate) struct GroupBudget {
 
 /// Complete R6 aggregate group simulation report.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupReport {
+#[doc(hidden)]
+pub struct GroupReport {
     pub budget: GroupBudget,
     pub simulated: Vec<GroupRow>,
     /// Deterministic keys of groups not simulated because a budget or cap stopped execution.
@@ -91,7 +96,7 @@ pub(crate) struct GroupReport {
 
 impl GroupReport {
     /// Count simulated groups with the given class.
-    pub(crate) fn count(&self, class: GroupClass) -> usize {
+    pub fn count(&self, class: GroupClass) -> usize {
         self.simulated
             .iter()
             .filter(|row| row.class == class)
@@ -101,7 +106,8 @@ impl GroupReport {
 
 /// Why an edge exists between two candidates in the conflict graph (R7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum GraphEdgeKind {
+#[doc(hidden)]
+pub enum GraphEdgeKind {
     PairConflict,
     GroupConflict,
     OrderDependentConflict,
@@ -109,7 +115,7 @@ pub(crate) enum GraphEdgeKind {
 }
 
 impl GraphEdgeKind {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::PairConflict => "pair-conflict",
             Self::GroupConflict => "group-conflict",
@@ -121,7 +127,8 @@ impl GraphEdgeKind {
 
 /// One piece of evidence supporting a conflict-graph edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EdgeEvidence {
+#[doc(hidden)]
+pub struct EdgeEvidence {
     pub kind: GraphEdgeKind,
     /// Conflicted paths (for pair or group conflicts), sorted.
     pub paths: Vec<String>,
@@ -133,14 +140,16 @@ pub(crate) struct EdgeEvidence {
 
 /// One node in the conflict graph (every `available` candidate).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GraphNode {
+#[doc(hidden)]
+pub struct GraphNode {
     pub index: usize,
     pub state: CandidateState,
 }
 
 /// One undirected edge in the conflict graph (`a < b`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GraphEdge {
+#[doc(hidden)]
+pub struct GraphEdge {
     pub a: usize,
     pub b: usize,
     pub evidence: Vec<EdgeEvidence>,
@@ -148,21 +157,24 @@ pub(crate) struct GraphEdge {
 
 /// Pure conflict graph built from rehearsed results (R7).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConflictGraph {
+#[doc(hidden)]
+pub struct ConflictGraph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
 }
 
 /// One candidate placed into a repair wave with a one-line explanation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WavePlacement {
+#[doc(hidden)]
+pub struct WavePlacement {
     pub index: usize,
     pub explanation: String,
 }
 
 /// One repair wave (1-indexed).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WaveRow {
+#[doc(hidden)]
+pub struct WaveRow {
     pub wave: usize,
     pub members: Vec<WavePlacement>,
     /// Whether the wave passed aggregate merge verification as one group.
@@ -173,7 +185,8 @@ pub(crate) struct WaveRow {
 
 /// Record of a proposed wave that failed aggregate verification and was split.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WaveSplit {
+#[doc(hidden)]
+pub struct WaveSplit {
     pub original_wave: usize,
     pub moved_candidate: usize,
     pub into_wave: usize,
@@ -183,7 +196,8 @@ pub(crate) struct WaveSplit {
 
 /// A candidate kept outside all repair waves (`unavailable` or `conflicts-with-base`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExcludedCandidate {
+#[doc(hidden)]
+pub struct ExcludedCandidate {
     pub index: usize,
     pub state: CandidateState,
     pub reason: Option<String>,
@@ -191,7 +205,8 @@ pub(crate) struct ExcludedCandidate {
 
 /// Complete R7 repair-wave plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WavePlan {
+#[doc(hidden)]
+pub struct WavePlan {
     /// Declared deterministic placement rule.
     pub rule: &'static str,
     /// Explicit statement that the greedy rule is deterministic, not globally optimal.

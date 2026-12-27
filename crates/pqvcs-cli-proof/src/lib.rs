@@ -37,8 +37,3 @@ pub(crate) use pqvcs_cli_git::git;
 pub(crate) use pqvcs_cli_git::hooks;
 pub(crate) use pqvcs_cli_runtime::json;
 pub(crate) use pqvcs_cli_runtime::term;
-
-#[cfg(all(test, unix))]
-pub(crate) use pqvcs_cli_core::mkfifo_for_test;
-#[cfg(test)]
-pub(crate) use pqvcs_cli_core::test_tmp;

@@ -383,7 +383,8 @@ pub fn parse_hook_command(s: &str) -> Option<String> {
     Some(s.to_owned())
 }
 
-fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Option<Duration> {
+#[doc(hidden)]
+pub fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Option<Duration> {
     if hook_timeout_seconds == 0 {
         return None;
     }
@@ -394,32 +395,4 @@ fn resolve_hook_timeout(hook_timeout_seconds: u64, env_var: Option<&str>) -> Opt
         return Some(Duration::from_millis(ms));
     }
     Some(Duration::from_secs(hook_timeout_seconds))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_hook_timeout_honors_disabled_and_valid_ms_override() {
-        assert_eq!(resolve_hook_timeout(0, None), None);
-        assert_eq!(resolve_hook_timeout(0, Some("100")), None);
-        assert_eq!(resolve_hook_timeout(5, None), Some(Duration::from_secs(5)));
-        assert_eq!(
-            resolve_hook_timeout(5, Some("100")),
-            Some(Duration::from_millis(100))
-        );
-        assert_eq!(
-            resolve_hook_timeout(5, Some("0")),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            resolve_hook_timeout(5, Some("invalid")),
-            Some(Duration::from_secs(5))
-        );
-        assert_eq!(
-            resolve_hook_timeout(5, Some("-10")),
-            Some(Duration::from_secs(5))
-        );
-    }
 }

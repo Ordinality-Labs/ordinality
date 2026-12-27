@@ -14,7 +14,8 @@ use super::plan_types::{
 };
 
 /// Declared deterministic greedy wave rule identifier.
-pub(crate) const GREEDY_RULE: &str = "deterministic-greedy";
+#[doc(hidden)]
+pub const GREEDY_RULE: &str = "deterministic-greedy";
 
 /// Explicit non-optimality statement required by `docs/m9/design.md` 2.4.
 pub(crate) const GREEDY_NOTE: &str = "The greedy wave rule is deterministic, not globally optimal.";
@@ -25,11 +26,8 @@ pub(crate) fn candidate_label(row: &CandidateRow) -> String {
 
 /// Assigns repair waves using the deterministic greedy rule over `graph`,
 /// and computes the file-overlap wave count over `pairs` for comparison.
-pub(crate) fn assign(
-    candidates: &[CandidateRow],
-    pairs: &[PairRow],
-    graph: &ConflictGraph,
-) -> WavePlan {
+#[doc(hidden)]
+pub fn assign(candidates: &[CandidateRow], pairs: &[PairRow], graph: &ConflictGraph) -> WavePlan {
     let mut adj: BTreeMap<usize, BTreeMap<usize, &Vec<EdgeEvidence>>> = BTreeMap::new();
     for edge in &graph.edges {
         adj.entry(edge.a)
@@ -200,122 +198,4 @@ fn format_explanation(
         None => format!("conflicts with {neighbor_name} (wave {blocked_wave})"),
     };
     format!("wave {wave_num}: {detail}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rehearse::graph;
-    use crate::rehearse::pairs_types::{ConflictInfo, PairClass};
-    use crate::rehearse::plan_types::{GroupBudget, GroupReport};
-    use crate::rehearse::types::{Source, State};
-
-    fn cand(name: &str, availability: State, state: CandidateState) -> CandidateRow {
-        CandidateRow {
-            source: Source::GitRef,
-            name: name.to_owned(),
-            head: Some("a".repeat(40)),
-            availability,
-            state,
-            reason: (state != CandidateState::Rehearsed).then(|| "excluded".to_owned()),
-            conflicts: Vec::new(),
-        }
-    }
-
-    fn empty_groups() -> GroupReport {
-        GroupReport {
-            budget: GroupBudget {
-                group_size: 3,
-                orders_limit: None,
-                max_groups: 512,
-            },
-            simulated: Vec::new(),
-            skipped_groups: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn reproduces_real_conflict_vs_file_overlap_wave_split() {
-        // 8 candidates all touching the same file:
-        // - Under file-overlap alone: clique of 8 -> 8 waves.
-        // - Under real conflicts: only a 4-clique (0,1,2,3) conflicts -> 4 waves.
-        let candidates: Vec<CandidateRow> = (0..8)
-            .map(|i| {
-                cand(
-                    &format!("refs/heads/pr-{i}"),
-                    State::Available,
-                    CandidateState::Rehearsed,
-                )
-            })
-            .collect();
-        let mut pairs = Vec::new();
-        for a in 0..8usize {
-            for b in (a + 1)..8usize {
-                let is_conflict = a < 4 && b < 4;
-                pairs.push(PairRow {
-                    a,
-                    b,
-                    class: if is_conflict {
-                        PairClass::Conflict
-                    } else {
-                        PairClass::CleanOverlap
-                    },
-                    shared_paths: vec!["crates/pqvcs-cli/src/commands/agent.rs".to_owned()],
-                    conflicts: if is_conflict {
-                        vec![ConflictInfo {
-                            path: "crates/pqvcs-cli/src/commands/agent.rs".to_owned(),
-                            kind: "content",
-                        }]
-                    } else {
-                        Vec::new()
-                    },
-                    error: None,
-                });
-            }
-        }
-        let g = graph::build(&candidates, &pairs, &empty_groups());
-        let plan = assign(&candidates, &pairs, &g);
-        assert_eq!(plan.real_conflict_waves, 4);
-        assert_eq!(plan.file_overlap_waves, 8);
-        assert_eq!(plan.rule, GREEDY_RULE);
-        assert!(plan.note.contains("deterministic"));
-        assert!(plan.note.contains("not globally optimal"));
-        // Every placement has a one-line explanation.
-        for wave in &plan.waves {
-            for member in &wave.members {
-                assert!(!member.explanation.is_empty());
-                assert!(!member.explanation.contains('\n'));
-            }
-        }
-        assert!(plan.waves[1].members[0]
-            .explanation
-            .contains("crates/pqvcs-cli/src/commands/agent.rs"));
-    }
-
-    #[test]
-    fn excludes_unavailable_and_base_conflicting_candidates_from_all_waves() {
-        let candidates = vec![
-            cand("refs/heads/ok", State::Available, CandidateState::Rehearsed),
-            cand(
-                "refs/heads/stale",
-                State::Available,
-                CandidateState::ConflictsWithBase,
-            ),
-            cand(
-                "refs/heads/missing",
-                State::MissingObjects,
-                CandidateState::Unavailable,
-            ),
-        ];
-        let g = graph::build(&candidates, &[], &empty_groups());
-        let plan = assign(&candidates, &[], &g);
-        assert_eq!(plan.real_conflict_waves, 1);
-        assert_eq!(plan.waves[0].members.len(), 1);
-        assert_eq!(plan.waves[0].members[0].index, 0);
-        assert_eq!(plan.excluded.len(), 2);
-        assert_eq!(plan.excluded[0].index, 1);
-        assert_eq!(plan.excluded[0].state, CandidateState::ConflictsWithBase);
-        assert_eq!(plan.excluded[1].index, 2);
-        assert_eq!(plan.excluded[1].state, CandidateState::Unavailable);
-    }
 }

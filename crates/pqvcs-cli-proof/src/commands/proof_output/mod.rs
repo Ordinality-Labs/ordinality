@@ -19,7 +19,8 @@ use crate::term::Style;
 
 /// Verified witness-quorum status for an accepted proof.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum WitnessQuorumState {
+#[doc(hidden)]
+pub enum WitnessQuorumState {
     /// Policy did not require witness-quorum evidence.
     NotRequired,
     /// Required witness-quorum evidence was verified.
@@ -250,7 +251,8 @@ fn create_refusal_next_action(refusal: &PccRefusal, path_text: Option<&str>, jso
 
 /// Formats an `ord proof create` refusal in either JSON or plain human text.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_create_refusal(
+#[doc(hidden)]
+pub fn format_create_refusal(
     refusal: &PccRefusal,
     expected_scope: &[Vec<u8>],
     json: bool,
@@ -259,7 +261,8 @@ pub(crate) fn format_create_refusal(
 }
 
 /// Formats an `ord proof create` refusal in either JSON or human text styled with [`Style`].
-pub(crate) fn format_create_refusal_styled(
+#[doc(hidden)]
+pub fn format_create_refusal_styled(
     refusal: &PccRefusal,
     expected_scope: &[Vec<u8>],
     json: bool,
@@ -474,7 +477,8 @@ pub(crate) fn format_create_accepted(summary: &CreateAcceptedSummary<'_>) -> Str
 
 /// Formats an accepted `ord proof verify` result in either JSON or plain human text.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_accepted(
+#[doc(hidden)]
+pub fn format_verify_accepted(
     digests: &ProofDigests,
     witness_quorum: WitnessQuorumState,
     evaluation_time: Option<u64>,
@@ -492,7 +496,8 @@ pub(crate) fn format_verify_accepted(
 }
 
 /// Formats an accepted `ord proof verify` result in either JSON or human text styled with [`Style`].
-pub(crate) fn format_verify_accepted_styled(
+#[doc(hidden)]
+pub fn format_verify_accepted_styled(
     digests: &ProofDigests,
     witness_quorum: WitnessQuorumState,
     evaluation_time: Option<u64>,
@@ -540,7 +545,8 @@ pub(crate) fn format_verify_accepted_styled(
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or plain human text.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_refusal(
+#[doc(hidden)]
+pub fn format_verify_refusal(
     refusal: &PccRefusal,
     expected_scope: Option<&[Vec<u8>]>,
     cause: Option<Json>,
@@ -560,7 +566,8 @@ pub(crate) fn format_verify_refusal(
 }
 
 /// Formats an `ord proof verify` refusal (including parse failures) in either JSON or human text styled with [`Style`].
-pub(crate) fn format_verify_refusal_styled(
+#[doc(hidden)]
+pub fn format_verify_refusal_styled(
     refusal: &PccRefusal,
     expected_scope: Option<&[Vec<u8>]>,
     cause: Option<Json>,
@@ -644,7 +651,8 @@ pub(crate) fn format_verify_refusal_styled(
 
 /// Formats an `ord proof verify` incomplete verdict in either JSON or plain human text.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn format_verify_incomplete(
+#[doc(hidden)]
+pub fn format_verify_incomplete(
     incomplete: &IncompleteProof,
     evaluation_time: Option<u64>,
     version: ProofVersion,
@@ -654,7 +662,8 @@ pub(crate) fn format_verify_incomplete(
 }
 
 /// Formats an `ord proof verify` incomplete verdict in either JSON or human text styled with [`Style`].
-pub(crate) fn format_verify_incomplete_styled(
+#[doc(hidden)]
+pub fn format_verify_incomplete_styled(
     incomplete: &IncompleteProof,
     evaluation_time: Option<u64>,
     version: ProofVersion,
@@ -747,6 +756,3 @@ pub(crate) fn verify_error(output: String, exit_code: u8, json: bool) -> CliErro
         to_stderr: json && !legacy_proof_json(),
     }
 }
-
-#[cfg(test)]
-mod tests;

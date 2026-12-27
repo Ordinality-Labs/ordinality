@@ -10,7 +10,7 @@ use pqvcs_cli_core::keys::{existing_device_signer_verified, KeyStoreProvider};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::KernelError;
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use pqvcs_keystore::KeyStore;
 
 use super::metadata::{write_run_metadata, RunMetadata};
@@ -20,7 +20,7 @@ use crate::commands::{self, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json;
-#[cfg(test)]
+#[cfg(debug_assertions)]
 use crate::keys::existing_device_signer;
 use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
@@ -55,8 +55,9 @@ pub struct AgentCloseArgs {
 /// exists in the key store, but otherwise leave recovery to a device-mode
 /// command: an agent-accessible key-store location must not mint or plant a
 /// substitute device identity.
-#[cfg(test)]
-pub(crate) fn close_dead_runs(
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn close_dead_runs(
     repo: &Repo,
     idx: &mut OpIndex,
     key_store: &KeyStore,
@@ -370,7 +371,8 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
     crate::commands::log::print(&out, ctx)
 }
 
-pub(super) fn finalize_after_child_exit(
+#[doc(hidden)]
+pub fn finalize_after_child_exit(
     repo: &Repo,
     run: &[u8; 16],
     run_metadata: &mut RunMetadata,
@@ -389,7 +391,8 @@ pub(super) fn finalize_after_child_exit(
     }
 }
 
-pub(super) fn resolve_child_exit_after_end(
+#[doc(hidden)]
+pub fn resolve_child_exit_after_end(
     end_result: Result<(), CliError>,
     child_exit_code: i32,
     exit_status: i32,
@@ -430,7 +433,8 @@ fn import_git_before_end_snapshot(
 /// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
-pub(super) fn end_run(
+#[doc(hidden)]
+pub fn end_run(
     repo: &Repo,
     idx: &mut OpIndex,
     agent: &Signer,
@@ -528,11 +532,8 @@ pub(super) fn end_run(
 /// Records the run end Operation for a run whose command could not be
 /// started. No Snapshot is taken: nothing ran, so no working-copy change
 /// belongs to the run, and a later writing command never closes it as dead.
-pub(super) fn end_unlaunched_run(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    agent: &Signer,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
     let view = current_view(repo, idx)?;
     record(repo, idx, agent, op_type::RUN_END, &view, &[], None)?;
     Ok(())

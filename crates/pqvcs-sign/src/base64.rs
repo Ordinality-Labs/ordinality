@@ -3,6 +3,7 @@
 const STD_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Encodes `input` as standard Base64 with `=` padding.
+#[doc(hidden)]
 pub fn encode_standard(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3).saturating_mul(4));
     for chunk in input.chunks(3) {
@@ -39,6 +40,7 @@ pub fn encode_standard(input: &[u8]) -> String {
 }
 
 /// Encodes `input` as standard Base64 wrapped at `line_width` ASCII characters.
+#[doc(hidden)]
 pub fn encode_standard_wrapped(input: &[u8], line_width: usize) -> String {
     let encoded = encode_standard(input);
     if line_width == 0 || encoded.len() <= line_width {
@@ -84,12 +86,14 @@ fn decode_url_val(b: u8) -> Option<u8> {
 }
 
 /// Decodes standard Base64, ignoring ASCII whitespace (for armored blocks).
+#[doc(hidden)]
 pub fn decode_standard_whitespace(input: &str) -> Result<Vec<u8>, &'static str> {
     let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     decode_impl(&clean, decode_std_val, true)
 }
 
 /// Decodes Base64url (with or without `=` padding; no whitespace allowed).
+#[doc(hidden)]
 pub fn decode_url(input: &str) -> Result<Vec<u8>, &'static str> {
     decode_impl(input.as_bytes(), decode_url_val, false)
 }
@@ -133,41 +137,4 @@ fn decode_impl(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn standard_round_trip() {
-        for sample in [
-            &b""[..],
-            b"f",
-            b"fo",
-            b"foo",
-            b"foob",
-            b"fooba",
-            b"foobar",
-            b"\x00\xff\x80\x7fhello world!",
-        ] {
-            let enc = encode_standard(sample);
-            let dec = decode_standard_whitespace(&enc).unwrap();
-            assert_eq!(dec, sample);
-        }
-        assert_eq!(encode_standard(b"foobar"), "Zm9vYmFy");
-        assert_eq!(encode_standard(b"fooba"), "Zm9vYmE=");
-        assert_eq!(encode_standard(b"foob"), "Zm9vYg==");
-    }
-
-    #[test]
-    fn wrapped_and_url_decode() {
-        let data = vec![0xab; 100];
-        let wrapped = encode_standard_wrapped(&data, 64);
-        assert!(wrapped.contains('\n'));
-        assert_eq!(decode_standard_whitespace(&wrapped).unwrap(), data);
-        assert_eq!(decode_url("Zm9vYmFy").unwrap(), b"foobar");
-        assert_eq!(decode_url("Zm9vYg").unwrap(), b"foob");
-        assert_eq!(decode_url("_-8").unwrap(), vec![0xff, 0xef]);
-    }
 }

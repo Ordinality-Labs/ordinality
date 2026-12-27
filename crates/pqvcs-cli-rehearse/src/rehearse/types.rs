@@ -4,7 +4,8 @@
 /// Where a candidate came from. The derived order is the collection order:
 /// explicit arguments, ord branches, Git refs, then GitHub pull requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Source {
+#[doc(hidden)]
+pub enum Source {
     /// A `--candidate` argument.
     Explicit,
     /// A branch of the current View.
@@ -19,7 +20,7 @@ pub(crate) enum Source {
 
 impl Source {
     /// The stable name used in text and JSON output.
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Explicit => "explicit",
             Self::OrdBranch => "ord-branch",
@@ -32,7 +33,8 @@ impl Source {
 
 /// Whether a candidate can take part in a later rehearsal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum State {
+#[doc(hidden)]
+pub enum State {
     /// Head, its tree and the base are readable.
     Available,
     /// An object the candidate needs is not in the local store.
@@ -51,7 +53,7 @@ pub(crate) enum State {
 
 impl State {
     /// The stable name used in text and JSON output.
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Available => "available",
             Self::MissingObjects => "missing-objects",
@@ -66,7 +68,8 @@ impl State {
 
 /// What probing one candidate found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Probe {
+#[doc(hidden)]
+pub struct Probe {
     /// The availability state.
     pub state: State,
     /// The pinned head, when the candidate resolved to one.
@@ -81,7 +84,7 @@ pub(crate) struct Probe {
 
 impl Probe {
     /// A candidate that can be rehearsed.
-    pub(crate) fn available(head: String, base: Option<String>) -> Self {
+    pub fn available(head: String, base: Option<String>) -> Self {
         Self {
             state: State::Available,
             head: Some(head),
@@ -92,7 +95,7 @@ impl Probe {
     }
 
     /// A candidate that cannot, with the reason and the way out.
-    pub(crate) fn refused(
+    pub fn refused(
         state: State,
         head: Option<String>,
         reason: impl Into<String>,
@@ -110,7 +113,8 @@ impl Probe {
 
 /// One inventory row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Candidate {
+#[doc(hidden)]
+pub struct Candidate {
     /// Where it came from.
     pub source: Source,
     /// Branch, ref, argument or `#<number>`, escaped for display.
@@ -121,7 +125,8 @@ pub(crate) struct Candidate {
 
 /// The whole listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Inventory {
+#[doc(hidden)]
+pub struct Inventory {
     /// The bound the caller asked for.
     pub limit: usize,
     /// How many candidates exist before the bound applies.
@@ -132,7 +137,7 @@ pub(crate) struct Inventory {
 
 impl Inventory {
     /// Candidates past the bound, reported as truncated.
-    pub(crate) fn omitted(&self) -> usize {
+    pub fn omitted(&self) -> usize {
         self.total.saturating_sub(self.candidates.len())
     }
 }

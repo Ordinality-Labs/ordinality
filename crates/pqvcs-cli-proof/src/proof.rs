@@ -12,6 +12,7 @@
 //! proposed view, revision and tree. They are exact affected-object sets, not
 //! full object closures.
 
+#![allow(missing_docs, missing_debug_implementations)]
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -54,9 +55,9 @@ use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::tree::{join, TreeBudget};
 use crate::CliError;
 
-const DIGEST_LEN: usize = 48;
-const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
-const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
+pub const DIGEST_LEN: usize = 48;
+pub const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
+pub const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
 
 /// A proof snapshot capture failure.
 #[derive(Debug, thiserror::Error)]
@@ -1129,7 +1130,7 @@ pub struct CapturedSnapshot {
     pub snapshot: ProofSnapshot,
 }
 
-fn array48(bytes: &[u8]) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
+pub fn array48(bytes: &[u8]) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
     if bytes.len() != DIGEST_LEN {
         return Err(ProofSnapshotError::UnsupportedHash);
     }
@@ -1138,7 +1139,7 @@ fn array48(bytes: &[u8]) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
     Ok(out)
 }
 
-fn object48(id: &ObjectId) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
+pub fn object48(id: &ObjectId) -> Result<[u8; DIGEST_LEN], ProofSnapshotError> {
     if id.alg() != HashAlgorithm::Sha384 {
         return Err(ProofSnapshotError::UnsupportedHash);
     }
@@ -1153,9 +1154,10 @@ fn decode_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, Proof
     Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
-struct ChangedTargets {
-    old: Option<ObjectId>,
-    new: Option<ObjectId>,
+#[derive(Debug)]
+pub struct ChangedTargets {
+    pub old: Option<ObjectId>,
+    pub new: Option<ObjectId>,
 }
 
 enum EntryClass {
@@ -1163,15 +1165,15 @@ enum EntryClass {
     Leaf,
 }
 
-struct DiffContext<'a> {
-    store: &'a dyn ObjectStore,
-    budget: TreeBudget,
-    tree_cache: HashMap<ObjectId, Rc<Tree>>,
-    changed: BTreeMap<Vec<u8>, ChangedTargets>,
+pub struct DiffContext<'a> {
+    pub store: &'a dyn ObjectStore,
+    pub budget: TreeBudget,
+    pub tree_cache: HashMap<ObjectId, Rc<Tree>>,
+    pub changed: BTreeMap<Vec<u8>, ChangedTargets>,
 }
 
 impl<'a> DiffContext<'a> {
-    fn new(store: &'a dyn ObjectStore) -> Self {
+    pub fn new(store: &'a dyn ObjectStore) -> Self {
         Self {
             store,
             budget: TreeBudget::default(),
@@ -1399,7 +1401,7 @@ fn object_set<'a>(
     Ok(set.into_iter().collect())
 }
 
-fn changed_path_shape_error(path: &[u8]) -> Option<&'static str> {
+pub fn changed_path_shape_error(path: &[u8]) -> Option<&'static str> {
     if path.is_empty() {
         return Some("empty path");
     }
@@ -1435,7 +1437,7 @@ fn folded_path_key(path: &[u8], folding: NameFolding) -> Vec<u8> {
 /// Returns the exact byte-wise sorted changed paths after validating the
 /// producer-side repository-relative shape. This deliberately does not rewrite
 /// separators or other bytes: signed and POSIX byte names remain literal.
-fn canonical_changed_paths(
+pub fn canonical_changed_paths(
     changed: &BTreeMap<Vec<u8>, ChangedTargets>,
     folding: NameFolding,
 ) -> Result<Vec<Vec<u8>>, ProofSnapshotError> {
@@ -1769,8 +1771,3 @@ pub fn capture_working_copy_ephemeral_for_run(
         &overlay,
     )
 }
-
-#[cfg(test)]
-mod budget_tests;
-#[cfg(test)]
-mod tests;

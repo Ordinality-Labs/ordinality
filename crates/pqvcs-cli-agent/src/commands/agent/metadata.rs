@@ -31,20 +31,22 @@ pub(super) const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
 const MAX_COMMAND_ARGS: usize = 1_024;
 
 /// Maximum file size read from `.ord/runs/<run_id>/metadata` (64 KiB).
-const MAX_METADATA_FILE_BYTES: usize = 65_536;
+#[doc(hidden)]
+pub const MAX_METADATA_FILE_BYTES: usize = 65_536;
 
 /// Maximum visible characters shown in the trailing summary column of `ord agent list`.
 const LIST_SUMMARY_MAX_CHARS: usize = 72;
 
 /// Local, unsigned metadata for one agent run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct RunMetadata {
+#[doc(hidden)]
+pub struct RunMetadata {
     /// Optional task label supplied via `-m` / `--message`.
-    pub(super) description: Option<String>,
+    pub description: Option<String>,
     /// Invoked command arguments passed after `--`.
-    pub(super) command: Option<Vec<String>>,
+    pub command: Option<Vec<String>>,
     /// Child process exit status (`128 + signal` on Unix signal termination).
-    pub(super) exit_code: Option<i32>,
+    pub exit_code: Option<i32>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -57,11 +59,8 @@ pub(super) fn metadata_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
 
 /// Persists `meta` atomically to `.ord/runs/<run_id>/metadata` via a sibling
 /// temporary file, `sync_all`, `rename_with_retry`, and parent directory flush.
-pub(super) fn write_run_metadata(
-    repo: &Repo,
-    run: &[u8; 16],
-    meta: &RunMetadata,
-) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_run_metadata(repo: &Repo, run: &[u8; 16], meta: &RunMetadata) -> Result<(), CliError> {
     let path = metadata_path(repo, run);
     let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let bytes = encode_run_metadata(meta);
@@ -86,7 +85,8 @@ pub(super) fn write_run_metadata(
 /// Missing, unreadable, oversized, or malformed metadata files return
 /// [`RunMetadata::default`] so historical runs and damaged local metadata
 /// never break `ord agent list` or `ord agent show`.
-pub(super) fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
+#[doc(hidden)]
+pub fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
     let Ok(run16) = <[u8; 16]>::try_from(run) else {
         return RunMetadata::default();
     };
@@ -124,7 +124,8 @@ pub(super) fn exit_code_for_metadata(status: ExitStatus) -> i32 {
 /// If a command invocation has very large arguments that would exceed
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
 /// launching a valid command never fails due to metadata size limits.
-pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
+#[doc(hidden)]
+pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     out.extend_from_slice(METADATA_MAGIC);
 
@@ -189,7 +190,8 @@ pub(super) fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
 /// Decodes bytes produced by [`encode_run_metadata`], rejecting any malformed,
 /// truncated, oversized, or trailing-garbage input.
-pub(super) fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
+#[doc(hidden)]
+pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
@@ -285,7 +287,8 @@ fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
 ///
 /// Ended runs with a non-zero exit code render as `failed(<code>)` so failed
 /// runs stand out immediately from successful `ended` runs.
-pub(super) fn format_run_status_label(status: RunStatus, exit_code: Option<i32>) -> String {
+#[doc(hidden)]
+pub fn format_run_status_label(status: RunStatus, exit_code: Option<i32>) -> String {
     match (status, exit_code) {
         (RunStatus::Ended, Some(code)) if code != 0 => format!("failed({code})"),
         (RunStatus::Closed | RunStatus::Dead, Some(code)) if code != 0 => {
@@ -320,7 +323,8 @@ pub(super) fn format_command_display(args: &[String]) -> String {
 /// Prefers the explicit `-m` / `--message` description when present, falling
 /// back to the formatted command summary. Returns `(text, is_fallback)` so
 /// callers can style fallback commands distinctly from explicit labels.
-pub(super) fn format_list_summary(
+#[doc(hidden)]
+pub fn format_list_summary(
     description: Option<&str>,
     command: Option<&[String]>,
 ) -> Option<(String, bool)> {
@@ -402,120 +406,4 @@ pub(super) fn write_metadata_json<S: crate::json::JsonSink>(
         None => obj.field_null("command"),
     }
     obj.field_opt_i64("exit_code", exit_code.map(i64::from));
-}
-
-/// Helper to construct an [`io::Error`] error path for tests if needed.
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn round_trip_all_fields_and_negative_exit_code() {
-        let meta = RunMetadata {
-            description: Some("Refactor parser — handle UTF-8".to_owned()),
-            command: Some(vec![
-                "cargo".to_owned(),
-                "test".to_owned(),
-                "--".to_owned(),
-                "hello world".to_owned(),
-            ]),
-            exit_code: Some(-1_073_741_819),
-        };
-        let encoded = encode_run_metadata(&meta);
-        assert_eq!(decode_run_metadata(&encoded), Some(meta));
-    }
-
-    #[test]
-    fn round_trip_minimal_and_zero_exit() {
-        let meta = RunMetadata {
-            description: None,
-            command: Some(vec!["true".to_owned()]),
-            exit_code: Some(0),
-        };
-        let encoded = encode_run_metadata(&meta);
-        assert_eq!(decode_run_metadata(&encoded), Some(meta));
-    }
-
-    #[test]
-    fn decode_rejects_malformed_truncated_oversized_and_trailing_bytes() {
-        assert_eq!(decode_run_metadata(b""), None);
-        assert_eq!(decode_run_metadata(b"wrong-magic"), None);
-
-        let valid = encode_run_metadata(&RunMetadata {
-            description: Some("ok".to_owned()),
-            command: Some(vec!["echo".to_owned(), "hi".to_owned()]),
-            exit_code: Some(1),
-        });
-        // Every strict prefix must fail decoding.
-        for len in 0..valid.len() {
-            assert_eq!(
-                decode_run_metadata(&valid[..len]),
-                None,
-                "prefix of length {len} unexpectedly decoded"
-            );
-        }
-        // Trailing garbage must fail decoding.
-        let mut with_trailing = valid.clone();
-        with_trailing.push(0);
-        assert_eq!(decode_run_metadata(&with_trailing), None);
-
-        // Oversized buffer must fail decoding.
-        let oversized = vec![0u8; MAX_METADATA_FILE_BYTES + 1];
-        assert_eq!(decode_run_metadata(&oversized), None);
-    }
-
-    #[test]
-    fn encode_bounds_oversized_command_arguments() {
-        let huge = "a".repeat(MAX_METADATA_FILE_BYTES * 2);
-        let meta = RunMetadata {
-            description: Some("big cmd".to_owned()),
-            command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
-            exit_code: Some(2),
-        };
-        let encoded = encode_run_metadata(&meta);
-        assert!(encoded.len() <= MAX_METADATA_FILE_BYTES);
-        let decoded = decode_run_metadata(&encoded).expect("bounded metadata must decode");
-        assert_eq!(decoded.description.as_deref(), Some("big cmd"));
-        assert_eq!(decoded.exit_code, Some(2));
-        assert!(decoded.command.as_ref().is_some_and(|c| c.len() == 3));
-    }
-
-    #[test]
-    fn status_labels_distinguish_failed_runs() {
-        assert_eq!(format_run_status_label(RunStatus::Ended, None), "ended");
-        assert_eq!(format_run_status_label(RunStatus::Ended, Some(0)), "ended");
-        assert_eq!(
-            format_run_status_label(RunStatus::Ended, Some(1)),
-            "failed(1)"
-        );
-        assert_eq!(
-            format_run_status_label(RunStatus::Ended, Some(-1)),
-            "failed(-1)"
-        );
-        assert_eq!(
-            format_run_status_label(RunStatus::Dead, Some(137)),
-            "dead(137)"
-        );
-        assert_eq!(format_run_status_label(RunStatus::Dead, None), "dead");
-        assert_eq!(format_run_status_label(RunStatus::Active, None), "active");
-    }
-
-    #[test]
-    fn list_summary_escapes_control_chars_and_falls_back_to_command() {
-        let (desc, is_fallback) =
-            format_list_summary(Some("fix\x1b[31m\nbug"), Some(&["cargo".to_owned()])).unwrap();
-        assert!(!is_fallback);
-        assert!(!desc.contains('\x1b'));
-        assert!(desc.contains(r"fix\x1b[31m\x0abug"));
-
-        let (cmd, is_fallback) = format_list_summary(
-            None,
-            Some(&["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]),
-        )
-        .unwrap();
-        assert!(is_fallback);
-        assert_eq!(cmd, "sh -c 'exit 1'");
-
-        assert_eq!(format_list_summary(None, None), None);
-    }
 }

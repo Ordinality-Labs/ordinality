@@ -11,7 +11,8 @@ const MAX_DEPTH: usize = 64;
 
 /// A parsed JSON value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Value {
+#[doc(hidden)]
+pub enum Value {
     Null,
     Bool(bool),
     Uint(u64),
@@ -21,28 +22,32 @@ pub(crate) enum Value {
 }
 
 impl Value {
-    pub(crate) fn as_object(&self) -> Option<&BTreeMap<String, Value>> {
+    #[doc(hidden)]
+    pub fn as_object(&self) -> Option<&BTreeMap<String, Value>> {
         match self {
             Self::Object(map) => Some(map),
             _ => None,
         }
     }
 
-    pub(crate) fn as_array(&self) -> Option<&[Value]> {
+    #[doc(hidden)]
+    pub fn as_array(&self) -> Option<&[Value]> {
         match self {
             Self::Array(items) => Some(items),
             _ => None,
         }
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    #[doc(hidden)]
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s),
             _ => None,
         }
     }
 
-    pub(crate) fn as_opt_str(&self) -> Option<Option<&str>> {
+    #[doc(hidden)]
+    pub fn as_opt_str(&self) -> Option<Option<&str>> {
         match self {
             Self::Null => Some(None),
             Self::Str(s) => Some(Some(s)),
@@ -50,14 +55,16 @@ impl Value {
         }
     }
 
-    pub(crate) fn as_u64(&self) -> Option<u64> {
+    #[doc(hidden)]
+    pub fn as_u64(&self) -> Option<u64> {
         match self {
             Self::Uint(n) => Some(*n),
             _ => None,
         }
     }
 
-    pub(crate) fn as_bool(&self) -> Option<bool> {
+    #[doc(hidden)]
+    pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
@@ -66,7 +73,8 @@ impl Value {
 }
 
 /// Parses one UTF-8 JSON document, rejecting trailing garbage and duplicate keys.
-pub(crate) fn parse(input: &str) -> Result<Value, CliError> {
+#[doc(hidden)]
+pub fn parse(input: &str) -> Result<Value, CliError> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
@@ -292,29 +300,5 @@ impl Parser<'_> {
                 _ => return Err(self.err("expected ',' or '}' in object")),
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_nested_objects_arrays_and_escapes() {
-        let val = parse(r#"{"a":true,"b":null,"c":[0,42,"hi\n\u0041"]}"#).unwrap();
-        let obj = val.as_object().unwrap();
-        assert_eq!(obj["a"].as_bool(), Some(true));
-        assert_eq!(obj["b"].as_opt_str(), Some(None));
-        let arr = obj["c"].as_array().unwrap();
-        assert_eq!(arr[0].as_u64(), Some(0));
-        assert_eq!(arr[1].as_u64(), Some(42));
-        assert_eq!(arr[2].as_str(), Some("hi\nA"));
-    }
-
-    #[test]
-    fn rejects_duplicate_keys_and_trailing_garbage() {
-        assert!(parse(r#"{"a":1,"a":2}"#).is_err());
-        assert!(parse(r#"{"a":1} trailing"#).is_err());
-        assert!(parse(r#"{"a":01}"#).is_err());
     }
 }

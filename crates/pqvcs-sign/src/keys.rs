@@ -58,7 +58,7 @@ pub(crate) const KMS_BEARER_TOKEN_VAR: &str = "PQVCS_KMS_BEARER_TOKEN";
 /// The environment variable that overrides the Key_Store directory.
 pub const KEY_DIR_VAR: &str = "PQVCS_SIGN_KEY_DIR";
 /// The Key_Store directory's name under the per-user data directory.
-pub const KEY_DIR_NAME: &str = "pqvcs-sign";
+pub(crate) const KEY_DIR_NAME: &str = "pqvcs-sign";
 /// The Laptop_Key file's name inside the Key_Store.
 pub const KEY_FILE_NAME: &str = "signing-key";
 
@@ -90,6 +90,7 @@ impl From<SignerBackendArg> for SignerBackendKind {
 
 /// A `--profile` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[doc(hidden)]
 pub enum ProfileArg {
     /// Composite ML-DSA-87 + ECDSA P-384.
     Default,
@@ -107,7 +108,7 @@ impl From<ProfileArg> for Profile {
 }
 
 /// The profile's name as `--profile` spells it.
-pub fn profile_name(p: Profile) -> &'static str {
+pub(crate) fn profile_name(p: Profile) -> &'static str {
     match p {
         Profile::Default => "default",
         Profile::Strict => "strict",
@@ -115,12 +116,12 @@ pub fn profile_name(p: Profile) -> &'static str {
 }
 
 /// `default (id-MLDSA87-ECDSA-P384-SHA512)`: a key's profile and algorithm ID.
-pub fn profile_label(pair: &KeyPair) -> String {
+pub(crate) fn profile_label(pair: &KeyPair) -> String {
     profile_label_for(pair.profile(), pair.alg())
 }
 
 /// Formats `<profile> (<algorithm id>)` for any [`SignerBackend`] or [`PublicKey`].
-pub fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
+pub(crate) fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
     format!("{} ({})", profile_name(profile), escape(alg.id()))
 }
 
@@ -128,7 +129,8 @@ pub fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
 /// two-stage lazy dispatch so `pqvcs-sign key` avoids constructing child
 /// subcommand parsers when no child is requested.
 #[derive(Debug, Args)]
-pub(crate) struct KeyBaseArgs {
+#[doc(hidden)]
+pub struct KeyBaseArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
@@ -457,7 +459,8 @@ pub(crate) fn select_existing_signer_key_id_with_env_and_mode(
 /// (`--key-file`, `PQVCS_SIGNING_KEY`, or existing Laptop_Key) without
 /// expanding the cryptographic keypair, running durability barriers, or
 /// creating a new Laptop_Key.
-pub(crate) fn select_existing_key_metadata_with_env_and_mode(
+#[doc(hidden)]
+pub fn select_existing_key_metadata_with_env_and_mode(
     key_file: Option<&Path>,
     profile: Option<Profile>,
     env: impl Fn(&str) -> Option<OsString>,
@@ -504,7 +507,7 @@ pub fn select_key_with_env(
 
 /// Like [`select_key_with_env`], controlling whether advisory and pre-error
 /// notices are written to standard error according to `mode`.
-pub fn select_key_with_env_and_mode(
+pub(crate) fn select_key_with_env_and_mode(
     key_file: Option<&Path>,
     profile: Option<Profile>,
     env: impl Fn(&str) -> Option<OsString>,
@@ -540,11 +543,12 @@ pub fn select_key_with_env_and_mode(
 /// Metadata of the selected key for read-only display (`pqvcs-sign key`)
 /// without expanding cryptographic key pairs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SelectedKeyMetadata {
-    key_id: KeyId,
-    alg: SigAlgorithm,
-    backend: SignerBackendKind,
-    source: KeySource,
+#[doc(hidden)]
+pub struct SelectedKeyMetadata {
+    pub key_id: KeyId,
+    pub alg: SigAlgorithm,
+    pub backend: SignerBackendKind,
+    pub source: KeySource,
 }
 
 /// `pqvcs-sign key`: prints the Key_ID and Profile it would sign with
@@ -554,11 +558,12 @@ pub fn key(args: &KeyArgs) -> Result<(), ToolError> {
 }
 
 /// Like [`key`], formatting output according to `mode`.
-pub fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> {
+pub(crate) fn key_with_mode(args: &KeyArgs, mode: OutputMode) -> Result<(), ToolError> {
     key_with_env_and_mode(args, |name| std::env::var_os(name), mode)
 }
 
-fn key_with_env_and_mode(
+#[doc(hidden)]
+pub fn key_with_env_and_mode(
     args: &KeyArgs,
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
@@ -610,7 +615,8 @@ fn key_with_env_and_mode(
     }
 }
 
-fn select_key_metadata_for_args_with_env_and_mode(
+#[doc(hidden)]
+pub fn select_key_metadata_for_args_with_env_and_mode(
     args: &KeyArgs,
     env: impl Fn(&str) -> Option<OsString>,
     mode: OutputMode,
@@ -777,7 +783,8 @@ fn locate_store(
 /// Loads the Laptop_Key, or creates one with `profile` if none exists and
 /// `ci` is false (Requirements 3.1, 3.4 to 3.6, 3.9, 3.10). The key file
 /// rules are `pqvcs-keystore`'s.
-fn laptop_key(
+#[doc(hidden)]
+pub fn laptop_key(
     profile: Profile,
     ci: bool,
     env: impl Fn(&str) -> Option<OsString>,
@@ -914,7 +921,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
     }
 }
 
-#[cfg(not(all(test, unix)))]
+#[cfg(not(all(debug_assertions, unix)))]
 fn load_existing_laptop_key_metadata(
     store: &KeyStore,
     entry: &str,
@@ -922,12 +929,12 @@ fn load_existing_laptop_key_metadata(
     store.load_metadata_confirmed(entry)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 fn load_existing_laptop_key_metadata(
     store: &KeyStore,
     entry: &str,
 ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
-    if tests::take_confirm_durability_fault(store.dir()) {
+    if take_confirm_durability_fault(store.dir()) {
         if store.load_metadata(entry)?.is_some() {
             return Err(KeyStoreError::PublicationUncertain {
                 entry: entry.to_owned(),
@@ -940,7 +947,7 @@ fn load_existing_laptop_key_metadata(
     store.load_metadata_confirmed(entry)
 }
 
-#[cfg(not(all(test, unix)))]
+#[cfg(not(all(debug_assertions, unix)))]
 fn load_confirmed_laptop_key(
     store: &KeyStore,
     entry: &str,
@@ -948,12 +955,12 @@ fn load_confirmed_laptop_key(
     store.load_confirmed_key_pair(entry)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 fn load_confirmed_laptop_key(
     store: &KeyStore,
     entry: &str,
 ) -> Result<Option<KeyPair>, KeyStoreError> {
-    if tests::take_confirm_durability_fault(store.dir()) {
+    if take_confirm_durability_fault(store.dir()) {
         return Err(KeyStoreError::PublicationUncertain {
             entry: entry.to_owned(),
             dir: store.dir().to_path_buf(),
@@ -963,5 +970,27 @@ fn load_confirmed_laptop_key(
     store.load_confirmed_key_pair(entry)
 }
 
-#[cfg(all(test, unix))]
-mod tests;
+#[cfg(all(debug_assertions, unix))]
+std::thread_local! {
+    static CONFIRM_FAULTS: std::cell::RefCell<std::collections::VecDeque<PathBuf>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(all(debug_assertions, unix))]
+#[doc(hidden)]
+pub fn fail_next_confirm_durability(dir: impl Into<PathBuf>) {
+    CONFIRM_FAULTS.with(|faults| faults.borrow_mut().push_back(dir.into()));
+}
+
+#[cfg(all(debug_assertions, unix))]
+#[doc(hidden)]
+pub fn take_confirm_durability_fault(dir: &Path) -> bool {
+    CONFIRM_FAULTS.with(|faults| {
+        let mut faults = faults.borrow_mut();
+        let Some(index) = faults.iter().position(|target| target == dir) else {
+            return false;
+        };
+        faults.remove(index);
+        true
+    })
+}

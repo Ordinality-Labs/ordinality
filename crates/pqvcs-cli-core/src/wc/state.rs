@@ -37,16 +37,18 @@ use crate::repo::Repo;
 use crate::temp_name;
 
 mod journal;
-mod records;
+#[doc(hidden)]
+pub mod records;
 
 pub use journal::WcStateDelta;
 pub use records::{FlatEntries, WcRecords};
 
-#[cfg(test)]
-use journal::JOURNAL_MAX_FRAMES;
-use journal::{
-    encode_frame, encode_header, replay_journal, JournalMeta, JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN,
-};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use journal::JOURNAL_MAX_FRAMES;
+use journal::{encode_frame, encode_header, replay_journal, JournalMeta};
+#[doc(hidden)]
+pub use journal::{JOURNAL_FILE_NAME, JOURNAL_HEADER_LEN};
 
 /// The cache's file name in `.ord`.
 pub const FILE_NAME: &str = "wc-state";
@@ -613,7 +615,8 @@ fn invalid(field: &'static str) -> DecodeError {
     DecodeError::InvalidValue { field }
 }
 
-fn encode_opt_id(e: &mut Encoder, id: Option<&ObjectId>) {
+#[doc(hidden)]
+pub fn encode_opt_id(e: &mut Encoder, id: Option<&ObjectId>) {
     match id {
         Some(id) => id.encode_into(e),
         None => e.absent(),
@@ -854,8 +857,3 @@ pub fn reset_load_count() {
 pub fn load_count() -> usize {
     LOAD_COUNT.with(std::cell::Cell::get)
 }
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests_fingerprints;

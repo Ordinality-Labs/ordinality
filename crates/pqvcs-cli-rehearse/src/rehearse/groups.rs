@@ -305,11 +305,8 @@ fn simulate_one_group(
 
 /// Enumerates connected sets of pairwise-clean candidates that share at least
 /// one changed path, for sizes `3..=max_size`, in deterministic `(len, members)` order.
-pub(crate) fn enumerate_groups(
-    pairs: &[PairRow],
-    max_size: usize,
-    limit: usize,
-) -> Vec<Vec<usize>> {
+#[doc(hidden)]
+pub fn enumerate_groups(pairs: &[PairRow], max_size: usize, limit: usize) -> Vec<Vec<usize>> {
     let mut clean_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut overlap_adj: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
 
@@ -429,7 +426,8 @@ fn is_connected(members: &[usize], overlap_adj: &BTreeMap<usize, BTreeSet<usize>
 /// Default (`limit == None`): each candidate appears last once (`k` orders).
 /// When `limit == Some(n)`: takes the first `min(n, k)` last-once orders,
 /// then appends additional distinct lexicographic permutations up to `n`.
-pub(crate) fn deterministic_orders(members: &[usize], limit: Option<usize>) -> Vec<Vec<usize>> {
+#[doc(hidden)]
+pub fn deterministic_orders(members: &[usize], limit: Option<usize>) -> Vec<Vec<usize>> {
     let k = members.len();
     if k == 0 {
         return Vec::new();
@@ -510,64 +508,4 @@ fn next_permutation(slice: &mut [usize]) -> bool {
         tail.reverse();
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn default_orders_puts_each_candidate_last_once() {
-        let orders = deterministic_orders(&[0, 1, 2], None);
-        assert_eq!(orders, vec![vec![1, 2, 0], vec![0, 2, 1], vec![0, 1, 2]]);
-    }
-
-    #[test]
-    fn explicit_orders_extends_with_distinct_permutations() {
-        let orders = deterministic_orders(&[0, 1, 2], Some(6));
-        assert_eq!(orders.len(), 6);
-        let unique: BTreeSet<_> = orders.iter().collect();
-        assert_eq!(unique.len(), 6);
-    }
-
-    #[test]
-    fn enumerate_groups_requires_clean_clique_and_overlap_connectivity() {
-        let pairs = vec![
-            PairRow {
-                a: 0,
-                b: 1,
-                class: PairClass::CleanOverlap,
-                shared_paths: vec!["a.txt".to_owned()],
-                conflicts: Vec::new(),
-                error: None,
-            },
-            PairRow {
-                a: 1,
-                b: 2,
-                class: PairClass::CleanOverlap,
-                shared_paths: vec!["b.txt".to_owned()],
-                conflicts: Vec::new(),
-                error: None,
-            },
-            PairRow {
-                a: 0,
-                b: 2,
-                class: PairClass::CleanDisjoint,
-                shared_paths: Vec::new(),
-                conflicts: Vec::new(),
-                error: None,
-            },
-            // Candidate 3 conflicts with 0 -> cannot join group with 0.
-            PairRow {
-                a: 0,
-                b: 3,
-                class: PairClass::Conflict,
-                shared_paths: vec!["a.txt".to_owned()],
-                conflicts: Vec::new(),
-                error: None,
-            },
-        ];
-        let groups = enumerate_groups(&pairs, 3, 100);
-        assert_eq!(groups, vec![vec![0, 1, 2]]);
-    }
 }

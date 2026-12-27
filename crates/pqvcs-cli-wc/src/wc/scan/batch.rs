@@ -43,7 +43,9 @@ pub(super) fn file_fingerprint(
 }
 
 /// Maximum number of small-file blobs accumulated before flushing via `put_batch`.
-pub(super) const SMALL_BATCH_MAX_FILES: usize = 64;
+#[allow(missing_debug_implementations)]
+#[doc(hidden)]
+pub const SMALL_BATCH_MAX_FILES: usize = 64;
 
 /// Soft byte cap on encoded small-file blob buffers held in RAM before flushing.
 pub(super) const SMALL_BATCH_MAX_BYTES: usize = 16 << 20;
@@ -137,7 +139,8 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
-    pub(super) fn flush_small_batch(&mut self) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn flush_small_batch(&mut self) -> Result<(), CliError> {
         if self.small_batch.is_empty() {
             return Ok(());
         }

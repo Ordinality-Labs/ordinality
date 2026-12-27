@@ -1,0 +1,17 @@
+//! Consolidated unit tests for `pqvcs-sign`.
+
+mod base64;
+mod cli;
+mod display;
+mod error;
+mod git_signer;
+mod https;
+mod json;
+mod json_parse;
+#[cfg(unix)]
+mod keys;
+mod revocation;
+mod rfc3161;
+mod sign_plan;
+mod tlog;
+mod verify;

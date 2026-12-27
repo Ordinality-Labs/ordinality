@@ -8,23 +8,36 @@
 
 pub(crate) mod candidate_tree;
 pub(crate) mod capped;
-pub(crate) mod git_probe;
-pub(crate) mod github;
-pub(crate) mod graph;
-pub(crate) mod groups;
+#[doc(hidden)]
+pub mod git_probe;
+#[doc(hidden)]
+pub mod github;
+#[doc(hidden)]
+pub mod graph;
+#[doc(hidden)]
+pub mod groups;
 pub(crate) mod inventory;
-pub(crate) mod json_parse;
+#[doc(hidden)]
+pub mod json_parse;
 pub(crate) mod package;
 pub(crate) mod package_render;
 pub(crate) mod pairs;
-pub(crate) mod pairs_export;
-pub(crate) mod pairs_matrix;
-pub(crate) mod pairs_render;
-pub(crate) mod pairs_types;
+#[doc(hidden)]
+pub mod pairs_export;
+#[doc(hidden)]
+pub mod pairs_matrix;
+#[doc(hidden)]
+pub mod pairs_render;
+#[doc(hidden)]
+pub mod pairs_types;
 pub(crate) mod paths;
 pub(crate) mod plan;
 pub(crate) mod plan_render;
-pub(crate) mod plan_types;
-pub(crate) mod render;
-pub(crate) mod types;
-pub(crate) mod waves;
+#[doc(hidden)]
+pub mod plan_types;
+#[doc(hidden)]
+pub mod render;
+#[doc(hidden)]
+pub mod types;
+#[doc(hidden)]
+pub mod waves;

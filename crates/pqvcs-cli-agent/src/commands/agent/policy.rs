@@ -28,7 +28,8 @@ pub struct AgentPolicyArgs {
 
 /// Checks `ord agent`'s arguments before touching the repository
 /// (Requirement 13.3; design.md, "CLI: agent runs").
-pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     if let Some(hours) = args.hours
         && !(1..=168).contains(&hours)
     {

@@ -7,6 +7,7 @@
 //! observation, and seals a bounded witness. It never fabricates missing
 //! responses or treats transport uncertainty as durable success.
 
+#![allow(missing_docs)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -26,8 +27,8 @@ use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted_types::prepare::{HeadPosition, IfMatch};
 use pqvcs_server_ops::envelope_v2::NativeHash;
 
-const TAG: &[u8] = b"pqvcs/real-process-history/v1\0";
-const FIXED_BYTES: usize = 16;
+pub const TAG: &[u8] = b"pqvcs/real-process-history/v1\0";
+pub const FIXED_BYTES: usize = 16;
 
 /// Unique sixteen-byte ID of one invocation or post-recovery read capture.
 /// This is distinct from an idempotency token: retries may share a token, but
@@ -781,11 +782,11 @@ impl RealProcessRecorderError {
         self.kind.code()
     }
 
-    const fn new(kind: RealProcessRecorderErrorKind, field: &'static str, position: usize) -> Self {
+    pub const fn new(kind: RealProcessRecorderErrorKind, field: &'static str, pos: usize) -> Self {
         Self {
             kind,
             field,
-            position,
+            position: pos,
             storage: None,
         }
     }
@@ -818,7 +819,7 @@ pub struct RealProcessHistory {
     pub events: Vec<RealProcessEvent>,
 }
 
-type HistoryRecord = RealProcessHistory;
+pub type HistoryRecord = RealProcessHistory;
 
 /// Decodes and fully validates one canonical real-process history object.
 ///
@@ -848,7 +849,7 @@ fn native_bytes(native: NativeHash, bytes: &[u8]) -> Vec<u8> {
     .to_vec()
 }
 
-fn native_id(native: NativeHash, bytes: &[u8]) -> TypedId {
+pub fn native_id(native: NativeHash, bytes: &[u8]) -> TypedId {
     TypedId {
         alg: native.hash_alg(),
         digest: native_bytes(native, bytes),
@@ -913,7 +914,7 @@ fn validate_head(
     Ok(())
 }
 
-fn validate_limits(limits: RealProcessRecorderLimits) -> Result<(), RealProcessRecorderError> {
+pub fn validate_limits(limits: RealProcessRecorderLimits) -> Result<(), RealProcessRecorderError> {
     if limits.max_events == 0
         || limits.max_payload_bytes == 0
         || limits.max_pin_bytes == 0
@@ -927,7 +928,7 @@ fn validate_limits(limits: RealProcessRecorderLimits) -> Result<(), RealProcessR
     Ok(())
 }
 
-fn validate_metadata(
+pub fn validate_metadata(
     metadata: &RealProcessRunMetadata,
     limits: RealProcessRecorderLimits,
 ) -> Result<(), RealProcessRecorderError> {
@@ -948,7 +949,7 @@ fn validate_metadata(
     )
 }
 
-fn validate_operation(
+pub fn validate_operation(
     operation: &InvocationOperation,
     native: NativeHash,
     limits: RealProcessRecorderLimits,
@@ -990,7 +991,7 @@ fn validate_operation(
     Ok(())
 }
 
-fn validate_response(
+pub fn validate_response(
     outcome: &ResponseObservation,
     native: NativeHash,
     limits: RealProcessRecorderLimits,
@@ -1374,7 +1375,7 @@ fn get_event(reader: &mut Reader<'_>) -> Result<RealProcessEvent, RecordError> {
     })
 }
 
-fn encode_record(record: &HistoryRecord) -> Result<Vec<u8>, RealProcessRecorderError> {
+pub fn encode_record(record: &HistoryRecord) -> Result<Vec<u8>, RealProcessRecorderError> {
     let map = |error: RecordError| {
         RealProcessRecorderError::new(
             RealProcessRecorderErrorKind::CorruptRecord,
@@ -1428,7 +1429,7 @@ fn encode_record(record: &HistoryRecord) -> Result<Vec<u8>, RealProcessRecorderE
     Ok(out)
 }
 
-fn decode_record(bytes: &[u8]) -> Result<HistoryRecord, RealProcessRecorderError> {
+pub fn decode_record(bytes: &[u8]) -> Result<HistoryRecord, RealProcessRecorderError> {
     let map = |error: RecordError| {
         RealProcessRecorderError::new(
             RealProcessRecorderErrorKind::CorruptRecord,
@@ -1543,7 +1544,7 @@ fn validate_pin(
     Ok(())
 }
 
-fn validate_history(record: &HistoryRecord) -> Result<(), RealProcessRecorderError> {
+pub fn validate_history(record: &HistoryRecord) -> Result<(), RealProcessRecorderError> {
     if record.events.len() > record.limits.max_events {
         return Err(bound_error("events", record.events.len()));
     }
@@ -2338,6 +2339,3 @@ impl RealProcessRecorder {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

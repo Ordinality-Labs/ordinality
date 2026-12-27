@@ -5,7 +5,8 @@ use pqvcs_kernel::history::Tree;
 use super::{join, ChangedTargets, DiffContext, EntryClass, ProofSnapshotError};
 
 impl<'a> DiffContext<'a> {
-    pub(super) fn diff_trees(
+    #[doc(hidden)]
+    pub fn diff_trees(
         &mut self,
         old: &Tree,
         new: &Tree,

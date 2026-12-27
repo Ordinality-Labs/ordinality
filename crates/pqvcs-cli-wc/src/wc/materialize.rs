@@ -144,7 +144,8 @@ fn validate_path(rel: &[u8]) -> Result<(), CliError> {
     validate_path_for_platform(rel, cfg!(windows), cfg!(target_os = "macos"))
 }
 
-pub(crate) fn validate_path_for_platform(
+#[doc(hidden)]
+pub fn validate_path_for_platform(
     rel: &[u8],
     is_windows: bool,
     is_macos: bool,
@@ -736,6 +737,3 @@ fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
         Err(e) => Err(CliError::io(dir, e)),
     }
 }
-
-#[cfg(test)]
-mod tests;

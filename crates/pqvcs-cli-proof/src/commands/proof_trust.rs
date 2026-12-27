@@ -42,7 +42,8 @@ pub(crate) fn read_bounded_with_limit_message(
     }
 }
 
-pub(crate) fn read_bounded_limit(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, CliError> {
+#[doc(hidden)]
+pub fn read_bounded_limit(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, CliError> {
     read_bounded_with_limit_message(path, limit, what, "exceeds the input byte limit")
 }
 
@@ -66,7 +67,8 @@ fn load_trust_anchor_file(path: &Path) -> Result<TrustedProofKey, CliError> {
     })
 }
 
-pub(crate) fn load_trust_anchor_path(
+#[doc(hidden)]
+pub fn load_trust_anchor_path(
     path: &Path,
     keys: &mut Vec<TrustedProofKey>,
 ) -> Result<(), CliError> {
@@ -184,7 +186,8 @@ fn collect_keys(
 ///
 /// Fails with [`CliError::Proof`] if neither `--trust-anchors` nor `--repo` was
 /// supplied or if the resolved trust store contains no keys.
-pub(crate) fn load_required_trust_anchors(
+#[doc(hidden)]
+pub fn load_required_trust_anchors(
     trust_anchors: &[PathBuf],
     repo: Option<&Path>,
     ctx: &RunContext,

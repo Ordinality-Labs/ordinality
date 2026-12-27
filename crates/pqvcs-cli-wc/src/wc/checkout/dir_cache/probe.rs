@@ -1,102 +1,102 @@
 //! Checkout test-probe counters and instrumentation helpers.
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_ancestor_lookup() {
     checkout_probe::note_ancestor_lookup();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 pub(in crate::wc::checkout) fn note_ancestor_lookup() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_file_read() {
     checkout_probe::note_file_read();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 pub(in crate::wc::checkout) fn note_file_read() {}
 
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(all(debug_assertions, any(unix, windows)))]
 #[inline]
 pub(in crate::wc::checkout) fn note_recheck_hit() {
     checkout_probe::note_recheck_hit();
 }
 
-#[cfg(all(not(test), any(unix, windows)))]
+#[cfg(all(not(debug_assertions), any(unix, windows)))]
 #[inline]
 pub(in crate::wc::checkout) fn note_recheck_hit() {}
 
-#[cfg(all(test, unix))]
+#[cfg(all(debug_assertions, unix))]
 #[inline]
 pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
     checkout_probe::note_dir_fd_eviction();
 }
 
-#[cfg(all(not(test), unix))]
+#[cfg(all(not(debug_assertions), unix))]
 #[inline]
 pub(in crate::wc::checkout) fn note_dir_fd_eviction() {}
 
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(all(debug_assertions, any(unix, windows)))]
 #[inline]
 pub(in crate::wc::checkout) fn note_settled_prepass_hit() {
     checkout_probe::note_settled_prepass_hit();
 }
 
-#[cfg(all(not(test), any(unix, windows)))]
+#[cfg(all(not(debug_assertions), any(unix, windows)))]
 #[inline]
 pub(in crate::wc::checkout) fn note_settled_prepass_hit() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_dir_cache_invalidation() {
     checkout_probe::note_dir_cache_invalidation();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 pub(in crate::wc::checkout) fn note_dir_cache_invalidation() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_blob_handoff_hit() {
     checkout_probe::note_blob_handoff_hit();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 pub(in crate::wc::checkout) fn note_blob_handoff_hit() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
     checkout_probe::note_blob_handoff_miss();
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 #[inline]
 pub(in crate::wc::checkout) fn note_blob_handoff_miss() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 #[inline]
 pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
     checkout_probe::note_blob_cache_peak(bytes);
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {
     checkout_probe::note_staged_file_fstat();
 }
 
-#[cfg(all(not(test), target_os = "linux"))]
+#[cfg(all(not(debug_assertions), target_os = "linux"))]
 #[inline]
 pub(in crate::wc::checkout) fn note_staged_file_fstat() {}
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) {
     checkout_probe::blob_cache_budget().unwrap_or((
         crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
@@ -104,7 +104,7 @@ pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) 
     ))
 }
 
-#[cfg(not(test))]
+#[cfg(not(debug_assertions))]
 pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) {
     (
         crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
@@ -112,25 +112,38 @@ pub(in crate::wc::checkout) fn configured_blob_cache_budget() -> (usize, usize) 
     )
 }
 
-#[cfg(test)]
-pub(in crate::wc::checkout) mod checkout_probe {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod checkout_probe {
     use std::cell::Cell;
 
     #[cfg(unix)]
     use rustix::io::Errno;
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub(in crate::wc::checkout) struct Counts {
-        pub(in crate::wc::checkout) ancestor_lookups: u64,
-        pub(in crate::wc::checkout) file_reads: u64,
-        pub(in crate::wc::checkout) recheck_hits: u64,
-        pub(in crate::wc::checkout) dir_fd_evictions: u64,
-        pub(in crate::wc::checkout) settled_prepass_hits: u64,
-        pub(in crate::wc::checkout) dir_cache_invalidations: u64,
-        pub(in crate::wc::checkout) blob_handoff_hits: u64,
-        pub(in crate::wc::checkout) blob_handoff_misses: u64,
-        pub(in crate::wc::checkout) blob_cache_peak_bytes: usize,
-        pub(in crate::wc::checkout) staged_file_fstats: u64,
+    #[allow(missing_debug_implementations)]
+    #[doc(hidden)]
+    pub struct Counts {
+        #[doc(hidden)]
+        pub ancestor_lookups: u64,
+        #[doc(hidden)]
+        pub file_reads: u64,
+        #[doc(hidden)]
+        pub recheck_hits: u64,
+        #[doc(hidden)]
+        pub dir_fd_evictions: u64,
+        #[doc(hidden)]
+        pub settled_prepass_hits: u64,
+        #[doc(hidden)]
+        pub dir_cache_invalidations: u64,
+        #[doc(hidden)]
+        pub blob_handoff_hits: u64,
+        #[doc(hidden)]
+        pub blob_handoff_misses: u64,
+        #[doc(hidden)]
+        pub blob_cache_peak_bytes: usize,
+        #[doc(hidden)]
+        pub staged_file_fstats: u64,
     }
 
     thread_local! {
@@ -154,7 +167,9 @@ pub(in crate::wc::checkout) mod checkout_probe {
     }
 
     #[cfg(any(unix, windows))]
-    pub(in crate::wc::checkout) struct NowNsOffsetGuard(u64);
+    #[allow(missing_debug_implementations)]
+    #[doc(hidden)]
+    pub struct NowNsOffsetGuard(u64);
 
     #[cfg(any(unix, windows))]
     impl Drop for NowNsOffsetGuard {
@@ -163,7 +178,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
         }
     }
 
-    pub(in crate::wc::checkout) fn reset() {
+    #[doc(hidden)]
+    pub fn reset() {
         ANCESTOR_LOOKUPS.with(|c| c.set(0));
         FILE_READS.with(|c| c.set(0));
         RECHECK_HITS.with(|c| c.set(0));
@@ -222,7 +238,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
         STAGED_FILE_FSTATS.with(|c| c.set(c.get().saturating_add(1)));
     }
 
-    pub(in crate::wc::checkout) fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
+    #[doc(hidden)]
+    pub fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
         BLOB_BUDGET_OVERRIDE.with(|c| c.set(budget));
     }
 
@@ -231,7 +248,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
     }
 
     #[cfg(unix)]
-    pub(in crate::wc::checkout) fn set_dir_fd_cache_cap(cap: Option<usize>) {
+    #[doc(hidden)]
+    pub fn set_dir_fd_cache_cap(cap: Option<usize>) {
         DIR_FD_CAP_OVERRIDE.with(|c| c.set(cap));
     }
 
@@ -241,7 +259,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
     }
 
     #[cfg(unix)]
-    pub(in crate::wc::checkout) fn set_next_dir_open_errno(err: Option<Errno>) {
+    #[doc(hidden)]
+    pub fn set_next_dir_open_errno(err: Option<Errno>) {
         NEXT_DIR_OPEN_ERRNO.with(|c| c.set(err));
     }
 
@@ -251,7 +270,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
     }
 
     #[cfg(any(unix, windows))]
-    pub(in crate::wc::checkout) fn set_now_ns_offset(offset_ns: u64) -> NowNsOffsetGuard {
+    #[doc(hidden)]
+    pub fn set_now_ns_offset(offset_ns: u64) -> NowNsOffsetGuard {
         let prev = NOW_NS_OFFSET.with(|c| {
             let old = c.get();
             c.set(offset_ns);
@@ -265,7 +285,8 @@ pub(in crate::wc::checkout) mod checkout_probe {
         NOW_NS_OFFSET.with(Cell::get)
     }
 
-    pub(in crate::wc::checkout) fn counts() -> Counts {
+    #[doc(hidden)]
+    pub fn counts() -> Counts {
         Counts {
             ancestor_lookups: ANCESTOR_LOOKUPS.with(Cell::get),
             file_reads: FILE_READS.with(Cell::get),

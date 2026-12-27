@@ -19,7 +19,8 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod diag;
-pub(crate) mod diagnostic;
+#[doc(hidden)]
+pub mod diagnostic;
 pub mod display;
 pub mod env;
 pub mod error;
@@ -41,7 +42,8 @@ pub mod wc;
 #[cfg(windows)]
 pub mod windows_file_info;
 #[cfg(windows)]
-mod windows_owner;
+#[doc(hidden)]
+pub mod windows_owner;
 
 #[cfg(any(test, debug_assertions))]
 pub mod test_env {

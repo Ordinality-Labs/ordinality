@@ -6,7 +6,8 @@
 //! Repository locks are always released before invoking external forge CLIs.
 
 mod proof;
-mod stack;
+#[doc(hidden)]
+pub mod stack;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -219,7 +220,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Resolves a [`ForgeTarget`] from explicit overrides or the colocated Git remote,
 /// releasing any Ordinality repository lock before returning.
-pub fn resolve_target_releasing_lock(
+pub(crate) fn resolve_target_releasing_lock(
     ctx: &RunContext,
     overrides: &ForgeOverrides,
 ) -> Result<(ForgeTarget, Option<String>), CliError> {

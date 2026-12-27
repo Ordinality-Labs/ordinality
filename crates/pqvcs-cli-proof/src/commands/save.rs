@@ -10,8 +10,6 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree};
-#[cfg(test)]
-use pqvcs_kernel::history::{ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -32,24 +30,23 @@ use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::scan::RevisionScan;
 
-mod format;
+#[doc(hidden)]
+pub mod format;
 mod patch;
 mod paths;
-mod template;
+#[doc(hidden)]
+pub mod template;
 
-#[cfg(test)]
-use format::format_save_confirmation;
 use format::format_save_confirmation_with_verb;
 use paths::build_scoped_tree;
 pub use paths::paths_for_repo;
-#[cfg(test)]
-use template::TreeDiffSummary;
 use template::{
     build_verbose_diff, diff_trees, save_editor_template, DraftRecoveryGuard, ParentDisplay,
     SaveTemplateContext, TargetBranchDisplay,
 };
 
-const CHANGE_PREFIX_CHARS: usize = 8;
+#[doc(hidden)]
+pub const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Stable schema tag for `ord save --json` payloads.
 pub(crate) const SAVE_JSON_SCHEMA: &str = "pqvcs/save/v1";
@@ -846,6 +843,3 @@ fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
 pub use pqvcs_cli_engine::commands::save_helpers::{
     id_prefix, print_snapshot_warnings, write_stdout,
 };
-
-#[cfg(test)]
-mod tests;

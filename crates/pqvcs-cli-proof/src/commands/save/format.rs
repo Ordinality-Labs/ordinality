@@ -5,8 +5,9 @@ use std::path::Path;
 use crate::display::escape;
 use crate::term::Style;
 
-#[cfg(test)]
-pub(super) fn format_save_confirmation(
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn format_save_confirmation(
     short_id: &str,
     added: usize,
     modified: usize,

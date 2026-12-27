@@ -23,9 +23,10 @@ pub(crate) struct PullRequest {
 }
 
 /// Read-only metadata for a single GitHub pull request returned by `gh pr view`.
-#[cfg(test)]
+#[cfg(debug_assertions)]
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PullRequestView {
+pub struct PullRequestView {
     /// Pull request number.
     pub number: u64,
     /// Pull request title.
@@ -47,8 +48,9 @@ pub(crate) struct PullRequestView {
 }
 
 /// Validates that a pull request number is strictly positive.
-#[cfg(test)]
-pub(crate) fn validate_pr_number(number: u64) -> Result<(), CliError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn validate_pr_number(number: u64) -> Result<(), CliError> {
     if number == 0 {
         return Err(CliError::Rehearse(
             "PR number must be a positive integer".to_owned(),
@@ -59,7 +61,8 @@ pub(crate) fn validate_pr_number(number: u64) -> Result<(), CliError> {
 
 /// Accepts `owner/repo` with GitHub's name characters and nothing else, so
 /// the value cannot act as a `gh` option.
-pub(crate) fn validate_repo(spec: &str) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn validate_repo(spec: &str) -> Result<(), CliError> {
     let ok = spec.split_once('/').is_some_and(|(owner, repo)| {
         let name = |part: &str| {
             !part.is_empty()
@@ -127,8 +130,9 @@ pub(crate) fn list(repo: &str, limit: usize) -> Result<Vec<PullRequest>, String>
     Ok(prs)
 }
 
-#[cfg(test)]
-fn parse_pr_view_tsv(line: &str) -> Result<PullRequestView, CliError> {
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn parse_pr_view_tsv(line: &str) -> Result<PullRequestView, CliError> {
     let fields: Vec<&str> = line.split('\t').collect();
     if fields.len() < 9 {
         return Err(CliError::Rehearse(
@@ -153,7 +157,7 @@ fn parse_pr_view_tsv(line: &str) -> Result<PullRequestView, CliError> {
     })
 }
 
-#[cfg(test)]
+#[cfg(debug_assertions)]
 fn unescape_tsv_field(field: &str) -> String {
     let mut out = String::with_capacity(field.len());
     let mut chars = field.chars();
@@ -175,34 +179,4 @@ fn unescape_tsv_field(field: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_repo_and_pr_number() {
-        assert!(validate_repo("Ordinality-Labs/ordinality").is_ok());
-        assert!(validate_repo("--flag/repo").is_err());
-        assert!(validate_repo("owner").is_err());
-        assert!(validate_repo("owner/repo/extra").is_err());
-        assert!(validate_pr_number(0).is_err());
-        assert!(validate_pr_number(42).is_ok());
-    }
-
-    #[test]
-    fn parses_tsv_pr_view_with_escaped_body() {
-        let line = "42\tAdd native show\tOPEN\talice\tmain\tfeat/show\tABCDEF1234\thttps://github.com/o/r/pull/42\tLine 1\\nLine 2\\tindented\\\\slash";
-        let view = parse_pr_view_tsv(line).unwrap();
-        assert_eq!(view.number, 42);
-        assert_eq!(view.title, "Add native show");
-        assert_eq!(view.state, "OPEN");
-        assert_eq!(view.author, "alice");
-        assert_eq!(view.base_ref, "main");
-        assert_eq!(view.head_ref, "feat/show");
-        assert_eq!(view.head_oid, "abcdef1234");
-        assert_eq!(view.url, "https://github.com/o/r/pull/42");
-        assert_eq!(view.body, "Line 1\nLine 2\tindented\\slash");
-    }
 }

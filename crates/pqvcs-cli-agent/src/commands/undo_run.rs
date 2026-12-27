@@ -39,12 +39,13 @@ use crate::wc::tree::TreeCache;
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
 #[derive(Debug)]
-struct Prepared {
-    start: IndexedOp,
-    run_hex: String,
-    plans: Vec<Plan>,
-    current_view: View,
-    current_change: Change,
+#[doc(hidden)]
+pub struct Prepared {
+    pub start: IndexedOp,
+    pub run_hex: String,
+    pub plans: Vec<Plan>,
+    pub current_view: View,
+    pub current_change: Change,
 }
 
 /// Reverts one agent run's file changes, keeping later work.
@@ -274,7 +275,8 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
-fn prepare(
+#[doc(hidden)]
+pub fn prepare(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -336,7 +338,8 @@ fn prepare(
 }
 
 /// What happened, including Checkout's recovery and follow-up information.
-fn render_done(
+#[doc(hidden)]
+pub fn render_done(
     prepared: &Prepared,
     target: &Target,
     report: &checkout::CheckoutReport,
@@ -350,6 +353,3 @@ fn render_done(
         style,
     )
 }
-
-#[cfg(test)]
-mod tests;

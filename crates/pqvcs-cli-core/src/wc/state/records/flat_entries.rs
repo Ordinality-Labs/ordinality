@@ -25,12 +25,14 @@ impl FlatEntries {
 
     /// Appends a `(path, entry)` pair during tree flattening. Call
     /// [`Self::finish_unsorted`] once all entries have been pushed.
-    pub(crate) fn push_unsorted(&mut self, path: &[u8], entry: Entry) {
+    #[doc(hidden)]
+    pub fn push_unsorted(&mut self, path: &[u8], entry: Entry) {
         self.inner.push_raw(path, entry);
     }
 
     /// Restores strictly ascending path byte order after bulk insertion.
-    pub(crate) fn finish_unsorted(&mut self) {
+    #[doc(hidden)]
+    pub fn finish_unsorted(&mut self) {
         self.inner.sort_entries_if_needed();
     }
 

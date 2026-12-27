@@ -358,7 +358,8 @@ fn with_digest(
     Ok((record, digest))
 }
 
-fn validate_output_target(path: &Path) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn validate_output_target(path: &Path) -> Result<(), CliError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -372,7 +373,8 @@ fn validate_output_target(path: &Path) -> Result<(), CliError> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), CliError> {
     if allow_identical && fs::symlink_metadata(path).is_ok() {
         if let Ok(existing) = fs::read(path)
             && existing == bytes
@@ -1085,54 +1087,4 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unique_temp_dir(label: &str) -> PathBuf {
-        let dir = crate::test_tmp::temp_root().join(format!(
-            "pqvcs-proof-create-{label}-{}",
-            hex::encode(ChangeId::random().unwrap().0)
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn write_atomic_reuses_identical_warrant_and_rejects_mismatched_bytes() {
-        let dir = unique_temp_dir("warrant-reuse");
-        let warrant_path = dir.join("warrant.acw");
-        let bytes = b"canonical-warrant-bytes";
-
-        write_atomic(&warrant_path, bytes, true).unwrap();
-        // Reusing an existing matching warrant file succeeds without error.
-        write_atomic(&warrant_path, bytes, true).unwrap();
-        assert_eq!(fs::read(&warrant_path).unwrap(), bytes);
-
-        // Existing file with differing bytes is still rejected.
-        let err = write_atomic(&warrant_path, b"different-warrant-bytes", true).unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
-
-        // Non-idempotent writes (proof bundles) reject even identical bytes.
-        let err = write_atomic(&warrant_path, bytes, false).unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn validate_output_target_rejects_existing_file_and_allows_missing() {
-        let dir = unique_temp_dir("output-target");
-        let missing = dir.join("nested").join("proof.ocp");
-        validate_output_target(&missing).unwrap();
-
-        let existing = dir.join("existing.ocp");
-        fs::write(&existing, b"existing").unwrap();
-        let err = validate_output_target(&existing).unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

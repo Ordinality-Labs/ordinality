@@ -5,7 +5,8 @@ use super::types::{Source, State};
 
 /// What the rehearsal did with one candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CandidateState {
+#[doc(hidden)]
+pub enum CandidateState {
     /// Integrated onto the base without conflict; takes part in pairs.
     Rehearsed,
     /// Its own integration onto the base conflicts; it joins no pair.
@@ -15,7 +16,7 @@ pub(crate) enum CandidateState {
 }
 
 impl CandidateState {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Rehearsed => "rehearsed",
             Self::ConflictsWithBase => "conflicts-with-base",
@@ -26,7 +27,8 @@ impl CandidateState {
 
 /// One conflicted path and what kind of conflict it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConflictInfo {
+#[doc(hidden)]
+pub struct ConflictInfo {
     /// The path, escaped for display.
     pub path: String,
     /// `add-add`, `modify-delete`, `content`, and so on.
@@ -35,7 +37,8 @@ pub(crate) struct ConflictInfo {
 
 /// One row of the candidate list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CandidateRow {
+#[doc(hidden)]
+pub struct CandidateRow {
     pub source: Source,
     pub name: String,
     pub head: Option<String>,
@@ -49,7 +52,8 @@ pub(crate) struct CandidateRow {
 
 /// How a pair came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PairClass {
+#[doc(hidden)]
+pub enum PairClass {
     /// No shared path, merged cleanly.
     CleanDisjoint,
     /// Shared paths, merged cleanly: file overlap without a true conflict.
@@ -61,7 +65,7 @@ pub(crate) enum PairClass {
 }
 
 impl PairClass {
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::CleanDisjoint => "clean-disjoint",
             Self::CleanOverlap => "clean-overlap",
@@ -73,7 +77,8 @@ impl PairClass {
 
 /// One unordered pair of rehearsed candidates, `a` before `b`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PairRow {
+#[doc(hidden)]
+pub struct PairRow {
     /// Index into the candidate list.
     pub a: usize,
     /// Index into the candidate list, greater than `a`.
@@ -89,14 +94,16 @@ pub(crate) struct PairRow {
 
 /// The pinned base.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BasePin {
+#[doc(hidden)]
+pub struct BasePin {
     pub head: String,
     pub tree: String,
 }
 
 /// Whether every pair was attempted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Completion {
+#[doc(hidden)]
+pub enum Completion {
     Complete,
     /// Stopped early; the pairs listed are the ones finished.
     Incomplete(String),
@@ -104,7 +111,8 @@ pub(crate) enum Completion {
 
 /// The whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Rehearsal {
+#[doc(hidden)]
+pub struct Rehearsal {
     pub base: BasePin,
     pub completion: Completion,
     pub cap_bytes: u64,
@@ -120,7 +128,7 @@ pub(crate) struct Rehearsal {
 
 impl Rehearsal {
     /// How many pairs have `class`.
-    pub(crate) fn count(&self, class: PairClass) -> usize {
+    pub fn count(&self, class: PairClass) -> usize {
         self.pairs.iter().filter(|pair| pair.class == class).count()
     }
 }

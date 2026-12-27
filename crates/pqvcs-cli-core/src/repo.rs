@@ -8,6 +8,7 @@
 //! The init Operation, the signer file and the device key belong to later
 //! tasks (6.2, 6.3, 9.1): this module builds the empty layout only.
 
+#![allow(missing_docs)]
 use std::borrow::Cow;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
@@ -26,7 +27,7 @@ use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 use crate::error::CliError;
 use crate::temp_name;
 
-mod config;
+pub mod config;
 pub(crate) use self::config::FORMAT;
 pub use self::config::{
     bad, is_valid_tool_selector, parse_bool_setting, parse_hook_command, parse_size, Config,
@@ -40,22 +41,23 @@ pub(crate) const REPO_DIR: &str = ".ord";
 /// The implicit primary workspace name.
 pub(crate) const DEFAULT_WORKSPACE_NAME: &str = "default";
 /// A config longer than this is refused unread: the real one is under 200 bytes.
-const MAX_CONFIG_LEN: u64 = 4096;
+pub const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
 const CONFIG_READ_CAP: usize = 4097;
 const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
-pub(crate) mod lock;
-#[cfg(test)]
-use self::lock::lock_would_block_hook;
-pub use self::lock::LockHolderInfo;
-pub(crate) use self::lock::{lock_open_file, resolve_lock_wait, write_lock_info, LOCK_INFO_FILE};
+pub mod lock;
+#[cfg(debug_assertions)]
+pub use self::lock::lock_would_block_hook;
+pub(crate) use self::lock::{lock_open_file, write_lock_info, LOCK_INFO_FILE};
+pub use self::lock::{resolve_lock_wait, LockHolderInfo};
 pub(crate) mod nonblocking;
 pub use nonblocking::{LockMode, LockProbeStatus};
 
-pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles, OwnerCheckSubject};
+pub use crate::repo_workspace::OwnerCheckSubject;
+pub(crate) use crate::repo_workspace::{FileAccess, OpenedRepoFiles};
 
 /// An opened repository: its workspace root, shared store directory, local
 /// workspace directory, config, object store and per-workspace lock.
@@ -110,7 +112,7 @@ impl Repo {
 
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
     /// Tests use it to make `.ord` appear in that window.
-    fn init_with(
+    pub fn init_with(
         root: &Path,
         hash: HashAlgorithm,
         profile: Profile,
@@ -164,7 +166,7 @@ impl Repo {
         Self::discover_dir_checked(cwd, check_owner)
     }
 
-    fn discover_dir_checked(
+    pub fn discover_dir_checked(
         cwd: &Path,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Option<PathBuf>, CliError> {
@@ -281,13 +283,13 @@ impl Repo {
         Self::open_checked_with(cwd, mode, lock_timeout, command, oplog_check, check_owner)
     }
 
-    #[cfg(test)]
-    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    #[cfg(debug_assertions)]
+    pub fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
         Self::open_with_options(cwd, mode, Some(wait), None)
     }
 
-    #[cfg(test)]
-    fn open_checked(
+    #[cfg(debug_assertions)]
+    pub fn open_checked(
         cwd: &Path,
         mode: LockMode,
         lock_timeout: Option<Duration>,
@@ -386,7 +388,7 @@ impl Repo {
         Err(CliError::NoRepository)
     }
 
-    fn open_dir(
+    pub fn open_dir(
         root: &Path,
         dir: &Path,
         mode: LockMode,
@@ -561,7 +563,7 @@ pub fn is_clean_absolute_path(path: &Path) -> bool {
 
 /// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
 /// `cwd` is already absolute and contains no `.` or `..` path segments.
-fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
+pub fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
     if is_clean_absolute_path(cwd) {
         return Ok(Cow::Borrowed(cwd));
     }
@@ -747,9 +749,9 @@ pub(crate) fn open_file_nofollow(
         FileAccess::ReadWrite => READ_CONTROL | FILE_GENERIC_READ | FILE_GENERIC_WRITE,
         FileAccess::SecurityOnly => READ_CONTROL,
     };
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     if matches!(access, FileAccess::SecurityOnly) {
-        owner_tests::security_handle_log::record();
+        security_handle_log::record();
     }
     let mut options = OpenOptions::new();
     options.access_mode(access_mode);
@@ -801,8 +803,8 @@ fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     let mut options = OpenOptions::new();
     options.access_mode(READ_CONTROL);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-    #[cfg(test)]
-    owner_tests::security_handle_log::record();
+    #[cfg(debug_assertions)]
+    security_handle_log::record();
     let handle = options.open(path)?;
     let metadata = handle.metadata()?;
     Ok((handle, metadata))
@@ -903,7 +905,7 @@ fn set_init_metadata_owner(temp: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
+pub fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
     if metadata.uid() != uid {
@@ -921,16 +923,16 @@ fn security_handle(path: &Path, access: u32) -> io::Result<File> {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
-    #[cfg(test)]
-    owner_tests::security_handle_log::record();
+    #[cfg(debug_assertions)]
+    security_handle_log::record();
     let mut options = OpenOptions::new();
     options.access_mode(access);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     options.open(path)
 }
 
-#[cfg(any(windows, test))]
-fn owner_is_trusted(
+#[cfg(any(windows, debug_assertions))]
+pub fn owner_is_trusted(
     owner_is_user: bool,
     owner_is_administrators: bool,
     administrator_member: impl FnOnce() -> io::Result<bool>,
@@ -951,7 +953,7 @@ fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid
 #[cfg(windows)]
 enum ExpectedUserSid {
     CurrentProcess,
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     Fixed(crate::windows_owner::Sid),
 }
 
@@ -960,7 +962,7 @@ impl ExpectedUserSid {
     fn resolve(&self) -> io::Result<&crate::windows_owner::Sid> {
         match self {
             Self::CurrentProcess => crate::windows_owner::current_process_sid(),
-            #[cfg(test)]
+            #[cfg(debug_assertions)]
             Self::Fixed(sid) => Ok(sid),
         }
     }
@@ -983,7 +985,7 @@ impl WindowsOwnerChecker {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(debug_assertions)]
     fn new(user: crate::windows_owner::Sid) -> Self {
         Self {
             user: ExpectedUserSid::Fixed(user),
@@ -1016,8 +1018,8 @@ impl WindowsOwnerChecker {
     }
 }
 
-#[cfg(any(windows, test))]
-fn set_owner_with<H, S: PartialEq>(
+#[cfg(any(windows, debug_assertions))]
+pub fn set_owner_with<H, S: PartialEq>(
     path: &Path,
     user: &S,
     mut open_rw: impl FnMut(&Path) -> io::Result<H>,
@@ -1111,8 +1113,8 @@ pub(crate) fn read_config_from_file(path: &Path, file: File) -> Result<Config, C
     Config::parse(&bytes)
 }
 
-#[cfg(test)]
-fn read_config(path: &Path) -> Result<Config, CliError> {
+#[cfg(debug_assertions)]
+pub fn read_config(path: &Path) -> Result<Config, CliError> {
     let (file, _) =
         open_file_nofollow(path, FileAccess::Read).map_err(|e| CliError::io(path, e))?;
     read_config_from_file(path, file)
@@ -1137,7 +1139,5 @@ pub(crate) fn io_err(path: &Path, source: io::Error) -> CliError {
     CliError::io(path, source)
 }
 
-#[cfg(test)]
-mod owner_tests;
-#[cfg(test)]
-mod tests;
+#[cfg(all(debug_assertions, windows))]
+pub mod security_handle_log;
