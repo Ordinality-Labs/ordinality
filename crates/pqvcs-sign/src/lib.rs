@@ -33,6 +33,7 @@ pub(crate) mod json;
 pub mod keys;
 pub(crate) mod oidc;
 pub(crate) mod oidc_jwks;
+pub(crate) mod oidc_pool;
 mod regular_file;
 pub(crate) mod revocation;
 pub(crate) mod rfc3161;
