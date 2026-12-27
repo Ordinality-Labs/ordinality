@@ -1073,19 +1073,21 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if query.format != LogFormat::Text {
-            return Ok(render_export_format(&ExportInput {
-                format: query.format,
-                ordered,
-                displayed_set: &displayed_set,
-                effective_parents,
-                changes,
-                conflict_by_rev: &conflict_by_rev,
-                branch_map: &branch_map,
-                tag_map: &tag_map,
-                remote_map: &remote_map,
-                working_copy,
-                idx: self.idx,
-            }));
+            return Ok(render_export_format(
+                &ExportInput {
+                    format: query.format,
+                    ordered,
+                    displayed_set: &displayed_set,
+                    effective_parents,
+                    changes,
+                    conflict_by_rev: &conflict_by_rev,
+                    branch_map: &branch_map,
+                    tag_map: &tag_map,
+                    remote_map: &remote_map,
+                    working_copy,
+                },
+                self,
+            ));
         }
 
         if query.no_graph {
